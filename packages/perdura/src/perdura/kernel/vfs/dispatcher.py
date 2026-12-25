@@ -265,16 +265,22 @@ class VFSDispatcher:
         prepared: PreparedEffectPort,
         entry: EffectEntry | None,
     ) -> SyscallResult | HandleWork:
-        """Admit the effect, then bound its provider by the smaller of two limits.
+        """Admit the effect and run its provider, both inside the call's limit.
 
         The one permission check of the call and the commit of its start share
-        one admission hold, which ends before the provider. The provider's
-        limit is the Agent's `operation_timeout`, else the default its class
-        declares; a call's own `timeout=` is an argument its provider reads.
+        one admission hold, which ends before the provider. The limit is the
+        Agent's `operation_timeout`, else the default its class declares. Work
+        that states its own limit waits for its admission no longer than that,
+        and has it whole once it started. A call cut after its start was
+        committed may have acted; one cut before has not.
         """
 
         operation = str(request.name)
-        budget = self._budget(ctx, declaration)
+        work = prepared if isinstance(prepared, PreparedHandleWork) else None
+        limit = None if work is None else work.timeout_seconds
+        budget = SyscallBudget.of(
+            ctx.deadline, declaration.ceiling, setting=ctx.settings.operation_timeout
+        )
         if budget.refused:
             raise KernelOperationTimeoutError(
                 operation, tool=request.tool_name, budget=budget, entered=False
@@ -311,47 +317,54 @@ class VFSDispatcher:
             await claim()
             return None
 
+        started = False
+
+        async def start(work: PreparedHandleWork | None) -> None:
+            nonlocal started
+            if entry is not None:
+                await entry.start(work)
+            started = True
+
         async def claim() -> None:
-            if entry is None:
-                return
-            work = prepared if isinstance(prepared, PreparedHandleWork) else None
-            if work is not None and work.queue is not None:
+            if entry is not None and work is not None and work.queue is not None:
                 await entry.queue(work)
             else:
-                await entry.start(work)
+                await start(work)
 
         async def depart() -> None:
             # Queued work waited since its admission: it leaves only under the
             # permissions in force now.
             if entry is not None:
-                await admit(partial(entry.start, None))
+                await admit(partial(start, None))
 
-        granted = await admit(claim)
+        async def within[Result](
+            allowed: SyscallBudget, step: Callable[[], Awaitable[Result]]
+        ) -> Result:
+            entered_at = anyio.current_time()
+            # `move_on_after`, not `fail_after`: a provider TimeoutError stays its
+            # own error. Only this scope's expiry is the ceiling firing.
+            with (
+                anyio.move_on_after(allowed.allowed_seconds) as scope,
+                syscall_ceiling(scope, allowed, entered_at=entered_at),
+            ):
+                return await step()
+            raise KernelOperationTimeoutError(
+                operation, tool=request.tool_name, budget=allowed, entered=started
+            )
+
+        admission = partial(admit, claim)
+        if limit is not None:
+            stated = SyscallBudget.of(ctx.deadline, declaration.ceiling, stated=limit)
+            granted = await within(stated, admission)
+            step = partial(_invoke, prepared, ctx, granted, depart)
+        else:
+
+            async def step() -> SyscallResult | HandleWork:
+                return await _invoke(prepared, ctx, await admission(), depart)
+
         if declaration.enforcement is SyscallEnforcement.PROVIDER:
-            return await _invoke(prepared, ctx, granted, depart)
-        entered_at = anyio.current_time()
-        budget = self._budget(ctx, declaration)
-        # `move_on_after`, not `fail_after`: a provider TimeoutError stays its
-        # own error. Only this scope's expiry is the ceiling firing.
-        with (
-            anyio.move_on_after(budget.allowed_seconds) as scope,
-            syscall_ceiling(scope, budget, entered_at=entered_at),
-        ):
-            return await _invoke(prepared, ctx, granted, depart)
-        raise KernelOperationTimeoutError(
-            operation, tool=request.tool_name, budget=budget, entered=True
-        )
-
-    @staticmethod
-    def _budget(
-        ctx: StepKernelCtx, declaration: KernelOperationRegistration
-    ) -> SyscallBudget:
-        return SyscallBudget.at(
-            ctx.deadline,
-            declaration.ceiling,
-            anyio.current_time(),
-            setting=ctx.settings.operation_timeout,
-        )
+            return await step()
+        return await within(budget, step)
 
 
 async def _invoke(

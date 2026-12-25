@@ -5,8 +5,9 @@ opens after a restart with only its current state; its history loads when
 something needs it. Home reads the workspace list, attention and applications
 before that, so those reads answer and include every workspace: the one that
 met the outage and now waits only for a person's answer, and one that ended
-with an open Work item waiting on a timer after a shell command. Opening the
-first workspace afterwards shows its Inferences as they were.
+with an open Work item beside its timers after a shell command. Opening the
+first workspace afterwards shows its Inferences as they were, and Home names the
+item the second one works on once it works again.
 """
 
 from __future__ import annotations
@@ -14,7 +15,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, permitted_personal_context
+from helpers.conversation_runs import (
+    converse,
+    permitted_personal_context,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -57,6 +62,19 @@ await events.subscribe(
 )
 """
     + return_expression(),
+)
+
+# The list waits for nothing that ends, so the Agent is reminded of it once. The
+# workspace is idle, and opens without its history, only after that Inference.
+_ANSWER_THE_REMINDER = execute_python_turn(
+    "The hourly reminder keeps the list.", return_expression()
+)
+
+_SORT_THE_LIST = execute_python_turn(
+    "Sorting the list.",
+    "import asyncio\n"
+    'await item.update(goal="Sort the reading list")\n'
+    "await asyncio.sleep(3600)\n" + return_expression(),
 )
 
 
@@ -134,7 +152,7 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
                 inference,
                 personal_id,
                 "Keep the reading list",
-                (_KEEP_THE_LIST,),
+                (_KEEP_THE_LIST, _ANSWER_THE_REMINDER),
             )
             runs_before = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
 
@@ -171,11 +189,25 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             assert listed[outage]["waits_only_for_reply"]
             assert not listed[other]["waits_only_for_reply"]
             cards = {str(card["context_id"]): card for card in home["home"]}
-            assert cards[other]["work"] is not None
-            assert cards[other]["work"]["goal"] == "Keep the reading list"
+            assert cards[other]["work"] is None
+            assert len(cards[other]["triggers"]) == 2
             runs_after = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.SUCCEEDED.value
+
+            inference.enqueue_response(_SORT_THE_LIST)
+            await post_directed_message(host, other, "Sort it")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=other,
+                predicate=lambda state: any(
+                    item.goal == "Sort the reading list" for item in state.work_items
+                ),
+                what="the workspace to sort its list",
+            )
+            home = await _read(host, "/ui-api/v1/workspaces?include_home=true")
+            cards = {str(card["context_id"]): card for card in home["home"]}
+            assert cards[other]["work"]["goal"] == "Sort the reading list"
 
 
 _WAKE_ON_A_TIMER = execute_python_turn(

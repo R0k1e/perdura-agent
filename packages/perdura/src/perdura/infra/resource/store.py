@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from os import utime
 from pathlib import Path
 
 from perdura.abi.plugin.resource import ResourceDigest
@@ -45,12 +46,14 @@ class ContentAddressedResourceStore:
         records: tuple[ResourceRecord, ...],
         *,
         indexed_digests: frozenset[ResourceDigest] = frozenset(),
+        put_before: float | None = None,
     ) -> None:
         """Discard interrupted preparation before this owner accepts writes.
 
         Bytes are committed when a Resource record or the Context value index
         names them; any other content file was put by a write whose fact never
-        committed.
+        committed. `put_before` spares a file put since then, for a store whose
+        writers may put bytes before its owner opens.
         """
 
         if any(
@@ -73,6 +76,8 @@ class ContentAddressedResourceStore:
                 continue
             for path in directory.iterdir():
                 if path.is_symlink() or not path.is_file():
+                    continue
+                if put_before is not None and path.stat().st_mtime >= put_before:
                     continue
                 temporary = re.fullmatch(
                     rf"\.({directory.name}[0-9a-f]{{62}})\.[a-z0-9_]{{8}}\.tmp",
@@ -100,6 +105,8 @@ class ContentAddressedResourceStore:
                 size=ByteCount(len(data)),
                 location=locator,
             )
+            # Put again, so it is as young as the fact that is about to name it.
+            utime(target)
             sync_published_file(target)
             return ContentWriteResult(
                 digest=digest,
@@ -176,16 +183,6 @@ class ContentAddressedResourceStore:
             data, digest=digest, size=ByteCount(len(data)), location=locator
         )
         return data
-
-    def remove(self, digest: ResourceDigest) -> bool:
-        """Delete one digest's bytes; False when the store did not hold them."""
-
-        target = self.resolve_content_path(canonical_resource_locator(digest))
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            return False
-        return True
 
     def resolve_content_path(self, locator: ResourceStoreLocator) -> Path:
         validate_resource_locator(locator)

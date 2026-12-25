@@ -63,6 +63,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 _HELD = "held_key"
 _STORE = "workspace.secrets.store"
 _WRITE = "instance.settings.write"
+_REQUEST = "web.request"
 _SETTLE_DEFAULT = 5.0
 
 
@@ -164,7 +165,9 @@ def _held_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Event]:
         release.set()
 
 
-def _hold_its_admission(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+def _hold_its_admission(
+    monkeypatch: pytest.MonkeyPatch, operation: str, *, after_its_start: bool = False
+) -> None:
     """Hold the last check of one operation, which comes before its provider."""
 
     original = LiveStepKernelContext.admit_prepared_effect
@@ -181,6 +184,8 @@ def _hold_its_admission(monkeypatch: pytest.MonkeyPatch, operation: str) -> None
         claim: EffectClaim,
     ) -> GrantedObject | None:
         if operation in reason:
+            if after_its_start:
+                await claim()
             await anyio.sleep_forever()
         return await original(
             self,
@@ -250,6 +255,29 @@ async def test_a_call_stopped_before_it_ran_raises_timeout_error(
     assert call.outcome is OperationOutcome.TIMED_OUT
     assert call.error is not None
     assert call.error.details["allowed_seconds"] == 2.0
+
+
+async def test_a_request_held_at_its_admission_ends_at_its_own_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_its_admission(monkeypatch, _REQUEST)
+    held = "await web.request('GET', 'http://127.0.0.1:9/', timeout=2.0)"
+    state, told = await _run_held(tmp_path, monkeypatch, _program(held))
+    assert told == {"raised": "OperationTimedOut", "timeout": True}
+    call = _call(state, _REQUEST)
+    assert call.outcome is OperationOutcome.TIMED_OUT
+    assert call.error is not None
+    assert call.error.details["allowed_seconds"] == 2.0
+
+
+async def test_a_call_cut_between_its_start_and_its_provider_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_its_admission(monkeypatch, _STORE, after_its_start=True)
+    code = _program(_STORE_HELD, operation_timeout=2.0)
+    state, told = await _run_held(tmp_path, monkeypatch, code)
+    assert told == {"raised": "OperationOutcomeUnknown", "timeout": False}
+    assert _call(state, _STORE).outcome is OperationOutcome.OUTCOME_UNKNOWN
 
 
 async def test_a_wait_for_a_person_does_not_count_against_the_limit(

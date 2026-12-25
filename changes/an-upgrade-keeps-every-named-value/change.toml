@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "an-upgrade-keeps-every-named-value"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact and loses nothing a released store kept. This member repairs three faults of the core: values deleted after an upgrade, a call that never reaches its limit, and a history that stays in memory after a directory read."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation; this record narrows its scope to three faults of the core and adds none."
+
+[change.contract]
+version = 1
+approved_base = "adc080f94226b450401f75189f3b6311c1173cca" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A stored value is deleted only when its Context ends."
+acceptance = ["Every value of a released store has its bytes after the upgrade, after the Agent works again and after the Host stops.", "Bytes a writer put before its fact is committed are not taken for abandoned ones.", "Bytes an earlier Host put for a fact it never committed are discarded."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The limit a call names covers the whole call."
+acceptance = ["A call held at its admission ends at its limit.", "A started outside action that is cut is settled as unknown."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Listing the workspaces leaves no history of a Context in memory."
+acceptance = ["After the directory is read, no idle Context holds its history."]
+
+[change.contract.autonomy]
+allowed = ["Remove code that deletes stored values", "Choose where the limit of a call starts"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Force each fault in a test, then repair the one place that decides it."

@@ -173,6 +173,11 @@ from perdura.primitive.identities import (
 from pydantic import ValidationError
 from returns.result import Failure
 
+# Bytes that nothing names are discarded only when they are a day older than
+# this Host. No writer of this Host can have put them, even if its clock was set
+# back.
+_ABANDONED_SECONDS = 86_400.0
+
 
 @dataclass(frozen=True)
 class ContextActorArtifacts:
@@ -281,6 +286,7 @@ class ContextSupervisor:
         )
         self._artifacts = artifacts
         self._clock = clock
+        self._abandoned_before = float(clock()) - _ABANDONED_SECONDS
         self._mailbox_capacity = mailbox_capacity
         self._command_timeout_seconds = command_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
@@ -1303,9 +1309,9 @@ class ContextSupervisor:
 
             async def history_loaded(state: ContextState) -> None:
                 nonlocal reconciled
-                # Interrupted preparation is discarded before this open's
-                # first write. A later reload while the owner runs keeps the
-                # bytes a running writer put before its fact commits.
+                # The bytes an earlier Host put for a fact it never committed.
+                # The first load may come after this owner's first writer put
+                # its own bytes, which the fact it is about to commit names.
                 if not reconciled:
                     await to_thread.run_sync(
                         partial(
@@ -1313,6 +1319,7 @@ class ContextSupervisor:
                             state.resources.records,
                             indexed_digests=state.value_index.committed_digests()
                             | instance_named,
+                            put_before=self._abandoned_before,
                         )
                     )
                     reconciled = True
