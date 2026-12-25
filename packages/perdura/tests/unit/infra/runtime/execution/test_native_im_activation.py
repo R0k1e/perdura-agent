@@ -1,22 +1,23 @@
 """IM activation traverses its recorded native operation and canonical Channel family."""
 
-from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
+from helpers.native_im_run import (
+    NativeCallPorts,
+    NativeIMRuntime,
+    native_im_run,
 )
-from helpers.plugin_acquisition_context import CurrentLineage
 from helpers.prepared_communication import prepared_provider_call
 from perdura.abi.context import ContextRevision
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
-from perdura.abi.plugin.endpoint import im_session_endpoint_id, parse_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
-    GatewaySession,
-    GatewaySessionId,
     IMDiscoveredSession,
     gateway_profile_id,
 )
@@ -25,75 +26,37 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,
     MessagingCounterpartPermissionObject,
-    PermissionLevel,
-    PermissionRequirement,
+    PermissionRulesDraft,
 )
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    GatewaySessionAdmission,
-)
-from perdura.infra.runtime.gateway.im_adapter_coordinator import (
-    RuntimeGatewaySessionProjection,
-)
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.context.security_commands import ChangeContextPermissions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import (
+    CommandId,
+    CommandName,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RuntimeComponentId,
+)
 
 
-@dataclass
-class _RunSessions(RuntimeGatewaySessionProjection):
-    context_id: ContextId = field(default_factory=lambda: ContextId("long-context"))
-    run_id: RunId = field(default_factory=lambda: RunId("run-0"))
-
-
-@dataclass
-class _IMContext(NativeProviderContext):
-    gateway_sessions: _RunSessions
-    im_operations: object = None
+class _IMContext(NativeCallPorts):
+    def __init__(self, executor, sessions) -> None:
+        super().__init__(executor)
+        self.gateway_sessions = sessions
+        self.im_operations = None
 
     def account(self, profile):
-        return MessagingAccountPermissionObject(
-            instance_id=self.instance_id,
-            owner=profile.owner,
-            platform=profile.platform,
-            profile_name=profile.connection_name,
-            account_identity="synthetic-sdk-sender",
-            service_identity="https://synthetic-im.example.test",
-        )
-
-    def __post_init__(self):
-        boundary = self.run_owned_operations.contexts
-        source = CurrentLineage(boundary.state.record)
-        source.grant(
-            *(
-                PermissionRequirement(
-                    object=self.account(profile), level=PermissionLevel.READ_WRITE
-                )
-                for profile in self.gateway_sessions.profiles()
-            )
-        )
-        source.grant(
-            *(
-                PermissionRequirement(
-                    object=MessagingCounterpartPermissionObject(
-                        instance_id=self.instance_id,
-                        account=self.account(profile),
-                        counterpart_kind=MessagingCounterpartKind.CHAT,
-                        counterpart_id=_session_id(session),
-                    ),
-                    level=PermissionLevel.READ_WRITE,
-                )
-                for profile in self.gateway_sessions.profiles()
-                for session in self.gateway_sessions.sessions(
-                    platform=profile.platform, connection_name=profile.connection_name
-                )
-            )
-        )
-        boundary.state = boundary.state.model_copy(update={"record": source.record})
+        return _account(self.gateway_sessions, profile)
 
     async def resolve_runtime_config(self, plugin_name):
         profiles = tuple(
@@ -132,6 +95,78 @@ class _IMContext(NativeProviderContext):
         )
 
 
+def _account(sessions, profile):
+    del sessions
+    return MessagingAccountPermissionObject(
+        instance_id=LOCAL_INSTANCE_ID,
+        owner=profile.owner,
+        platform=profile.platform,
+        profile_name=profile.connection_name,
+        account_identity="synthetic-sdk-sender",
+        service_identity="https://synthetic-im.example.test",
+    )
+
+
+async def _discovered(runtime: NativeIMRuntime, connection: str) -> GatewayProfile:
+    """A profile of this Context with one chat, which the Context may write to."""
+
+    owner = IMProfileOwner.context(runtime.context_id)
+    profile = GatewayProfile(
+        profile_id=gateway_profile_id(owner, "telegram", connection),
+        owner=owner,
+        platform="telegram",
+        connection_name=connection,
+    )
+    await runtime.configure(profile, chat_id="chat-1")
+    account = _account(runtime.sessions, profile)
+    peer = MessagingCounterpartPermissionObject(
+        instance_id=LOCAL_INSTANCE_ID,
+        account=account,
+        counterpart_kind=MessagingCounterpartKind.CHAT,
+        counterpart_id="chat-1",
+    )
+    command_id = CommandId("activation-authority")
+    record = (await runtime.view()).record
+    await runtime.submit(
+        runtime.context_id,
+        Command(
+            command_id=command_id,
+            name=CommandName("context.change_permissions"),
+            data=ChangeContextPermissions(
+                context_id=runtime.context_id,
+                expected_revision=record.revision,
+                permissions=materialize_permission_rules(
+                    PermissionRulesDraft.model_validate(
+                        {
+                            "rules": [
+                                {
+                                    "object": target.model_dump(mode="json"),
+                                    "level": "read_write",
+                                    "lifetime": "continuing",
+                                }
+                                for target in (account, peer)
+                            ]
+                        }
+                    ),
+                    context_id=runtime.context_id,
+                    goal_epoch=record.permission_goal_epoch,
+                    command_id=command_id,
+                ),
+                edit_intent_digest=None,
+                message_id=MessageId("activation-permissions-changed"),
+                occurred_at=OccurredAt(9),
+                source=RuntimeMessageSource(
+                    kind=MessageSourceKind.RUNTIME,
+                    content_authority=MessageAuthority.RUNTIME,
+                    component_id=RuntimeComponentId("activation-fixture-operator"),
+                ),
+            ),
+        ),
+        deadline=runtime.new_deadline(),
+    )
+    return profile
+
+
 class _NoGatewaySpecs:
     def require_gateway_spec(self, platform):
         raise AssertionError("Activation must use its admitted profile")
@@ -140,84 +175,55 @@ class _NoGatewaySpecs:
         return ()
 
 
+_ARGUMENTS = {
+    "platform": "telegram",
+    "name": "main",
+    "chat_id": "chat-1",
+    "greeting": "Ready to chat.",
+}
+
+
 @pytest.mark.anyio
 async def test_activation_uses_recorded_external_operation_before_internal_attach(
     tmp_path: Path,
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    arguments = {
-        "platform": "telegram",
-        "name": "main",
-        "chat_id": "chat-1",
-        "greeting": "Ready to chat.",
-    }
-    executor = boundary.executor(
-        "im.activate_for_context", arguments, operation_id=OperationId("activate")
-    )
-    owner = IMProfileOwner.context(executor.context_id)
-    profile = GatewayProfile(
-        profile_id=gateway_profile_id(owner, "telegram", "main"),
-        owner=owner,
-        platform="telegram",
-        connection_name="main",
-    )
-    session = GatewaySession(
-        session_id=GatewaySessionId(
-            str(im_session_endpoint_id("telegram", "main", "chat-1"))
-        ),
-        profile_id=profile.profile_id,
-        platform="telegram",
-        connection_name="main",
-    )
-    sessions = _RunSessions(
-        profiles_by_id={profile.profile_id: profile},
-        sessions_by_id={session.session_id: session},
-    )
-    run = run_by_id(boundary.state, executor.run_id)
-    executor = replace(
-        executor,
-        services=replace(
-            executor.services,
-            im_admission=GatewaySessionAdmission(
-                context_id=run.invocation.context_id,
-                run_id=run.invocation.run_id,
-                sessions=sessions,
-            ),
-        ),
-    )
+    async with native_im_run(tmp_path) as runtime:
+        await _discovered(runtime, "main")
+        opened_channels = len((await runtime.view()).channels)
+        executor = await runtime.executor(
+            "im.activate_for_context", dict(_ARGUMENTS), "activate"
+        )
 
-    address = await prepared_provider_call(
-        IMExecutionProvider(_NoGatewaySpecs()),
-        arguments,
-        _IMContext(executor, sessions),
-    )
+        address = await prepared_provider_call(
+            IMExecutionProvider(_NoGatewaySpecs()),
+            _ARGUMENTS,
+            _IMContext(executor, runtime.sessions),
+        )
 
-    activation = boundary.state.operations.require(
-        OperationId(str(address["operation_id"]))
-    )
-    assert activation.outcome is None
-    assert activation.result is None
-    identity = IMActivationIdentity.model_validate(
-        activation.request.arguments["identity"]
-    )
-    assert identity.delivery is not None
-    assert identity.delivery.channel_id
-    assert identity.delivery.session_id == "chat-1"
-    assert any(
-        record.message_id == identity.delivery.message_id
-        for record in boundary.state.delivery.deliveries
-    )
-    assert len(boundary.state.communication.channels) == 2
+        view = await runtime.view()
+        activation = view.operation(OperationId(str(address["operation_id"])))
+        assert activation.outcome is None
+        assert activation.result is None
+        identity = IMActivationIdentity.model_validate(
+            activation.request.arguments["identity"]
+        )
+        assert identity.delivery is not None
+        assert identity.delivery.channel_id
+        assert identity.delivery.session_id == "chat-1"
+        assert any(
+            send.message_id == identity.delivery.message_id for send in view.sends
+        )
+        assert len(view.channels) == opened_channels + 1
 
-    communication = boundary.state.communication
-    retried = await prepared_provider_call(
-        IMExecutionProvider(_NoGatewaySpecs()),
-        arguments,
-        _IMContext(executor, sessions),
-    )
+        retried = await prepared_provider_call(
+            IMExecutionProvider(_NoGatewaySpecs()),
+            _ARGUMENTS,
+            _IMContext(executor, runtime.sessions),
+        )
 
-    assert retried["operation_id"] != address["operation_id"]
-    assert boundary.state.communication == communication
+        assert retried["operation_id"] != address["operation_id"]
+        after = await runtime.view()
+        assert (after.channels, after.messages) == (view.channels, view.messages)
 
 
 @pytest.mark.anyio
@@ -225,100 +231,59 @@ async def test_activation_uses_recorded_external_operation_before_internal_attac
 async def test_activation_rejects_session_from_another_recorded_profile(
     tmp_path: Path, platform: str, name: str
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    arguments = {
-        "platform": "telegram",
-        "name": "main",
-        "chat_id": "chat-1",
-        "greeting": "Ready to chat.",
-    }
-    executor = boundary.executor(
-        "im.activate_for_context", arguments, operation_id=OperationId("activate")
-    )
-    before = boundary.state
-
-    with pytest.raises(ContextAccessDenied):
-        await executor.attach_im_session_for_activation(
-            arguments,
-            session=IMDiscoveredSession(
-                platform=platform,
-                name=name,
-                session_id="chat-1",
-                title="",
-                display_name="",
-            ),
-            account=MessagingAccountPermissionObject(
-                instance_id=boundary.family.instance_id,
-                owner=IMProfileOwner.context(executor.context_id),
-                platform="telegram",
-                profile_name="main",
-                account_identity="synthetic-sdk-sender",
-                service_identity="https://synthetic-im.example.test",
-            ),
-            ctx=NativeProviderContext(executor),
+    async with native_im_run(tmp_path) as runtime:
+        executor = await runtime.executor(
+            "im.activate_for_context", dict(_ARGUMENTS), "activate"
         )
+        before = await runtime.view()
 
-    assert boundary.state == before
-    assert boundary.commands == []
+        with pytest.raises(ContextAccessDenied):
+            await executor.attach_im_session_for_activation(
+                _ARGUMENTS,
+                session=IMDiscoveredSession(
+                    platform=platform,
+                    name=name,
+                    session_id="chat-1",
+                    title="",
+                    display_name="",
+                ),
+                account=MessagingAccountPermissionObject(
+                    instance_id=LOCAL_INSTANCE_ID,
+                    owner=IMProfileOwner.context(executor.context_id),
+                    platform="telegram",
+                    profile_name="main",
+                    account_identity="synthetic-sdk-sender",
+                    service_identity="https://synthetic-im.example.test",
+                ),
+                ctx=NativeCallPorts(executor),
+            )
+
+        assert (await runtime.view()).position == before.position
+        assert runtime.context_commands == []
 
 
 @pytest.mark.anyio
 async def test_activation_rejects_changed_arguments_through_actual_provider(
     tmp_path: Path,
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    executor = boundary.executor(
-        "im.activate_for_context",
-        {
-            "platform": "telegram",
-            "name": "original",
-            "chat_id": "chat-1",
-            "greeting": "Ready to chat.",
-        },
-        operation_id=OperationId("activate"),
-    )
-    profile = GatewayProfile(
-        profile_id=gateway_profile_id(
-            IMProfileOwner.context(executor.context_id), "telegram", "changed"
-        ),
-        owner=IMProfileOwner.context(executor.context_id),
-        platform="telegram",
-        connection_name="changed",
-    )
-    session = GatewaySession(
-        session_id=GatewaySessionId(
-            str(im_session_endpoint_id("telegram", "changed", "chat-1"))
-        ),
-        profile_id=profile.profile_id,
-        platform="telegram",
-        connection_name="changed",
-    )
-    sessions = _RunSessions(
-        profiles_by_id={profile.profile_id: profile},
-        sessions_by_id={session.session_id: session},
-    )
-    before = boundary.state.communication
-
-    with pytest.raises(ContextAccessDenied):
-        await prepared_provider_call(
-            IMExecutionProvider(_NoGatewaySpecs()),
-            {
-                "platform": "telegram",
-                "name": "changed",
-                "chat_id": "chat-1",
-                "greeting": "Ready to chat.",
-            },
-            _IMContext(executor, sessions),
+    async with native_im_run(tmp_path) as runtime:
+        await _discovered(runtime, "changed")
+        executor = await runtime.executor(
+            "im.activate_for_context",
+            {**_ARGUMENTS, "name": "original"},
+            "activate",
         )
+        before = await runtime.view()
 
-    assert boundary.state.communication == before
-    assert not any(
-        record.request.name == "im.activation"
-        for record in boundary.state.operations.operations
-    )
+        with pytest.raises(ContextAccessDenied):
+            await prepared_provider_call(
+                IMExecutionProvider(_NoGatewaySpecs()),
+                {**_ARGUMENTS, "name": "changed"},
+                _IMContext(executor, runtime.sessions),
+            )
 
-
-def _session_id(session: GatewaySession) -> str:
-    endpoint = parse_endpoint_id(str(session.session_id))
-    assert endpoint is not None and endpoint.session
-    return endpoint.session
+        after = await runtime.view()
+        assert (after.channels, after.messages) == (before.channels, before.messages)
+        assert not any(
+            record.request.name == "im.activation" for record in after.operations
+        )
