@@ -41,7 +41,6 @@ async def test_a_due_timer_fires_once_and_shows_what_it_did(tmp_path: Path) -> N
     runtime = StoredContext(store, commands=EVENT_COMMANDS, time=105.0)
     clock = DurableScheduleExecutor(
         runtime=runtime,
-        deliveries=cast("Any", None),
         clock=lambda: runtime.time,
     )
     assert await clock.reconcile(CONTEXT) == 110.0
@@ -109,7 +108,7 @@ async def test_a_firing_wakes_its_owner_or_runs_its_code(tmp_path: Path) -> None
     await register(store, "wakes", once)
     await register(store, "runs", once, action=_ACTION)
     context = StoredContext(store, commands=EVENT_COMMANDS, time=12.0)
-    clock = DurableScheduleExecutor(runtime=context, deliveries=cast("Any", None))
+    clock = DurableScheduleExecutor(runtime=context)
     context.time = 16.0
     assert await clock.reconcile(CONTEXT) is None
 
