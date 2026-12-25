@@ -34,7 +34,6 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
     released_records,
     rewrite_record,
 )
-from perdura.kernel.context.context_sections import ContextSegment
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
@@ -43,10 +42,10 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     READ_CURSOR,
     RESULT_VERSION,
-    SECTION_ENTRY,
     SECTIONS,
     WORK_ITEM,
 )
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import JsonValue
@@ -132,7 +131,7 @@ def test_the_work_of_an_agent_is_in_its_context_once_and_in_order(
         (record.submitted_at, str(record.code_run_id))
         for record in rows.all(CODE_RUN_RECORD)
     ]
-    entries = [item.entry for item in rows.where(SECTION_ENTRY, "segment", "tail")]
+    entries = read_sections(rows).tail
     assert len(worked) > 1
     assert [entry.sources[0] for entry in entries if entry.kind == "code"] == [
         code_run_id for _at, code_run_id in sorted(worked)
@@ -165,10 +164,7 @@ def test_a_lost_result_body_does_not_keep_an_agent_from_opening(
 
     rows = _written(released)
 
-    assert any(
-        "operation " in item.entry.text
-        for item in rows.where(SECTION_ENTRY, "segment", "tail")
-    )
+    assert any("operation " in entry.text for entry in read_sections(rows).tail)
 
 
 def test_a_summary_stands_for_the_steps_it_replaced(
@@ -185,17 +181,11 @@ def test_a_summary_stands_for_the_steps_it_replaced(
 
     rows = _written(released)
 
-    (summary,) = (
-        item.entry
-        for item in rows.where(SECTION_ENTRY, "segment", ContextSegment.HISTORY.value)
-    )
+    sections = read_sections(rows)
+    (summary,) = sections.history
     assert "The totals were added up." in summary.text
     assert summary.sources == (first.key,)
-    told = {
-        source
-        for item in rows.where(SECTION_ENTRY, "segment", "tail")
-        for source in item.entry.sources
-    }
+    told = {source for entry in sections.tail for source in entry.sources}
     assert first.key not in told
     assert {record.key for record in archive[1:]} <= told
     assert rows.get(CODE_RUN_ARCHIVE, first.key) is not None

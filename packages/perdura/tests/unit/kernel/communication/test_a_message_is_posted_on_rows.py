@@ -41,9 +41,9 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
-    SECTION_ENTRY,
     WORK_ITEM,
 )
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkWait,
@@ -84,8 +84,8 @@ async def test_a_persons_message_is_an_input_and_the_agents_own_is_not(
     assert [(row.source_message_id, row.channel_id) for row in inputs] == [
         ("hello", CONVERSATION)
     ]
-    shown = await store.read(lambda rows: rows.all(SECTION_ENTRY))
-    assert [row.entry.text for row in shown] == [
+    shown = await store.read(read_sections)
+    assert [entry.text for entry in shown.tail] == [
         "hello from the person:\nhello",
         "answer from you:\nanswer",
         "aside from the person:\naside",

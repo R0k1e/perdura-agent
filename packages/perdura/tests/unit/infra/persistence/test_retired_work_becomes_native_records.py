@@ -67,7 +67,8 @@ from perdura.kernel.context.inference_admission import (
     InferenceTerminated,
 )
 from perdura.kernel.context.request_rows import recorded_requests
-from perdura.kernel.context.rows import INPUT, SECTION_ENTRY
+from perdura.kernel.context.rows import INPUT
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.execution.usage import (
     ModelPrices,
@@ -537,12 +538,7 @@ async def test_the_first_inference_carries_what_each_step_did(tmp_path: Path) ->
 
 
 def _entries(view: ContextView, segment: ContextSegment) -> tuple[ContextEntry, ...]:
-    return tuple(
-        item.entry
-        for item in view.ask(
-            lambda rows: rows.where(SECTION_ENTRY, "segment", segment.value)
-        )
-    )
+    return view.ask(read_sections).segment(segment)
 
 
 def _compact_history(store: Path, *, through: int, text: str) -> None:

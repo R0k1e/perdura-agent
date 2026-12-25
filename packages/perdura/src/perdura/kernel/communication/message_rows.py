@@ -8,11 +8,8 @@ awaits it, ends the waits it answers and appends it to the model context.
 
 from __future__ import annotations
 
-import json
-
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import OperationPhase
-from perdura.abi.execution.workdir import attachment_relative_path
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
@@ -21,10 +18,8 @@ from perdura.abi.plugin.endpoint import (
     EndpointKind,
     ImportedSpeakerRole,
     context_endpoint_id,
-    dashboard_endpoint_id,
     imported_speaker_endpoint_id,
 )
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.channel_commands import AddChannelMember
 from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import (
@@ -37,7 +32,6 @@ from perdura.kernel.communication.channel_rows import (
     register_endpoint,
     state_communication,
 )
-from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.endpoint_commands import RegisterEndpoint
 from perdura.kernel.communication.history_import_commands import (
     IMPORT_CHANNEL_HISTORY,
@@ -67,12 +61,10 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageAddressing,
     PostedCommunicationMessage,
-    TextMessageContent,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.context_sections import ContextEntry, context_entry_id
+from perdura.kernel.context.message_entry import message_reference
 from perdura.kernel.context.message_migrations import context_message_version
-from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import (
     MESSAGE,
     RESOURCE,
@@ -95,7 +87,6 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED
-from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
 from perdura.primitive.identities import CommandName, EndpointId, MessageId
 
 
@@ -191,56 +182,7 @@ def record_arrival(tx: ContextTransaction, posted: PostedCommunicationMessage) -
                 and wait.target_id == posted.reply_to
             ):
                 tx.put(item.model_copy(update={"waiting_for": None}))
-    append_to_tail(tx, message_entry(tx.context, posted))
-
-
-def attachment_expression(attachment: ResourceAttachment) -> str:
-    """The path of one attached file, as the Agent's code writes it."""
-
-    path = attachment_relative_path(str(attachment.resource_id), attachment.name)
-    return f"me.agentdir / {path!r}"
-
-
-def message_entry(
-    context: ContextMetadata, posted: PostedCommunicationMessage
-) -> ContextEntry:
-    """A Message as the model reads it in its context."""
-
-    content = posted.content
-    body = (
-        content.text
-        if isinstance(content, TextMessageContent)
-        else json.dumps(content.model_dump(mode="json"), ensure_ascii=False)
-    )
-    head = f"{posted.message_id} from {_sender(context, posted.sender_endpoint_id)}"
-    if posted.channel_id != operator_channel_id(context.context_id):
-        # The Context's own conversation is the rule; its channel id, which
-        # the input names, is not repeated on every message.
-        head += f" in {posted.channel_id}"
-    if posted.reply_to is not None:
-        head += f", replying to {posted.reply_to}"
-    if posted.attachments:
-        head += ", attached " + ", ".join(
-            attachment_expression(item) for item in posted.attachments
-        )
-    return ContextEntry(
-        id=context_entry_id("tail", "message", str(posted.message_id)),
-        kind="message",
-        text=f"{head}:\n{body}",
-        sources=(str(posted.message_id),),
-    )
-
-
-def _sender(context: ContextMetadata, sender: EndpointId) -> str:
-    if sender == context_endpoint_id(context.context_id):
-        return "you"
-    if sender == dashboard_endpoint_id(context.context_id):
-        return "the person"
-    parent = context.parent_context_id
-    if parent is not None and sender == context_endpoint_id(parent):
-        return "parent"
-    # Another Agent is named by its Context id, which me.get resolves.
-    return str(sender).removeprefix(CONTEXT_ENDPOINT_ROOT)
+    append_to_tail(tx, message_reference(tx.context, posted))
 
 
 def _require_postable(
@@ -624,7 +566,6 @@ MESSAGE_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 
 __all__ = [
     "MESSAGE_COMMANDS",
-    "message_entry",
     "post_message",
     "record_arrival",
     "require_post_source",

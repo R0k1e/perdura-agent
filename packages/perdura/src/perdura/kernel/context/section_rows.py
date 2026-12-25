@@ -16,12 +16,13 @@ from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     ContextSegment,
     MaintenanceRequest,
+    MessageEntry,
     StagedMaintenance,
     StoredContextEntry,
-    assemble_sections,
 )
 from perdura.kernel.context.context_tail import discard_maintenance
 from perdura.kernel.context.maintenance_effect import publish_maintenance
+from perdura.kernel.context.message_entry import shown_entry, stored_entry
 from perdura.kernel.context.rows import SECTION_ENTRY, SECTIONS, ContextTransaction
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import MessageId, OperationId
@@ -34,7 +35,16 @@ def sections_head(rows: RowReader) -> ContextSectionsHead:
 def read_sections(rows: RowReader) -> ContextSections:
     """The whole snapshot, for an edit, a published revision or a prompt."""
 
-    return assemble_sections(sections_head(rows), rows.all(SECTION_ENTRY))
+    ordered = sorted(rows.all(SECTION_ENTRY), key=lambda item: item.order)
+    return ContextSections(
+        head=sections_head(rows),
+        **{
+            segment.value: tuple(
+                shown_entry(rows, item) for item in ordered if item.segment is segment
+            )
+            for segment in STORED_SEGMENTS
+        },
+    )
 
 
 def write_sections(
@@ -48,7 +58,7 @@ def write_sections(
     """
 
     placed = [
-        StoredContextEntry(segment=segment, order=order, entry=entry)
+        stored_entry(tx, segment, order, entry)
         for segment in STORED_SEGMENTS
         for order, entry in enumerate(after.segment(segment))
     ]
@@ -78,7 +88,7 @@ def write_sections(
         tx.put(after.head)
 
 
-def append_to_tail(tx: ContextTransaction, entry: ContextEntry) -> None:
+def append_to_tail(tx: ContextTransaction, entry: ContextEntry | MessageEntry) -> None:
     """Append one fact to the tail at a new version, once per id."""
 
     if tx.get(SECTION_ENTRY, entry.id) is not None:
@@ -115,7 +125,7 @@ def request_for_changed_work(
         row.entry.id
         for segment in (ContextSegment.STANDING, ContextSegment.HISTORY)
         for row in tx.where(SECTION_ENTRY, "segment", segment.value)
-        if work_item_id in row.entry.sources
+        if isinstance(row.entry, ContextEntry) and work_item_id in row.entry.sources
     ]
     if citing:
         request_maintenance(

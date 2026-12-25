@@ -33,6 +33,7 @@ from perdura.kernel.context.context_sections import (
     ContextSegment,
     EditSources,
 )
+from perdura.kernel.context.message_entry import shown_entry
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -319,7 +320,7 @@ def _entry(rows: RowReader, entry_id: str) -> ContextEntry | None:
     held = rows.get(SECTION_ENTRY, entry_id)
     if held is None or (staged is not None and held.segment is not ContextSegment.TAIL):
         return None
-    return held.entry
+    return shown_entry(rows, held)
 
 
 def _immutable(rows: RowReader, reference: str) -> bool:

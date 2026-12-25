@@ -32,7 +32,8 @@ from perdura.app.provider_request import (
     ProviderSendResult,
 )
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.rows import INPUT, SECTION_ENTRY
+from perdura.kernel.context.rows import INPUT
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.delivery.models import (
     DeliveryError,
     ProviderReceipt,
@@ -485,9 +486,9 @@ async def test_the_code_that_sent_learns_how_it_ended(tmp_path: Path) -> None:
 
     store = runtime.stores[SENDING_CONTEXT]
     waiting = await store.read(lambda rows: rows.where(INPUT, "unclaimed", "1"))
-    told = await store.read(lambda rows: rows.all(SECTION_ENTRY))
+    told = await store.read(read_sections)
     assert len(waiting) == 2
-    assert [row.entry.text.split(":")[0] for row in told] == [
+    assert [entry.text.split(":")[0] for entry in told.tail] == [
         "communication.delivery_abandoned",
         "communication.delivery_succeeded",
     ]

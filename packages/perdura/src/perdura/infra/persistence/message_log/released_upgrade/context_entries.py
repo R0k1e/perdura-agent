@@ -15,7 +15,6 @@ import json
 from collections.abc import Iterator, Mapping, Sequence
 
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
-from perdura.kernel.communication.message_rows import message_entry
 from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRun,
     ArchivedCodeRunStatus,
@@ -27,9 +26,11 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     ContextSectionsHead,
     ContextSegment,
+    MessageEntry,
     StoredContextEntry,
     context_entry_id,
 )
+from perdura.kernel.context.message_entry import message_reference
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
@@ -162,8 +163,8 @@ def _summary(work: tuple[_Work, ...]) -> ContextEntry | None:
 
 
 def _in_time_order(
-    messages: list[_Timed], worked: list[_Timed]
-) -> Iterator[ContextEntry]:
+    messages: list[tuple[OccurredAt, MessageEntry]], worked: list[_Timed]
+) -> Iterator[ContextEntry | MessageEntry]:
     """The messages in their own order, each entry of work before the first later one."""
 
     waiting = iter(sorted(worked, key=lambda item: item[0]))
@@ -206,7 +207,7 @@ def write_context_entries(tx: ContextTransaction, calls: CallsByClaim) -> None:
     ]
     context = tx.context
     messages = [
-        (posted.occurred_at, message_entry(context, posted))
+        (posted.occurred_at, message_reference(context, posted))
         for posted in tx.all(MESSAGE)
     ]
     tx.put(

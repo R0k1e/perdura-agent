@@ -87,6 +87,16 @@ def entry_digest(kind: str, text: str, sources: tuple[str, ...]) -> str:
     return sha256_hex("\x00".join((kind, text, *sources)))
 
 
+class MessageEntry(BaseModel):
+    """An entry that shows a Message as it is: the Message's row holds its text."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    message_id: MessageId
+    version: int = Field(default=0, ge=0)
+
+
 class StoredContextEntry(BaseModel):
     """One stored entry of the standing, history or tail list, in its place."""
 
@@ -94,7 +104,7 @@ class StoredContextEntry(BaseModel):
 
     segment: ContextSegment
     order: int = Field(ge=0)
-    entry: ContextEntry
+    entry: ContextEntry | MessageEntry
 
 
 class StateOverride(BaseModel):
@@ -344,23 +354,6 @@ class ContextEdit(BaseModel):
     state: ContextSegmentEdit | None = None
 
 
-def assemble_sections(
-    head: ContextSectionsHead | None, entries: tuple[StoredContextEntry, ...]
-) -> ContextSections:
-    """Rebuild the snapshot from its two stored partitions."""
-
-    ordered = sorted(entries, key=lambda item: item.order)
-    return ContextSections(
-        head=ContextSectionsHead() if head is None else head,
-        **{
-            segment.value: tuple(
-                item.entry for item in ordered if item.segment is segment
-            )
-            for segment in STORED_SEGMENTS
-        },
-    )
-
-
 class _SectionsDerived:
     """What one sections value derived, each part built when first asked.
 
@@ -368,19 +361,17 @@ class _SectionsDerived:
     the last value that holds them.
     """
 
-    __slots__ = ("__weakref__", "history", "standing", "stored", "tail", "tail_ids")
+    __slots__ = ("__weakref__", "history", "standing", "tail", "tail_ids")
 
     def __init__(
         self,
         sections: ContextSections,
         *,
-        stored: tuple[StoredContextEntry, ...] | None = None,
         tail_ids: frozenset[str] | None = None,
     ) -> None:
         self.standing = sections.standing
         self.history = sections.history
         self.tail = sections.tail
-        self.stored = stored
         self.tail_ids = tail_ids
 
     def derives(self, sections: ContextSections) -> bool:
@@ -402,13 +393,8 @@ class _SectionsDerived:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, _SectionsDerived):
             return NotImplemented
-        return all(
-            mine is None or theirs is None or mine == theirs
-            for mine, theirs in (
-                (self.stored, other.stored),
-                (self.tail_ids, other.tail_ids),
-            )
-        )
+        mine, theirs = self.tail_ids, other.tail_ids
+        return mine is None or theirs is None or mine == theirs
 
 
 _DERIVED: DerivedIndex[ContextSections, _SectionsDerived] = DerivedIndex()
@@ -434,14 +420,6 @@ def _derived(sections: ContextSections) -> _SectionsDerived:
     return _DERIVED.remember(sections, found)
 
 
-def _stored_entries(sections: ContextSections) -> tuple[StoredContextEntry, ...]:
-    return tuple(
-        StoredContextEntry(segment=segment, order=order, entry=entry)
-        for segment in STORED_SEGMENTS
-        for order, entry in enumerate(sections.segment(segment))
-    )
-
-
 def _carry_sections_index(
     previous: ContextSections, resulting: ContextSections
 ) -> None:
@@ -464,17 +442,6 @@ def _carry_sections_index(
         added = after[len(before) :]
         carried = _SectionsDerived(
             resulting,
-            stored=None
-            if held.stored is None
-            else (
-                *held.stored,
-                *(
-                    StoredContextEntry(
-                        segment=ContextSegment.TAIL, order=order, entry=entry
-                    )
-                    for order, entry in enumerate(added, len(before))
-                ),
-            ),
             tail_ids=None
             if held.tail_ids is None
             else held.tail_ids | {entry.id for entry in added},
@@ -488,7 +455,6 @@ def _carry_sections_index(
         carried,
         rebuilt=lambda: _SectionsDerived(
             resulting,
-            stored=_stored_entries(resulting),
             tail_ids=frozenset(entry.id for entry in resulting.tail),
         ),
         name="Context sections index",
@@ -512,10 +478,10 @@ __all__ = [
     "ContextSegmentEdit",
     "EditSources",
     "MaintenanceRequest",
+    "MessageEntry",
     "StagedMaintenance",
     "StateOverride",
     "StoredContextEntry",
-    "assemble_sections",
     "context_entry_id",
     "entry_digest",
 ]

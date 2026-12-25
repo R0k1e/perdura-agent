@@ -11,6 +11,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import ContextSegment
+from perdura.kernel.context.message_entry import shown_entry
 from perdura.kernel.context.rows import (
     CODE_RUN,
     INFERENCE,
@@ -114,7 +115,7 @@ def work_waits_for(rows: RowReader, entry: InboxEntry) -> bool:
 
 def _tail_holds(rows: RowReader, chars: int) -> bool:
     tail = rows.where(SECTION_ENTRY, "segment", ContextSegment.TAIL.value)
-    return bool(tail) and sum(len(row.entry.text) for row in tail) >= chars
+    return bool(tail) and sum(len(shown_entry(rows, row).text) for row in tail) >= chars
 
 
 __all__ = [

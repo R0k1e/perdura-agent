@@ -36,7 +36,6 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import render_capability_catalog
-from perdura.kernel.communication.message_rows import attachment_expression
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -66,6 +65,7 @@ from perdura.kernel.context.inference_commands import (
     replied_to,
     unfinished_inputs,
 )
+from perdura.kernel.context.message_entry import attachment_expression
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,

@@ -19,8 +19,8 @@ from perdura.app.context_history_records import (
     ended_code_run,
     read_code_run_submission,
 )
-from perdura.kernel.communication.message_rows import message_entry
 from perdura.kernel.context.context_tail import settlement_text
+from perdura.kernel.context.message_entry import message_entry
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, MESSAGE
 from perdura.kernel.messaging.rows import RowPage
