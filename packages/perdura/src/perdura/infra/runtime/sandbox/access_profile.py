@@ -153,8 +153,10 @@ def confined_protected_files(
     return tuple(
         dict.fromkeys(
             spelling
-            for name in PROTECTED_HOME_FILES
-            for spelling in _spelling_and_resolved(Path(declared_home) / name, facts)
+            for file in PROTECTED_HOME_FILES
+            for spelling in _spelling_and_resolved(
+                Path(declared_home) / file.path, facts
+            )
         )
     )
 

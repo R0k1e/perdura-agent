@@ -321,7 +321,10 @@ and is refused when the policy is never. On approval the Host performs that
 I/O in the same step. The frozen OS profile is not mutated.
 Always allow is stored on the instance. `abi.execution.sandbox_policy` holds the
 one list of protected home paths; the permission policy, the OS profile and the
-Linux home masks read it. A protected path is the same path under its link
+Linux home masks read it. For each credential file it
+also states the tool that owns it and what that tool says when it cannot open
+it; the notice of a refusal and the description of `shell.external` read that.
+A protected path is the same path under its link
 target, and on macOS in any letter case and under `/System/Volumes/Data`. A hard
 link the person made elsewhere is another path; a Task cannot make one. A file
 that is created or replaced later stays protected, because the rule names the

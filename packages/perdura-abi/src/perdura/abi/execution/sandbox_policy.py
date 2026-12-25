@@ -8,8 +8,10 @@ Stored values of the removed controls are rewritten here once, at load.
 from __future__ import annotations
 
 import hashlib
+import re
 import shlex
 import sys
+from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import PurePath, PurePosixPath
@@ -31,20 +33,50 @@ LINUX_KEYRING_DIRECTORIES: tuple[str, ...] = (
     ".local/share/keyrings",
     ".local/share/kwalletd",
 )
+
+
+@dataclass(frozen=True)
+class ProtectedHomeFile:
+    """One credential file of a home and the tool that keeps its login there."""
+
+    path: str
+    tool: str | None
+    """`None` when several tools read it and none owns it."""
+    missed: re.Pattern[str] | None = None
+    """What the tool says when it could not open the file, if it names no path."""
+
+
 # Single files whose folder keeps its ordinary rule. Whether one exists, its
 # size and its times are readable; its content is not.
-PROTECTED_HOME_FILES: tuple[str, ...] = (
-    ".netrc",
-    ".git-credentials",
-    ".docker/config.json",
-    ".codex/auth.json",
-    ".claude/.credentials.json",
+PROTECTED_HOME_FILES: tuple[ProtectedHomeFile, ...] = (
+    ProtectedHomeFile(".netrc", tool=None),
+    ProtectedHomeFile(
+        ".git-credentials",
+        tool="git",
+        missed=re.compile(r"could not read (?:Username|Password) for "),
+    ),
+    ProtectedHomeFile(".docker/config.json", tool="docker"),
+    ProtectedHomeFile(
+        ".codex/auth.json",
+        tool="codex",
+        missed=re.compile(
+            r"Error checking login status: |Not logged in\. Run `codex login`"
+        ),
+    ),
+    ProtectedHomeFile(
+        ".claude/.credentials.json",
+        tool="claude",
+        missed=re.compile(r"Not logged in . Please run /login"),
+    ),
+)
+PROTECTED_LOGIN_TOOLS: tuple[str, ...] = tuple(
+    file.tool for file in PROTECTED_HOME_FILES if file.tool is not None
 )
 _PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
     *PROTECTED_HOME_DIRECTORIES,
     MACOS_KEYCHAIN_DIRECTORY,
     *LINUX_KEYRING_DIRECTORIES,
-    *PROTECTED_HOME_FILES,
+    *(file.path for file in PROTECTED_HOME_FILES),
 )
 _SYSTEM_KEYCHAIN = PurePath("/Library/Keychains")
 # macOS shows every file of the data volume under this prefix as well.
