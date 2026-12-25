@@ -13,7 +13,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret
     ),
     "code_run_settlement": PersistedStructure(
-        digest="c16ec3e7d9436ddb3750810d4ff5b905c495d9989b262ff1639f0d85169f54de"  # pragma: allowlist secret
+        digest="3986d827f7cfbde42a484a8d329e8c65cb33871c6061355a3dcc838726a1f5ff"  # pragma: allowlist secret
     ),
     "code_run_record": PersistedStructure(
         digest="39ce3cf22dcd3a1bd6225d43897161522133b488099bb67e1f1c6d7275fa3c77"  # pragma: allowlist secret
@@ -40,6 +40,6 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="d08bba06c4bc36bb51e86d4c6d02caab5f2a7ca585434ffcf9f4cc7ef3722ebf"  # pragma: allowlist secret
     ),
     MessageName("code_run.settled"): PersistedStructure(
-        digest="c16ec3e7d9436ddb3750810d4ff5b905c495d9989b262ff1639f0d85169f54de"  # pragma: allowlist secret
+        digest="3986d827f7cfbde42a484a8d329e8c65cb33871c6061355a3dcc838726a1f5ff"  # pragma: allowlist secret
     ),
 }

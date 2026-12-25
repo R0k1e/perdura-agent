@@ -46,6 +46,7 @@ from perdura.kernel.execution.agent_provider_message import (
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.models import StepProgress
+from perdura.kernel.execution.write_receipt import agent_visible_receipt
 from perdura.kernel.inbox.waiting_rows import messages_ending_code_window
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
@@ -375,6 +376,8 @@ def render_code_tool_result(
         body["detail"] = settlement.detail
     if settlement.decision is not None:
         body["needs_decision"] = settlement.decision.reason
+    if settlement.write_receipt is not None:
+        body["files_changed"] = agent_visible_receipt(settlement.write_receipt)
     if settlement.context_notes:
         body["context"] = list(settlement.context_notes)
     if settlement.stopped_at is not None:

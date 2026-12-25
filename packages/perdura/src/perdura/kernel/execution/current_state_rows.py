@@ -53,6 +53,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_handles_section,
     render_variables_section,
 )
+from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -79,6 +80,7 @@ VARIABLE_KIND = "variable"
 FUNCTION_KIND = "function"
 HANDLE_KIND = "handle"
 WORKSPACE_KIND = "workspace"
+WORKSPACE_FILES_KIND = "workspace_files"
 ROUTED_KIND = "routed"
 WORKSPACE_ENTRY_PREFIX = "workspace:"
 _WORKSPACE_ABOUT_CHARS = 120
@@ -209,12 +211,14 @@ class StateReading:
         current_inference: OperationId | None = None,
         workspaces: tuple[WorkspaceReading, ...] = (),
         namespace: AgentDataPlaneNamespaceObservation | None = None,
+        initial_workspace: WorkdirListing | None = None,
     ) -> None:
         self.rows = rows
         self.now = now
         self.current_inference = current_inference
         self.workspaces = workspaces
         self.namespace = namespace
+        self.initial_workspace = initial_workspace
 
 
 def _entry(
@@ -547,6 +551,26 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     )
 
 
+def initial_workspace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Paths already present in me.workspace at this Agent's first Inference."""
+
+    listing = reading.initial_workspace
+    if listing is None or (
+        not listing.entries and not listing.entries_not_listed and not listing.truncated
+    ):
+        return ()
+    lines = [
+        "Paths already present in me.workspace when this Agent started "
+        "(names and kinds only, not bodies):"
+    ]
+    lines.extend(f"  {entry.path}" for entry in listing.entries)
+    if listing.entries_not_listed:
+        lines.append(f"  ... and {listing.entries_not_listed} more not listed")
+    if listing.truncated:
+        lines.append("  (listing truncated at traversal ceiling)")
+    return (_entry("workspace_files", WORKSPACE_FILES_KIND, "\n".join(lines)),)
+
+
 # The current-state elements in prompt order. Another kind of current fact
 # adds its element here.
 CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
@@ -557,6 +581,7 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     card_entries,
     namespace_entries,
     workspace_directory_entries,
+    initial_workspace_entries,
     routed_since_entries,
 )
 
@@ -598,6 +623,7 @@ __all__ = [
     "RUNNING_CODE_KIND",
     "VARIABLE_KIND",
     "WORKSPACE_ENTRY_PREFIX",
+    "WORKSPACE_FILES_KIND",
     "WORKSPACE_KIND",
     "WORK_ITEM_KIND",
     "StateElement",

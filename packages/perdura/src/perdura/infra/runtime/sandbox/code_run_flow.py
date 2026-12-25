@@ -84,6 +84,7 @@ from perdura.kernel.execution.observation_render import (
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
 from perdura.kernel.execution.python_value import PythonValueGraph
+from perdura.kernel.execution.write_receipt import build_code_run_write_receipt
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId
 from perdura.primitive.text import omission_line, whole_at
@@ -719,6 +720,7 @@ async def _run(
     }
     ctx.in_agent_exec = True
     ctx.begin_step_file_ledger()
+    ctx.ensure_workdir_baseline()
     try:
         try:
             # The configured MCP servers connect as calls of this CodeRun. One
@@ -797,6 +799,13 @@ async def _run(
         bind_submitted_handles(ns)
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
+        workdir_delta = ctx.resolved_step_workdir_delta()
+        receipt = build_code_run_write_receipt(
+            ctx.all_resolved_step_file_writes(), workdir_delta
+        )
+        report["write_receipt"] = (
+            None if receipt is None else receipt.model_dump(mode="json")
+        )
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")

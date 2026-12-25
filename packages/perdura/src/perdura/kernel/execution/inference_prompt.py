@@ -72,6 +72,7 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
+    INFERENCE,
     INPUT,
     MESSAGE,
     OPERATION,
@@ -103,6 +104,7 @@ from perdura.kernel.execution.current_state_rows import (
     current_state_entries,
     overridden,
 )
+from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.said_rows import (
     inference_reply_input,
@@ -111,7 +113,7 @@ from perdura.kernel.inbox.said_rows import (
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict
 
 EXECUTION_PROTOCOL = """\
@@ -216,6 +218,8 @@ class InferenceFacts(BaseModel):
     inactive_skills: tuple[str, ...] = ()
     # Each MCP Handle the first code connects ahead, with its server and state.
     mcp_connected_ahead: tuple[str, ...] = ()
+    # Bounded paths already in me.workspace when this Agent first runs.
+    initial_workspace: WorkdirListing | None = None
     # Memory found for this inference's input.
     recalled: tuple[AgentVisibleMessageMemoryHit, ...] = ()
     # The images its input carries.
@@ -387,6 +391,24 @@ def _fit_tail(
     return shown, omitted
 
 
+def is_first_inference(
+    rows: RowReader, current_inference: OperationId | None = None
+) -> bool:
+    """Whether no earlier turn or CodeRun has settled for this Context yet."""
+
+    if latest(rows, TURN) is not None:
+        return False
+    if rows.page(CODE_RUN_RECORD, RowPage(limit=1)):
+        return False
+    ended = rows.page(
+        INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=2, newest_first=True)
+    )
+    return not any(
+        admission.origin.operation_id != current_inference
+        for _number, admission in ended
+    )
+
+
 def render_inference_prompt(
     rows: RowReader,
     execution: InferenceExecution,
@@ -410,12 +432,18 @@ def render_inference_prompt(
     """
 
     view = read_sections(rows)
+    current_inference = execution.admission.origin.operation_id
     reading = StateReading(
         rows,
         now=now,
-        current_inference=execution.admission.origin.operation_id,
+        current_inference=current_inference,
         workspaces=workspaces,
         namespace=namespace,
+        initial_workspace=(
+            facts.initial_workspace
+            if not maintenance and is_first_inference(rows, current_inference)
+            else None
+        ),
     )
     current_state = overridden(
         current_state_entries(reading), view.head.state_overrides
@@ -977,5 +1005,6 @@ __all__ = [
     "InferenceFacts",
     "RenderedInference",
     "blocked_loop_note",
+    "is_first_inference",
     "render_inference_prompt",
 ]

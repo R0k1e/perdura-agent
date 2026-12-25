@@ -62,6 +62,7 @@ from perdura.infra.runtime.execution.eager_mcp_activation import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
+from perdura.infra.runtime.sandbox.workdir_traversal import walk_workdir
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
@@ -75,8 +76,15 @@ from perdura.kernel.execution.agent_prompt_instruction_entries import (
     render_instruction_entries,
     skill_instruction_entry,
 )
-from perdura.kernel.execution.inference_prompt import InferenceFacts
+from perdura.kernel.execution.inference_prompt import (
+    InferenceFacts,
+    is_first_inference,
+)
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.execution.workdir_listing import (
+    WorkdirListing,
+    bound_workdir_listing,
+)
 from perdura.kernel.inbox.claims import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
@@ -85,6 +93,7 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     PluginName,
     RunId,
 )
@@ -215,8 +224,19 @@ class ContextInferenceFacts:
                 input_message_id=input_message_id,
                 anchor=None if maintenance else anchor,
                 servers=servers,
+                inference_id=inference.admission.origin.operation_id,
             ),
         )
+        initial_workspace: WorkdirListing | None = None
+        if not maintenance and held.first_inference:
+            snapshot = await to_thread.run_sync(
+                walk_workdir, str(authority.filesystem.workdir)
+            )
+            initial_workspace = bound_workdir_listing(
+                files=snapshot.files.keys(),
+                directories=snapshot.directories,
+                truncated=snapshot.truncated,
+            )
         await to_thread.run_sync(
             partial(
                 materialize_attachments,
@@ -265,6 +285,7 @@ class ContextInferenceFacts:
                 inference.configuration, inference.admission.effective_skills
             ),
             mcp_connected_ahead=held.connected_ahead,
+            initial_workspace=initial_workspace,
         )
 
     def skill_update(
@@ -393,6 +414,7 @@ class _HeldFacts(NamedTuple):
     images: tuple[HeldAttachment, ...]
     text: str
     connected_ahead: tuple[str, ...]
+    first_inference: bool
 
 
 def _held_facts(
@@ -401,6 +423,7 @@ def _held_facts(
     input_message_id: MessageId,
     anchor: MessageId | None,
     servers: dict[str, str],
+    inference_id: OperationId,
 ) -> _HeldFacts:
     messages = _input_messages(rows, input_message_id, anchor)
     return _HeldFacts(
@@ -414,6 +437,7 @@ def _held_facts(
         ),
         text=_input_text(rows, input_message_id, messages),
         connected_ahead=mcp_connected_ahead_lines(rows, servers),
+        first_inference=is_first_inference(rows, inference_id),
     )
 
 

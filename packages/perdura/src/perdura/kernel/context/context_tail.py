@@ -23,6 +23,7 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     context_entry_id,
 )
+from perdura.kernel.execution.write_receipt import agent_visible_receipt
 
 MESSAGE_KIND = "message"
 THOUGHT_KIND = "thought"
@@ -72,6 +73,14 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
             else operation.outcome.value
         )
         lines.append(f"operation {operation.name}: {outcome}")
+    if settlement.write_receipt is not None:
+        lines.append(
+            "files changed: "
+            + json.dumps(
+                agent_visible_receipt(settlement.write_receipt),
+                ensure_ascii=False,
+            )
+        )
     if settlement.context_notes:
         lines.append("context: " + " ".join(settlement.context_notes))
     return "\n".join(lines)

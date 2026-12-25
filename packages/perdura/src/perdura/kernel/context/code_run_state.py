@@ -39,6 +39,7 @@ from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.execution.step_write_receipt import WriteReceiptProjection
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.name_record import RunNameRecord
@@ -567,6 +568,10 @@ class CodeRunSettlement(BaseModel):
     # that apply only in Maintenance, edits another settlement overtook.
     context_notes: tuple[str, ...] = Field(
         default=(), exclude_if=lambda value: not value
+    )
+    # Bounded receipt of workspace files created, changed or deleted by this CodeRun.
+    write_receipt: WriteReceiptProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     namespace_commit: NamespaceGenerationCommit | None = Field(
         default=None, exclude_if=lambda value: value is None
