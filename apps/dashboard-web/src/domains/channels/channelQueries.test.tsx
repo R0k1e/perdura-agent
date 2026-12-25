@@ -6,9 +6,9 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/infra/platform/apiClient";
-import { useChannelMessagesQuery, useContextChannelsQuery } from "./channelQueries";
+import { useChannelActivityQuery, useChannelMessagesQuery, useContextChannelsQuery } from "./channelQueries";
 import { queryIsContextOwned } from "@/infra/query/keys";
-import { flattenChannelMessagePages } from "@/infra/channelMessagePagination";
+import { flattenChannelActivityPages, flattenChannelMessagePages } from "@/infra/channelMessagePagination";
 
 function message(number: number, position: number) {
   return { channel: "channel", message_id: String(number), observation_position: position, created_at: number, data: { kind: "text", text: String(number) }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "user", sender_name: "User", sender_is_user: true, sender_identity: { endpoint_id: "user", endpoint_kind: "user", display_name: "User", avatar_label: "U", is_user: true } } };
@@ -100,5 +100,121 @@ describe("Context Channel HTTP boundary", () => {
     await act(async () => root.unmount());
     client.clear();
     vi.restoreAllMocks();
+  });
+  it("catches up all 120 messages in order on one refetch after an empty head", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const total = 120;
+    const allNewestFirst = Array.from({ length: total }, (_, index) => message(total - index, total - index));
+    let populated = false;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (!populated) {
+        return Response.json({ messages: [], has_more: false, next_cursor: null, stream_cursor: "0" });
+      }
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      const cursor = url.searchParams.get("cursor");
+      const offset = cursor === null ? 0 : Number(cursor);
+      const slice = allNewestFirst.slice(offset, offset + limit);
+      const nextOffset = offset + slice.length;
+      const hasMore = nextOffset < allNewestFirst.length;
+      return Response.json({
+        messages: slice,
+        has_more: hasMore,
+        next_cursor: hasMore ? String(nextOffset) : null,
+        stream_cursor: String(total),
+      });
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
+    const api = createApiClient("https://remote.example");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let refetchHead: (() => Promise<unknown>) | undefined;
+    function Probe() {
+      const messages = useChannelMessagesQuery(api, "remote", "owner", "channel");
+      refetchHead = () => messages.refetch();
+      const ids = flattenChannelMessagePages(messages.data?.pages).messages.map((entry) => entry.message_id);
+      return <div data-ready={messages.data === undefined ? "0" : "1"}>{ids.join(",")}</div>;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
+      await act(async () => {
+        await vi.waitFor(() => expect(container.querySelector("[data-ready='1']")).not.toBeNull(), untilObserved);
+      });
+      expect(container.textContent).toBe("");
+      populated = true;
+      await act(async () => { await refetchHead?.(); });
+      const expected = Array.from({ length: total }, (_, index) => String(index + 1)).join(",");
+      await act(async () => {
+        await vi.waitFor(() => expect(container.textContent).toBe(expected), untilObserved);
+      });
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      vi.restoreAllMocks();
+    }
+  });
+  it("catches up all 120 activity items in order on one refetch after an empty head", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const total = 120;
+    const allNewestFirst = Array.from({ length: total }, (_, index) => {
+      const orderKey = total - index;
+      return {
+        kind: "message",
+        order_key: orderKey,
+        recorded_at: orderKey,
+        message: message(orderKey, orderKey),
+        code_run: null,
+        group_duration_ms: null,
+      };
+    });
+    let populated = false;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (!populated) {
+        return Response.json({ items: [], has_more: false, next_cursor: null, stream_cursor: "0" });
+      }
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      const cursor = url.searchParams.get("cursor");
+      const offset = cursor === null ? 0 : Number(cursor);
+      const slice = allNewestFirst.slice(offset, offset + limit);
+      const nextOffset = offset + slice.length;
+      const hasMore = nextOffset < allNewestFirst.length;
+      return Response.json({
+        items: slice,
+        has_more: hasMore,
+        next_cursor: hasMore ? String(nextOffset) : null,
+        stream_cursor: String(total),
+      });
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
+    const api = createApiClient("https://remote.example");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let refetchHead: (() => Promise<unknown>) | undefined;
+    function Probe() {
+      const activity = useChannelActivityQuery(api, "remote", "owner", "channel");
+      refetchHead = () => activity.refetch();
+      const ids = flattenChannelActivityPages(activity.data?.pages).servedMessages.messages.map((entry) => entry.message_id);
+      return <div data-ready={activity.data === undefined ? "0" : "1"}>{ids.join(",")}</div>;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
+      await act(async () => {
+        await vi.waitFor(() => expect(container.querySelector("[data-ready='1']")).not.toBeNull(), untilObserved);
+      });
+      expect(container.textContent).toBe("");
+      populated = true;
+      await act(async () => { await refetchHead?.(); });
+      const expected = Array.from({ length: total }, (_, index) => String(index + 1)).join(",");
+      await act(async () => {
+        await vi.waitFor(() => expect(container.textContent).toBe(expected), untilObserved);
+      });
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      vi.restoreAllMocks();
+    }
   });
 });

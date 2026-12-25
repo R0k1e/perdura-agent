@@ -111,14 +111,14 @@ function useChannelFeedQuery<Page extends ChannelFeedPage, Item>({
       let page = newest;
       let lastCursor: string | null = null;
       // Reconnect or concurrent arrivals may have displaced more than one head
-      // page. Catch up only until the previous head boundary is reached.
+      // page. An empty previous head means every arrived item is new, so keep
+      // reading until history ends; otherwise stop at the previous head.
       while (
         previous !== undefined &&
-        boundary !== null &&
         page.has_more &&
         page.next_cursor != null &&
         page.next_cursor !== lastCursor &&
-        !itemsOf(page).some((item) => keyOf(item) === boundary)
+        (boundary === null || !itemsOf(page).some((item) => keyOf(item) === boundary))
       ) {
         lastCursor = page.next_cursor;
         page = await read(lastCursor);
