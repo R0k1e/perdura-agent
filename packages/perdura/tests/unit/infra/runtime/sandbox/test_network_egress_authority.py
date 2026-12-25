@@ -34,7 +34,6 @@ from perdura.infra.runtime.sandbox.network_egress import (
     TaskSessionEgressRouter,
     bind_host_configured_egress,
 )
-from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
@@ -279,7 +278,7 @@ async def test_network_on_admits_read_and_write_and_network_off_refuses_both(
 
 
 async def test_live_authority_reads_the_current_network_policy(opened):
-    """A later rule, a goal epoch, and a stored NONE do not change the switch."""
+    """A later rule, another goal, and a stored NONE do not change the switch."""
 
     context, authority = opened
     _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
@@ -309,10 +308,11 @@ async def test_live_authority_reads_the_current_network_policy(opened):
     assert await _messages(context) == before
     _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     before = await _messages(context)
-    with pytest.raises(
-        ContextCommandRefused, match="stopped or belongs to an unavailable goal"
-    ):
+    # The first refusal already explained itself on a card, which is still open.
+    with pytest.raises(NetworkEgressDenied) as denied:
         await authority.authorize(_API)
+    assert denied.value.refusal is not None
+    assert denied.value.refusal.kind.value == "denied"
     assert await _messages(context) == before
 
 

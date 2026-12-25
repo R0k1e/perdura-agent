@@ -4,7 +4,7 @@ The executor is the product's own; its Context ports are one real store. Every
 collaborator a test does not state fails on first use.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -98,7 +98,7 @@ class CodeCallContext:
         self.sandbox = SandboxMode.WORKSPACE_WRITE
         self.approval = ApprovalPolicy.ON_REQUEST
         self.network = True
-        self.before_commit: Callable[[Command], object] | None = None
+        self.before_commit: Callable[[Command], Awaitable[object]] | None = None
         self.backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
 
     @property
