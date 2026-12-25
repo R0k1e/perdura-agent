@@ -8,6 +8,7 @@ when it is restored.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import anyio
@@ -112,6 +113,10 @@ async def test_an_uncommitted_value_is_discarded_and_committed_ones_survive_rest
         created_at=OccurredAt(1.0),
     )
     assert orphan.digest in _stored_digests(store_root, context_id)
+    (orphan_path,) = context_resources_root(store_root, context_id).glob(
+        f"sha256/*/{orphan.digest}"
+    )
+    os.utime(orphan_path, (1.0, 1.0))
 
     # An idle Context resumes from its current state and discards what its
     # value index does not name when it next works, because that is what

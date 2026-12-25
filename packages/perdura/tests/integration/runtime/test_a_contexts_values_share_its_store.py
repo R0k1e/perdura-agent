@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -20,8 +21,16 @@ from pathlib import Path
 
 import perdura.infra.runtime.value_adoption as value_adoption
 import pytest
-from helpers.conversation_runs import personal_context_id, post_directed_message
-from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
@@ -38,6 +47,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_store_root,
 )
+from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
     LegacyValue,
@@ -51,7 +61,8 @@ from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_ID,
     PYTHON_VALUE_FORMAT_REVISION,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.idempotency import IdempotencyKey
+from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
@@ -179,6 +190,62 @@ def _prepare_upgraded_store(root: Path) -> tuple[ContextId, dict[str, bytes]]:
     # An interrupted write of the old layout never published.
     (legacy_values_root(owner) / ".staging-unpublished").mkdir()
     return context_id, values
+
+
+async def test_the_values_a_release_kept_outlive_the_next_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upgrade drops the record that named an old value, not its bytes."""
+
+    root = tmp_path / "instance"
+    context_id, values = _prepare_upgraded_store(root)
+    async with (
+        scripted_inference(
+            root, monkeypatch, (code_tool_turn("Wait for more.", PARK_PROGRAM),)
+        ),
+        open_lane_host(root) as host,
+    ):
+        await converse(host, str(context_id), "Go on")
+
+    kept = _stored(root, context_id)
+    assert {
+        python_value_id: kept.get(sha256(payload).hexdigest())
+        for python_value_id, payload in values.items()
+    } == values
+
+
+async def test_the_first_bytes_put_after_a_restart_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Context asked nothing yet is given a file before any other request."""
+
+    turns = (code_tool_turn("Wait for more.", PARK_PROGRAM),)
+    async with (
+        scripted_inference(tmp_path, monkeypatch, turns),
+        open_lane_host(tmp_path) as host,
+    ):
+        context_id = ContextId(await personal_context_id(host))
+        await converse(host, str(context_id), "Say something")
+    abandoned = ContentAddressedResourceStore(
+        context_resources_root(tmp_path, context_id)
+    ).put(b"put for a fact that was never committed")
+    (left,) = context_resources_root(tmp_path, context_id).glob(
+        f"sha256/*/{abandoned.digest}"
+    )
+    os.utime(left, (1.0, 1.0))
+
+    async with open_lane_host(tmp_path) as host:
+        runtime = host_server_state(host.app).services.runtime
+        await runtime.contexts.current(context_id)
+        resources = runtime.context_resource_service(context_id)
+        resource_id = await resources.register(
+            idempotency_key=IdempotencyKey("first-bytes"),
+            data=b"the first bytes",
+            media_type="text/plain",
+            occurred_at=OccurredAt(1.0),
+        )
+        assert resources.read(resource_id) == b"the first bytes"
+        assert str(abandoned.digest) not in _stored(tmp_path, context_id)
 
 
 def _adoptions(database: Path) -> int:

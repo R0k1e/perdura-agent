@@ -103,9 +103,9 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
@@ -878,7 +878,7 @@ def _python_value_bodies_member(
     repository = FilesystemPythonValueRepository(context_root)
     rows: list[dict[str, object]] = []
     for reference in sorted(
-        text_value_refs(state),
+        (entry.ref for entry in state.value_index.stored(ValueKind.LONG_TEXT)),
         key=lambda item: str(item.python_value_id),
     ):
         try:

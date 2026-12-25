@@ -3,9 +3,9 @@
 One store under the Context root holds Resource bytes, result bodies, Python
 value graphs and long text. The index names every committed body that is not a
 Resource (a Resource has its own record) with what kind of body it is, so a
-Context opening knows which stored bytes are committed and cleanup knows which
-bodies it may delete: only a Python value is ever deleted. Result bodies and
-long text are history and stay while the Context exists.
+Context opening knows which stored bytes are committed. An indexed body stays
+while the Context exists: the store cannot tell a value nobody can still ask
+for from one whose reader is not recorded, as in a released store.
 
 An entry is recorded in the commit of the fact that first names its body, so
 bytes are written first and become committed with that fact.

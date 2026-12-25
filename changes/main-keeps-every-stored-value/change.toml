@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-keeps-every-stored-value"
+
+[change.source]
+kind = "agent_direction"
+summary = "The first work after an upgrade deletes values whose old record the upgrade dropped, the first load of a history deletes bytes put just before their fact, and waiting lanes keep a history that its Context let go of."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed a test that proves the loss of stored values, its repair as in the core batch, and the release of a dropped history by waiting lanes. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "8952e02839ea62467fb2bc937983622b2321cd9d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A stored value is deleted only when its Context ends."
+acceptance = ["Values adopted from an older store have their bytes after the Agent works again.", "Bytes put before their fact is committed stay, and bytes put a day before the Host started that nothing names are discarded."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A history that an idle Context dropped leaves memory."
+acceptance = ["No state with the whole history is in memory once the Context waits for its next change."]
+
+[change.contract.autonomy]
+allowed = ["Remove code that deletes stored values", "Change tests and test helpers"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Force each fault in a test, then repair the one place that decides it."

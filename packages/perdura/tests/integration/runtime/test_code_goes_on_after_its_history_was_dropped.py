@@ -7,6 +7,7 @@ on meanwhile, within its code or past its end, still records its outcome.
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from pathlib import Path
 
@@ -185,6 +186,35 @@ async def test_an_idle_context_drops_its_history_while_code_waits(
             await _history_dropped(host, context_id)
             _go_on(tmp_path, context_id)
             await _settled(host, context_id, 1)
+
+
+def _whole_histories(context_id: str) -> int:
+    """How many states of the Context with its whole history are in memory."""
+
+    gc.collect()
+    return sum(
+        type(held) is ContextState
+        and held.log_position > 0
+        and held.record.context_id == context_id
+        for held in gc.get_objects()
+    )
+
+
+async def test_nothing_holds_a_history_the_context_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
+    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)):
+        async with open_lane_host(tmp_path) as host:
+            context_id = await permitted_workspace_context(host)
+            await post_directed_message(host, context_id, "Take a note")
+            await _idle_past_the_limit(
+                host, context_id, lambda state: bool(state.code_runs.admissions)
+            )
+            await _history_dropped(host, context_id)
+            # The Context now waits for its next change, which may never come.
+            await anyio.wait_all_tasks_blocked()
+            assert _whole_histories(context_id) == 0
 
 
 @pytest.mark.parametrize("call", tuple(_FIRST_CALLS))
