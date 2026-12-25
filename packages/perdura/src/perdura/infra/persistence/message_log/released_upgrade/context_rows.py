@@ -65,6 +65,8 @@ _COPIED = {
     "reference": "context.reference",
     "grounded_write_version": "context.grounded_write_version",
     "value": "context.history_blob",
+    # The hand-offs a released Agent left open, as `delegate_open_hand_offs` says.
+    "delegation": "context.delegation",
 }
 # Every Operation in the order it was asked for, and the ones still open again.
 _OPERATIONS = "context.operation"

@@ -26,29 +26,26 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_partitions,
-)
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
     released_records,
     rewrite_record,
 )
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DELEGATION_TASK_MAX_CHARS,
     DelegationSettled,
 )
+from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_ITEM
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
-from perdura.primitive.identities import ContextId
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import ContextId, LogPosition
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
@@ -160,17 +157,22 @@ async def test_a_long_goal_stays_whole_in_the_request(tmp_path: Path) -> None:
             {**stored.fields, "goal": goal},
         )
     contexts = tuple(sorted((root / "contexts").glob("*/domain.db")))
-    await run_message_log_generation_upgrades(
+    report = await run_message_log_generation_upgrades(
         root, (root / "_instance/db/domain.db", *contexts)
     )
-    state = assemble_context_state(
-        read_current_state_partitions(
-            store, scope=MessageScope.CONTEXT, partitions=CONTEXT_STATE_PARTITIONS
-        )
-    )
-    (item,) = state.work.items
+    assert report.not_upgraded == ()
+    creator = context_store_path(root, ContextId(str(identities["personal_id"])))
+    with closing(sqlite3.connect(creator)) as connection:
+        rows = RowReader(SQLiteRows(connection, LogPosition(0)))
+        (sent,) = rows.where(DELEGATION, "live", "1")
+    with closing(sqlite3.connect(store)) as connection:
+        rows = RowReader(SQLiteRows(connection, LogPosition(0)))
+        (item,) = rows.where(WORK_ITEM, "request", str(sent.request_message_id))
+        request = rows.get(MESSAGE, str(sent.request_message_id))
+    assert sent.receiver_context_id == workspace
+    assert sent.work_item_id == item.work_item_id
     assert item.delegation is not None
-    request = state.communication.posted_message(item.delegation.request_message_id)
+    assert request is not None
     assert isinstance(request.content, TextMessageContent)
     assert request.content.text == goal
     assert len(item.goal) <= DELEGATION_TASK_MAX_CHARS

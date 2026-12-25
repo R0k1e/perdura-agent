@@ -73,6 +73,7 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
 
     report = await run_message_log_generation_upgrades(root, stores)
 
+    assert report.not_upgraded == ()
     assert sorted(
         (item.from_generation, item.to_generation) for item in report.upgrades
     ) == [(1, CURRENT_MESSAGE_LOG_GENERATION)] * len(stores)

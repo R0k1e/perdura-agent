@@ -97,7 +97,9 @@ async def _upgrade(root: Path) -> tuple[Path, ...]:
     return contexts
 
 
-@pytest.mark.parametrize(("scenario", "ended"), [("children_told", 3)])
+@pytest.mark.parametrize(
+    ("scenario", "ended"), [("children_told", 3), ("child_published", 1)]
+)
 async def test_the_ends_a_released_store_holds_stay_readable(
     tmp_path: Path, scenario: str, ended: int
 ) -> None:
