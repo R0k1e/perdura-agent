@@ -43,8 +43,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.browser")
-
 _PARK_SECONDS = 5.0
 _CHANGED = "arrived while the Agent was parked"
 

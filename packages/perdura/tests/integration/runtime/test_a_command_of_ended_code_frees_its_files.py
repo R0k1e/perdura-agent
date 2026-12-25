@@ -29,8 +29,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
-
+pytestmark = pytest.mark.anyio
 
 _NEVER_STARTED = frozenset({"gone", "denied", "withdrawn"})
 # The one check before the launch finds that the directory is gone.

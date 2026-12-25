@@ -20,7 +20,7 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = (
     Path(__file__).parents[2] / "fixtures/persisted/released_grants_1/grants_and_blocks"

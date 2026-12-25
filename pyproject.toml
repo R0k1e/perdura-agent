@@ -908,7 +908,6 @@ filterwarnings = [
     "ignore:Exception ignored in.*BaseSubprocessTransport:pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [
-    "contract_family(name): names the one public contract family owning an integration test module",
     "no_dashboard_release_input: integration module does not launch the product or need its bundle",
     "host_default_permissions: the test's harness Hosts run the Host's default permissions instead of the preview",
     "network: marks tests that require real network access (deselect with -m 'not network')",

@@ -85,8 +85,6 @@ from perdura.sdk._generated.models import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _APT_PACKAGE = "perdura-corpus-apt"
 _DPKG_PACKAGE = "perdura-corpus-dpkg"
 _WHEEL_NAME = "perdura_corpus_wheel-1.0-py3-none-any.whl"

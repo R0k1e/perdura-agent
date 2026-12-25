@@ -34,10 +34,7 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import MessageId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _permission(kind, opened, tmp_path):

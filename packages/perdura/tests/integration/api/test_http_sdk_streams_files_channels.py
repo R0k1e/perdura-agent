@@ -290,6 +290,3 @@ async def test_public_files_read_from_the_context_roots(
     assert isinstance(nodes, Failure) or [
         node.name for node in nodes.unwrap().nodes
     ] == ["inside.md"]
-
-
-pytestmark = pytest.mark.contract_family("public.api")

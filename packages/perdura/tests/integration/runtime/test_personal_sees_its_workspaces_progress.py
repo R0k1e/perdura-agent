@@ -28,8 +28,6 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _WAIT_FOR_A_CHOICE = """await item.update(progress="3 of 5 entries read")
 card = me.dashboard.request_choice(
     "Choose a book", body="Pick one.", options=[{"value": "main", "label": "Main"}, {"value": "side", "label": "Side"}],

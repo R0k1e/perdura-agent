@@ -15,7 +15,7 @@ from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _MAIN = ScriptedFeishuTransport.app_id
 _OTHER = "other-application"

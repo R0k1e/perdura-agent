@@ -48,7 +48,7 @@ from perdura.primitive.identities import (
     RequestId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _Break = Callable[["_Asking"], Awaitable[None]]
 

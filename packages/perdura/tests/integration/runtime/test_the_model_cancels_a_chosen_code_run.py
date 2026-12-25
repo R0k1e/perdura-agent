@@ -31,7 +31,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _MARKER = "written-by-cancelled-code"
 _WAIT = "import asyncio\nawait asyncio.sleep(3600)"

@@ -251,6 +251,3 @@ async def test_a_failed_optional_sandbox_probe_keeps_long_path_diagnostics_avail
     )
     assert sandbox["code"] == "seatbelt_probe_failed"
     assert sandbox["status"] == "failed"
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

@@ -15,7 +15,7 @@ from helpers.http_sdk_lane_app import headers, open_lane_host
 from perdura.contracts.update_surface import ProductSurfaceKind
 from perdura.infra import update_surface
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 _RELEASES = b'[{"tag_name":"v9.0.0","draft":false,"prerelease":false}]'

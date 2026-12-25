@@ -38,7 +38,7 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = (
     Path(__file__).parents[2]

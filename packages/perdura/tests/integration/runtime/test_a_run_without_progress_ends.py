@@ -48,10 +48,6 @@ _DIFFERENT_FAILURES = (
     execute_python_turn("Trying another approach.", "[][0]"),
 )
 
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 _NATIVE_FIXED_PROGRAMS = frozenset(
     {
         "3",

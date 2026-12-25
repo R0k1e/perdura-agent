@@ -21,7 +21,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.persistence")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_the_row_and_the_fact_of_a_settled_call_refer_to_one_file(

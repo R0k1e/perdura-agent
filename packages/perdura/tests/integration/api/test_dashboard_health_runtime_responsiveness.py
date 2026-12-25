@@ -217,4 +217,4 @@ async def test_runtime_health_check_keeps_host_event_loop_schedulable(
             await health_receiver.aclose()
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

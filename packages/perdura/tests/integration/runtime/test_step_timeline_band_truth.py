@@ -112,6 +112,3 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
             assert all(record.settled_at is not None for record in records)
             assert len({record.inference_id for record in records}) == 3
             assert _recorded_overlaps(records) == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

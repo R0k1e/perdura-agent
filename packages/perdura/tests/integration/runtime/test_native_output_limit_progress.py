@@ -35,7 +35,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.inference_commands import continuation_progress_limited
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _CUT_TEXT = OutputLimitTurn(arguments=None, reason="length")
 _OVERFLOW = ProviderRefusal(

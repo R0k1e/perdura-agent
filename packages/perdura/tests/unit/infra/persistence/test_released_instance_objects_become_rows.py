@@ -21,7 +21,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from pydantic import JsonValue
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _FIXTURES = Path(__file__).parents[3] / "fixtures" / "persisted"
 _LOG = Path("_instance/db/domain.db")

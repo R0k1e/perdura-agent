@@ -49,10 +49,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.xdist_group("a-syscall-fails-before-its-step-does"),
-]
+pytestmark = pytest.mark.xdist_group("a-syscall-fails-before-its-step-does")
 
 _OBSERVATION_KEY = "a-syscall-fails-before-its-step-does"
 # Start is INLINE. A 25 s Step budget is enough for two starts plus a later

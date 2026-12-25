@@ -28,8 +28,6 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _SUBSCRIBE = """async def file_mail(event):
     if "urgent" in event["text"]:
         raise NeedsDecision("This mail is marked urgent")

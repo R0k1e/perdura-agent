@@ -735,7 +735,6 @@ from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import IMProviderSpec
 from perdura.abi.plugin.module_reference import PluginCallableReference
 
-
 def build_gateway(ctx):
     return IMProviderSpec(
         platform="weixin",
@@ -748,7 +747,6 @@ def build_gateway(ctx):
             backoff_seconds=(),
         ),
     )
-
 
 def register(ctx):
     ctx.declare_gateway_surface(
@@ -1041,6 +1039,3 @@ async def test_install_admits_one_exact_package_and_cannot_replace_a_builtin(
         for family in catalog.packages
         for version in family.versions
     ) == (PluginArtifactLocation.BUILTIN,)
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

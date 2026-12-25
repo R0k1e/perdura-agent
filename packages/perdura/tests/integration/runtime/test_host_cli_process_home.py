@@ -1231,9 +1231,6 @@ class TestHostCliProcessHome:
         assert outside_content == "host-readable"
 
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
-
 @pytest.mark.asyncio
 @_bwrap_required
 async def test_ordinary_home_lower_preserves_native_protected_alias_and_future_masks(

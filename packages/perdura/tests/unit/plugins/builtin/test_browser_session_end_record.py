@@ -24,8 +24,6 @@ from perdura.plugins.builtin.browser.launched_processes import LaunchedProcesses
 from perdura.primitive.identities import ContextId, RunId
 from playwright.async_api import Browser, BrowserContext, Playwright
 
-pytestmark = [pytest.mark.contract_family("runtime.execution")]
-
 _CONTEXT_ID = ContextId("context-1")
 _RUN_ID = RunId("run-1")
 _BROWSER_ID = "browser1"

@@ -43,7 +43,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 
 def _account(enabled: bool, **fields: str) -> dict[str, object]:

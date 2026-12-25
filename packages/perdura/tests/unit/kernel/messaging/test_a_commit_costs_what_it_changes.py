@@ -327,6 +327,3 @@ def test_a_valid_replacement_is_accepted_and_keeps_every_untouched_node() -> Non
         )
     )
     assert installed.ledger.entries[-1] == appended
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

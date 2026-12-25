@@ -21,7 +21,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _FIRST_CODE = 'print("listing-of-the-workspace")'
 _LATER_CODES = ('print("contents-of-notes-md")', 'print("contents-of-data-csv")')

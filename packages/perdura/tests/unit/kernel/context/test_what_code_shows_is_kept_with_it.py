@@ -18,7 +18,7 @@ from perdura.kernel.execution.observation_shown_messages import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId, ResourceId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 async def _shows_a_value(

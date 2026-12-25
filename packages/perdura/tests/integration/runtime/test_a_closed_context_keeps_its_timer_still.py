@@ -26,7 +26,7 @@ from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _SUBSCRIBE = "await events.subscribe(source=events.source.timer.every(2.0))"
 

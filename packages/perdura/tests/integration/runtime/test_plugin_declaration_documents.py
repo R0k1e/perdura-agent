@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import pytest
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.app.plugin_host.context import PluginContext
@@ -11,8 +10,6 @@ from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.plugin.manager import load_package
 from perdura.infra.plugin.package_archive import build_canonical_source_package
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 
 
 def test_host_package_metadata_load_does_not_execute_its_module(tmp_path: Path) -> None:

@@ -19,8 +19,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.email.connect_handle import EmailConnectHandle
 from perdura.plugins.builtin.email.tool import EmailHandle, EmailMessageHandle
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _ROW_FIELDS = {
     "imap_uid",
     "rfc_message_id",

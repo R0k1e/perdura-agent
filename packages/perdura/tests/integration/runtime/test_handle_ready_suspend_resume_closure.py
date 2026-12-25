@@ -107,7 +107,6 @@ call = json.load(sys.stdin)["request"]
 print(json.dumps({"result": int(call["left"]) * int(call["right"])}))
 """
 
-
 _SHELL_INSPECTION_PROGRAM = execute_python_turn(
     "Inspecting the workspace before authoring.",
     """session = await shell.new_session()
@@ -573,6 +572,3 @@ async def test_a_spawned_program_that_exits_wakes_a_suspended_task_once(
     assert await host.read(
         read_written_json_object, owner, context="spawned program stdout"
     ) == {"stdout": "released"}
-
-
-pytestmark = pytest.mark.contract_family("runtime.handles")

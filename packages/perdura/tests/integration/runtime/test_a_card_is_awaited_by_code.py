@@ -24,8 +24,6 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _ASK_AND_AWAIT = (
     "item = await work.create('Pick a color', done_when='The color is chosen.')\n"
     "card = me.dashboard.request_choice('Choose color', body='Pick one color.', "

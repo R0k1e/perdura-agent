@@ -36,7 +36,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _OVERFLOW = ProviderRefusal(
     status=400,

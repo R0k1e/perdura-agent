@@ -42,7 +42,7 @@ from perdura.kernel.operation.outbound_rows import (
 )
 from perdura.primitive.identities import ChannelId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _BEGIN = """setup = comms.feishu.setup.begin(name="work", scope="context")
 challenge = await setup

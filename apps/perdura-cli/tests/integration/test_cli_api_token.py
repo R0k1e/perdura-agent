@@ -146,9 +146,6 @@ async def test_remote_session_without_an_owner_credential_has_a_structured_error
     assert output["code"] == "invalid_state"
 
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
-
 @local_launch_effect(
     LaunchEffect.PREPARED_RUNTIME,
     reason="Only the fixed start/dashboard variants are parametrized; the selector supplies the prepared runtime and these commands print sign-in information.",

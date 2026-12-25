@@ -290,7 +290,6 @@ async def _sandbox(
 
 _IDLE_CHILD = "import signal; signal.pause()"
 
-
 _STDERR_LEVEL_CHILD = (
     "import signal, sys\n"
     "sys.stderr.write("
@@ -303,7 +302,6 @@ _STDERR_LEVEL_CHILD = (
     "sys.stderr.flush()\n"
     "signal.pause()\n"
 )
-
 
 _CRASHING_CHILD = (
     "import sys\n"
@@ -1908,10 +1906,7 @@ async def test_large_values_cross_whole_in_every_direction(
     )
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.sandbox"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 @pytest.mark.parametrize(

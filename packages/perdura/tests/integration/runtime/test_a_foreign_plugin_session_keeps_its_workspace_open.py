@@ -25,7 +25,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _REST_SECONDS = 0.5
 _PACKAGE = """
@@ -61,7 +61,6 @@ from perdura.abi.tool.specification import (
 )
 from pydantic import BaseModel, ConfigDict
 
-
 def _contract(name):
     return tool_contract(
         name=f"keeper_{name}",
@@ -78,13 +77,11 @@ def _contract(name):
         result_authority=MessageAuthority.RUNTIME,
     )
 
-
 class Start(Tool):
     contract = _contract("start")
 
     async def __call__(self) -> str:
         return await get_sandbox_ctx().sys_call("keeper.start", {})
-
 
 class Look(Tool):
     contract = _contract("look")
@@ -92,10 +89,8 @@ class Look(Tool):
     async def __call__(self) -> str:
         return await get_sandbox_ctx().sys_call("keeper.look", {})
 
-
 class Nothing(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
 
 def _prepared(name):
     async def prepare(driver, args, ctx):
@@ -113,7 +108,6 @@ def _prepared(name):
         )
 
     return prepare
-
 
 class SilentDriver:
     def __init__(self):
@@ -153,7 +147,6 @@ class SilentDriver:
             self.task.cancel()
             self.note("lost")
 
-
 class ListingDriver(SilentDriver):
     def held_by(self, *, context_id):
         if self.task is None:
@@ -165,10 +158,8 @@ class ListingDriver(SilentDriver):
         self.task = None
         self.note("closed")
 
-
 def build(ctx):
     return __DRIVER__()
-
 
 def register(ctx):
     ctx.declare_tool_surface(

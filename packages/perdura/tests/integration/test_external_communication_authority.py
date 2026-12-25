@@ -814,6 +814,3 @@ async def test_email_tool_send_cannot_bypass_durable_delivery() -> None:
         )
 
     assert adapter.send_count == 0
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

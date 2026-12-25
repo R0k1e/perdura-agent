@@ -51,8 +51,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 _SEED = execute_python_turn(
     "Binding the committed namespace.",
     """import os

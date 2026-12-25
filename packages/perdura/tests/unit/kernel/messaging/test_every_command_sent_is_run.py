@@ -11,12 +11,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import perdura.abi.plugin.events
-import pytest
 from perdura.kernel.context import command_table
 from perdura.kernel.context.command_table import context_commands
 from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
-
-pytestmark = pytest.mark.contract_family("runtime.context")
 
 _KERNEL = Path(command_table.__file__).parents[1]
 _PRODUCT = _KERNEL.parent

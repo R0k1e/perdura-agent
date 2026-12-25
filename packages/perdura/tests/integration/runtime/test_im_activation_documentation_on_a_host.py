@@ -18,10 +18,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.sdk import ContextId
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.gateway"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 async def test_the_real_activation_page_carries_the_callers_greeting(

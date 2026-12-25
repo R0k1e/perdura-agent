@@ -23,7 +23,7 @@ from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _DENY_UNKNOWN = """from pathlib import Path
 path = Path(me.workspace) / 'existing.txt'

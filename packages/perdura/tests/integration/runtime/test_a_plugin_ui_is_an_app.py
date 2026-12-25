@@ -80,8 +80,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 _NAME = "ledger"
 _VERSION = "1.0.0"
 

@@ -1269,6 +1269,3 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
 
     assert isinstance(reply.outcome, RecordedSyscallSuccess)
     assert hook.entries == []
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

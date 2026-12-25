@@ -112,6 +112,3 @@ async def test_an_agent_statement_is_owned_by_its_context(
     assert field["effective_value"] == _TIMEZONE
     assert field["local_value"] == _TIMEZONE
     assert field["origin"]["context_id"] == receipt.context_id
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

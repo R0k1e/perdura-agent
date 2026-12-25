@@ -5,13 +5,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.abi.plugin.browser import BrowserConfig
-
-pytestmark = pytest.mark.contract_family("public.api")
 
 _PLUGIN = "tool-browser"
 

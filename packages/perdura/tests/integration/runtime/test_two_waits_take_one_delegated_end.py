@@ -21,8 +21,6 @@ from perdura.abi.execution.syscall import OperationPhase
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 async def test_each_of_two_waits_takes_the_end_of_delegated_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

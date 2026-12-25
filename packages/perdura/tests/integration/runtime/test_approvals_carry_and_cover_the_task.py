@@ -57,8 +57,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _ORIGIN_HOST = "0.0.0.0"
 _PERSONAL = "You are the user's entry point"
 _WATCH_GOAL = "Watch the price page and report each reading."
@@ -504,7 +502,6 @@ async def _workspace(host: LaneHost, goal: str) -> str:
 
 
 _DROPS_GOAL = "Watch the drops folder and note each file that arrives."
-
 
 _AGAIN = "Watch the drops folder again."
 _AFTER_TWO_FIRINGS = """fired = [

@@ -30,7 +30,7 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 _HOLD_SECONDS = 60.0

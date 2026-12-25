@@ -85,8 +85,6 @@ from .email_test_support import (
     microsoft_token_scope_error,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _MAILBOX_DOMAIN = "outlook.com"
 _MAILBOX = f"reader@{_MAILBOX_DOMAIN}"
 _PRIMARY_ALIAS = "primary@example.test"

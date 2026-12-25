@@ -37,8 +37,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _OPTIONS = "[{'value': 'a', 'label': 'A'}, {'value': 'b', 'label': 'B'}]"
 _CONFIRM = "me.dashboard.request_confirmation('Pay?', body='Pay the invoice?')"
 _INPUT = (

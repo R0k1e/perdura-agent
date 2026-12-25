@@ -108,7 +108,4 @@ async def test_marking_a_delivery_routed_twice_with_different_caller_effect_coun
         assert record.effect_count == 0
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input

@@ -30,7 +30,7 @@ from perdura.primitive.sdk_environment import (
     LOCAL_MODEL_COST_MAP_VALUE,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
+pytestmark = pytest.mark.anyio
 
 _NAMES = (LOCAL_MODEL_COST_MAP_ENV, LITELLM_MODE_ENV, LITELLM_CONSOLE_LEVEL_ENV)
 

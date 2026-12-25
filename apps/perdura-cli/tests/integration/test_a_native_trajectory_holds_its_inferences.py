@@ -70,7 +70,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import JsonValue, TypeAdapter
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
+pytestmark = pytest.mark.anyio
 
 _STEP_MEMBERS = {
     "canonical/steps.jsonl",

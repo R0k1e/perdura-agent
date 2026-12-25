@@ -139,6 +139,3 @@ async def test_dashboard_section_refreshes_external_tailscale_login_state() -> N
 
 async def _completed() -> None:
     return None
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

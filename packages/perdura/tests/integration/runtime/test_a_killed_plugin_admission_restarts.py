@@ -27,8 +27,6 @@ from perdura.kernel.resource.models import canonical_resource_locator
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
-
 _NAME = "crash-admission"
 _RETAINED_NAME = "retained-admission"
 _UPLOAD = "/ui-api/v1/plugins/package"

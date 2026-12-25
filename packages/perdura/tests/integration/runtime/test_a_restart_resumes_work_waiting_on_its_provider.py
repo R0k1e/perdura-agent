@@ -56,10 +56,7 @@ from returns.result import Success
 if TYPE_CHECKING:
     from loguru import Message
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.anyio
 
 _OVERLOADED = ProviderRefusal(
     status=503,

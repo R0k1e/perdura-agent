@@ -52,7 +52,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
@@ -472,7 +472,6 @@ from perdura.abi.plugin.data_plane import (
     DataPlanePathsSource,
 )
 from perdura.abi.plugin.declaration_document import PluginDataPlaneSurfaceDocument
-
 
 def register(ctx):
     ctx.declare_data_plane_surface(

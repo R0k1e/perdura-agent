@@ -47,7 +47,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _TASK = "log-the-entries"
 _HANDS_OVER = (

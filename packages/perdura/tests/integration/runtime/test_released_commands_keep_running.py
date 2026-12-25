@@ -29,7 +29,7 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_commands_1"
 

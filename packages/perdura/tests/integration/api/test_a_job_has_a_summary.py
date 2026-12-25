@@ -25,7 +25,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _ASK_TURN = execute_python_turn(
     "Ask the person to confirm.",

@@ -31,9 +31,6 @@ from perdura.contracts.public.context_completion import (
 from perdura.primitive.identities import ContextId
 from returns.result import Failure, Success
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
-
 _COMPLETED = ContextCompletionView(
     context_id=ContextId("ctx-1"), stop=ContextStop.COMPLETED, error=None, question=None
 )

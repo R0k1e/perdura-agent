@@ -6,12 +6,9 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.abi import __abi__
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 def test_an_external_package_is_refused_before_its_entrypoint_runs(

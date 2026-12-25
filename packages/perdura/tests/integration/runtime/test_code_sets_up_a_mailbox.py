@@ -29,7 +29,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _READ = """account = await comms.email.connect(name="default")
 rows = await account.list(limit=5)

@@ -45,11 +45,7 @@ from perdura.primitive.identities import (
 )
 from returns.result import Failure
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    # This Actor/API composition never launches the product Host or a Step.
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @pytest.mark.anyio

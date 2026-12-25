@@ -1327,6 +1327,3 @@ async def test_disconnecting_a_connected_profile_stops_reporting_ready(
 
             assert _status(access, _PROFILE_ID) == (IMProfileStatus.CONFIGURED.value)
             assert access.state.gateways.ready_runtime(_PROFILE_ID) is None
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

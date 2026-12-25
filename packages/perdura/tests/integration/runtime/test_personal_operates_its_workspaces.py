@@ -38,8 +38,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _PERSONAL = "You are the user's entry point"
 _WATCH = "W7-weather"
 _INSTRUCTIONS = f"Watch the weather ({_WATCH})."

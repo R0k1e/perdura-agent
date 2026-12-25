@@ -45,8 +45,6 @@ from perdura.kernel.context.context_sections import ENTRY_SOURCE_LIMIT, ContextE
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _STANDING = "\n\n[Standing context]"
 _HISTORY = "\n\n[Work history]"
 

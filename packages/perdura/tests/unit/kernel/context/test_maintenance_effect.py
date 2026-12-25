@@ -1,6 +1,5 @@
 """What a published Maintenance revision is measured to have changed."""
 
-import pytest
 from perdura.kernel.context.context_sections import (
     ContextEntry,
     ContextSections,
@@ -9,8 +8,6 @@ from perdura.kernel.context.context_sections import (
 )
 from perdura.kernel.context.maintenance_effect import measure_maintenance
 from perdura.primitive.identities import OperationId
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 def _entry(identity: str, text: str, *sources: str) -> ContextEntry:

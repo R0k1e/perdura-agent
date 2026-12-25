@@ -32,10 +32,7 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import CommandId, MessageId, OccurredAt, RequestId
 from returns.result import Result, Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 class _FixedClockRuntime:

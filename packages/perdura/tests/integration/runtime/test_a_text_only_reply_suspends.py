@@ -88,6 +88,3 @@ async def test_a_correction_strips_optional_provider_reasoning(
     reasoning = [item for item in payload["input"] if item.get("type") == "reasoning"]
     assert reasoning == []
     assert run.output == 55
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

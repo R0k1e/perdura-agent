@@ -55,7 +55,6 @@ def _bind_process_registry(process_registry: ProcessRegistry) -> Iterator[None]:
 
 # The Agent calls comms.list_configured; the tool issues the im syscall.
 
-
 # `PluginInstallTool` is the exemplar for "one visible tool call, two real
 # syscalls": like the deleted `ReplaceTool` (`file.read` then `file.replace`)
 # it issues `plugin_prepare_install` then `plugin_install` sequentially, and
@@ -87,7 +86,6 @@ _RETURN_REPORT_PROGRAM = "return report"
 # locally when a syscall's own result is not a JSON object, before the tool
 # body ever reaches its second syscall -- so nothing minted the failure but
 # the tool body.
-
 
 # workspace.plugins.install raises two syscalls of its own — plugin_prepare_install then
 # plugin_install — and still is one visible tool call.
@@ -292,6 +290,3 @@ def test_both_agent_visible_planes_derive_from_the_one_returned_value(
         "every Handle presents its own projection wherever it appears; "
         f"reported={reported!r} value={value!r}"
     )
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

@@ -1128,6 +1128,3 @@ async def test_cancelled_confirmation_leaves_no_plugin_operation(
         CodeRunOutcome.SUCCEEDED.value,
         CodeRunOutcome.CANCELLED.value,
     ], run["code_details"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

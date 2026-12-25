@@ -15,8 +15,6 @@ from perdura.infra.runtime.native_notification import (
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
-pytestmark = pytest.mark.contract_family("runtime.handles")
-
 
 # fseventsd loses or delays a file notification under host load and reports
 # no flag, for longer than any observation budget once it is saturated. A

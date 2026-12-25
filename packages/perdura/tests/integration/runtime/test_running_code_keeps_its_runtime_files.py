@@ -18,7 +18,7 @@ from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_another_cache_opener_leaves_the_files_of_a_live_code_process(

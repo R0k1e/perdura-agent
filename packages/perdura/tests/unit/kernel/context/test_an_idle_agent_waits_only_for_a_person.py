@@ -33,7 +33,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _OWNER = ContextId("waiting-owner")
 _PEER = ContextId("waiting-peer")

@@ -18,8 +18,6 @@ from perdura.plugins.builtin.feishu import adapter as feishu_module
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
 from perdura.plugins.gateway.common.attachments import MAX_INGRESS_BYTES
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 def _payload(
     message_id: str, message_type: str = "text", *, sender_id: str = ""

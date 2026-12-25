@@ -21,8 +21,6 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.messaging")
-
 _SEND = code_tool_turn(
     "Attach the inspection notes.",
     """notes = me.agentdir / "inspection.md"

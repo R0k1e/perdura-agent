@@ -7,7 +7,7 @@ from helpers.lived_context import open_lived_context
 from helpers.rows_read import record_rows_read
 from perdura.kernel.context.rows import INFERENCE, MESSAGE
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_a_row_counts_once_and_only_for_its_own_store(

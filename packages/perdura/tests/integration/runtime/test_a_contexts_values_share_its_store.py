@@ -66,7 +66,7 @@ from perdura.kernel.execution.python_value import (
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _LONG_TEXT = "L" * 40_000
 

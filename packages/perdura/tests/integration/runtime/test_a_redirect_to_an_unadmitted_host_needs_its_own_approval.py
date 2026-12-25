@@ -32,8 +32,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 
 def _pending(state: ContextView):
     return tuple(

@@ -410,6 +410,3 @@ async def test_checking_contents_of_an_unsupported_candidate_is_refused(
     )
 
     assert isinstance(contents, Failure)
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

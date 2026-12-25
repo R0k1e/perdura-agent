@@ -13,7 +13,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.memory")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_the_file_that_a_failed_write_names_is_found_as_memory(

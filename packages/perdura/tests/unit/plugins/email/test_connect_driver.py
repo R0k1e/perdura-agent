@@ -956,9 +956,6 @@ async def test_a_cancelled_shutdown_keeps_the_running_attempt() -> None:
     assert "held" in connections.registered
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 @pytest.mark.asyncio
 async def test_an_instance_profile_keeps_its_typed_owner_in_account_authority() -> None:
     class InstanceConfig(_Config):

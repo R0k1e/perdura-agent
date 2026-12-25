@@ -24,8 +24,6 @@ from helpers.queued_inference import write_scripted_models
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _CLAUDE_CODE_TOKEN = "failed-request-token"  # pragma: allowlist secret
 _REFUSAL = f"model is not available to this account; token {_CLAUDE_CODE_TOKEN}"
 

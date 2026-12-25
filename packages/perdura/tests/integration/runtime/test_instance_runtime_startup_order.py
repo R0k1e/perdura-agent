@@ -434,6 +434,3 @@ async def test_sigterm_closes_ingress_and_durably_finishes_in_flight_before_lock
         _StartupStage.SQLITE_CLOSED,
         _StartupStage.INSTANCE_LOCK_RELEASED,
     ]
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

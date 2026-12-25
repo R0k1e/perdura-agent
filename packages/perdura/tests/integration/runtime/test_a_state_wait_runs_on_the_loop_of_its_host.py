@@ -15,8 +15,6 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_wait_for_a_worker_lanes_host_runs_on_that_hosts_loop(

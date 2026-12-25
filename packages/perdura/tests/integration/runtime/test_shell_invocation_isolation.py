@@ -36,8 +36,6 @@ from perdura.infra.process.process_liveness import (
 )
 from perdura.infra.runtime.sandbox.shell import PersistentShell, ShellInvocation
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 
 class _ReleaseGate:
     def __init__(self, path: Path) -> None:

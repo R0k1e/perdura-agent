@@ -21,8 +21,6 @@ from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import ContextId, LogPosition
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 
 def _definitions() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()

@@ -99,6 +99,3 @@ async def test_the_last_of_several_bare_expressions_is_the_value(
     (settled,) = run.state.code_run_ends
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     assert settled.stdout_tail == ""
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

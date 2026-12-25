@@ -127,14 +127,11 @@ from perdura.infra.runtime.execution.task_environment_cache import (
 )
 from perdura.infra.runtime.sandbox.process_launch import find_venv_python
 
-
 class NothingToDiscard:
     def discard(self, tree: Path) -> None:
         raise AssertionError(f"a fresh environment discards nothing: {tree}")
 
-
 from perdura.primitive.identities import ContextId
-
 
 async def main() -> None:
     workspace, cache_root, runtime_root, shared_dir = (
@@ -165,10 +162,8 @@ async def main() -> None:
         )
     )
 
-
 anyio.run(main)
 '''
-
 
 _ABRUPT_DEATH_SOURCE = '''"""Die holding one identity's build lock, with nothing published."""
 
@@ -187,7 +182,6 @@ from perdura.infra.runtime.execution.task_environment_cache import (
     SharedTaskEnvironmentCache,
 )
 
-
 async def main() -> None:
     cache_root, perdura, perdura_abi = sys.argv[1:4]
     identity = TaskEnvironmentSeedIdentity(perdura=perdura, perdura_abi=perdura_abi)
@@ -199,7 +193,6 @@ async def main() -> None:
         sys.stdout.write(str(staging))
         sys.stdout.flush()
         os.kill(os.getpid(), signal.SIGKILL)
-
 
 anyio.run(main)
 '''
@@ -1352,7 +1345,6 @@ _seatbelt_profile_required = pytest.mark.skipif(
     reason="the Seatbelt profile is the macOS realization of the Task boundary",
 )
 
-
 # One child that tries every way a Context could change a sealed runtime file or
 # its own environment and prints one line per attempt: `ok`, or `denied:<errno>`.
 _BOUNDARY_PROBE = r"""
@@ -1483,9 +1475,6 @@ async def test_a_context_cannot_change_a_sealed_runtime_file_under_seatbelt(
 def _site_packages_layout(environment_root: Path) -> Path:
     python_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     return environment_root / "lib" / python_version / "site-packages"
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")
 
 
 async def test_workspace_seed_identity_is_reused_without_another_source_walk(

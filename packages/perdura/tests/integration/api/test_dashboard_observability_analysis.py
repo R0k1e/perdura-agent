@@ -245,4 +245,4 @@ async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
                 release.set()
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

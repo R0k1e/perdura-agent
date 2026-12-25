@@ -11,7 +11,7 @@ from helpers.served_http_app import serve_http_app
 from perdura.api.http.transport_authority import SERVER_STATE_KEY
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_resident_host_refuses_replaced_dashboard_contract(

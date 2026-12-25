@@ -32,7 +32,7 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from perdura.sdk._generated.models import OwnerScopeKind, PermissionLevel
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 def _webhook_rule(context_id: ContextId) -> PermissionRulesDraft:

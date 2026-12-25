@@ -30,8 +30,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.files")
-
 _SAME_STEP = execute_python_turn(
     "Reading and editing byte versions.",
     """import posix

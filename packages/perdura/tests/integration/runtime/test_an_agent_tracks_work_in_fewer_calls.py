@@ -18,8 +18,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.work")
-
 _ROWS = 40
 
 _TURNS = (

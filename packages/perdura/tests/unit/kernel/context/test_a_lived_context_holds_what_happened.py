@@ -18,7 +18,7 @@ from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.inbox.claims import calling_code
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_a_message_is_answered_with_code(tmp_path: Path) -> None:

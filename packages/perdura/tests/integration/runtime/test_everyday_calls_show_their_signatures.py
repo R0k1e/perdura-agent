@@ -13,8 +13,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 def _strings(value: object) -> Iterator[str]:
     if isinstance(value, str):

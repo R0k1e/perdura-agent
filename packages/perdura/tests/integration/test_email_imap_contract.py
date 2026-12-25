@@ -1443,9 +1443,6 @@ async def test_a_listing_cancelled_mid_fetch_unblocks_and_the_account_keeps_work
     assert len(rows) == 20
 
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
-
 async def test_detail_reads_preserve_flags_and_only_mark_read_changes_them() -> None:
     with ScriptedIMAPServer(mailbox=mailbox_of()) as server:
         adapter = loopback_adapter_for(server.port)

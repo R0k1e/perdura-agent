@@ -54,8 +54,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _SEATBELT = platform.system() == "Darwin" and shutil.which("sandbox-exec") is not None
 
 

@@ -75,8 +75,6 @@ from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import ContextLifecycle as SdkContextLifecycle
 from returns.result import Failure, Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _MARKER = "quartzfalcon"
 _REPORT = "lifecycle-report.json"
 

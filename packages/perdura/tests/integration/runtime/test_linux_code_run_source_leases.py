@@ -82,12 +82,9 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        sys.platform != "linux", reason="Real Linux namespace source proof"
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="Real Linux namespace source proof"
+)
 
 _INSTANCE = InstanceId("constructor-source-instance")
 _CONTEXT = ContextId("constructor-source-context")

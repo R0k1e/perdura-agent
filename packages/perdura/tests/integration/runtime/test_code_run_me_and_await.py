@@ -32,8 +32,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 # The bound on the wait expires when the test says so: once the Host recorded
 # the wait's read, which a clock in the code cannot know.
 _STOP_WAITING_NAME = "stop-waiting"

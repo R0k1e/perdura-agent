@@ -32,10 +32,7 @@ from perdura.infra.runtime.effects.running import EffectRow
 from perdura.kernel.syscall.commands import OperationEnd
 from perdura.primitive.identities import ContextId, OperationId
 
-pytestmark = [
-    pytest.mark.xdist_group("completion-cannot-commit"),
-    pytest.mark.contract_family("runtime.storage"),
-]
+pytestmark = pytest.mark.xdist_group("completion-cannot-commit")
 
 _CAUSE = "the completion raised before it committed"
 _UNSETTLED_RUN_SECONDS = FILE_NOTIFICATION_BACKSTOP_SECONDS

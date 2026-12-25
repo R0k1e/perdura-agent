@@ -326,4 +326,4 @@ async def test_closed_target_refuses_context_control_without_a_write(tmp_path):
         assert await scenario.opened.contexts.now(receipt.context_id) == closed
 
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio

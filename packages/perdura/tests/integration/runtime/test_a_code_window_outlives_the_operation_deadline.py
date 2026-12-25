@@ -24,7 +24,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 # Every Context command must be admitted within this long.
 _OPERATION_SECONDS = 9

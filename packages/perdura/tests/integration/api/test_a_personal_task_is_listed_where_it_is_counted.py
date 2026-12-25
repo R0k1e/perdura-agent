@@ -14,7 +14,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _TURNS = (
     execute_python_turn(

@@ -55,7 +55,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _WAIT_FOR_RELEASE = (
     "import asyncio\n"

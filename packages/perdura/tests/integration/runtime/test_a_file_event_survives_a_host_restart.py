@@ -49,7 +49,7 @@ from perdura.sdk import ContextId as SDKContextIdentity
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 _WAITED = "inbox/*.txt"
 _OLDER = "older/*.txt"

@@ -42,7 +42,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_archiving_while_idle_sessions_are_reconciled_completes(

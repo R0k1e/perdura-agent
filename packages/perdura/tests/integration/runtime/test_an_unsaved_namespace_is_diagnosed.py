@@ -35,7 +35,7 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_the_diagnosis_of_an_inference_names_its_unsaved_namespace(

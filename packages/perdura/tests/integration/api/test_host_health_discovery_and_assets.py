@@ -649,6 +649,3 @@ async def test_instance_catalog_preserves_builtin_email_artifact_metadata(
     assert version["removable"] is False
     private_registry_name = "registry"
     assert private_registry_name not in response.text.lower()
-
-
-pytestmark = pytest.mark.contract_family("public.api")

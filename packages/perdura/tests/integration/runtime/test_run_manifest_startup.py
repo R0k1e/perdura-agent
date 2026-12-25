@@ -28,8 +28,6 @@ from perdura.kernel.instance.run_manifest import (
 from perdura.primitive.identities import LogPosition, PrincipalId, RequestId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
 _MANIFEST_NAME = str(RUN_MANIFEST_RECORDED_NAME)
 
 

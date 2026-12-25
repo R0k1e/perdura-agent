@@ -23,8 +23,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu import adapter as feishu
 from perdura.plugins.builtin.feishu.live_adapter import build_startup_adapter
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 class _Response:
     data = SimpleNamespace(name="Team", user=SimpleNamespace(name="Alice"))

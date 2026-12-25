@@ -21,8 +21,6 @@ from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 def _repairs(detail: str) -> list[str]:
     """The statements a settlement offers the Agent to run."""

@@ -50,13 +50,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="the Seatbelt boundary and the macOS system software are macOS facts",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="the Seatbelt boundary and the macOS system software are macOS facts",
+)
 
 # What a user runs every day, spelled as a user spells it. The `/usr/bin`
 # spellings are the developer shims whichever tool `PATH` finds first.

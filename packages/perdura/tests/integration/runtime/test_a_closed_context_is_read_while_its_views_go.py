@@ -35,7 +35,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 # A stream of projections has no end to read to.
 _STREAMS = ("/events",)

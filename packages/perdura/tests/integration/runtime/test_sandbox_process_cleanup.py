@@ -503,7 +503,4 @@ async def test_host_requested_termination_is_not_reported_as_a_crash(
         await sandbox.aclose()
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.sandbox"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")

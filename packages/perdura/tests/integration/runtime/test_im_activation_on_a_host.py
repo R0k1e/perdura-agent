@@ -68,8 +68,6 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 async def _run(
     store_root: Path,

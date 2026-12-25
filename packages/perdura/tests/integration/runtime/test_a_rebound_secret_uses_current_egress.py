@@ -38,7 +38,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
 _NAME = "argument-only-token"
 _OLD_VALUE = "isolated-old-egress-value"
 _NEW_VALUE = "isolated-rebound-egress-value"

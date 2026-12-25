@@ -203,7 +203,6 @@ _MESSAGE = MessageId("message-1")
 _DELIVERY = OperationId("delivery-1")
 _DIGEST = ResourceDigest("a" * 64)
 
-
 _DELIVERY_IDENTITY = IMAccountPermissionIdentity(
     principal="synthetic-sdk-sender", service="https://synthetic-im.example.test"
 )
@@ -1519,6 +1518,3 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         assert len(posted) == 1
         assert str(posted[0].message_id) == first["message_id"]
         assert after_retry.position == before_retry.position
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

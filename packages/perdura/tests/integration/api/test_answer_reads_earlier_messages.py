@@ -24,10 +24,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.messaging"),
-]
+pytestmark = pytest.mark.anyio
 
 _ASK_BETWEEN_TWO_MESSAGES = code_tool_turn(
     "Report, ask, and report again.",

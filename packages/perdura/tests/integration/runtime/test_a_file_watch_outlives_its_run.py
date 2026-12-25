@@ -25,7 +25,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _WATCH = """from pathlib import Path
 (Path(me.workspace) / "inbox").mkdir(exist_ok=True)

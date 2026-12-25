@@ -27,7 +27,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.secrets")]
+pytestmark = pytest.mark.anyio
 
 # The code ends after saving; the Context's namespace keeps `stored` across
 # the Host restart for the inference the next message starts.

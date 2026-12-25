@@ -70,7 +70,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _SUPPLIER = "supplier@example.test"
 _REVIEWER = "reviewer@example.test"
@@ -88,7 +88,6 @@ _INBOUND = (
     "Content-Type: text/plain; charset=utf-8\r\n\r\n"
     "Please return the onboarding agreement.\r\n"
 ).encode()
-
 
 # The program cites the operator message it answers, read from its input.
 _REQUEST_SLOT = "refs=[request]"

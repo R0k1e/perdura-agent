@@ -67,8 +67,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _QUERY = "perdura asynchronous search"
 
 _SUBMIT_PROGRAM = code_tool_turn(

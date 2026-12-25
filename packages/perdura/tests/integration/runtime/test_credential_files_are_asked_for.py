@@ -30,7 +30,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _MACOS = platform.system() == "Darwin"
 pytestmark = [
     pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
     pytest.mark.skipif(
         shutil.which("sandbox-exec" if _MACOS else "bwrap") is None,
         reason="a Task boundary needs Seatbelt on macOS or bubblewrap on Linux",
@@ -51,7 +50,6 @@ _TRY = """import os
 from pathlib import Path
 
 home = Path(os.environ["HOME"])
-
 
 def attempt(act):
     try:

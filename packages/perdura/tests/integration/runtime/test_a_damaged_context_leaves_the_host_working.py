@@ -45,7 +45,7 @@ from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.rows import CONFIGURATION, CONTEXT
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 # The revision the grounded write upgrade starts from.
 # An Instance the released v0.1.4 left: Personal delegated to one Workspace.

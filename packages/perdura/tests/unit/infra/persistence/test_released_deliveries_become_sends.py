@@ -50,8 +50,6 @@ from perdura.kernel.syscall.messages import SyscallSettledInError
 from perdura.primitive.identities import ChannelId, EndpointId, LogPosition
 from pydantic import JsonValue
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _STEPS = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _RELEASED = tuple(sorted(_STEPS.glob("*/instance/contexts/*/domain.db")))
 _DUE = 4_000_000_000.0

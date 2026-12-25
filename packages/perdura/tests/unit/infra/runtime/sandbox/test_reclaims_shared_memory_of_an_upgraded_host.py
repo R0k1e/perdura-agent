@@ -13,8 +13,6 @@ import pytest
 from loguru import logger
 from perdura.infra.runtime.sandbox.blob_store import reclaim_shared_blob_journals
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _ALLOCATIONS = ("0a1b2c", "3d4e5f")
 
 

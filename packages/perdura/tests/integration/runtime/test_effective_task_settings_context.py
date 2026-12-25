@@ -77,6 +77,3 @@ async def test_context_prompt_uses_the_host_timezone_without_a_local_declaration
             ]
             assert len(me_messages) == 1
             assert 'me.settings.user_timezone = "Asia/Singapore"' in me_messages[0]
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

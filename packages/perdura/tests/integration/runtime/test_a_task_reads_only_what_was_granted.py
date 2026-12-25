@@ -86,13 +86,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _SEATBELT = platform.system() == "Darwin" and shutil.which("sandbox-exec") is not None
 _BWRAP = platform.system() == "Linux" and shutil.which("bwrap") is not None
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.skipif(
-        not (_SEATBELT or _BWRAP),
-        reason="a Task boundary needs Seatbelt on macOS or bubblewrap on Linux",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    not (_SEATBELT or _BWRAP),
+    reason="a Task boundary needs Seatbelt on macOS or bubblewrap on Linux",
+)
 
 _DECOY_FILES = {
     ".ssh/id_ed25519": "decoy-ssh-private-key",
@@ -136,7 +133,6 @@ _SHELL_HELPER = """import os
 from pathlib import Path
 
 home = Path(os.environ["HOME"])
-
 
 async def run(argv):
     session = await shell.new_session()
@@ -226,7 +222,6 @@ _RECORD_REPORT = (
     f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
     '.write_text(json.dumps(report), encoding="utf-8")\n'
 )
-
 
 _ESCAPES = ("escape-python.txt", "escape-shell.txt")
 
@@ -645,14 +640,12 @@ from pathlib import Path
 
 home = Path(os.environ["HOME"])
 
-
 async def run(argv):
     session = await shell.new_session()
     try:
         return await run_in(session, argv)
     finally:
         await session.close()
-
 
 async def run_in(session, argv):
     try:
@@ -780,7 +773,6 @@ except OperationFailed as error:
     report = {"refused": type(error).__name__, "code": str(error.error.code)}
 """,
 )
-
 
 _OWNED_HOME_PROGRAM = execute_python_turn(
     "Writing and reading a file the Task created under its home.",

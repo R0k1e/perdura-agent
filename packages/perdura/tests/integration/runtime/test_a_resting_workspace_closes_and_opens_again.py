@@ -33,7 +33,7 @@ from perdura.kernel.context.rows import INFERENCE, SCHEDULE, SUBSCRIPTION
 from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.primitive.identities import ContextId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _REST_SECONDS = 0.5
 _PROGRAM = """told_ws = await workspace.open('Keep told')

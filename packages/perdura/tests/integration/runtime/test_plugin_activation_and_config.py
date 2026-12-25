@@ -12,8 +12,6 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
-
 
 def _write_plugin_source(root: Path, *, name: str, version: str) -> Path:
     root.mkdir(parents=True)

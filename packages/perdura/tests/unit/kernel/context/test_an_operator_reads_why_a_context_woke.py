@@ -39,7 +39,7 @@ from perdura.kernel.context.wake_ledger import (
 from perdura.kernel.execution.usage import RecordedRequest, turn_calls
 from perdura.primitive.identities import MessageId, OperationId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 def _requests(rows: ContextRows) -> Iterable[RecordedRequest]:

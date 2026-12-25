@@ -17,7 +17,7 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize("operation", ["admission", "activation"])

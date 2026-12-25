@@ -56,7 +56,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 # A reply that calls no tool ends the inference; the workspace stays open, idle.
 _PARK = "Waiting for the person."

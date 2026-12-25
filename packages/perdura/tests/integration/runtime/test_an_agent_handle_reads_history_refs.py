@@ -20,7 +20,7 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _KEEP = "history_refs_marker = 'kept-by-the-first-code'\nhistory_refs_marker"
 

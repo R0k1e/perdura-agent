@@ -41,10 +41,7 @@ from perdura.sdk import (
 from pydantic import BaseModel
 from returns.result import Result, Success
 
-pytestmark = [
-    pytest.mark.contract_family("public.api"),
-    pytest.mark.xdist_group("http-sdk-jobs-and-tasks"),
-]
+pytestmark = pytest.mark.xdist_group("http-sdk-jobs-and-tasks")
 
 _OBSERVATION_KEY = "http-sdk-jobs-and-tasks"
 

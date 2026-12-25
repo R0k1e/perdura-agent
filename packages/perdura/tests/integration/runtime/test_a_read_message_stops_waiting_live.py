@@ -19,7 +19,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_the_end_of_an_inference_is_streamed_to_the_message_it_read(

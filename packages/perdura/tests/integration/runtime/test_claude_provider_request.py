@@ -80,8 +80,6 @@ from perdura.plugins.builtin.litellm.service import LiteLLMService
 from PIL import Image
 from returns.result import Failure, Result, Success
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 async def _complete(
     service: ILLMService,

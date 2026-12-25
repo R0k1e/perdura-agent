@@ -507,6 +507,3 @@ async def test_a_local_session_answers_an_attach_to_a_deleted_context(
     assert refused["message"].startswith("context_deleted: ")
     assert following["request_id"] == "next"
     assert following["code"] == "malformed_input"
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

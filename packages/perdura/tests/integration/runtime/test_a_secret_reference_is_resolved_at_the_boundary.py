@@ -36,10 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.secrets"),
-]
+pytestmark = pytest.mark.anyio
 
 _BOT_TOKEN = "777:boundary-bot-token"  # pragma: allowlist secret
 _SECRET_NAME = "collected_bot_token"  # pragma: allowlist secret

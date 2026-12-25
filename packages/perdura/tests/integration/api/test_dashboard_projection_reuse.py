@@ -28,7 +28,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_a_changed_title_shows_in_the_next_directory_and_attention_read(

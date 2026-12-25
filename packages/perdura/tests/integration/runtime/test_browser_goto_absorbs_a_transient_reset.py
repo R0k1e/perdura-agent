@@ -91,6 +91,3 @@ async def test_goto_reports_a_reset_that_persists_past_the_one_retry() -> None:
         assert "net::ERR_" in str(excinfo.value)
         # Exactly the one retry from navigate_once_more_on_reset, not an unbounded loop.
         assert origin.connection_count == 2
-
-
-pytestmark = [pytest.mark.contract_family("runtime.browser")]

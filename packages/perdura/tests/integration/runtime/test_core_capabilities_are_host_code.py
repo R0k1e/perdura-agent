@@ -36,7 +36,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 _CONTEXTS = 20

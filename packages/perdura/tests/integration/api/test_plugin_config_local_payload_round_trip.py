@@ -29,11 +29,7 @@ from returns.result import Success
 
 # Every editor round trip is one facet of one Host: one Context serves the
 # editors, and a second Context is its isolation witness.
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("public.api"),
-    pytest.mark.xdist_group("plugin-config-editors"),
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.xdist_group("plugin-config-editors")]
 
 _VERSION = "1.0.0"
 # Complete the opening inference without submitting work, leaving the Context

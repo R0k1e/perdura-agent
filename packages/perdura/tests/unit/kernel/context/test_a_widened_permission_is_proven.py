@@ -31,8 +31,6 @@ from perdura.primitive.identities import (
     SecretRevision,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _INSTANCE = InstanceId("instance-review")
 _ROOT = ContextId("a" * 32)
 _LEAF = ContextId("b" * 32)

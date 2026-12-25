@@ -19,7 +19,6 @@ from helpers.queued_inference import (
 )
 from helpers.recorded_step import RecordedStepPrompt
 
-pytestmark = pytest.mark.contract_family("runtime.context")
 _OTHER_MODEL_ID = "other-model"
 
 

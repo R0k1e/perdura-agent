@@ -31,12 +31,9 @@ from perdura.kernel.context.filesystem_sources import (
 )
 from perdura.primitive.identities import ContextId, InstanceId, RunId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        sys.platform != "linux", reason="Real Linux namespace source proof"
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="Real Linux namespace source proof"
+)
 
 _INSTANCE = InstanceId("constructor-source-instance")
 _CONTEXT = ContextId("constructor-source-context")

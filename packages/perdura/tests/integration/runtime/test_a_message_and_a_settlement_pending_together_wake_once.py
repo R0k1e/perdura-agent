@@ -34,7 +34,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk._generated.models import Folder
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 _HOLD_SECONDS = 60.0
 # Code that ends only once the test lets it, by creating a file.

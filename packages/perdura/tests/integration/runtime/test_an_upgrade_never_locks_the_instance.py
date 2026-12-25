@@ -28,8 +28,6 @@ from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.identities import ContextId
 from perdura.primitive.json import canonical_json
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
-
 _NAME = "tally-board"
 _VERSION = "0.1.0"
 

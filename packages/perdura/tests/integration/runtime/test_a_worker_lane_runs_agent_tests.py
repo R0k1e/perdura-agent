@@ -35,8 +35,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _RETURN_STREAMED = execute_python_turn("Returning.", return_expression("'streamed'"))
 _RETURN_UNSTREAMED = execute_python_turn(
     "Returning.", return_expression("'unstreamed'")

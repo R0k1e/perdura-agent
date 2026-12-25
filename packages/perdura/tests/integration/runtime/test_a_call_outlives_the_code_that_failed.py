@@ -17,8 +17,6 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.plugin.permission import PermissionRulesDraft
 
-pytestmark = [pytest.mark.contract_family("runtime.handles")]
-
 _START_AND_FAIL_PROGRAM = execute_python_turn(
     "Start a slow command, then fail.",
     """session = await shell.new_session()

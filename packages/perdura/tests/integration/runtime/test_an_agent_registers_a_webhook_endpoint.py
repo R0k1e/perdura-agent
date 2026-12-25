@@ -1106,6 +1106,3 @@ async def test_another_context_cannot_list_subscribe_or_remove_an_owned_endpoint
     assert set(report["unknown"]["details"]) == set(report["foreign"]["details"])
     assert report["unknown"]["details"]["endpoint_id"] == "wh-nobody"
     assert report["foreign"]["details"]["endpoint_id"] == endpoint_id
-
-
-pytestmark = pytest.mark.contract_family("runtime.events")

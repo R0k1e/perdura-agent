@@ -25,7 +25,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.primitive.identities import ContextId, MessageId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 

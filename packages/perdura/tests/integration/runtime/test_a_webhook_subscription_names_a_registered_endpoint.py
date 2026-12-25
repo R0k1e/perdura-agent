@@ -205,6 +205,3 @@ async def test_only_a_registered_endpoint_this_context_may_use_is_subscribed(
     assert report["webhook_subscriptions"] == [
         {"endpoint_id": _REGISTERED_ENDPOINT, "status": "active"}
     ]
-
-
-pytestmark = pytest.mark.contract_family("runtime.events")

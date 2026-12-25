@@ -19,8 +19,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu import adapter as feishu
 from websockets.asyncio.server import ServerConnection, serve
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 @asynccontextmanager
 async def local_socket() -> AsyncIterator[str]:

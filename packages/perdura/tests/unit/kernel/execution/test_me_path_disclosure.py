@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
 from perdura.abi.notice.agent_context import AgentDataPlaneFilesystem
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 def test_agent_data_plane_filesystem_keeps_host_field_names() -> None:

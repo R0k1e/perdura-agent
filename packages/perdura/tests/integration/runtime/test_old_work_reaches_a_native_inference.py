@@ -32,7 +32,7 @@ from perdura.abi.json import is_string_object_dict
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _LONG = (
     "from pathlib import Path\n"

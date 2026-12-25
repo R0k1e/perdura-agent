@@ -415,4 +415,4 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
             assert len(continued.inference_facts) > len(parked.inference_facts)
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

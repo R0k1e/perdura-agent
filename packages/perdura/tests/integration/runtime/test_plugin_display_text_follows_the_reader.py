@@ -7,12 +7,9 @@ import json
 import zipfile
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-
-pytestmark = pytest.mark.contract_family("public.api")
 
 _NAME = "ledger"
 _VERSION = "1.0.0"

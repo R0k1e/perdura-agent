@@ -1223,9 +1223,6 @@ async def test_an_omitted_shutdown_deadline_is_the_shared_host_stop(
     assert set(applied) == {HOST_STOP_DEADLINE_SECONDS}
 
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
-
 def _patch_debt_publication(
     monkeypatch: pytest.MonkeyPatch, root: Path, before: Callable[[], None]
 ) -> None:

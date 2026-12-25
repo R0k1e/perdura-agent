@@ -24,7 +24,7 @@ _CORE = "src/product/core.py"
 _INBOX = "tests/integration/mail/test_inbox.py"
 _OUTBOX = "tests/integration/mail/test_outbox.py"
 _UPLOAD = "tests/integration/files/test_upload.py"
-_OWNERS = {_INBOX: "mailbox", _OUTBOX: "mailbox", _UPLOAD: "files"}
+_FILES = (_UPLOAD, _INBOX, _OUTBOX)
 _BADGE = "apps/dashboard-web/src/primitives/Badge.tsx"
 _BADGE_TEST = "apps/dashboard-web/src/primitives/Badge.test.tsx"
 _TREE = {
@@ -100,9 +100,7 @@ def _contribution(repository: Path, base: str) -> tuple[str, ...]:
 
 
 def _integration_files(repository: Path, paths: tuple[str, ...]) -> set[str]:
-    selection = select_member_integration(
-        repository, _MANIFEST, paths, frozenset(_OWNERS.values()), _OWNERS
-    )
+    selection = select_member_integration(repository, _MANIFEST, paths, _FILES)
     return set(selection.files)
 
 

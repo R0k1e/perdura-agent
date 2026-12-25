@@ -30,10 +30,7 @@ from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import ContextId, RunId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @pytest.mark.anyio

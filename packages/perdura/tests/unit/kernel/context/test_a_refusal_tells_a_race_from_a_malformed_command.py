@@ -16,7 +16,7 @@ from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import CommandName
 from pydantic import BaseModel, ConfigDict, Field
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _NAME = CommandName("test.refused")
 

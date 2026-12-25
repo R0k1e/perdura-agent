@@ -186,6 +186,3 @@ async def test_instance_with_an_unused_trace_database_keeps_starting_untouched(
         pass
 
     assert legacy.read_bytes() == before
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

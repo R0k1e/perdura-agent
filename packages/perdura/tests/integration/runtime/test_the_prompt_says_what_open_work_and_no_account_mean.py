@@ -9,7 +9,7 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 def _module_text(prompt: str, module: str) -> str:

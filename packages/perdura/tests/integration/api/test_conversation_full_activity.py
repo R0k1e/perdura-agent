@@ -13,7 +13,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_conversation_full_activity_interleaves_real_code_runs_and_messages(

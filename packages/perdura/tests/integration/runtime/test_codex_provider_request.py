@@ -544,9 +544,6 @@ async def test_codex_complete_prepares_media_off_loop_and_reuses_immutable_bytes
     assert reads == (2 if preparation_outcome == "failure" else 1)
 
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local_failure", ["auth", "deadline", "configuration"])
 async def test_codex_local_failure_does_not_invent_provider_call(

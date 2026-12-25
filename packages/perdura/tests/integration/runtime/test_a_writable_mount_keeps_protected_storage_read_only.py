@@ -657,6 +657,3 @@ async def test_bwrap_keeps_protected_storage_read_only_under_a_writable_mount(
     if runtime_in_private_tmp:
         expected.update(runtime_input="denied:EROFS", host_private_tmp="denied:ENOENT")
     assert outcomes == expected
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

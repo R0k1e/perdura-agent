@@ -575,9 +575,6 @@ async def test_state_projects_the_same_fields_as_a_mutation(
     assert observed["reference"] == "present"
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 @pytest.mark.anyio
 async def test_work_create_sends_every_cited_ref_as_a_required_initial_ref(
     context: CodeCallContext,

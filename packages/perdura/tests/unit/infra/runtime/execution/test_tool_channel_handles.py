@@ -1329,6 +1329,3 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
         with pytest.raises(ContextAccessDenied):
             await foreign.accepted_channel_send_result(changed)
         assert await access.new_messages() == posted
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

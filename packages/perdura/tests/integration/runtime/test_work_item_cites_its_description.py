@@ -135,9 +135,6 @@ await list_item.cancel()
     assert list_record.refs[0].message_id == opening
 
 
-pytestmark = pytest.mark.contract_family("runtime.work")
-
-
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Quote only the actual Context opening Message id into this fixed Work citation program.",

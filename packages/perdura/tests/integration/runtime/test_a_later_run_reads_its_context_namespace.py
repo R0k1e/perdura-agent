@@ -77,8 +77,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 
 @pytest.mark.anyio
 async def test_reducer_bearing_values_are_restored_only_in_the_subprocess(

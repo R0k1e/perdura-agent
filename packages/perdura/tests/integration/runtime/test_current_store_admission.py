@@ -161,10 +161,7 @@ async def test_a_store_a_development_build_left_is_refused_with_how_to_upgrade(
     assert _user_version(store) == revision
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.storage"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @local_launch_effect(

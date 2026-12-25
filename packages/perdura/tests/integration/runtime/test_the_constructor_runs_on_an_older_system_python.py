@@ -46,6 +46,3 @@ def test_the_constructor_loads_on_the_oldest_system_python() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == task_namespace_entry.NamespaceCredential.ORDINARY
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")

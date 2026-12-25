@@ -226,6 +226,3 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
             assert len(remaining_after_open) == 1
             assert remaining_after_open[0].name == remaining[0].name
             assert not orphan.exists()
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")

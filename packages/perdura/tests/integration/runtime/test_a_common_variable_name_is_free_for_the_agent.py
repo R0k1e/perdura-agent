@@ -22,7 +22,7 @@ from helpers.queued_inference import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
+pytestmark = pytest.mark.anyio
 
 _BIND_COMMON_VARIABLES = execute_python_turn(
     "Binding the names an Agent's own code uses.",

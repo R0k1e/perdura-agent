@@ -17,7 +17,7 @@ from perdura.app.always_allow_settings import (
 )
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatchRejected
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _BEFORE, _ADDED = (
     AlwaysAllowEntry(kind=EscalationKind.NETWORK, target=f"{name}.example.test:443")

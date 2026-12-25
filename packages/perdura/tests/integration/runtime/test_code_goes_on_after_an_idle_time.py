@@ -34,7 +34,7 @@ from perdura.primitive.identities import ContextId
 
 _IDLE_SECONDS = 0.5
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _CHILD_GOAL = "Hold the notes of the parent."
 

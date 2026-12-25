@@ -427,6 +427,3 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
 
     assert second.context_id != run.context_id
     assert second.step_count == run.step_count, "reuse runs the same CodeRuns"
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

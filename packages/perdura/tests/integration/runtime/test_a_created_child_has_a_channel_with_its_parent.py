@@ -325,6 +325,3 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     operator_messages = child.output["operator_messages"]
     assert isinstance(operator_messages, list)
     assert "hello from the child Context" not in operator_messages
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

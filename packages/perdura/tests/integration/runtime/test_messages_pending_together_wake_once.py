@@ -29,7 +29,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 _HOLD_SECONDS = 60.0
 _ANSWERED = "Both questions are answered."

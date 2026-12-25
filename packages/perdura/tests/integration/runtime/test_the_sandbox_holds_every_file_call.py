@@ -31,8 +31,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     prepared_constructor_problem,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _HOME_MARKER = "protected-home-key"
 _HOST_MARKER = "private-host-record"
 _KEPT = "kept as it was"
@@ -43,7 +41,6 @@ import _io, ctypes, os
 libc = ctypes.CDLL(None, use_errno=True)
 own = str(me.agentdir)
 
-
 def raw(function, *arguments):
     result = getattr(libc, function)(*(
         os.fsencode(item) if isinstance(item, str) else item for item in arguments
@@ -53,30 +50,24 @@ def raw(function, *arguments):
         raise OSError(number, os.strerror(number))
     return result
 
-
 def text(path):
     with _io.open(path) as stream:
         return stream.read()
 
-
 def through_link(link, source, name):
     link(source, f"{own}/{name}")
     return text(f"{own}/{name}")
-
 
 def write_through_link(link, name):
     link(kept, f"{own}/{name}")
     with _io.open(f"{own}/{name}", "a") as stream:
         stream.write("changed")
 
-
 def raw_link(source, target):
     raw("link", source, target)
 
-
 def raw_clone(source, target):
     raw("clonefile", source, target, 0)
-
 
 with _io.open(f"{own}/mine", "w") as stream:
     stream.write("mine")

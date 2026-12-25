@@ -267,4 +267,4 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
     assert observation.send_peer_open
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

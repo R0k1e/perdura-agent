@@ -50,10 +50,7 @@ from run_uv_cache import link_developer_uv_cache
 
 # The child runs a real Step on the prepared runtime; the explicit instance
 # case separately preserves hosted proof of constructing that runtime.
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 # The uv subcommands that build and populate a sealed runtime.
 _SEED_SUBCOMMANDS = frozenset({"sync", "build"})

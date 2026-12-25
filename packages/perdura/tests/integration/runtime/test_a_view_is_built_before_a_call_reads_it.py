@@ -20,7 +20,7 @@ from perdura.infra.plugin.context_package_materialization import ContextPluginRu
 from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _WAITING_CALL = "communication.interaction_get"
 _TAKE_A_SECRET = """given = await me.dashboard.request_secret(

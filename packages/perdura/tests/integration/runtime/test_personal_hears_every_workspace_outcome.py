@@ -18,7 +18,7 @@ from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSett
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _HAND_OFF = code_tool_turn(
     "Hand the app to a workspace.",

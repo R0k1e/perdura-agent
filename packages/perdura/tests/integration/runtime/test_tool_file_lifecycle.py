@@ -443,9 +443,6 @@ async def test_a_directory_show_lists_one_level_and_does_not_ground_a_child(
     assert "statute" in _non_assistant_text(written_context)
 
 
-pytestmark = pytest.mark.contract_family("runtime.files")
-
-
 _PAGED_SETUP_PROGRAM = execute_python_turn(
     "Show the first observation pages.",
     r"""import posix

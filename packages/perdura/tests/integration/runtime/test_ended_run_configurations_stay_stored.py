@@ -47,8 +47,6 @@ from perdura.primitive.identities import (
     OperationId,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _FAILED = RunFailure(
     category=ErrorCategory.SANDBOX_FAILED,
     developer=DeveloperDiagnostic(summary="wake failed"),

@@ -78,9 +78,6 @@ async def test_a_second_context_installs_from_the_instance_uv_cache(
     assert all(count >= 2 for count in second.output)
 
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
-
 @pytest.mark.network
 @pytest.mark.environment_install
 @pytest.mark.anyio

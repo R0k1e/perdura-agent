@@ -20,7 +20,7 @@ from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _ROOT_MESSAGE_TEXT = "Root Message that carries the Context channel reply thread."
 _REPLY_MESSAGE_TEXT = "One reply, so the root Message reports a reply summary."

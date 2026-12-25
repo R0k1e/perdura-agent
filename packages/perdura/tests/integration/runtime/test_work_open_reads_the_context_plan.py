@@ -36,8 +36,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _GOAL = "Record the WorkItems and finish them."
 _RETURN = execute_python_turn("Returning.", return_expression("'done'"))
 

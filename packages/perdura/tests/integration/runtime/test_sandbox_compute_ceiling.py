@@ -275,6 +275,3 @@ async def test_shipped_defaults_install_no_address_space_ceiling_and_keep_the_cp
                 "cpu_soft": shipped.rlimit_cpu_seconds,
                 "cpu_hard": shipped.rlimit_cpu_seconds + 1,
             }
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")

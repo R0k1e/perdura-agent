@@ -18,10 +18,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("public.api"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _OPEN_RUN = execute_python_turn(
     "Open a Context for channel acknowledgement ordering.",

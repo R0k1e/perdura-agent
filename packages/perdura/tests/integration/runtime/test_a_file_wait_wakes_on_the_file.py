@@ -55,12 +55,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 # How long the parked Context's log must stand still before the file arrives.
 _QUIET_SECONDS = 3.0
 _EXPORT = "date,amount\n2026-11-08,12.50\n2026-11-09,30.00\n"
-
 
 _WATCHING = "Watching the folder the person named."
 _ARRIVED = "The export arrived."

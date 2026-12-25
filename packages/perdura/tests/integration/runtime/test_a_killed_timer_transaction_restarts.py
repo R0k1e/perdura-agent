@@ -33,7 +33,7 @@ from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _SUBSCRIPTION = SubscriptionId("restart-timer")
 _FIRST = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))

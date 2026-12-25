@@ -15,11 +15,7 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.primitive.identities import ContextId, LogPosition
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 
 async def _cancel_context(

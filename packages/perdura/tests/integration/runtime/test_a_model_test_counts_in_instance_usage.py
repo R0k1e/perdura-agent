@@ -18,11 +18,7 @@ from helpers.queued_inference import (
 from helpers.usage_outputs import PricedModel, preserve_process_logging
 from perdura import __main__ as cli_entrypoint
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 type Output = dict[str, object]
 

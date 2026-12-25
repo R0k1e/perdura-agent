@@ -19,7 +19,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PERSONAL_AGENT = {"en-US": "Perdura", "zh-CN": "Perdura"}
 _CONVERSATION_TAB = {"en-US": "Conversation", "zh-CN": "对话"}

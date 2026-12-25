@@ -14,7 +14,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.context.code_run_state import DEFAULT_PROGRESS_REMINDER_SECONDS
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _CONFIGURE = (
     "from perdura.abi.execution.context import ExecutionContextSettingsPatch\n"
@@ -24,7 +24,6 @@ _CONFIGURE = (
     ")\n"
     "True"
 )
-
 
 _WAIT = "import asyncio\nawait asyncio.sleep(3600)"
 

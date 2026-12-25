@@ -157,7 +157,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 class _StoreReads:

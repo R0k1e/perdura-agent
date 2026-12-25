@@ -9,8 +9,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.mark.anyio
 async def test_a_default_wiki_write_and_explicit_directory_read(

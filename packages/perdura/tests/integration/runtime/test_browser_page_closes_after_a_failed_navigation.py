@@ -160,6 +160,3 @@ async def test_a_session_close_returns_while_a_script_navigation_fails() -> None
             )
 
     assert origin.connection_count == 2
-
-
-pytestmark = [pytest.mark.contract_family("runtime.browser")]

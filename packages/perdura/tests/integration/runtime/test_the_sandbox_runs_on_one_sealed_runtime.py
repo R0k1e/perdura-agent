@@ -206,6 +206,3 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_interrupts_its_code(
     assert settlement.outcome is CodeRunOutcome.INTERRUPTED
     assert settlement.detail == "The CodeRun process could not start"
     assert settlement.value_excerpt is None
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")

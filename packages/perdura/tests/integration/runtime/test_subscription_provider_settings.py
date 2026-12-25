@@ -27,8 +27,6 @@ from perdura.plugins.builtin.openai_codex_provider.model_discovery import (
     list_codex_models,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 @pytest.mark.parametrize(
     ("provider", "refused_endpoint"),

@@ -66,8 +66,6 @@ from perdura.primitive.identities import (
 from pydantic import ValidationError
 from returns.result import Failure
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _CHANNEL = operator_channel_id(CONTEXT)
 _CARD = InteractionRequestContent(
     kind=MessageContentKind.INTERACTION_REQUEST,

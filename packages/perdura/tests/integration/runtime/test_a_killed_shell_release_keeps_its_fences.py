@@ -31,7 +31,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _MARKER = "shell-release-marker.txt"
 _PROGRAM = execute_python_turn(
@@ -40,7 +40,6 @@ _PROGRAM = execute_python_turn(
 job = session.spawn(["bash", "-c", "echo executed >> {_MARKER}"])
 None""",
 )
-
 
 # The reply that ends the inference once the code started the command.
 _STARTED = "The command is started."

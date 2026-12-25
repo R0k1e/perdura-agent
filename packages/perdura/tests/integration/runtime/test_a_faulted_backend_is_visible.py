@@ -134,6 +134,3 @@ async def test_a_faulted_backend_is_visible(tmp_path: Path) -> None:
 
             post_fault_health = await services.health.check(HealthProfile.STARTUP)
             assert _runtime_phase_status(post_fault_health.items) is not HealthStatus.OK
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

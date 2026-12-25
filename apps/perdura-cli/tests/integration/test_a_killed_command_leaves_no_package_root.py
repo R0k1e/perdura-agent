@@ -44,8 +44,6 @@ from perdura.infra.runtime.instance_lock import (
 )
 from perdura.infra.runtime.process_scratch import PROCESS_SCRATCH_AREA
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 # A directory under this prefix in the process temporary directory is process
 # scratch a killed process can never clean up, and one a process that exited
 # normally failed to remove.

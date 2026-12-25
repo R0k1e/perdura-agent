@@ -39,8 +39,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _MAINTENANCE_MARKER = "This inference is Maintenance"
 # One page is one code entry of the tail: the code assigns this many characters.
 _PAGE_CHARACTERS = 8_000

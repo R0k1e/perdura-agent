@@ -108,8 +108,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _AT = OccurredAt(1)
 _OWNER = ContextId("research")
 _HELPER = ContextId("helper")

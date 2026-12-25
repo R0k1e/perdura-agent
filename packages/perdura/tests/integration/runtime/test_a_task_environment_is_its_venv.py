@@ -27,8 +27,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 _PACKAGE = "taskenvprobe"
 _FIRST = "first"
 _SECOND = "second"

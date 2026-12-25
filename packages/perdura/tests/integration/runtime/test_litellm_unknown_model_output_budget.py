@@ -19,8 +19,6 @@ from perdura.plugins.builtin.litellm.service import LiteLLMService
 from perdura.primitive.identities import SecretName
 from perdura.primitive.secrets import EnvRef
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 litellm = bind("litellm")
 
 # A model the bundled table describes: its default follows the table's own

@@ -28,10 +28,7 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_CLAIM
 from perdura.primitive.hash import sha256_hex_bytes
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.anyio
 
 _PATH = "/work/report.txt"
 

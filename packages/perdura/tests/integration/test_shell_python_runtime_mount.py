@@ -115,6 +115,3 @@ async def test_task_python_runtime_is_absent_from_real_shell_boundary(
             assert stdout == ""
         finally:
             await process_registry.shutdown_all()
-
-
-pytestmark = pytest.mark.contract_family("runtime.files")

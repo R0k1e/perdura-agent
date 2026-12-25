@@ -299,9 +299,6 @@ async def test_a_litellm_refusal_echoing_a_configured_header_is_masked() -> None
     _holds_the_mask_and_not(bare, *(await _told_to_the_agent(bare_failure)))
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 async def _failed_request(service, error):
     """Return the public failure produced by a refusing SDK collaborator."""
 

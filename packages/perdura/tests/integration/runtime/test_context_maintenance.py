@@ -115,9 +115,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 # What the Agent says to the reminder of an item it left open.
 _STILL_OPEN = "The item stays open."
 

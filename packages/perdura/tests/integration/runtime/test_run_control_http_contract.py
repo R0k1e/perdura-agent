@@ -43,10 +43,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 class _HoldingFirstInference(QueuedInferenceServer):

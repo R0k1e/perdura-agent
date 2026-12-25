@@ -18,7 +18,7 @@ from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _GOAL = "Keep this unfinished report"
 _PROGRAM = (

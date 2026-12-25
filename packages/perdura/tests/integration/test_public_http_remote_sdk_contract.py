@@ -223,6 +223,3 @@ async def test_each_http_plane_publishes_only_its_own_schema(
         not path.startswith(("/api/v1/", "/ui-api/v1/", "/ingress/v1/", "/bridge/v1/"))
         for path in host_paths
     )
-
-
-pytestmark = pytest.mark.contract_family("public.api")

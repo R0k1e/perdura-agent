@@ -30,10 +30,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.messaging"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _ALERT_TEXT = "Training loss diverged at step 4200."
 _ORDINARY_TEXT = "Checkpoint 3 written."

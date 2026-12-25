@@ -20,7 +20,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.kernel.communication.models import InteractionRequestContent
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _READ_SALES = (
     "item = await work.create('Report the sales', done_when='report.md exists.')\n"

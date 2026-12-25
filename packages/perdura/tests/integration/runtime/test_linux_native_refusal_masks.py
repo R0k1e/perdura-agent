@@ -49,13 +49,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        sys.platform != "linux",
-        reason="The refusal mask requires a real Linux bubblewrap boundary",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="The refusal mask requires a real Linux bubblewrap boundary",
+)
 
 _PROGRAM = """
 import json, os, sys

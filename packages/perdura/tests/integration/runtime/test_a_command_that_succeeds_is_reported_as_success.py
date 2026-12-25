@@ -37,8 +37,6 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 # A macOS Shell session's own connections are not mediated by the Host:
 # network-off refuses them inside Seatbelt before any request is named. The
 # Linux Task gateway names each request and records its refusal.
@@ -76,7 +74,6 @@ def _refusals_program():
             ],
             "denied_path": details["denied_path"],
         }}
-
 
 session = await shell.new_session()
 observation_report = {{

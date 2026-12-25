@@ -22,8 +22,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.handles")
-
 _TIMEOUT_SECONDS = 2
 
 _SPAWN_PROGRAM = execute_python_turn(

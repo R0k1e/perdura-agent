@@ -13,10 +13,7 @@ from perdura.app.plugin_host.validation.model import (
     RuleSeverity,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _validate(tmp_path: Path, source: str) -> PluginValidationResult:

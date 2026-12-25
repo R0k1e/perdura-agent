@@ -1627,12 +1627,10 @@ listener.bind(("127.0.0.1", 0))
 listener.listen(4)
 port = listener.getsockname()[1]
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 
@@ -1666,12 +1664,10 @@ listener.bind(("127.0.0.1", 0))
 listener.listen(1)
 port = listener.getsockname()[1]
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 with socket.create_connection(("127.0.0.1", port), timeout=10.0) as client:
@@ -1700,7 +1696,6 @@ import sys
 host, port = sys.argv[1], int(sys.argv[2])
 results = {}
 
-
 def _tcp(label, target):
     try:
         with socket.create_connection(target, timeout=10.0) as stream:
@@ -1708,7 +1703,6 @@ def _tcp(label, target):
         results[label] = "gateway"
     except OSError as error:
         results[label] = f"error:{type(error).__name__}"
-
 
 query = (
     b"\\x51\\x11\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00"
@@ -1730,7 +1724,6 @@ for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_prox
     os.environ.pop(name, None)
 _tcp("remove_proxy_environment", (host, port))
 
-
 def _udp(label, target):
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     probe.settimeout(3.0)
@@ -1742,7 +1735,6 @@ def _udp(label, target):
         results[label] = "denied"
     finally:
         probe.close()
-
 
 _udp("direct_dns_udp", ("198.51.100.9", 53))
 _udp("direct_external_udp", (host, port))
@@ -1785,7 +1777,6 @@ host, permitted, refused = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 endpoint = os.environ["ALL_PROXY"].rsplit("/", 1)[-1]
 proxy_host, proxy_port = endpoint.rsplit(":", 1)
 
-
 def _connect(port):
     stream = socket.create_connection((proxy_host, int(proxy_port)), timeout=15.0)
     stream.sendall(b"\\x05\\x01\\x00")
@@ -1801,7 +1792,6 @@ def _connect(port):
     payload = stream.recv(64)
     stream.close()
     return payload
-
 
 granted = _connect(permitted)
 sys.stdout.write("granted " + repr(granted) + " ")
@@ -1911,12 +1901,10 @@ listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(4)
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 with socket.create_connection(("127.0.0.1", port), timeout=10.0) as stream:
@@ -1936,5 +1924,3 @@ with socket.create_connection((proxy_host, int(proxy_port)), timeout=10.0) as st
     reply = stream.recv(256)
 sys.stdout.write("established" if b"200" in reply else "refused")
 """
-
-pytestmark = pytest.mark.contract_family("runtime.work")

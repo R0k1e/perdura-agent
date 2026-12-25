@@ -41,8 +41,6 @@ from perdura.primitive.identities import (
     ResourceId,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.files")
-
 
 def test_resource_publication_reports_directory_sync_failure(
     tmp_path: Path,

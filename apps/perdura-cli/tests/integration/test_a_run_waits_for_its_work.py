@@ -50,7 +50,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
+pytestmark = pytest.mark.anyio
 
 _PROVIDER_REJECTS_THE_REQUEST = 401
 _RESULT_KEYS = {

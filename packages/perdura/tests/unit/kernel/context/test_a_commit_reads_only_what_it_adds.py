@@ -17,7 +17,7 @@ from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.context.rows import CONTEXT_KINDS, MESSAGE
 from perdura.primitive.identities import EndpointId, MessageId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 async def _post(context: LivedContext, index: int, sender: EndpointId) -> None:

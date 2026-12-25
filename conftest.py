@@ -26,7 +26,6 @@ from perdura.primitive.identity_span import CROSS_CHECK_INCREMENTAL_STATE_ENV
 configure_host_sdk_environment()
 
 _KEYRING_ISOLATION_EXEMPT_MARKERS = frozenset({"network"})
-_CONTRACT_FAMILY_MARKER = "contract_family"
 _INTEGRATION_PATH_PARTS = ("tests", "integration")
 _ASSET_REPORT_ENV = "PERDURA_INTEGRATION_ASSET_REPORT_DIR"
 
@@ -171,16 +170,6 @@ def pytest_collection_modifyitems(
             excluded = set(deselected)
             items[:] = [item for item in items if item not in excluded]
             config.hook.pytest_deselected(items=deselected)
-    for item in items:
-        if not _is_integration_item(item):
-            continue
-        families = tuple(item.iter_markers(_CONTRACT_FAMILY_MARKER))
-        if len(families) != 1 or len(families[0].args) != 1:
-            raise pytest.UsageError(
-                "location=conftest.py:pytest_collection_modifyitems "
-                "cause=integration node must declare exactly one contract family "
-                f"context=node_id={item.nodeid} markers={len(families)}"
-            )
     # Run after pytest has grouped parametrized fixtures, or that grouping
     # would replace the measured dispatch order.
     # xdist sets `loadgroup` on each worker of a `--dist loadgroup` run, whose
@@ -268,13 +257,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     for item in session.items:
         if not _is_integration_item(item):
             continue
-        family = next(item.iter_markers(_CONTRACT_FAMILY_MARKER))
-        inventory.append(
-            {
-                "node_id": item.nodeid,
-                "family": str(family.args[0]),
-            }
-        )
+        inventory.append({"node_id": item.nodeid})
     destination = Path(report_root) / f"inventory-{os.getpid()}.jsonl"
     destination.write_text(
         "".join(json.dumps(item, sort_keys=True) + "\n" for item in inventory),
@@ -290,11 +273,9 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[object]):
     report_root = os.environ.get(_ASSET_REPORT_ENV)
     if report_root is None or report.when != "call" or not _is_integration_item(item):
         return
-    family = next(item.iter_markers(_CONTRACT_FAMILY_MARKER))
     group = next(item.iter_markers("xdist_group"), None)
     payload = {
         "node_id": item.nodeid,
-        "family": str(family.args[0]),
         "group": None if group is None else str(group.args[0]),
         "seconds": report.duration,
     }

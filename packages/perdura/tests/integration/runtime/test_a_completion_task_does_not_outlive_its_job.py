@@ -269,6 +269,3 @@ async def test_a_departed_job_kills_its_transfer_and_commands_nothing(
     # never reported by asyncio's default handler.
     completion_reports_reaching_asyncio = unhandled.reports()
     assert completion_reports_reaching_asyncio == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

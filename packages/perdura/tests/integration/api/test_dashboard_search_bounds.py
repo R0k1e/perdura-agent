@@ -11,7 +11,7 @@ from helpers.queued_inference import scripted_inference
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_search_miss_bounds_flat_directory_candidates_and_reports_incomplete(

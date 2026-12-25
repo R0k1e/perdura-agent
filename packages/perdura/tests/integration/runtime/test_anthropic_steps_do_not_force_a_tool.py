@@ -38,8 +38,6 @@ from loguru import logger
 from perdura.primitive.identities import ContextId
 from PIL import Image
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _FORCED_CHOICE_REFUSAL = (
     'tool_choice: type "tool" and "any" are not supported for this model.'
 )

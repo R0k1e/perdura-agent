@@ -1253,6 +1253,3 @@ async def test_host_consumes_connections_only_through_the_public_adapter_port(
     )
     assert texts == ("one", "two")
     assert adapter.disconnect_count == 1
-
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")

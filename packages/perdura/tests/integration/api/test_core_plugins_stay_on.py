@@ -35,7 +35,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PARK = (execute_python_turn("Park for plugin disablement.", PARK_PROGRAM),)
 CORE = (

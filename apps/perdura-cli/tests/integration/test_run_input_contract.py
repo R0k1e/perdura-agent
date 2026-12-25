@@ -10,8 +10,6 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 async def _run_cli(instance: Path, *arguments: str) -> tuple[int, str, str]:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

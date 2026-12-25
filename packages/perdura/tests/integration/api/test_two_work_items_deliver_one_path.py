@@ -25,10 +25,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.messaging"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _DELIVER_TWICE = execute_python_turn(
     "Deliver one path from two WorkItems.",

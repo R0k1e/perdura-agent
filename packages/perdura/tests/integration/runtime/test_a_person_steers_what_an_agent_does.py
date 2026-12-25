@@ -28,7 +28,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _SECRET_VALUE = "violet-anchor-7731"  # pragma: allowlist secret
 

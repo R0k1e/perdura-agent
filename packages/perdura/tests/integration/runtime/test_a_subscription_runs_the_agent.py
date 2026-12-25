@@ -27,7 +27,7 @@ from helpers.scripted_vendors import (
 )
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.provider")]
+pytestmark = pytest.mark.anyio
 
 _CLAUDE_SIGN_IN = "scripted-claude-sign-in"  # pragma: allowlist secret
 _CODEX_SIGN_IN = "scripted-codex-sign-in"  # pragma: allowlist secret

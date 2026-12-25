@@ -11,8 +11,6 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.contracts.dashboard.contexts import DashboardApplicationListView
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 
 def test_the_apps_center_lists_each_open_workspace_s_own_apps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -27,8 +27,6 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.agent_failure import TOOL_ARGUMENT_INVALID
 from perdura.abi.json import JsonObject
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _INTERNAL_NAMES = (
     "Prepared",
     "Request",

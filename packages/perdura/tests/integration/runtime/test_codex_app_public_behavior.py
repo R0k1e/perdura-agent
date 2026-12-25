@@ -346,6 +346,3 @@ async def test_linear_app_runs_through_existing_mcp_driver_contract(
             }
         ]
     }
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

@@ -21,8 +21,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = pytest.mark.contract_family("runtime.messaging")
-
 
 @pytest.mark.anyio
 async def test_native_work_sends_one_message_and_retains_its_handle(

@@ -44,8 +44,6 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import ContextId, LogPosition, MessageId, WorkItemId
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 
 

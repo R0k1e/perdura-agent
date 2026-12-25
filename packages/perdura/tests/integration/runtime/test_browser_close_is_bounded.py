@@ -230,6 +230,3 @@ async def test_an_expired_close_still_releases_the_session_once(
             await driver.open({"connect_id": session.browser_id}, context)
         assert _still_running(session.processes) == ()
         assert unanswered == ["context.close"]
-
-
-pytestmark = [pytest.mark.contract_family("runtime.browser")]

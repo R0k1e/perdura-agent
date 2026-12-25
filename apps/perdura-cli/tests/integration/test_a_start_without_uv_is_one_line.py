@@ -6,15 +6,12 @@ import sys
 from pathlib import Path
 
 import anyio
-import pytest
 from helpers.subprocess_environment import host_subprocess_environment
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("cli.public")
 
 
 @local_launch_effect(

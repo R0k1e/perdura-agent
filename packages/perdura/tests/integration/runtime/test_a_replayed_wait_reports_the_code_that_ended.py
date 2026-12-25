@@ -19,7 +19,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 

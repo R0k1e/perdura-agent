@@ -748,6 +748,3 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
         assert report.resource_metrics["elapsed_seconds"] > 0
         assert set(report.context_ids) == {driver.context_id}
         assert report.run_ids == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

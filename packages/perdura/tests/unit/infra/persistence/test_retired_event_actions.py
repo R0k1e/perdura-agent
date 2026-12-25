@@ -31,8 +31,6 @@ from perdura.kernel.context.events.registration import (
 )
 from perdura.primitive.json import canonical_json
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _TIMER: JsonObject = {
     "kind": "timer",
     "schedule": "every",

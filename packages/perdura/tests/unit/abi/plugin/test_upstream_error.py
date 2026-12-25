@@ -98,6 +98,3 @@ def test_the_error_object_of_a_decoded_body(
     parsed: object, expected: dict[str, object] | None
 ) -> None:
     assert error_body(parsed) == expected
-
-
-pytestmark = pytest.mark.contract_family("plugin.abi")

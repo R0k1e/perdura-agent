@@ -40,11 +40,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _RESIDENCY = RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED.value
 _EARLIER_DATABASE = b"left by an earlier release"

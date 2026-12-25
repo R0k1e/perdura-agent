@@ -18,10 +18,7 @@ from perdura.app.plugin_host.validation.model import (
 )
 from perdura.infra.plugin import validation_sandbox
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _declaration_case(tmp_path: Path, source: str) -> Path:

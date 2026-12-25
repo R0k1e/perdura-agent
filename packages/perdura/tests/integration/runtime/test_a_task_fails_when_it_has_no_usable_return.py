@@ -225,6 +225,3 @@ async def test_a_last_statement_raise_over_open_work_fails_the_code_run(
             (left_open,) = state.open_work
             assert left_open.goal == "Find the record."
             assert left_open.phase is WorkPhase.ACTIVE
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

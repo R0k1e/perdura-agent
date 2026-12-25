@@ -451,6 +451,3 @@ async def test_a_row_that_does_not_read_refuses_the_store_and_is_not_rebuilt(
     finally:
         await log.close()
     assert _stored_rows(path) == before
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

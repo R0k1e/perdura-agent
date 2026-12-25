@@ -1553,6 +1553,3 @@ async def test_remote_sdk_and_raw_http_share_the_interaction_failure_contract(
     assert isinstance(failure, RemoteProblem)
     assert failure.code.value == problem["code"]
     assert failure.message == problem["message"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

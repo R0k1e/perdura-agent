@@ -79,8 +79,6 @@ from perdura.sdk import ContextId as SdkContextId
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _CHAT = "oc_interrupted"
 
 

@@ -7,11 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
-
-pytestmark = pytest.mark.contract_family("runtime.provider")
 
 _OPEN_HOST_AND_COUNT_TOKENS = """
 import json, os, sys, threading

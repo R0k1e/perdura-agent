@@ -313,9 +313,6 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
         assert counter.read_text() == "1"
 
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
-
 @pytest.mark.anyio
 async def test_package_crash_wait_observes_child_run_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

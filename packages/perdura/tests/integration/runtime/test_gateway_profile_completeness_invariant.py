@@ -348,6 +348,3 @@ async def test_the_profile_writer_refuses_an_incomplete_connection(
     assert harness.plugin_configs.read(_TELEGRAM, owner=IMProfileOwner.instance()) == {}
     # A rejected write leaves no credential binding behind either.
     assert harness.service.read_secret_values() == {}
-
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")

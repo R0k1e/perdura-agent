@@ -118,8 +118,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.browser")
-
 
 async def _wait_for_stored_state(
     store_root: Path,
@@ -205,7 +203,6 @@ _WAIT_PAGE_BODY = (
     b"</main></body></html>"
 )
 
-
 # The snapshot fixture: a heading, a semantic button, a role-less `div` that is
 # clickable only by its `cursor: pointer` and `onclick`, and an iframe holding a
 # button. Every handler appends to `window.clicks` of the top document, so a
@@ -283,7 +280,6 @@ _HELD_PAGE_BODY = (
     b"};</script></main></body></html>"
 )
 _SLOW_PAGE_BODY = b"<html><body><img src='/slow-image'></body></html>"
-
 
 _FIXTURE_PAGES = {
     "/budget.html": _BUDGET_PAGE_BODY,
@@ -430,7 +426,6 @@ forward_result = await page2.go_forward()
 import os
 from pathlib import Path
 
-
 def saved(path):
     with open(path, "rb") as image:
         head = image.read(4).hex()
@@ -518,7 +513,6 @@ _RETURN_REPORT_PROGRAM = execute_python_turn(
     "Returning the report the previous CodeRun observed.",
     written_report_return("report"),
 )
-
 
 _MET_WAIT_LIMIT_MS = int(RUNTIME_OBSERVATION_BUDGET_SECONDS * 1000)
 """The limit of a wait whose condition the program itself makes true later.
@@ -676,7 +670,6 @@ for name, options in [
         refusals[name] = failure(exc)
 None""",
 )
-
 
 _CONDITION_REPORT_PROGRAM = execute_python_turn(
     "Reading how each condition wait ended.",
@@ -891,7 +884,6 @@ await scenario_work.cancel()
 """
     + written_report_return("observation_report"),
 )
-
 
 _DELIVERED_WAIT_CALLS = {
     "load": "browser.page.wait_for_load_state",
@@ -1525,7 +1517,6 @@ long_parked_at = time.time()
 await asyncio.sleep(1)
 long_woke_after = time.time() - long_parked_at
 
-
 async def read_pending(wait):
     try:
         async with asyncio.timeout(0):
@@ -1536,17 +1527,14 @@ async def read_pending(wait):
     except BaseException as exc:
         return type(exc).__name__
 
-
 long_after_expiry = await read_pending(long_wait)
 await page.evaluate("window.appear('eventually', 'Eventually', 300)")
-
 
 async def read_result(wait):
     try:
         return await wait
     except BaseException as exc:
         return {"raised": type(exc).__name__, "message": str(exc)}
-
 
 long_result = await read_result(long_wait)""",
 )
@@ -2069,7 +2057,6 @@ report = {
 """
     + written_report_return("report"),
 )
-
 
 # The held-chain and held-page scenarios: two Runs on one Host, each held
 # across its own Step boundary.

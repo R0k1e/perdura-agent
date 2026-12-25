@@ -51,8 +51,6 @@ from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import MCPServerConfig, McpTransport
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.mcp")
-
 _SERVER_NAME = "local-tools"
 
 _CONNECT_AND_CALL = f"""

@@ -74,7 +74,7 @@ from perdura.primitive.identities import (
 )
 from returns.result import Failure
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _CHANNEL = operator_channel_id(CONTEXT)
 _SIDE_CHANNEL = ChannelId("side-channel")

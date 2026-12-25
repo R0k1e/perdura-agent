@@ -59,14 +59,11 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="Linux needs the installed namespace constructor: the controlled apt "
-        "contract proves the same route there",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="Linux needs the installed namespace constructor: the controlled apt "
+    "contract proves the same route there",
+)
 
 _CALL = OperationId("the-call-that-returned")
 _COMMAND = OperationId("the-one-shot-command")

@@ -23,7 +23,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _BEGIN = """setup = comms.feishu.setup.begin(name="work", scope="context")
 challenge = await setup

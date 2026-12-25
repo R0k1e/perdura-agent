@@ -13,7 +13,7 @@ from helpers.queued_inference import SCRIPTED_MODEL_ID, scripted_inference
 from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 # The form an author wrote for release 0.1.4, where the first guide ran and the
 # one on the package's own tool_result was accepted and never ran.
@@ -27,23 +27,18 @@ from perdura.abi.plugin.declaration_document import (
 )
 from perdura.abi.plugin.module_reference import PluginCallableReference
 
-
 def says_order(message, context):
     return (f"ORDER-GUIDE {message.data.content.text}", "ORDER-GUIDE " + "x" * 900)
 
-
 def raises(message, context):
     raise RuntimeError("RAISED-GUIDE")
-
 
 def answers_late(message, context):
     time.sleep(3)
     return ("LATE-GUIDE",)
 
-
 def own_result(message, context):
     return ("OWN-RESULT-GUIDE",)
-
 
 def _guide(target: str, name: str) -> PluginMessageGuideDocument:
     return PluginMessageGuideDocument(
@@ -54,7 +49,6 @@ def _guide(target: str, name: str) -> PluginMessageGuideDocument:
         ),
         injection_rule="Says how an order is answered.",
     )
-
 
 def register(ctx: PluginContext) -> None:
     posted = "communication.message_posted"

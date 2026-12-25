@@ -26,7 +26,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextLifecycle as SdkContextLifecycle
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _WAIT_FOR_CLOSE = code_tool_turn(
     "Wait for Context close.",

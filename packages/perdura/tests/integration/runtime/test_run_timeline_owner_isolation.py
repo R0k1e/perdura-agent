@@ -24,10 +24,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("public.api"),
-]
+pytestmark = pytest.mark.anyio
 
 _OBSERVE = code_tool_turn("Record one observation.", "observation = 'observed'")
 _PARK = code_tool_turn("Read the observation.", "observation")

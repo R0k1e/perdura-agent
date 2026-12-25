@@ -38,10 +38,7 @@ from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, Idempot
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.xdist_group("completion-shapes"),
-]
+pytestmark = pytest.mark.xdist_group("completion-shapes")
 
 _MULTI_LINE_TEXT_THEN_RETURN = execute_python_turn(
     """The observation is in; this is the answer.

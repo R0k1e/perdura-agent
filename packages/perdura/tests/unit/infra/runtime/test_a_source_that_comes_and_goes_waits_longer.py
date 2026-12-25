@@ -12,8 +12,6 @@ from perdura.infra.runtime.source_retries import (
 from perdura.infra.temporal import render_utc_iso_timestamp
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 
-pytestmark = pytest.mark.contract_family("runtime.events")
-
 FIRST = SOURCE_RETRY_BACKOFF.first_delay_seconds
 LONGEST_RETRY = SOURCE_RETRY_BACKOFF.max_delay_seconds
 LONGEST_NOTICE = SOURCE_NOTICE_BACKOFF.max_delay_seconds

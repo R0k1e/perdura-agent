@@ -32,13 +32,10 @@ from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
 )
 from perdura.primitive.identities import ContextId, RunId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="These native Shell lifecycle cases exercise the actual Seatbelt backend",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="These native Shell lifecycle cases exercise the actual Seatbelt backend",
+)
 
 _CONTEXT = ContextId("shell-cache-lifecycle-context")
 _RUN = RunId("shell-cache-lifecycle-run")

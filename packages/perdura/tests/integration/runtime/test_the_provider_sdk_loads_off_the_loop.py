@@ -106,9 +106,6 @@ async def test_a_host_without_a_configured_provider_prepares_no_provider(
         await anyio.sleep(0)
 
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
-
 @pytest.mark.anyio
 async def test_a_run_that_does_not_use_web_constructs_no_web_driver(
     tmp_path: Path,

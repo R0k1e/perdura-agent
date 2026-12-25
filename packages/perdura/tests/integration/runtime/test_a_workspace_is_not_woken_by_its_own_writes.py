@@ -17,8 +17,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _WRITE = """from pathlib import Path
 (Path(me.workspace) / "note.txt").write_text("one line\\n", encoding="utf-8")"""
 

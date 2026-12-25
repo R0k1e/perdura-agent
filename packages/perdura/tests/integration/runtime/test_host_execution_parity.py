@@ -239,6 +239,3 @@ class TestPythonAndShellShareOnePolicy:
         )
 
         assert dict(os.environ) == before
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

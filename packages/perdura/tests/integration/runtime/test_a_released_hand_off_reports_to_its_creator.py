@@ -47,7 +47,7 @@ from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 # The workspace ends its WorkItem when it is reminded of it.

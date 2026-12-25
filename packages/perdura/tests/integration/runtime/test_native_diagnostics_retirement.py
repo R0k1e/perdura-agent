@@ -34,7 +34,7 @@ from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
+pytestmark = pytest.mark.anyio
 
 
 async def _inference_configurations(

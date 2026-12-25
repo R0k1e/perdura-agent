@@ -51,8 +51,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 # The syscall reserve before this deadline ends the wait; the rest is the budget a
 # prompt decision has.
 _COMPUTE_DEADLINE_SECONDS = 9.0

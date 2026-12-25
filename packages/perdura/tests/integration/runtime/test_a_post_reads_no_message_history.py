@@ -19,8 +19,6 @@ from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.messaging.command_refusal import CommandRefusal
 from perdura.primitive.identities import MessageId, OccurredAt
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 HISTORY = 10_000
 
 

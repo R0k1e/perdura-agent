@@ -45,7 +45,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _GREETING = "You can write to me here."
 
@@ -91,7 +91,6 @@ await message.reply(f"It said {ran['stdout'].strip()}.")"""
 _RUN_AND_ASK = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")
 await message.reply(f"It said {ran['stdout'].strip()}. Red or blue?")"""
-
 
 _SEND_TOGETHER = """import asyncio
 

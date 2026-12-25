@@ -42,11 +42,7 @@ from perdura.infra.telemetry.usage_file import UsageBucket, resolve_usage_file_p
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 
 class _Receipt(BaseModel):

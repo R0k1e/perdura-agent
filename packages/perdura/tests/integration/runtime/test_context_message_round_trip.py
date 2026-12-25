@@ -31,11 +31,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.messaging"),
-    pytest.mark.no_dashboard_release_input,
-]
-
+pytestmark = pytest.mark.no_dashboard_release_input
 
 _PARENT_GOAL = "Wait for a child text reply"
 _CHILD_GOAL = "Reply to the parent message with pong."

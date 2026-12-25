@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.mock_provider import MockLLMService
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -250,6 +249,3 @@ async def test_provider_registration_never_changes_the_shell_path(
         "no Provider contributes a PATH entry: "
         f"path={path_value} providers={provider_names}"
     )
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

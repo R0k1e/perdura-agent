@@ -34,8 +34,6 @@ from perdura.primitive.identities import CommandId, ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _TALLY = """async def tally(event):
     if event["fire_ordinal"] == 2:
         raise ValueError("the second tick has no ledger")

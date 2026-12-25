@@ -57,10 +57,7 @@ def _current_state(payload: object) -> str:
     return _ENTRY_ID.sub("", section)
 
 
-pytestmark = [
-    pytest.mark.xdist_group("handle-operation-id"),
-    pytest.mark.contract_family("runtime.handles"),
-]
+pytestmark = pytest.mark.xdist_group("handle-operation-id")
 
 # slow_job is still pending when the first inference ends, so the inference the
 # next message starts reads a current-state row for it; that inference's code

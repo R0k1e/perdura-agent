@@ -21,7 +21,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _INSTALLED = tuple(f"vendor-{index:02}" for index in range(30))
 

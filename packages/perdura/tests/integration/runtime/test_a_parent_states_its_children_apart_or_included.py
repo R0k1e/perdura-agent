@@ -33,11 +33,7 @@ from perdura.contracts.dashboard.receipts import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _PARENT = "Manage the helper."
 _DONE = "Say you are ready."

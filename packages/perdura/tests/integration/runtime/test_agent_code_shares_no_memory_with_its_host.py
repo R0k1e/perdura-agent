@@ -26,12 +26,9 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     prepared_constructor_problem,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _ATTEMPTS = """\
 import os
 from multiprocessing.shared_memory import SharedMemory
-
 
 def attempt(name, create):
     try:
@@ -41,7 +38,6 @@ def attempt(name, create):
     segment.buf[:4] = b"code"
     segment.close()
     return "opened"
-
 
 granted = os.environ.get("PERDURA_BLOB_NAMESPACE", "A" * 22) + "_{suffix}"
 report = {{

@@ -26,12 +26,9 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     prepared_constructor_problem,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        sys.platform != "linux", reason="bubblewrap is the Linux boundary"
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="bubblewrap is the Linux boundary"
+)
 
 _REPORT_OWN_PROCESS = execute_python_turn(
     "Reporting what this Step's process sees.",

@@ -312,6 +312,3 @@ async def test_stalled_provider_reaches_typed_operation_timeout_before_actor_rep
     assert failure.model_failure is not None, failure
     assert failure.model_failure.code is ProviderErrorCode.TIMEOUT
     assert failure.model_failure.attempts == _RETRY_MAX_ATTEMPTS
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

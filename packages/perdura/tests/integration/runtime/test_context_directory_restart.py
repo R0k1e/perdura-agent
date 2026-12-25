@@ -94,8 +94,6 @@ from returns.result import Failure
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.mark.anyio
 async def test_context_directory_intent_and_ack_recover_without_reprovision(

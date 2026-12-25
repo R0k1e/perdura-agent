@@ -666,4 +666,4 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
     assert any(channel_path in path for path in observation.requested_paths)
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

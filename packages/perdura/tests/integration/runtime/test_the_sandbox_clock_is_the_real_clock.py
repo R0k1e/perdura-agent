@@ -32,30 +32,23 @@ import datetime as datetime_mod
 def import_asyncio():
     import asyncio
 
-
 def from_asyncio():
     from asyncio import gather
-
 
 def import_asyncio_submodule():
     import asyncio.tasks
 
-
 def from_asyncio_submodule():
     from asyncio.tasks import Task
-
 
 def import_private_asyncio():
     import _asyncio
 
-
 def import_sleep():
     from time import sleep
 
-
 def call_sleep():
     time.sleep(0)
-
 
 refused = []
 for check in (
@@ -155,6 +148,3 @@ async def test_a_step_measures_real_elapsed_time(
             assert readings.keys() == lower.keys()
             for reader, value in readings.items():
                 assert lower[reader] <= value <= upper[reader], (reader, value)
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")

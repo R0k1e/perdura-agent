@@ -11,8 +11,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 @pytest.mark.anyio
 async def test_a_reply_does_not_wake_its_sending_agent(

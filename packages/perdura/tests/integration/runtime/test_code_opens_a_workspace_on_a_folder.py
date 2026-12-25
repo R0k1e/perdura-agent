@@ -31,9 +31,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
-
 # The input of the turn a new workspace opens with, as a request spells it.
 _OPENING = r"{\"opening\": {\"message_id\""
 

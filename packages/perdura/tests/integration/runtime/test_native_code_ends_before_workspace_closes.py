@@ -34,7 +34,7 @@ from perdura.sdk import ContextId as PublicContextId
 from perdura.sdk import ContextLifecycle as PublicContextLifecycle
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 def _last_inference_succeeded(state: ContextView) -> bool:

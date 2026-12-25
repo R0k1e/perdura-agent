@@ -805,7 +805,6 @@ async def _shell_lifecycle_observation(
 
 # Tests that share the shell-lifecycle observation declare that xdist_group.
 # Independent Host runs declare nothing.
-pytestmark = pytest.mark.contract_family("runtime.shell")
 
 
 async def _observed_shell_lifecycle(

@@ -46,8 +46,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _RECORD = CommandName("instance.record_result")
 _RECORDED = parse_message_name("instance.result_recorded")
 _ROWS = 2_000

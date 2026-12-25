@@ -43,7 +43,7 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def _personal_context_permissions(client):

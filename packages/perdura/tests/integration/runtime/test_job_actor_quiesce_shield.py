@@ -48,11 +48,7 @@ _SOURCE = RuntimeMessageSource(
     component_id=RuntimeComponentId("test.native-shutdown"),
 )
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 
 async def _submit_code(

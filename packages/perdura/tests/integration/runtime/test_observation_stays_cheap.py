@@ -11,8 +11,6 @@ from time import process_time
 import pytest
 from helpers.observed_instance import observe_100_contexts_for_an_hour
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 
 @pytest.mark.performance
 @pytest.mark.anyio

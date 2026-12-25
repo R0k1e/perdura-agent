@@ -16,7 +16,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_a_failed_model_request_is_stated_as_the_cause_of_its_inference(

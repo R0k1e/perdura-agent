@@ -34,7 +34,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.commands import ADMIT_CONVERSATION_INFERENCE
 from perdura.primitive.identities import CommandName, ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _COUNTS = code_tool_turn("Count.", "kept = 6 * 7\nprint('counted', kept)")
 _COMMANDS = {

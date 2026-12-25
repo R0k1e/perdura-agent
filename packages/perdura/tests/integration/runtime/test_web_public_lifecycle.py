@@ -628,6 +628,3 @@ async def test_public_web_search_uses_api_key_responses_capability(
     assert inference.search_requests[0]["tools"] == [{"type": "web_search"}]
     # The program's request and the one that reads its written report.
     assert inference.request_count == 2
-
-
-pytestmark = pytest.mark.contract_family("runtime.web")

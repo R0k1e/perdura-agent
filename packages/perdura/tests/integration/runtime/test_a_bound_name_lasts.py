@@ -75,6 +75,3 @@ async def test_a_failed_step_keeps_an_underscore_binding_for_the_next_step(
     assert run.output == 1
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert [step.status for step in steps] == ["failed", "succeeded"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")

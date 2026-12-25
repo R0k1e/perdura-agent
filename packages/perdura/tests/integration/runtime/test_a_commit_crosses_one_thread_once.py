@@ -457,9 +457,6 @@ async def test_each_command_path_read_crosses_once(
     }
 
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
-
 @pytest.fixture
 def log_connections(monkeypatch: pytest.MonkeyPatch):
     """Retain the connections supplied at the public adapter constructor."""

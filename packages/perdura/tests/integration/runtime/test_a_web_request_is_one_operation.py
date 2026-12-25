@@ -33,7 +33,7 @@ from perdura.infra.persistence.message_log.record_payload import (
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
+pytestmark = pytest.mark.anyio
 
 _HOST = "127.0.0.1"
 

@@ -158,6 +158,3 @@ async def test_context_lifecycle_facts_are_state_not_inference_input(
     assert len(context_opened) == 1
     assert definitions.has_visibility(CONTEXT_OPENED) is False
     assert context_opened[0][2].meta.id not in delivered_ids
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

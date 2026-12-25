@@ -40,8 +40,6 @@ from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 # Past select()'s FD_SETSIZE, with room for the descriptors the Host opens.
 _HELD_DESCRIPTORS = 1100
 # Preserve the many-Context workload as well as the descriptor boundary.

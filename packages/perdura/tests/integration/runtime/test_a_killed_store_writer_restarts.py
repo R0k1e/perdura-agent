@@ -61,8 +61,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _CREATE = {"name": "crash creation"}
 _HEADERS = {"Idempotency-Key": "crash-context-create"}
 

@@ -21,10 +21,7 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import ProviderRefusal, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.anyio
 
 _REFUSED = ProviderRefusal(
     status=400,

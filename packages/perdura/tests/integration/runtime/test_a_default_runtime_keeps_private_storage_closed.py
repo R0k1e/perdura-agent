@@ -23,13 +23,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.storage"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin",
-        reason="The reported default sealed-runtime bootstrap uses actual Seatbelt",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin",
+    reason="The reported default sealed-runtime bootstrap uses actual Seatbelt",
+)
 
 
 @local_launch_effect(

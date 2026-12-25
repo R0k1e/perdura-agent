@@ -30,7 +30,7 @@ from perdura.infra.transport.remote_access.tailscale_funnel import (
 )
 from sse_starlette.sse import AppStatus
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PHONE_ORIGIN = "https://phone.example.ts.net:8443"
 

@@ -7,10 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from helpers.subprocess_environment import host_subprocess_environment
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 
 _OPEN_HOST = """
 import json

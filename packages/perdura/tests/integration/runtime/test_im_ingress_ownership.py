@@ -26,9 +26,6 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntim
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
-
 _PROFILE = GatewayProfile(
     profile_id=GatewayProfileId("example:main"),
     owner=IMProfileOwner.instance(),

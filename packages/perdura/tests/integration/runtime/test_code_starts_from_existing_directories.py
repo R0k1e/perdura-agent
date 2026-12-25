@@ -18,8 +18,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _RUN_A_COMMAND = execute_python_turn(
     "Run one command from code.",
     """session = await shell.new_session()

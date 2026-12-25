@@ -513,6 +513,3 @@ async def test_failed_lifecycle_operation_leaves_prior_state_unchanged(
         )
 
     assert await lifecycle.catalog() == before
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

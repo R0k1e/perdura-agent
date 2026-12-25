@@ -22,8 +22,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 def _tool_result_payloads(received_payloads: list[object]) -> list[dict[str, object]]:
     """Extract every JSON tool-result message the Host sent to the scripted model."""

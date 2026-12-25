@@ -23,7 +23,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
+pytestmark = pytest.mark.anyio
 
 
 class _Collector(grpc.GenericRpcHandler):

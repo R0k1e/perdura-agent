@@ -30,7 +30,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = (
     Path(__file__).parents[2]

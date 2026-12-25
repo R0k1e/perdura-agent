@@ -70,8 +70,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 # The value the operator stored. The origin must receive it; the Task, its
 # records and its files must not hold it in any form the Host sent.
 STORED_TOKEN = "wrq-t0ken/9f3a c7"  # pragma: allowlist secret

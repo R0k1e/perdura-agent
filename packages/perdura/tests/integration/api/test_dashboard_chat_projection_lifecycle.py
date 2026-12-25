@@ -228,4 +228,4 @@ async def test_context_chat_clears_working_across_executions_without_reload(
     assert observation.message_statuses == (200, 200)
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

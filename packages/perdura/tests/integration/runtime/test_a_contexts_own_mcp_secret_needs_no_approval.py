@@ -27,7 +27,7 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, LogPosition
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
+pytestmark = pytest.mark.anyio
 
 _SERVER_NAME = "owned-tools"
 _BINDING_NAME = "OWNED_TOOLS_BINDING"

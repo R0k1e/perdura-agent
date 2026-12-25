@@ -121,6 +121,3 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
             ("Close the first item.", WorkPhase.COMPLETED),
             ("Close the second item.", WorkPhase.CANCELLED),
         ], "the return settles the Run and keeps the closeouts it followed"
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

@@ -23,7 +23,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _NAME, _VERSION, _FIELD = "needs-a-key", "0.1.0", "vendor_api_key"
 

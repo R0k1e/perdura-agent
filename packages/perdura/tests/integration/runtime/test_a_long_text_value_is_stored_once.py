@@ -26,8 +26,6 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
 _LONG_TEXT_CHARACTERS = 33_001
 _INLINE_BODY = ("x" * _LONG_TEXT_CHARACTERS).encode("utf-8")
 

@@ -7,7 +7,7 @@ from helpers.conversation_runs import permitted_personal_context
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_personal_and_created_workspaces_carry_short_agent_identities(

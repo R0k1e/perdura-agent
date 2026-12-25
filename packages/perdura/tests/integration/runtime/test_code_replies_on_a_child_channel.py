@@ -20,11 +20,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.messaging"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _PARENT_GOAL = "Ask the child and acknowledge its answer"
 _CHILD_GOAL = "Answer the parent with pong."

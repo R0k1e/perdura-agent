@@ -36,7 +36,7 @@ from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId, PrincipalId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _IDLE = ("read", "told", "configured", "watched", "tasked")
 _BUSY = ("timed", "working")

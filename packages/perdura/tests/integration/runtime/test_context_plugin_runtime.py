@@ -85,7 +85,6 @@ from perdura.primitive.identities import (
     StepId,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 INFERENCE = OperationId("inference")
 
 _DASHBOARD_URL = "http://127.0.0.1:8471/dashboard/ui"

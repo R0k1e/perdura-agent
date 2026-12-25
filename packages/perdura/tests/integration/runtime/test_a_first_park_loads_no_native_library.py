@@ -165,6 +165,3 @@ async def test_an_installed_frame_survives_its_park(
         assert inference.request_count == len(turns)
 
     assert run_outcome(state).output == [1, 2, 3]
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

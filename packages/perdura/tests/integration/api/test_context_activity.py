@@ -60,8 +60,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 _READ_HOST = "context-activity-read-host"
 _RUN_HOST = "context-activity-run-host"
 

@@ -240,6 +240,3 @@ async def test_prepared_workspace_publishes_the_resulting_executable_path(
     assert published.is_absolute()
     assert published == environment / "bin" / "python"
     assert not (runtime_root / "python" / "environments" / "initial").exists()
-
-
-pytestmark = pytest.mark.contract_family("runtime.files")

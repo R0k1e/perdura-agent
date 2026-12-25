@@ -9,8 +9,6 @@ from perdura.abi.plugin.permission import FilesystemObjectExtent
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 
 def test_the_sources_are_released_with_the_last_target(tmp_path: Path) -> None:
     released: list[bool] = []

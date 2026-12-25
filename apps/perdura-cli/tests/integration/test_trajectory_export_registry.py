@@ -57,7 +57,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import page_text
 
-pytestmark = pytest.mark.contract_family("cli.public")
 CTX = ContextId("opaque-context")
 
 

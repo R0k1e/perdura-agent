@@ -20,8 +20,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 def _last_inference_succeeded(state: ContextView) -> bool:
     facts = state.inference_facts

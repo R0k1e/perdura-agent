@@ -20,8 +20,6 @@ from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 
 @pytest.mark.anyio
 async def test_native_fresh_workspace_is_observed_before_its_first_memory_write(

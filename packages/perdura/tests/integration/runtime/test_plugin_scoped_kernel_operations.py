@@ -902,6 +902,3 @@ async def test_model_listing_resolves_the_provider_package_the_scope_bound() -> 
             context_lineage=_lineage("another-parent", "another-child")
         )
     ) == ("scoped-model-1.0.0",)
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

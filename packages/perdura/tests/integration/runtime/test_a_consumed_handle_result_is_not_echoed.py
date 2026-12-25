@@ -33,11 +33,7 @@ from perdura.abi.plugin.permission import (
 
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
-
-pytestmark = [
-    pytest.mark.xdist_group("consumed-handle-result"),
-    pytest.mark.contract_family("runtime.handles"),
-]
+pytestmark = pytest.mark.xdist_group("consumed-handle-result")
 
 _OBSERVATION_KEY = "consumed-handle-result"
 

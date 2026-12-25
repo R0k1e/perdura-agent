@@ -31,7 +31,7 @@ from perdura.primitive.identities import (
     PluginName,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PLUGIN = PluginName("tool-mcp")
 

@@ -38,7 +38,7 @@ from perdura.kernel.context.result_delivered import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 

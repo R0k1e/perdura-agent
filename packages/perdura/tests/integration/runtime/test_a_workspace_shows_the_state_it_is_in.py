@@ -44,10 +44,7 @@ from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.anyio
 
 _OVERLOADED = ProviderRefusal(
     status=503,

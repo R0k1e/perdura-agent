@@ -33,8 +33,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 
 class _Reads:
     def __init__(self):

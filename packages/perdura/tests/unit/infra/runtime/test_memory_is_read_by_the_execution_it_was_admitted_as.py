@@ -20,7 +20,7 @@ from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _ADMITTED = InferenceAdmission(
     context_id=CONTEXT,

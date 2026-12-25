@@ -49,10 +49,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.xdist_group("runtime-settings-read-is-effective"),
-]
+pytestmark = pytest.mark.xdist_group("runtime-settings-read-is-effective")
 
 _OBSERVATION_KEY = "runtime-settings-read-is-effective"
 _COMPUTE_BUDGET_SECONDS = 47.0

@@ -26,8 +26,6 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.mark.anyio
 async def test_descendants_share_workspace_bytes_memory_and_results_but_not_other_spaces(

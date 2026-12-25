@@ -528,6 +528,3 @@ def test_plugin_detail_lists_memory_provider(
         memory = detail["memory"]
         assert memory is not None
         assert memory["provider_name"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

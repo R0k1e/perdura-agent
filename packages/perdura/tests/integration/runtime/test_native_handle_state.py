@@ -25,7 +25,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.handles")]
+pytestmark = pytest.mark.anyio
 _TIMEOUT_SECONDS = 120
 
 

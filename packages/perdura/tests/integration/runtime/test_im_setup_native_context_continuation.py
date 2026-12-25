@@ -109,8 +109,6 @@ from perdura.sdk._generated.models import (
 from perdura.sdk.errors import RemoteProblem, RemoteProblemKind
 from returns.result import Failure, Success
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _IM_SETUP_CONTINUATION_WRITER = Callable[
     [
         ContextId,

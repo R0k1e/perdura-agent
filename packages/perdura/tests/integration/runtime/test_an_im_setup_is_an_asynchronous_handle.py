@@ -87,8 +87,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _QR_SCAN_URL = "https://weixin.example.test/qr/held-qr-token"
 # Longer than the one-second ceiling of an inline syscall: the time a loaded
 # Host can spend scheduling a reservation that does no work of its own.

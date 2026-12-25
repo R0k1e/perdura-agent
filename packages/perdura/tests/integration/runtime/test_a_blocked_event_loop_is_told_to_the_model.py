@@ -48,7 +48,7 @@ async def _wait_for_request_with(inference: QueuedInferenceServer, text: str) ->
             await anyio.sleep(0.2)
 
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 # Long enough past the threshold for the monitor and the Host to see it.
 _BLOCK_SECONDS = 11

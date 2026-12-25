@@ -110,6 +110,3 @@ async def test_plugin_authoring_is_the_one_app_skill_and_its_ui_reference_is_rea
         row.content for row in step.full_context if isinstance(row.content, str)
     )
     assert "Read the [App UI reference](references/ui-design.md)" in prompt
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

@@ -46,7 +46,7 @@ from perdura.primitive.identities import (
     RunId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _CHILD = ContextId("child")
 

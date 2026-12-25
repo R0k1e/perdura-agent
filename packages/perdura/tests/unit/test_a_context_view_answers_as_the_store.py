@@ -21,7 +21,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 def _found(rows: ContextRows, kind: RowKind[Any]) -> object:

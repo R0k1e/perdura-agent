@@ -61,8 +61,6 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId, RunId
 
-pytestmark = pytest.mark.contract_family("runtime.mcp")
-
 
 async def _mcp_operations(
     services: ApplicationServices,

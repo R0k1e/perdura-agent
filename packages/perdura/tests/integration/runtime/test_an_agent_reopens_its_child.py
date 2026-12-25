@@ -30,8 +30,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _PARENT = "R6-ledger-parent"
 # Joined only when the parent's code runs, so the parent's own requests never
 # carry the helper's marker.

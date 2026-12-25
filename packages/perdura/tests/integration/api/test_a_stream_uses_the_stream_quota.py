@@ -32,7 +32,7 @@ _STREAM_PATH = "/ui-api/v1/projections/events"
 _ORDINARY_PATH = "/ui-api/v1/openapi.json"
 _DASHBOARD = HTTP_PLANE_POLICIES[HttpPlane.DASHBOARD]
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 def _scope(path: str, token: str) -> Scope:

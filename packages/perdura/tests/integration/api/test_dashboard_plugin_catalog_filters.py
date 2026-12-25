@@ -153,4 +153,4 @@ async def test_real_plugin_catalog_filters_and_actions_are_actionable(
     )
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

@@ -41,8 +41,6 @@ from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk._generated.models import PermissionLevel
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _SEARCH_KEY = "fixture-context-tavily-key"  # pragma: allowlist secret
 
 

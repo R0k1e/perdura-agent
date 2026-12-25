@@ -25,7 +25,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 from perdura.kernel.context.rows import PLUGIN_BINDING, ContextTransaction
 from perdura.primitive.identities import ContextId, LogPosition, PluginVersion
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _EDITED = frozenset({"claude-code-provider", "litellm", "weixin"})
 

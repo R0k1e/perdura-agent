@@ -58,7 +58,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import ValidationError
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 PARENT = ContextId("personal")
 OWN = ContextId("context-1")

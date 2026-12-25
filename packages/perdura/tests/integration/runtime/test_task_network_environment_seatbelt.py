@@ -132,7 +132,6 @@ except OSError as error:
 sys.stdout.write("\\n".join(f"{name}={value}" for name, value in answers.items()))
 """
 
-
 # A bind the profile does not admit, left unhandled, which is the shape an
 # Agent's own program has when it does not expect the boundary to be there.
 _UNHANDLED_BIND = """
@@ -432,7 +431,6 @@ async def test_a_kernel_refused_bind_reaches_the_agent_explained(
 
 # ── The Agent-visible half: what this platform must answer identically ────────
 
-
 # The service an Agent starts and then reaches by name from another tool. It
 # counts what it served, so what the Host reached is the Task's own process
 # rather than any listener that happens to hold the port. It announces that it
@@ -470,7 +468,6 @@ except OSError:
     pass
 sys.stdout.write(f"served={served}")
 """
-
 
 # A Task command reaching one address of the shared loopback that the Task did
 # not open: the Host's own. It reports what the kernel answered rather than
@@ -1060,6 +1057,3 @@ async def test_the_host_loopback_is_reachable_from_a_task_on_this_platform(
         "a platform whose Task shares the Host loopback must not report the "
         f"guarantee; guarantees={boundary.guarantees!r}"
     )
-
-
-pytestmark = pytest.mark.contract_family("runtime.work")

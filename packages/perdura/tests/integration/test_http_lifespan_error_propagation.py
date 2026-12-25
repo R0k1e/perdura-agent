@@ -36,6 +36,3 @@ async def test_a_failure_inside_the_lifespan_block_reaches_the_caller(
     with pytest.raises(_ProbeError, match="lifespan body"):
         async with app.router.lifespan_context(app):
             raise _ProbeError("lifespan body")
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

@@ -29,7 +29,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PLUGIN = "tool-mcp"
 _SHARED = "shared"

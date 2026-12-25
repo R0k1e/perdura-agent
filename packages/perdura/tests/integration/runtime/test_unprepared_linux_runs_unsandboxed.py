@@ -25,8 +25,6 @@ from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
 from perdura.infra.runtime.sandbox import process_boundary_resolver
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 @pytest.mark.anyio
 async def test_linux_without_bwrap_stays_a_managed_process(

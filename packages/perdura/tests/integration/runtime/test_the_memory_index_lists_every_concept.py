@@ -313,6 +313,3 @@ async def test_written_concepts_are_indexed_and_recalled_with_their_markers(
         assert report["search_paths"] == list(_QUORUM_PATHS), (
             "search ranks the marked concepts by score alone"
         )
-
-
-pytestmark = pytest.mark.contract_family("runtime.memory")

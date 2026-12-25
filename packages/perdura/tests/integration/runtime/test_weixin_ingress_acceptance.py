@@ -31,8 +31,6 @@ from perdura.plugins.gateway.common.attachments import IngressMediaBudget
 from perdura.primitive.backoff import SourceBackoff
 from returns.result import Failure
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 def _message(identity: str = "message-1") -> dict[str, object]:
     return {

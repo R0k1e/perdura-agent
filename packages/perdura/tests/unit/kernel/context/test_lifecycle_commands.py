@@ -43,7 +43,7 @@ from perdura.kernel.context.rows import ContextTransaction, context_record
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 PARENT = ContextId("parent")
 FOREIGN = ContextId("foreign")

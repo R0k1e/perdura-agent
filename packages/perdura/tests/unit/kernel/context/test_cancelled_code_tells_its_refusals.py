@@ -20,7 +20,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _REASON = "Reading bill.txt is not permitted now."
 

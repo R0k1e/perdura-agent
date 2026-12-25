@@ -91,8 +91,6 @@ from perdura.primitive.identities import (
 )
 from starlette.types import Message as ASGIMessage
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 class _UnusedSettingsConfig:
     @property

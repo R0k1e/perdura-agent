@@ -52,8 +52,6 @@ from perdura.sdk import (
 from pydantic import TypeAdapter
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 _KEYED_BACKEND = "keyed-search-backend"

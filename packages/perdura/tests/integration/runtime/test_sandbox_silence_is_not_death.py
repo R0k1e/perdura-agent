@@ -103,7 +103,6 @@ _ACCUMULATE_A_VALUE_THAT_IS_SLOW_TO_SERIALIZE = execute_python_turn(
     "Accumulating a value whose serialization outlasts the silence bound.",
     f"""from pathlib import Path
 
-
 class SlowToSerialize:
     def __reduce__(self):
         private = Path(me.agentdir)
@@ -114,7 +113,6 @@ class SlowToSerialize:
         while not (private / {RELEASE_MARKER_NAME!r}).exists():
             spins += 1
         return (SlowToSerialize, ())
-
 
 accumulated = SlowToSerialize()
 """
@@ -129,12 +127,10 @@ _STOP_THE_SANDBOX_WHILE_IT_SERIALIZES = execute_python_turn(
     """import os
 import signal
 
-
 class StopsWhileSerializing:
     def __reduce__(self):
         os.kill(os.getpid(), signal.SIGSTOP)
         return (StopsWhileSerializing, ())
-
 
 accumulated = StopsWhileSerializing()""",
 )
@@ -579,6 +575,3 @@ async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
 
     assert interrupted.outcome is CodeRunOutcome.INTERRUPTED, interrupted
     assert interrupted.namespace_commit is None
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")

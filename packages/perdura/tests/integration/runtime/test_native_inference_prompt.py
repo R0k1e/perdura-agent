@@ -34,8 +34,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 def _user_contents(payload: object) -> str:
     assert isinstance(payload, dict)

@@ -24,7 +24,7 @@ from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+pytestmark = pytest.mark.anyio
 
 _REFUSED = ProviderRefusal(status=400, body={"error": {"message": "refused"}})
 

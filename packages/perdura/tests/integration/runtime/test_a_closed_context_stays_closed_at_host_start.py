@@ -50,7 +50,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _SPAWN_AND_PARK = execute_python_turn(
     "Provisioning one child and parking.",

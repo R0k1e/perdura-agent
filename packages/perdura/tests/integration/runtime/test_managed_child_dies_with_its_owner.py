@@ -281,6 +281,3 @@ async def test_a_confined_bootstrap_dies_when_its_host_and_broker_die_together(
         survivors = await _survivors_after_bound((started["watched"],))
 
     assert survivors == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.shell")

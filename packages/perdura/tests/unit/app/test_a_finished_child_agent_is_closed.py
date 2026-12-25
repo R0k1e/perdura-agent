@@ -60,7 +60,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.recovery")]
+pytestmark = pytest.mark.anyio
 
 _BELOW = ContextId("context-2")
 _SHARED = ChannelId("shared")

@@ -68,8 +68,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 def _children(host: LaneHost, parent_id: str) -> list[str]:
     directory = host_server_state(host.app).services.runtime.state.contexts

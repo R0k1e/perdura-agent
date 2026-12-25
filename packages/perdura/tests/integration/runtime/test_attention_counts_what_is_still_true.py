@@ -38,11 +38,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _HEARTBEAT = RuntimeDiagnosticCode.HOST_HEARTBEAT_OVERDUE.value
 _RESIDENCY = RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED.value

@@ -109,6 +109,3 @@ async def test_the_fifth_request_carries_each_earlier_call_before_its_result(
     # message of the request.
     assert fifth[-1] is fifth[replayed[3] + 1]
     assert _result(fifth[-1])["outcome"] == "succeeded"
-
-
-pytestmark = pytest.mark.contract_family("runtime.mailbox")

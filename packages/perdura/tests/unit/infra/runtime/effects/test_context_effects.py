@@ -78,7 +78,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
+pytestmark = pytest.mark.anyio
 
 _CALL = OperationId("o_call")
 

@@ -54,8 +54,6 @@ from perdura.primitive.operation_identity import (
     derive_operation_id,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 
 @dataclass(frozen=True)
 class ContextWritePath:

@@ -35,10 +35,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.xdist_group("large-namespace-keeps-its-run"),
-    pytest.mark.contract_family("runtime.namespace"),
-]
+pytestmark = pytest.mark.xdist_group("large-namespace-keeps-its-run")
 
 _FILE_SIZE_LIMIT_MB = 4
 _FILE_SIZE_LIMIT_BYTES = _FILE_SIZE_LIMIT_MB * 1024 * 1024

@@ -22,7 +22,7 @@ from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 

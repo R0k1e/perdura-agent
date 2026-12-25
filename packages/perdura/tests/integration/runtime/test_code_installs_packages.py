@@ -32,7 +32,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
+pytestmark = pytest.mark.anyio
 
 _WHEEL = """import base64, hashlib, io, zipfile
 from pathlib import Path

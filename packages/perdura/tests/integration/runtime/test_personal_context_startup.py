@@ -24,8 +24,6 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.primitive.identities import PrincipalId, RequestId
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.mark.anyio
 async def test_public_factory_opens_with_a_usable_personal_context_and_reopens_it(

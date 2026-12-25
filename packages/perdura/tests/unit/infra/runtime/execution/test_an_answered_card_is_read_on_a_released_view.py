@@ -43,7 +43,7 @@ from perdura.kernel.communication.interaction_commands import (
 from perdura.kernel.context.rows import context_of
 from perdura.primitive.identities import InstanceId, MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _TOOL = "communication.channel.send"
 _LATER = 100

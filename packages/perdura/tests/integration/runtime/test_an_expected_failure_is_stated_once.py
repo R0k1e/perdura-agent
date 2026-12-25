@@ -44,10 +44,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.provider"),
-    pytest.mark.xdist_group("an-expected-failure-is-stated-once"),
-]
+pytestmark = pytest.mark.xdist_group("an-expected-failure-is-stated-once")
 
 _OBSERVATION_KEY = "an-expected-failure-is-stated-once"
 

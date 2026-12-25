@@ -40,11 +40,7 @@ from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicContextControlRequest
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _OPERATOR_CANCELLED = "The operator cancelled this CodeRun"
 _PROCESS_MARK = "PERDURA_TEST_FIRST_PROCESS"

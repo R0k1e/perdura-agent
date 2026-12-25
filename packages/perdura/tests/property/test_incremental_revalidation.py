@@ -159,6 +159,3 @@ def test_every_incremental_verdict_is_the_full_verdict(
             if incremental_error is None:
                 assert validated == oracle
                 installed = validated
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

@@ -30,7 +30,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.secrets")]
+pytestmark = pytest.mark.anyio
 
 _NAME = "SCOPED_TOKEN"  # pragma: allowlist secret
 _FIRST = "first-fake-credential-value"

@@ -10,7 +10,7 @@ from perdura.infra.persistence.security import api_token as credential_module
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from playwright.async_api import async_playwright
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize("idempotency_key", [None, "", " ", "x" * 129])

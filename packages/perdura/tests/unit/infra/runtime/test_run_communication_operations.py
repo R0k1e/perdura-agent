@@ -538,6 +538,3 @@ async def test_interaction_requires_user_before_adding_operator_membership(tmp_p
         assert after.channels == before.channels
         assert after.memberships == before.memberships
         assert after.messages == before.messages
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

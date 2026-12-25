@@ -48,7 +48,7 @@ from perdura.primitive.identities import (
     StepId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _NAME = "keeper"
 _OWNER = ContextId("owner")
@@ -69,7 +69,6 @@ from perdura.abi.plugin.declarations import PluginToolSurfaceDeclaration
 from perdura.abi.plugin.hooks import HookPhase, HookRefusal, HookResult
 from perdura.abi.plugin.host_ports import kernel_op
 from perdura.abi.plugin.resource_driver import HeldResource
-
 
 class Driver:
     """Starts a task that no operation records as its own."""
@@ -97,7 +96,6 @@ class Driver:
             self.task.cancel()
             Path(__MARKER__).write_text("the task was lost")
 
-
 class ListingDriver(Driver):
     def held_by(self, *, context_id):
         if self.task is None:
@@ -107,25 +105,20 @@ class ListingDriver(Driver):
     async def release_held(self, resource, *, context_id):
         await self.stop({}, None)
 
-
 class CountingHook:
     name = "count"
 
     async def run(self, hook_input):
         return HookResult(refusal=HookRefusal(code=SyscallErrorCode("counted"), summary="Counted"))
 
-
 def silent(ctx):
     return Driver()
-
 
 def listing(ctx):
     return ListingDriver()
 
-
 def hook(ctx):
     return CountingHook()
-
 
 def register(ctx):
     def reference(name):

@@ -30,7 +30,6 @@ from perdura.primitive.identities import ContextId, PluginName, PluginVersion
 
 pytestmark = [
     pytest.mark.anyio,
-    pytest.mark.contract_family("public.api"),
     pytest.mark.skipif(
         shutil.which("sandbox-exec") is None,
         reason="This acceptance case exercises the native macOS shell boundary",

@@ -671,6 +671,3 @@ async def test_current_generation_rejects_undecodable_history_during_open(
     assert error.supported_versions == ((1,) if name == "test.recorded" else ())
     assert db_path.read_bytes() == bytes_before
     assert tuple(sorted(path.name for path in tmp_path.iterdir())) == entries_before
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

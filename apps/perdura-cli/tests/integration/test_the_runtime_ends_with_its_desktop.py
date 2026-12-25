@@ -46,8 +46,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 _READY_LINE = b"[api] resident ApplicationServices ready"
 _SHUTDOWN_COMPLETE = "[api] shutdown complete"
 _RESOURCES_RELEASED = "[api] host resources released"

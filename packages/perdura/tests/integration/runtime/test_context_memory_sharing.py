@@ -52,7 +52,6 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
-pytestmark = pytest.mark.contract_family("runtime.memory")
 ROOT = ContextId("personal")
 CHILD = ContextId("research")
 PREFERENCE = "preferences/report-format.md"

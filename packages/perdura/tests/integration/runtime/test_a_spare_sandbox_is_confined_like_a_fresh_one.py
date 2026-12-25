@@ -45,13 +45,10 @@ from perdura.sdk import (
     IdempotencyKey,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="only Seatbelt confines a running interpreter, so spares are macOS-only",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="only Seatbelt confines a running interpreter, so spares are macOS-only",
+)
 
 _OBSERVE = """
 # The instructions name the Host file the Task was given no access to.

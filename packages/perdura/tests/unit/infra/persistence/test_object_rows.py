@@ -58,8 +58,6 @@ from perdura.primitive.identities import (
 from perdura.primitive.setup_phase import SetupPhase
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 
 class _Task(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

@@ -43,8 +43,6 @@ from perdura.primitive.identities import ResourceId
 from reportlab.pdfgen import canvas
 from returns.result import Result
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _MODEL = "model"
 
 

@@ -31,8 +31,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.sdk import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _LIST_WORKSPACE = 'print("listing-of-the-workspace")'
 _READ_NOTES = 'print("contents-of-notes-md")'
 _READ_DATA = 'print("contents-of-data-csv")'

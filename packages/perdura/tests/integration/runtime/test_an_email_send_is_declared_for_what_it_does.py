@@ -67,8 +67,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _RECIPIENTS = ("ops@example.test", "cfo@example.test", "audit@example.test")
 _ATTACHMENT_NAME = "report.bin"
 

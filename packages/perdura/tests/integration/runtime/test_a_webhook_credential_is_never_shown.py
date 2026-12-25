@@ -201,9 +201,6 @@ report = {"endpoint": endpoint, "listed": listed}
         assert secret not in recorded
 
 
-pytestmark = pytest.mark.contract_family("runtime.events")
-
-
 @pytest.mark.anyio
 async def test_ingress_limits_failed_auth_and_preserves_delivery_receipt_idempotency(
     tmp_path: Path,

@@ -109,6 +109,3 @@ async def test_an_install_the_installer_completes_returns_its_output(
     )
 
     assert report == {"raised": None, "keys": ["stderr", "stdout", "warning"]}
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

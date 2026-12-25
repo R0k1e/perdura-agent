@@ -34,8 +34,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _DECLARED_SECONDS = 5.0
 _TRICKLE_INTERVAL_SECONDS = 0.2
 _FIRST_BLOCK = b"x" * 16

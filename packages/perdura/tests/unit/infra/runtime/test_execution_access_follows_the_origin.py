@@ -38,7 +38,7 @@ from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 _CHILD = ContextId("child")
 
 

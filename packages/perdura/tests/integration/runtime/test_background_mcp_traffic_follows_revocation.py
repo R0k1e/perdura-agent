@@ -45,7 +45,7 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from starlette.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
+pytestmark = pytest.mark.anyio
 
 _SERVER_NAME = "background-tools"
 

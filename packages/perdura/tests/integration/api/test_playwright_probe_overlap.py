@@ -13,8 +13,6 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.setup import playwright_runtime_probe as probes
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 
 class _ProbeCancelled(BaseException):
     pass

@@ -276,6 +276,3 @@ result
     message = _value(state)
     assert isinstance(message, str)
     assert "MCP connection requires one exact configured server" in message
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

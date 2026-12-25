@@ -37,11 +37,7 @@ from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.no_dashboard_release_input,
-    pytest.mark.contract_family("runtime.storage"),
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _SCENARIOS = sorted(path.name for path in _RELEASED.iterdir() if path.is_dir())

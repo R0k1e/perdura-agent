@@ -716,6 +716,3 @@ def _runtime_of(app: object) -> ContextHostRuntime:
     if not isinstance(runtime, ContextHostRuntime):
         raise AssertionError(f"expected native Context host runtime, got {runtime!r}")
     return runtime
-
-
-pytestmark = pytest.mark.contract_family("runtime.events")

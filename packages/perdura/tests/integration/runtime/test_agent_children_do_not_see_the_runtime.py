@@ -25,8 +25,6 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.process_boundary import SandboxMode
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 _INSTALL_THE_AGENT_PACKAGE = execute_python_turn(
     "Install a package of my own into my environment.",
     """import zipfile

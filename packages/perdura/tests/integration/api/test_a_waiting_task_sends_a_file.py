@@ -19,10 +19,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.messaging"),
-]
+pytestmark = pytest.mark.anyio
 
 _PLAN_TEXT = "Week 1: ownership and borrowing.\n"
 _SENT_TEXT = "The plan is attached."

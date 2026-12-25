@@ -47,7 +47,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
+pytestmark = pytest.mark.anyio
 
 _PLUGINS = "/ui-api/v1/plugins"
 _MARKETPLACE = "raw.githubusercontent.com"
@@ -224,7 +224,6 @@ _TRY_REVIEWS = """try:
     await mcp.connect("reviews")
 except OperationFailed as error:
     await me.dashboard.send(f"Refused: {error}")"""
-
 
 # A command id such as `mcp-oauth-access-4k2…` is no token.
 _TOKEN = re.compile(r"\b(access|refresh)-\d+\b")

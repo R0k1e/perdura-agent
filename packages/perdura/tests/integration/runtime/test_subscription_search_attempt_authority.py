@@ -73,8 +73,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _MODEL_ID = "subscription-search-fixture"
 _QUERY = "read the selected source"
 

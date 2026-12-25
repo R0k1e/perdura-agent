@@ -50,7 +50,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.recovery")]
+pytestmark = pytest.mark.anyio
 
 _DEFINITIONS = context_message_registry()
 

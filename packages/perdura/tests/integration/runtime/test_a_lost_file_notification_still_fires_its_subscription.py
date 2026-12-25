@@ -39,7 +39,6 @@ compared = await events.subscribe(
 (workdir / "inbox" / "ignored.md").write_text("not a match\\n", encoding="utf-8")""",
 )
 
-
 _READ_THE_FIRES = code_tool_turn(
     "Reading how often each subscription fired.",
     """fires = {
@@ -101,6 +100,3 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
     # One matching file was created in the compared directory, so that
     # subscription fired once although no notification arrived.
     assert run.output == {"inbox/*.txt": 1}
-
-
-pytestmark = pytest.mark.contract_family("runtime.events")

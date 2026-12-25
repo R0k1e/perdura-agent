@@ -38,10 +38,7 @@ from perdura.plugins.builtin.openai_codex_provider.credentials import (
     resolve_codex_credentials,
 )
 
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _VALIDATION_SCRIPTS = (

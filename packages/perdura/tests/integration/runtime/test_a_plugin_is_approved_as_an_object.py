@@ -30,8 +30,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
-
 _NAME, _VERSION, _LATER = "ledger", "0.1.0", "0.2.0"
 _REFUSED = """except OperationFailure as failure:
     assert failure.error.code == "object_permission_required", failure

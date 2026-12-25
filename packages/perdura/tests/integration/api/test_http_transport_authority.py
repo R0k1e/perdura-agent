@@ -376,9 +376,6 @@ async def test_real_host_backend_section_requires_instance_token_before_dispatch
         }
 
 
-pytestmark = pytest.mark.contract_family("public.api")
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "path",

@@ -498,6 +498,3 @@ async def test_the_plugin_runtime_cache_is_neither_listed_nor_judged(
     entries_listed_large = listed_entries[0]
 
     assert entries_listed_large == entries_listed_small
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

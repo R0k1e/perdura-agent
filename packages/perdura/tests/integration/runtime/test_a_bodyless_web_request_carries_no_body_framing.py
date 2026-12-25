@@ -203,6 +203,3 @@ async def test_a_request_without_a_body_declares_none_and_one_with_a_body_keeps_
             **{name: {"raised": None, "status_code": 200} for name in _HANDLES},
             "download": {"raised": None},
         }
-
-
-pytestmark = pytest.mark.contract_family("runtime.web")

@@ -291,6 +291,3 @@ async def test_dashboard_names_8443_occupant_and_refuses_takeover() -> None:
         )
         assert refused.unwrap().phase is DashboardRemoteAccessPhase.CONFLICT
         assert refused.unwrap().reason == access.reason
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

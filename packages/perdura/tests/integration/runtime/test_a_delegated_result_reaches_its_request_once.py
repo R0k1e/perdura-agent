@@ -32,8 +32,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _RETAINED = (
     Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1/delegated"
 )

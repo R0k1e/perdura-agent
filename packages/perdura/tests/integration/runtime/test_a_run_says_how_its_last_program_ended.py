@@ -14,7 +14,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize(

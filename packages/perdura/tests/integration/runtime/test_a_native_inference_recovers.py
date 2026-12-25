@@ -47,7 +47,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.primitive.identities import ContextId, OperationId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _BROKEN = "total = (1 + "
 _OVERLOADED = ProviderRefusal(

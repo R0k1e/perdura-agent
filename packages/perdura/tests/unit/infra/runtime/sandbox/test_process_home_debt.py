@@ -395,10 +395,7 @@ async def test_a_bounded_aclose_names_only_what_it_did_not_confirm(
         await registry.aclose()
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 async def _create_fake_namespace(

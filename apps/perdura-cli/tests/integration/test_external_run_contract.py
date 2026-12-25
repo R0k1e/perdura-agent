@@ -56,12 +56,10 @@ from returns.result import Success
 # force-includes. The dependency is declared rather than assumed present.
 pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
-
 # The locked stdout contract fields: the one result.
 _CONTRACT_RESULT_KEYS = frozenset(
     {"context_id", "outcome", "answer", "error", "question", "remaining"}
 )
-
 
 # The scripted model reply: one code call that writes its report and returns.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
@@ -449,4 +447,4 @@ def test_external_run_contract_golden_subprocess(
             serve_log.close()
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("cli.public")]
+pytestmark = pytestmark

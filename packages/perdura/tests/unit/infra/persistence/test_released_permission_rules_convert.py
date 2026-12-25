@@ -22,8 +22,6 @@ from perdura.infra.persistence.message_log.released_upgrade.permission_rules imp
     rule_stays,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _RELEASED = (
     Path(__file__).parents[3]
     / "fixtures/persisted/released_step_work_1/retired_subscriptions/instance"

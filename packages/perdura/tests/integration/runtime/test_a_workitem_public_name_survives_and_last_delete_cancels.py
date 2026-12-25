@@ -120,6 +120,3 @@ async def test_last_public_delete_cancels_so_a_later_return_ends_the_run(
     state = await host.read(read_test_context_state, StoredContextId(run.context_id))
     (item,) = state.work_items
     assert item.phase is WorkPhase.CANCELLED
-
-
-pytestmark = pytest.mark.contract_family("runtime.work")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import textwrap
 import tomllib
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ from repository_inventory import (
     repository_head_blobs,
     repository_head_regular_files,
 )
+
+# The library tests drive a real browser with.
+_BROWSER_DRIVER = "playwright"
 
 
 class _PytestOptions(BaseModel):
@@ -136,6 +140,8 @@ def _dynamic_module_names(nodes: tuple[ast.AST, ...]) -> set[str]:
                     and isinstance(target.value, str)
                 ):
                     names.add(target.value)
+                    # `-m` on a package runs the package's `__main__`.
+                    names.add(f"{target.value}.__main__")
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if node.value is not None and any(
@@ -147,6 +153,24 @@ def _dynamic_module_names(nodes: tuple[ast.AST, ...]) -> set[str]:
                     for value in ast.walk(node.value)
                     if isinstance(value, ast.Constant) and isinstance(value.value, str)
                 )
+    return names
+
+
+def _child_program_names(source: str) -> set[str]:
+    """Modules imported by a program a module holds as a string to run elsewhere."""
+    if "import " not in source:
+        return set()
+    try:
+        nodes = tuple(ast.walk(ast.parse(textwrap.dedent(source))))
+    except (SyntaxError, ValueError):
+        return set()
+    names = _dynamic_module_names(nodes)
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
     return names
 
 
@@ -222,6 +246,68 @@ def select_unit_files(
         global_paths,
         selection,
     )[0]
+
+
+def select_front_end_files(
+    repository: Path,
+    test_files: tuple[str, ...],
+    source_roots: tuple[str, ...],
+    test_roots: tuple[str, ...],
+    selection: DependenceSelection,
+    front_end_root: str,
+) -> DependenceResult:
+    """Test files that exercise the front end, directly or through test support.
+
+    A test exercises it when its own side of the code imports the browser driver
+    or names a program or directory under the front-end root. Product modules
+    that do so do not count.
+    """
+    try:
+        graph = _build_graph(repository, set(), source_roots, test_roots, selection)
+    except Exception as error:
+        return DependenceResult(
+            files=tuple(sorted(test_files)),
+            fallbacks=(f"graph_failure:{type(error).__name__}",),
+        )
+    support = {
+        path
+        for path in graph.sources
+        if any(_within(path, root) for root in test_roots)
+    }
+    driving = {
+        path
+        for path in support
+        if _exercises_front_end(graph.sources[path], front_end_root)
+    }
+    queue = deque(driving)
+    while queue:
+        dependency = queue.popleft()
+        # A conftest is an edge of every test below it, not a driver of them.
+        if PurePosixPath(dependency).name == "conftest.py":
+            continue
+        for importer in support - driving:
+            if dependency in graph.edges.get(importer, ()):
+                driving.add(importer)
+                queue.append(importer)
+    return DependenceResult(files=tuple(sorted(driving.intersection(test_files))))
+
+
+def _exercises_front_end(source: bytes, front_end_root: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if isinstance(value, str) and value.startswith(f"{front_end_root}/"):
+                return True
+            continue
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            modules = [node.module or ""]
+        else:
+            continue
+        if any(module.split(".")[0] == _BROWSER_DRIVER for module in modules):
+            return True
+    return False
 
 
 def select_test_files_for(
@@ -359,6 +445,7 @@ def _build_graph(
                 strings.add(node.value)
                 if "." in node.value and node.value in modules:
                     names.add(node.value)
+                names.update(_child_program_names(node.value))
         literals[path] = strings
         for name in names:
             parts = name.split(".")

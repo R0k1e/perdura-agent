@@ -11,11 +11,7 @@ from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
 
 # Every test reads one Host's two reads of the Tool directory.
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("public.api"),
-    pytest.mark.xdist_group("tool-directory-reads"),
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.xdist_group("tool-directory-reads")]
 
 
 def _index_by_id(nodes: list[dict[str, object]]) -> dict[str, dict[str, object]]:

@@ -110,8 +110,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 # Half the transport's idle timeout: a connection closed within it was closed by
 # the cancel, not by the idle timeout that would close a leaked one.
 _CLOSED_BEFORE_THE_IDLE_TIMEOUT_SECONDS = (
@@ -186,7 +184,6 @@ wake_handle = wake_session.spawn(
     + return_expression(),
 )
 
-
 _COLLECT_AFTER_SECONDARY_HANDLE_WAKE = execute_python_turn(
     "Reading both terminal Handles and closing their WorkItems.",
     """mailbox = await connecting_0
@@ -241,7 +238,6 @@ await scenario_work.complete()
 """
     + written_report_return("observation_report", return_value=None),
 )
-
 
 _RETURN_AGAIN = "The mailbox is configured."
 
@@ -993,11 +989,9 @@ for label, index, bound in (("index", 7, None), ("max_bytes", 0, 100)):
         refused[label] = True
 downloads = os.path.dirname(first["path"])
 
-
 def digest(path):
     with open(path, "rb") as stream:
         return hashlib.sha256(stream.read()).hexdigest()
-
 
 observation_report = {
     "text": detail["text"].strip(),

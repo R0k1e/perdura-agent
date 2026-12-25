@@ -48,8 +48,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.json import canonical_json
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 
 async def _settle(
     opened,

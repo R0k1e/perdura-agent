@@ -81,11 +81,7 @@ from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_U
 from perdura.primitive.identities import InferenceAddress, OccurredAt, RunId
 from pydantic import BaseModel
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.no_dashboard_release_input,
-    pytest.mark.contract_family("runtime.storage"),
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _SCENARIOS = sorted(path.name for path in _RELEASED.iterdir() if path.is_dir())

@@ -351,6 +351,3 @@ async def test_stdio_initialization_failure_releases_its_registered_process(
     assert process_registry.live_count == 0
     assert executor.process is not None
     assert executor.process.returncode == 7
-
-
-pytestmark = pytest.mark.contract_family("runtime.mcp")

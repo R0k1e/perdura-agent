@@ -14,7 +14,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.code_call_operations import CodeCallContext
 from helpers.context_view import ContextView
@@ -816,6 +815,3 @@ class _UnusedIM:
     ) -> object:
         del request, endpoint_id, interaction, request_message_id
         raise AssertionError("IM delivery is not part of the email lifecycle")
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

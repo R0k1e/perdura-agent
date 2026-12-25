@@ -29,8 +29,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.primitive.identities import CommandId, SecretRevision
 
-pytestmark = pytest.mark.contract_family("runtime.secrets")
-
 _STALLING_NAME = "stalling-store"
 
 _STORE_PROGRAM = execute_python_turn(

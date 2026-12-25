@@ -17,8 +17,6 @@ from perdura.infra.runtime.sandbox.sandbox_channel import SandboxMessageTooLarge
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, write_msg
 from perdura.primitive.identities import ContextId, RunId, StepId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 
 class _Sent:
     def __init__(self) -> None:

@@ -51,8 +51,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.mcp")
-
 _NAME = "registered-tools"
 _BINDING_NAME = "registration-fixture-key"
 _BOUND_VALUE = "local-registration-fixture-value"

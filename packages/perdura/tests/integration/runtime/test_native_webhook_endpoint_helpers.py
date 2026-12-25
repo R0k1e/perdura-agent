@@ -11,10 +11,7 @@ from helpers.webhook_endpoints import (
 from perdura.abi.plugin.webhook import WebhookEndpointId
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @pytest.mark.anyio

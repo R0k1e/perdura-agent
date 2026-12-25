@@ -27,7 +27,7 @@ from perdura.kernel.context.inherited_grants import grants_for_child
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.primitive.identities import ContextId, MessageId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _CHILD = ContextId("child")
 _FOLDER = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/data")

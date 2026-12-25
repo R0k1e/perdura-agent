@@ -15,8 +15,6 @@ from perdura.abi.plugin.manifest import PluginManifest
 from perdura.app.plugin_host.validation.model import RuleId
 from pydantic import TypeAdapter
 
-pytestmark = pytest.mark.contract_family("runtime.plugins")
-
 _SOURCE = """from pydantic import BaseModel, ConfigDict
 from perdura.abi.notice.message_definition import MessageDefinition
 from perdura.abi.notice.message_name import parse_message_name

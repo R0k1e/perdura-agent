@@ -468,10 +468,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
     await _assert_no_watcher(session.watches)
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.handles"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @pytest.mark.anyio

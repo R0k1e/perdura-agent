@@ -29,7 +29,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from playwright.async_api import Page, async_playwright, expect
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _BUDGET_MS = RUNTIME_OBSERVATION_BUDGET_SECONDS * 1000
 

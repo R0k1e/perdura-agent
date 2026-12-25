@@ -11,11 +11,8 @@ import time
 from pathlib import Path
 
 import httpx
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
-
-pytestmark = pytest.mark.contract_family("runtime.host")
 
 # The Host as `perdura` serves it: its own uvicorn server on one bound
 # listener, stopped by closing stdin.

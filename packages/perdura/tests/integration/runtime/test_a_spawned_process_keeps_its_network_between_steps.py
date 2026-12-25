@@ -40,8 +40,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.work")
-
 _COLLECT = execute_python_turn(
     "Collecting the finished command.",
     """result = await invocation

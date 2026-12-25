@@ -34,7 +34,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.primitive.identities import ContextId, LogPosition
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _SCENARIOS = tuple(sorted(item.name for item in _RELEASED.iterdir() if item.is_dir()))

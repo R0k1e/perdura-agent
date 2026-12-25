@@ -209,6 +209,3 @@ async def test_public_primitive_boundaries(
             assert ("workspace.secrets.store", "succeeded") in primitive_operations
             assert primitive_step_detail.finish_reason == "tool_calls"
             assert inference.request_count == recorded_request_count
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

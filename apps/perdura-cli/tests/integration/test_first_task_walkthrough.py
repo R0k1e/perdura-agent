@@ -260,6 +260,3 @@ def test_status_keeps_missing_optional_browser_out_of_core_verdict(
     assert current["sandbox"]["state"] == "unknown"
     assert (instance / "runtime_status.json").read_bytes() == recorded
     assert retained_events.read_bytes() == b"historical local events\n"
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

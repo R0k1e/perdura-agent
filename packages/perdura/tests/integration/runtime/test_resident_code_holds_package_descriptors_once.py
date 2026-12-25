@@ -32,7 +32,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
+pytestmark = pytest.mark.anyio
 
 _CONTEXTS = 20
 # On Linux the source that outlives a code process holds each package file by an

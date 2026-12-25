@@ -26,8 +26,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.events")
-
 _TIMER_FIRES = 4
 _TIMER_INTERVAL_SECONDS = 4.0
 

@@ -24,8 +24,6 @@ from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.sdk import Client
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 # Each reuse probe is started in one CodeRun and awaited to its result in the
 # next; the Context's namespace keeps them between the two.
 _SPAWN_PROGRAM = execute_python_turn(

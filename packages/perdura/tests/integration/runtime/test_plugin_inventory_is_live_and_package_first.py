@@ -388,6 +388,3 @@ def test_plugin_source_on_disk_is_not_an_installed_package(tmp_path: Path) -> No
         PluginArtifactLocation.BUILTIN,
         PluginArtifactLocation.CATALOG,
     }, f"an admitted package lives in the Catalog or is host-owned: {locations}"
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

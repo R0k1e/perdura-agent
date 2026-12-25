@@ -16,8 +16,6 @@ from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
 _INBOUND_TEXT = "Operator message whose reply Handle must outlive its CodeRun."
 _FIRST_REPLY = "First reply, sent in the code that received the message."
 _LATER_REPLY = "Second reply, sent one CodeRun later from the same held Handle."

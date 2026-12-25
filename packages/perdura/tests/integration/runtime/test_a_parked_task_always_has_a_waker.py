@@ -54,6 +54,3 @@ async def test_a_step_that_searches_and_suspends_stays_waiting(
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             assert not snapshot.open_code_runs
             assert inference.request_count == 2
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

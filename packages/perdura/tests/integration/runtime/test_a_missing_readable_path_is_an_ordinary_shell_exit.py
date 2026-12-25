@@ -10,8 +10,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 
 @pytest.mark.anyio
 async def test_a_missing_readable_file_returns_a_nonzero_shell_result(

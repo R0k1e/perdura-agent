@@ -58,7 +58,7 @@ from perdura.kernel.communication.pending_requests import (
 )
 from perdura.primitive.identities import ChannelId, ContextId, MessageId, OccurredAt
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _ELSEWHERE = ChannelId("elsewhere")
 _CHILD = ContextId("child")

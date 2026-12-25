@@ -40,11 +40,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.sdk import ContextId
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.execution"),
-]
-
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 # The Step's whole block is one bare call: no print, no show, no assignment.
 _BARE_INFO_PROGRAM = execute_python_turn(

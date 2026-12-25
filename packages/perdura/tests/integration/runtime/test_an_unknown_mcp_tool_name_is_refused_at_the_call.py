@@ -88,8 +88,6 @@ from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import MCPServerConfig, McpTransport
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.mcp")
-
 _RECORDING_SERVER = (
     Path(__file__).resolve().parents[2] / "fixtures" / "recording_mcp_server.py"
 )

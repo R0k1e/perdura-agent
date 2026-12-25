@@ -27,8 +27,6 @@ from perdura.infra.runtime.sandbox.process_state import (
 from perdura.kernel.config import SecurityConfig
 from perdura.primitive.identities import ContextId, RunId, StepId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _AGENT = f"{CODE_RUN_FILENAME_PREFIX}checked>"
 _LIBRARY = "/site-packages/library.py"
 _CALLS = {

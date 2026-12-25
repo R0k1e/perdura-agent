@@ -51,8 +51,6 @@ from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ChannelId, InstanceId, MessageId, OccurredAt
 from pydantic import BaseModel
 
-pytestmark = pytest.mark.contract_family("runtime.communication")
-
 _OWNER = IMProfileOwner.instance()
 _CHAT = ChannelId("chat")
 _ELSEWHERE = ChannelId("elsewhere")

@@ -299,6 +299,3 @@ async def test_committed_messages_add_records_only_for_the_entities_they_create(
         state = await view_context(opened.contexts, context_id)
         assert not state.open_operations
         assert len(state.operations_of(claim.claim_id)) == 6
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

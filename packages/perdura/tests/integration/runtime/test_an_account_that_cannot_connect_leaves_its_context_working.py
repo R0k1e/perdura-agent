@@ -13,7 +13,7 @@ from helpers.queued_inference import (
 )
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 
 async def _configure(host: LaneHost, name: str, secret: str) -> None:

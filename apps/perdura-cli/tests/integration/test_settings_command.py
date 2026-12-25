@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 
 import anyio
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 
@@ -225,6 +224,3 @@ def test_a_bound_is_enforced_once(tmp_path: Path) -> None:
     assert exit_code != 0
     assert stdout.strip() == ""
     assert "observation_window_ceiling" in stderr
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

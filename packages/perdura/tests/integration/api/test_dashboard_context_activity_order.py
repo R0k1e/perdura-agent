@@ -23,7 +23,7 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _RECORD_ACTIVITY = execute_python_turn(
     "Recording one Step for the Context activity directory.",

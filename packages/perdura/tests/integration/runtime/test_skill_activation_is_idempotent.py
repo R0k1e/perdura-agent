@@ -348,6 +348,3 @@ async def test_native_skill_mutation_preserves_admission_and_survives_reopen(
                 )
                 assert continued.current_execution_skills == ()
                 assert inactive.inferences[0].effective_skills == (pin,)
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

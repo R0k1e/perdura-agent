@@ -12,7 +12,7 @@ from perdura.abi.execution.syscall import OperationPhase
 from perdura.kernel.context.delegation import AWAIT_WORK_COMPLETION
 from perdura.primitive.identities import MessageId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.work")]
+pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize(

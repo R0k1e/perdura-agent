@@ -23,10 +23,7 @@ from perdura.kernel.context.events.models import EventFired
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.xdist_group("an-event-firing-states-what-happened"),
-]
+pytestmark = pytest.mark.xdist_group("an-event-firing-states-what-happened")
 
 _OBSERVATION_KEY = "an-event-firing-states-what-happened"
 

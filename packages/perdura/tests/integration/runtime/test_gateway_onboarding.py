@@ -401,6 +401,3 @@ async def test_an_earlier_default_model_can_be_chosen_again(tmp_path: Path) -> N
             )
         )
         assert harness.actor.state.settings.default_model_id == chosen
-
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")

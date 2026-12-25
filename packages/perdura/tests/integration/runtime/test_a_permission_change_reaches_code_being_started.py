@@ -28,7 +28,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmiss
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.now import ContextNow
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_code_starts_under_permissions_changed_while_its_process_opens(

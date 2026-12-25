@@ -31,8 +31,6 @@ from perdura.plugins.builtin.email.imap_fetch import (
     uid_sets,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _PLAIN = b'("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)'
 _ATTACHED = (
     b'(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)'

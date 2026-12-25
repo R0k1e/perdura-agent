@@ -241,6 +241,3 @@ async def test_context_channel_stream_survives_code_completion(
                     await _await_stage("close_channel_stream", 5.0, stream_task)
 
     assert str(posted.unwrap().message_id).encode() in streamed
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

@@ -26,7 +26,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _COMMAND = OperationId("command")
 

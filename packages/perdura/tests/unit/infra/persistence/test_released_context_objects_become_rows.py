@@ -50,8 +50,6 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import JsonValue
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _FIXTURES = Path(__file__).parents[3] / "fixtures" / "persisted"
 _STEPS = _FIXTURES / "released_step_work_1"
 _INPUTS = ("context.inbox_entry", "context.inbox_settled")

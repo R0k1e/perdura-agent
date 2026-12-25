@@ -262,6 +262,3 @@ async def _assert_predecision_boot_failure_continues(
     outcome = run_outcome(snapshot)
     assert outcome.status is RunOutcomeStatus.RETURNED, (outcome.error, settled)
     assert outcome.output == "reachable"
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

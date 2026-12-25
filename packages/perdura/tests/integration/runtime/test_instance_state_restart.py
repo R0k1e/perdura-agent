@@ -85,6 +85,3 @@ async def test_instance_state_restart_rebuilds_setup_and_context_directory(
     assert tuple(
         entry.intent.context_id for entry in recovered_state.contexts.entries
     ) == (ContextId("context-1"),)
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

@@ -33,11 +33,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
-
+pytestmark = pytest.mark.no_dashboard_release_input
 
 # Without anything to observe a Context rests, and nothing observes it.
 _WATCH = execute_python_turn(

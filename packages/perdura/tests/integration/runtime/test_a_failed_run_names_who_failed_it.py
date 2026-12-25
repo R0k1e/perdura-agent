@@ -36,10 +36,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.xdist_group("a-failed-run-names-who-failed-it"),
-]
+pytestmark = pytest.mark.xdist_group("a-failed-run-names-who-failed-it")
 
 _SAME_FAILING_CODE = execute_python_turn(
     "Reading a file that is not there.",

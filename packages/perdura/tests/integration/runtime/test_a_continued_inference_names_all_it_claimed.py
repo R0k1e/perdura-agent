@@ -32,7 +32,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.provider")]
+pytestmark = pytest.mark.anyio
 
 _OVERFLOW = ProviderRefusal(
     status=400,

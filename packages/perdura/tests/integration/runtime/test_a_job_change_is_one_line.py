@@ -442,6 +442,3 @@ async def test_a_title_change_is_recorded_without_agent_delivery_or_waking(
     assert state.record.title == "Renamed Context"
     assert state.record.instructions == current.instructions
     assert state.record.revision == current.revision + 1
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

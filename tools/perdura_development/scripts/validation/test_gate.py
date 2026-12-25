@@ -68,6 +68,7 @@ from schedule_weights import (
 from test_dependence import (
     DependenceSelection,
     ImportBoundary,
+    select_front_end_files,
     select_test_files_for,
     select_unit_files,
 )
@@ -161,9 +162,6 @@ CONTROLLED_TEST_ROOTS = (
     (REPO_ROOT / "apps/perdura-cli/tests").resolve(),
 )
 FRONT_END_ROOT = "apps/dashboard-web"
-_CONTRACT_FAMILY_PATTERN = re.compile(
-    r"pytest\.mark\.contract_family\(\s*[\"']([^\"']+)[\"']\s*\)"
-)
 
 
 def _front_end_test_command() -> list[str]:
@@ -859,21 +857,13 @@ class ChangedImpact(BaseModel):
     name: str = Field(min_length=1)
     paths: tuple[str, ...] = Field(min_length=1)
     tests: tuple[str, ...] = ()
-    families: tuple[str, ...] = ()
     requirement: ChangedRequirement
-
-
-class ContractFamily(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str = Field(min_length=1)
 
 
 class IntegrationAssetObservation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     node_id: str = Field(min_length=1)
-    family: str = Field(min_length=1)
     group: str | None
     seconds: float = Field(ge=0.0)
 
@@ -882,7 +872,6 @@ class IntegrationAssetInventoryItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     node_id: str = Field(min_length=1)
-    family: str = Field(min_length=1)
 
 
 def _read_integration_asset_observations(
@@ -905,42 +894,13 @@ def _read_integration_asset_inventory(
     return tuple(inventory)
 
 
-def _integration_family_inventory(
-    inventory: tuple[IntegrationAssetInventoryItem, ...],
-) -> dict[str, tuple[int, int]]:
-    unique: dict[str, str] = {}
-    for item in inventory:
-        previous = unique.get(item.node_id)
-        if previous is not None and previous != item.family:
-            raise ValueError(
-                "location=test_gate._integration_family_inventory "
-                "cause=node has conflicting family owners "
-                f"context=node_id={item.node_id!r} owners={(previous, item.family)!r}"
-            )
-        unique[item.node_id] = item.family
-    family_files: dict[str, set[str]] = {}
-    family_nodes: dict[str, int] = {}
-    for node_id, family in unique.items():
-        family_files.setdefault(family, set()).add(node_id.split("::", maxsplit=1)[0])
-        family_nodes[family] = family_nodes.get(family, 0) + 1
-    return {
-        family: (len(files), family_nodes[family])
-        for family, files in sorted(family_files.items())
-    }
-
-
 def _report_integration_assets(report_root: Path) -> None:
     observations = _read_integration_asset_observations(report_root)
     inventory = _read_integration_asset_inventory(report_root)
-    family_summary = _integration_family_inventory(inventory)
     typer.echo(
         f"mode=final integration_asset_nodes={len({item.node_id for item in inventory})} "
         f"integration_asset_groups={len({item.group for item in observations if item.group is not None})}"
     )
-    for family, (files, nodes) in family_summary.items():
-        typer.echo(
-            f"mode=final integration_asset_family={family} files={files} nodes={nodes}"
-        )
 
 
 class ChangedGate(BaseModel):
@@ -1027,7 +987,6 @@ class TestGateManifest(BaseModel):
     compatibility_final: GateShard
     targeted: dict[str, GateShard]
     changed: ChangedGate
-    contract_families: tuple[ContractFamily, ...] = ()
     selection: DependenceSelection = Field(default_factory=DependenceSelection)
 
 
@@ -1155,7 +1114,6 @@ def _gate_summary(output: str) -> str:
         "selected=",
         "selected_unit=",
         "unit_fallback=",
-        "affected_integration_family=",
         "pytest_started=",
         "requires_final=",
         "validation=",
@@ -1663,29 +1621,9 @@ def _changed_selection(
     return selected, requires_final
 
 
-def _affected_contract_families(
-    impacts: tuple[ChangedImpact, ...], changed_paths: tuple[str, ...]
-) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            {
-                family
-                for impact in impacts
-                if any(
-                    _path_matches(path, source)
-                    for path in changed_paths
-                    for source in impact.paths
-                )
-                for family in impact.families
-            }
-        )
-    )
-
-
 @dataclass(frozen=True)
 class MemberIntegrationSelection:
     files: tuple[str, ...]
-    family_paths: dict[str, tuple[str, ...]]
     reached: dict[str, tuple[str, ...]]
     fallbacks: dict[str, tuple[str, ...]]
     changed_tests: tuple[str, ...]
@@ -1713,65 +1651,74 @@ _DASHBOARD_REACH = ImportBoundary(
 )
 
 
+def _drives_front_end(path: str) -> bool:
+    """Whether a browser loading the Dashboard can observe a change to this path."""
+    if path in _GENERATED_CLIENT_SCHEMAS:
+        return True
+    return (
+        _path_matches(path, FRONT_END_ROOT)
+        and _FRONT_END_TEST_FILE.search(path) is None
+        and not path.endswith(".md")
+    )
+
+
 def select_member_integration(
     repository: Path,
     manifest: TestGateManifest,
     changed_paths: tuple[str, ...],
-    families: frozenset[str],
-    file_owners: Mapping[str, str],
+    integration_files: tuple[str, ...],
 ) -> MemberIntegrationSelection:
-    """Select declared families, reaching test files and changed test files.
+    """Select changed test files and the files that reach each changed path.
 
-    A declared family impact selects its whole families. Other governed Python
-    sources, and test helpers, conftest modules and fixtures under the test
-    roots, select the integration test files that reach them through the
+    Governed sources, and test helpers, conftest modules and fixtures under the
+    test roots, select the integration test files that reach them through the
     committed import graph. A conftest reaches every test below its directory.
-    Paths nothing can be derived for select every family.
+    A path a browser loads selects the files that exercise the front end. A global
+    input, or a source path the graph cannot place, selects every file.
     """
     changed = manifest.changed
-    path_families: dict[str, set[str]] = {}
     fallbacks: dict[str, tuple[str, ...]] = {}
     changed_tests: list[str] = []
     graph_paths: list[str] = []
     support_paths: set[str] = set()
+    browser_paths: list[str] = []
     for path in sorted(set(changed_paths)):
-        if path in file_owners:
+        if path in integration_files:
             changed_tests.append(path)
-        affected = {
-            family
-            for impact in changed.impacts
-            if any(_path_matches(path, source) for source in impact.paths)
-            for family in impact.families
-        }
         if any(_path_matches(path, source) for source in changed.global_paths):
             fallbacks[path] = ("global_input",)
-        elif affected:
-            path_families[path] = affected
+        elif _drives_front_end(path):
+            browser_paths.append(path)
         elif any(_path_matches(path, root) for root in changed.source_roots):
-            if any(
-                _path_matches(path, root)
-                for loader in manifest.selection.dynamic_loaders
-                for root in loader.paths
-            ):
-                fallbacks[path] = ("dynamic_plugin_or_tool",)
-            elif not path.endswith(".py"):
-                fallbacks[path] = ("no_static_import_for_data",)
-            else:
-                graph_paths.append(path)
+            graph_paths.append(path)
         elif any(
             _path_matches(path, root) for root in manifest.test_roots
         ) and not _is_pytest_test_file(Path(path)):
             # Test support reaches only the tests that import or read it, so
-            # no reach selects nothing rather than every family.
+            # no reach selects nothing rather than every file.
             graph_paths.append(path)
             support_paths.add(path)
 
     reached: dict[str, tuple[str, ...]] = {}
+    if browser_paths:
+        browser = select_front_end_files(
+            repository,
+            integration_files,
+            changed.source_roots,
+            manifest.test_roots,
+            manifest.selection,
+            FRONT_END_ROOT,
+        )
+        for path in browser_paths:
+            if browser.fallbacks:
+                fallbacks[path] = browser.fallbacks
+            else:
+                reached[path] = browser.files
     if graph_paths:
         results = select_test_files_for(
             repository,
             tuple((path,) for path in graph_paths),
-            tuple(file_owners),
+            integration_files,
             changed.source_roots,
             manifest.test_roots,
             (),
@@ -1786,73 +1733,16 @@ def select_member_integration(
             elif path not in support_paths:
                 fallbacks[path] = ("no_integration_import_reach",)
 
-    family_paths: dict[str, list[str]] = {}
-    for path in sorted(path_families.keys() | fallbacks.keys()):
-        for family in families if path in fallbacks else path_families[path]:
-            family_paths.setdefault(family, []).append(path)
     selected = set(changed_tests)
     selected.update(file for files in reached.values() for file in files)
-    selected.update(
-        path for path, family in file_owners.items() if family in family_paths
-    )
+    if fallbacks:
+        selected.update(integration_files)
     return MemberIntegrationSelection(
         files=tuple(sorted(selected)),
-        family_paths={
-            family: tuple(paths) for family, paths in sorted(family_paths.items())
-        },
         reached=dict(sorted(reached.items())),
         fallbacks=dict(sorted(fallbacks.items())),
         changed_tests=tuple(changed_tests),
     )
-
-
-def _declared_contract_families(test_file: Path) -> tuple[str, ...]:
-    return tuple(
-        _CONTRACT_FAMILY_PATTERN.findall(test_file.read_text(encoding="utf-8"))
-    )
-
-
-def _registered_contract_families(
-    manifest: TestGateManifest, mode: GateMode
-) -> frozenset[str]:
-    registered_families = tuple(family.name for family in manifest.contract_families)
-    registered = frozenset(registered_families)
-    if len(registered_families) != len(registered):
-        _fail(
-            mode,
-            GATE_MANIFEST,
-            "contract family names must be unique",
-            f"families={registered_families}",
-        )
-    unknown = {
-        family for impact in manifest.changed.impacts for family in impact.families
-    } - registered
-    if unknown:
-        _fail(
-            mode,
-            GATE_MANIFEST,
-            "impact names an unknown contract family",
-            f"unknown={sorted(unknown)}",
-        )
-    return registered
-
-
-def _integration_file_owners(
-    files: set[Path], registered: frozenset[str], mode: GateMode
-) -> dict[str, str]:
-    owners: dict[str, str] = {}
-    for test_file in sorted(files):
-        relative = test_file.relative_to(REPO_ROOT).as_posix()
-        declared = _declared_contract_families(test_file)
-        if len(declared) != 1 or declared[0] not in registered:
-            _fail(
-                mode,
-                relative,
-                "integration file must declare exactly one registered contract family",
-                f"declared={declared} registered={sorted(registered)}",
-            )
-        owners[relative] = declared[0]
-    return owners
 
 
 def _validate_final(
@@ -1911,11 +1801,6 @@ def _validate_final(
             "final shard ownership is incomplete",
             f"missing={sorted(str(path.relative_to(REPO_ROOT)) for path in missing)}",
         )
-    _integration_file_owners(
-        integration_files | dedicated_files,
-        _registered_contract_families(manifest, GateMode.FINAL),
-        GateMode.FINAL,
-    )
     _require_shared_worker_budget(manifest, SIGNETUM_MANIFEST)
     return len(unit_files), len(integration_files), len(compatibility_files)
 
@@ -4473,8 +4358,7 @@ def static(
     check left out with `--without`.
     """
     manifest = _load_manifest(DEFAULT_CONFIG, GateMode.FINAL)
-    # Shard and contract family ownership: a shard with one file that declares
-    # no registered family stops before it runs any test.
+    # Shard ownership: a file outside every shard stops before any test runs.
     _validate_final(
         manifest,
         _resolve_test_roots(manifest.test_roots, GateMode.FINAL),
@@ -4512,9 +4396,6 @@ def changed(
     selected, requires_final = _changed_selection(
         manifest, resolved_changed_paths, test_roots, inventory
     )
-    affected_families = _affected_contract_families(
-        manifest.changed.impacts, resolved_changed_paths
-    )
     selected_targets = tuple(
         str(path.relative_to(REPO_ROOT)) for path in sorted(selected)
     )
@@ -4530,8 +4411,6 @@ def changed(
     if explain:
         for selected_target in selected_targets:
             typer.echo(f"selected={selected_target}")
-        for family in affected_families:
-            typer.echo(f"affected_integration_family={family}")
     if validate_only:
         typer.echo("pytest_started=false")
         return
@@ -4956,30 +4835,31 @@ def _signetum_member_integration(
     inventory = _repository_inventory(mode)
     spec = _final_shard(manifest, FinalShard.INTEGRATION)
     paths, excludes = _validated_shard_paths(spec, mode, test_roots)
-    registered = _registered_contract_families(manifest, mode)
-    owners = _integration_file_owners(
-        _test_files(paths, excludes, inventory), registered, mode
-    )
     selection = select_member_integration(
-        REPO_ROOT, manifest, changed_paths, registered, owners
+        REPO_ROOT,
+        manifest,
+        changed_paths,
+        tuple(
+            sorted(
+                path.relative_to(REPO_ROOT).as_posix()
+                for path in _test_files(paths, excludes, inventory)
+            )
+        ),
     )
     typer.echo(
         f"mode={phase} changed_paths={len(changed_paths)} "
-        f"integration_selected_families={len(selection.family_paths)} "
         f"integration_reaching_paths={len(selection.reached)} "
         f"integration_selected_files={len(selection.files)}"
     )
-    for family, reasons in selection.family_paths.items():
-        typer.echo(f"affected_integration_family={family} paths={json.dumps(reasons)}")
     for path, files in selection.reached.items():
         typer.echo(f"reaching_integration_path={json.dumps(path)} files={len(files)}")
     for path, reasons in selection.fallbacks.items():
         typer.echo(
-            f"integration_fallback=all-families path={json.dumps(path)} "
+            f"integration_fallback=all-files path={json.dumps(path)} "
             f"reasons={json.dumps(reasons)}"
         )
     for path in selection.changed_tests:
-        typer.echo(f"changed_integration_test={path} family={owners[path]}")
+        typer.echo(f"changed_integration_test={path}")
     if not selection.files:
         if base and not validate_only:
             record_pass(REPO_ROOT, _MEMBER_INTEGRATION_RECORD, base)

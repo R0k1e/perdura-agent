@@ -37,8 +37,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 async def _create(host: LaneHost, key: str) -> ContextId:
     created = await host.sdk.contexts.create(

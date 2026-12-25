@@ -19,8 +19,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.primitive.identities import MessageId, OccurredAt
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 SHORT = 100
 LONG = 10_000
 SAMPLES = 200

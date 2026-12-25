@@ -4,7 +4,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.lived_context import CONTEXT_COMMANDS, LivedContext, open_lived_context
 from perdura.abi.execution.deadline import LocalDeadline
@@ -32,8 +31,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 def _directory(context_id: ContextId) -> ContextDirectory:

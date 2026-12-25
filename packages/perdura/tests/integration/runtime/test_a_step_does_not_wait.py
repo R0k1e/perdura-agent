@@ -290,7 +290,6 @@ _READ_THE_INSTALL = execute_python_turn(
     except OperationFailed as exc:
         return exc.exit_code
 
-
 sync_result = await synced
 install_report = {
     "library_exit_code": await refused_exit_code(library_write),
@@ -347,6 +346,3 @@ async def test_uv_installs_with_its_task_cache_while_home_stays_unwritable(
     assert install["home_exit_code"] != 0, install
     assert install["library_exit_code"] != 0, install
     assert written == []
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

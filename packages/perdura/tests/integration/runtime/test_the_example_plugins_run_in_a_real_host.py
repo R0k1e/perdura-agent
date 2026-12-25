@@ -26,7 +26,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _EXAMPLES = Path(__file__).resolve().parents[5] / "examples" / "plugins"
 
@@ -87,10 +87,8 @@ class ExampleNoted(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     text: str
 
-
 def reduce_noted(state: BaseModel, message: object) -> BaseModel:
     raise RuntimeError("the runtime called the reducer of a package")
-
 
 def message_definitions(*, scope):
     from perdura.abi.notice.message_definition import MessageDefinition
@@ -106,7 +104,6 @@ def message_definitions(*, scope):
             reducer=reduce_noted,
         ),
     )
-
 
 def message_presentations():
     return ()

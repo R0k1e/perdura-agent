@@ -19,7 +19,6 @@ from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("cli.public")
 _STORES = (
     Path(__file__).resolve().parents[4]
     / "packages/perdura/tests/fixtures/persisted/released_step_work_1"

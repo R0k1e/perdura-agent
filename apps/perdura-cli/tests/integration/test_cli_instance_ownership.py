@@ -18,8 +18,6 @@ from perdura.infra.runtime.instance_lock import (
     instance_lock_path,
 )
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 def test_settings_get_reads_committed_settings_while_instance_is_owned(
     tmp_path: Path,

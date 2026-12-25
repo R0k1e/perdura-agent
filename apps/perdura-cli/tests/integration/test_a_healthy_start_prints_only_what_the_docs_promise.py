@@ -17,10 +17,7 @@ from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 # The emitting function of every console record a healthy start may print at
 # INFO: the guide's lines, the ready marker and the stop that --check-and-stop

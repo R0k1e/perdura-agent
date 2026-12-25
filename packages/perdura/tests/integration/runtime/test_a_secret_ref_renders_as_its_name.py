@@ -27,10 +27,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.security import secret_placeholder
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.secrets"),
-]
+pytestmark = pytest.mark.anyio
 
 _SECRET_NAME = "svc"  # pragma: allowlist secret
 _STORED_TOKEN = "s3cret-token"  # pragma: allowlist secret

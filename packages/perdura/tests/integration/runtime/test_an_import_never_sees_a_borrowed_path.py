@@ -7,11 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 
 _SCENARIO = """
 import importlib
@@ -41,7 +38,6 @@ gate.import_held = threading.Event()
 gate.load_returned = threading.Event()
 sys.modules[gate.__name__] = gate
 
-
 class HoldThisPath:
     def find_spec(self, fullname, target=None):
         if fullname == 'borrowed_path_probe':
@@ -50,12 +46,10 @@ class HoldThisPath:
                 raise RuntimeError('Plugin first use did not return')
         return None
 
-
 sys.path_importer_cache[gate_entry] = HoldThisPath()
 sys.path.extend([gate_entry, installed_entry])
 original_path = tuple(sys.path)
 outcome = {}
-
 
 def import_installed():
     if not gate.loading.wait(30):
@@ -65,7 +59,6 @@ def import_installed():
         outcome['import'] = importlib.import_module('borrowed_path_probe').VALUE
     except Exception as error:
         outcome['import'] = str(error)
-
 
 thread = threading.Thread(target=import_installed)
 thread.start()

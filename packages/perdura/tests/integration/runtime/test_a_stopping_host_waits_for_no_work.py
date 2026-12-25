@@ -28,7 +28,7 @@ from perdura.infra.runtime.stop_budget import (
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.contract_family("runtime.execution"), pytest.mark.anyio]
+pytestmark = pytest.mark.anyio
 
 # The model waits for its code far longer than a Host may take to stop.
 _WINDOW_SECONDS = 600.0

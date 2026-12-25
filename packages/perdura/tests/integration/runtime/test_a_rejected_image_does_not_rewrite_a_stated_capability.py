@@ -558,6 +558,3 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
         ]
         assert len(standing_in) == 1
     assert _states_vision() is True
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

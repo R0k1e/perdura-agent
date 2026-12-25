@@ -809,6 +809,3 @@ def test_a_forged_candidate_id_is_refused_before_any_admission(tmp_path: Path) -
             for family in client.get("/ui-api/v1/plugins/catalog").json()["packages"]
         }
         assert after == before
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

@@ -34,8 +34,6 @@ from perdura.abi.json import JsonObject
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 _CANCEL_PROGRAM = execute_python_turn(
     "Cancel an external invocation and keep using its own session.",
     """session = await shell.new_session()
@@ -226,7 +224,6 @@ observation_report = {
     + written_report_return("observation_report"),
 )
 
-
 _SESSION_SHELL_SPEAKS_PROGRAM = execute_python_turn(
     "Run an ordinary command in a session whose own bash writes to stderr.",
     """session = await shell.new_session()
@@ -261,7 +258,6 @@ await session.close()
     + written_report_return("observation_report"),
 )
 
-
 _OUTCOME_PROGRAM = execute_python_turn(
     "Read a command that exits 1 and one that runs past its timeout.",
     """session = await shell.new_session()
@@ -289,7 +285,6 @@ await session.close()
 """
     + written_report_return("observation_report"),
 )
-
 
 _SHELL_INVOCATION_SCENARIOS = {
     "cancel": (_CANCEL_PROGRAM, "cancel one external shell invocation"),

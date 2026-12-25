@@ -24,7 +24,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.secrets")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_secrets_1"
 

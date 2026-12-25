@@ -47,7 +47,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.primitive.identities import ContextId
 from PIL import Image
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RULE = "Quote every price in kroner."
 

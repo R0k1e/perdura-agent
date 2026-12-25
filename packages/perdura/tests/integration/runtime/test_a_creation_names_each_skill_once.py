@@ -6,11 +6,7 @@ import pytest
 from helpers.native_external_runs import native_external_runs
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    # This Actor/API composition never launches the product Host.
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @pytest.mark.anyio

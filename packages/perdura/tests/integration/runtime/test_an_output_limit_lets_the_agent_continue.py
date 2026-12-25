@@ -42,8 +42,6 @@ _PARSED_SOURCE = "kept = 1\nprint(kept)\n"
 # A model reply that ends the inference closes each script.
 _ENDING = 1
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 
 def _print(ordinal: int) -> ScriptedTurn:
     """A CodeRun that runs and observes something no earlier one observed."""

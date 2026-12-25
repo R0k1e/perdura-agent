@@ -49,10 +49,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _intent(

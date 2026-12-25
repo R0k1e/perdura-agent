@@ -1366,6 +1366,3 @@ setup_handle = comms.email.setup.refresh(setup_handle.session_id)
     assert resolve(MICROSOFT_REFRESH_FIELD) == rotated
     record = MicrosoftSignInRecord.model_validate_json(resolve(MICROSOFT_SIGN_IN_FIELD))
     assert str(record.tenant_id) == tenant
-
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")

@@ -48,10 +48,7 @@ from perdura.primitive.identities import ContextId, OperationId
 
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
-pytestmark = [
-    pytest.mark.xdist_group("handle-row-states-its-operation"),
-    pytest.mark.contract_family("runtime.handles"),
-]
+pytestmark = pytest.mark.xdist_group("handle-row-states-its-operation")
 
 _OBSERVATION_KEY = "handle-row-operation"
 

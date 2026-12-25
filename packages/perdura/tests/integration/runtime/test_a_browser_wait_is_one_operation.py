@@ -21,7 +21,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.browser")]
+pytestmark = pytest.mark.anyio
 
 _WAIT = "browser.page.wait_for_function"
 _LONG_MS = 600_000

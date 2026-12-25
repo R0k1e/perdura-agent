@@ -390,9 +390,6 @@ async def test_package_oauth_materializes_bearer_and_reaches_real_mcp_call(
         )
 
 
-pytestmark = pytest.mark.contract_family("runtime.mcp")
-
-
 @pytest.mark.asyncio
 async def test_mcp_fixture_lifetimes_preserve_process_signal_and_sse_state() -> None:
     signals = (signal.SIGINT, signal.SIGTERM)

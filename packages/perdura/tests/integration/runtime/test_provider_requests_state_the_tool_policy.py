@@ -55,8 +55,6 @@ from perdura.plugins.builtin.openai_codex_provider.service import (
     HttpxCodexResponsesClient,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _MODEL = "model"
 _PARAMETERS = {"type": "object", "properties": {"code": {"type": "string"}}}
 _TOOL = {

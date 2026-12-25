@@ -86,8 +86,6 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as PublicContextId
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _QR_SCAN_URL = "https://weixin.example.test/confirmation-wake-qr"
 _ACCOUNT_ID = "weixin-account-42"
 _SETUP_PERSON = "weixin-user-42"

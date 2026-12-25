@@ -43,7 +43,7 @@ from perdura.primitive.identities import (
     RunId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _IDENTITY = FilesystemIdentity(
     instance_id="instance",

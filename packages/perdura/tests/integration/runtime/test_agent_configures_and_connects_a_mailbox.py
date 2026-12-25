@@ -363,6 +363,3 @@ async def test_an_unrelated_tls_connection_is_unaffected(tmp_path: Path) -> None
         finally:
             await adapter.disconnect()
             listener.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.mailbox")

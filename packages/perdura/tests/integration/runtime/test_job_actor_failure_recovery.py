@@ -73,11 +73,7 @@ from perdura.primitive.identities import (
 from perdura.sdk import ContextId as PublicContextId
 from perdura.sdk import IdempotencyKey, PublicContextControlRequest
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 # The code waits until the test lets it end, inside the Context's Workspace.
 _WAIT_FOR_RELEASE = (

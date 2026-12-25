@@ -24,7 +24,7 @@ from perdura.abi.json import JsonObject, is_string_object_dict
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 

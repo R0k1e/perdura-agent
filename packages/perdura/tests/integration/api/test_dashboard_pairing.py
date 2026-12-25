@@ -23,7 +23,7 @@ from perdura.infra.transport.remote_access.tailscale_funnel import (
     TailscaleFunnelTarget,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _FUNNEL_ORIGIN = "https://phone.example.ts.net:8443"
 _LOCAL_ORIGIN = "http://perdura.test"

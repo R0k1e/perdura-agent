@@ -110,6 +110,3 @@ async def test_a_step_holds_while_its_code_blocks_and_a_refused_sleep_is_stated(
         assert refused.code_run.execution_ms < _WAIT_SECONDS * 1000
         after_refusal = _tool_results(inference.received_payloads[2])
         assert any("time.sleep" in result for result in after_refusal), after_refusal
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")

@@ -50,7 +50,7 @@ from pydantic import BaseModel
 
 from packages.perdura.tests.helpers.actor_deadline import actor_test_deadline
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _SLEEP_TARGET = "perdura.infra.persistence.message_log.sqlite.anyio.sleep"
 _OWNER = IMProfileOwner.instance()

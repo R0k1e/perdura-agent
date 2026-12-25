@@ -36,7 +36,7 @@ from perdura.primitive.identities import (
     RunId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _CALLER = ContextCaller(
     context_id=CONTEXT, run_id=None, operation_id=OperationId("call-a")

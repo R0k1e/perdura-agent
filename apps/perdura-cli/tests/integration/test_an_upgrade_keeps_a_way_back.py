@@ -65,8 +65,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 _OBSERVATION_WINDOW_CEILING = 40
 # Stores the released v0.1.4 wrote, which every later build upgrades.
 _RELEASED = (
@@ -103,14 +101,12 @@ from contextlib import closing
 
 from perdura.infra.persistence.instance import store_readiness
 
-
 async def rewrite_then_fail(instance_root, databases, **_options):
     for database in databases:
         with closing(sqlite3.connect(database)) as connection:
             connection.execute("PRAGMA user_version = 2")
     (instance_root.parent / "stores-rewritten").touch()
     raise RuntimeError("fixture store upgrade failed after rewriting the stores")
-
 
 store_readiness.run_message_log_generation_upgrades = rewrite_then_fail
 
@@ -577,12 +573,10 @@ from perdura.infra.persistence.message_log import generation_materialization
 
 original_apply = generation_materialization.apply_generation_plan
 
-
 def apply_then_fail(target, plan):
     if is_context_store_directory(target.parents[2], target.parent):
         raise ValueError("fixture upgrade step failed on a Context store")
     original_apply(target, plan)
-
 
 generation_materialization.apply_generation_plan = apply_then_fail
 

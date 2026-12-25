@@ -40,9 +40,6 @@ from perdura.primitive.identities import (
     OccurredAt,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 _ARCHIVED_STEP = CodeRunId("archived-search-step")
 _ARCHIVED_CODE = (
     "shared_history_marker = 'legacy'\n"

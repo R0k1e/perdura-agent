@@ -31,8 +31,6 @@ from perdura.infra.setup.provider_testing import ProviderSmokeTester
 from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.primitive.identities import ModelId
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _ORG_MODEL_NAME = "stub/Stub-Model.v1"
 
 

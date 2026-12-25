@@ -38,8 +38,6 @@ from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, Idempot
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _CLOSE_KEY = {"Idempotency-Key": "crash-lifecycle-close"}
 _DELETE_KEY = {"Idempotency-Key": "crash-lifecycle-delete"}
 _PROVISION = execute_python_turn(

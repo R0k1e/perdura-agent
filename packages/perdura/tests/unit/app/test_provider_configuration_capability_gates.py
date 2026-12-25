@@ -246,9 +246,6 @@ async def test_setting_a_subscription_explicitly_probes_runtime_auth_off_loop() 
     assert calls[0] != get_ident()
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 @pytest.mark.anyio
 async def test_registering_gpt_6_2_sol_stores_its_codex_subscription_price(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

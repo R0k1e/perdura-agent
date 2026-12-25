@@ -21,17 +21,8 @@ from typer.testing import CliRunner
 
 _HANDOFF = "tests/integration/test_handoff.py"
 _CONTEXT = "tests/integration/test_context.py"
-_MESSAGE = "tests/integration/test_message.py"
 _MAILBOX = "tests/integration/test_mailbox.py"
-_MAILBOX_RESTART = "tests/integration/test_mailbox_restart.py"
-_OWNERS = {
-    _HANDOFF: "context",
-    _CONTEXT: "context",
-    _MESSAGE: "messaging",
-    _MAILBOX: "mailbox",
-    _MAILBOX_RESTART: "mailbox",
-}
-_FAMILIES = frozenset(_OWNERS.values())
+_FILES = (_CONTEXT, _HANDOFF, _MAILBOX)
 _CHANGED = ChangedGate(
     global_paths=("conftest.py",),
     source_roots=("src",),
@@ -39,18 +30,6 @@ _CHANGED = ChangedGate(
         ChangedImpact(
             name="shared-kernel",
             paths=("src/kernel",),
-            requirement=ChangedRequirement.SUPPLEMENTAL,
-        ),
-        ChangedImpact(
-            name="context-handoff",
-            paths=("src/kernel/communication/send.py", "src/context"),
-            families=("context",),
-            requirement=ChangedRequirement.SUPPLEMENTAL,
-        ),
-        ChangedImpact(
-            name="messaging",
-            paths=("src/kernel/communication",),
-            families=("messaging",),
             requirement=ChangedRequirement.SUPPLEMENTAL,
         ),
     ),
@@ -62,44 +41,14 @@ _SOURCE = "packages/perdura/src/perdura"
 _INTEGRATION = "packages/perdura/tests/integration"
 
 
-def test_sent_file_change_selects_handoff_and_messaging_plus_changed_test() -> None:
-    send = "src/kernel/communication/send.py"
-    context = "src/context/lifecycle.py"
+def test_a_global_input_selects_every_file() -> None:
     selection = select_member_integration(
-        REPO_ROOT,
-        _SYNTHETIC_MANIFEST,
-        (send, context, _MAILBOX, _HANDOFF),
-        _FAMILIES,
-        _OWNERS,
+        REPO_ROOT, _SYNTHETIC_MANIFEST, ("conftest.py", _MAILBOX), _FILES
     )
 
-    assert set(selection.files) == {_HANDOFF, _CONTEXT, _MESSAGE, _MAILBOX}
-    assert selection.family_paths == {"context": (context, send), "messaging": (send,)}
-    assert set(selection.changed_tests) == {_HANDOFF, _MAILBOX}
-    assert selection.fallbacks == {}
-
-
-@pytest.mark.parametrize(
-    ("path", "reason"),
-    (
-        ("src/kernel/options.toml", "no_static_import_for_data"),
-        ("conftest.py", "global_input"),
-    ),
-)
-def test_cross_cutting_path_without_family_ownership_selects_every_family(
-    path: str,
-    reason: str,
-) -> None:
-    send = "src/kernel/communication/send.py"
-    selection = select_member_integration(
-        REPO_ROOT, _SYNTHETIC_MANIFEST, (send, path), _FAMILIES, _OWNERS
-    )
-
-    assert set(selection.files) == set(_OWNERS)
-    assert selection.fallbacks == {path: (reason,)}
-    assert set(selection.family_paths) == _FAMILIES
-    assert all(path in reasons for reasons in selection.family_paths.values())
-    assert selection.family_paths["mailbox"] == (path,)
+    assert selection.files == _FILES
+    assert selection.fallbacks == {"conftest.py": ("global_input",)}
+    assert selection.changed_tests == (_MAILBOX,)
 
 
 def test_docs_records_and_unowned_paths_have_no_integration_selection() -> None:
@@ -112,31 +61,45 @@ def test_docs_records_and_unowned_paths_have_no_integration_selection() -> None:
             "src-other/contextual/source.py",
             "tests/integration/test_removed.py",
         ),
-        _FAMILIES,
-        _OWNERS,
+        _FILES,
     )
 
     assert selection.files == ()
-    assert selection.family_paths == {}
     assert selection.fallbacks == {}
     assert selection.changed_tests == ()
 
 
 _SUPPORT_FILES = {
+    "src/product/__init__.py": "",
+    "src/product/__main__.py": "from product.core import VALUE\n",
     "src/product/core.py": "VALUE = 1\n",
+    "src/product/child.py": "VALUE = 2\n",
+    "src/product/unused.py": "VALUE = 3\n",
+    "apps/dashboard-web/src/Page.tsx": "export const page = 1\n",
     "tests/helpers/mail.py": "from product.core import VALUE\n",
+    "tests/helpers/page.py": 'FLOW = "apps/dashboard-web/tests/flow.mjs"\n',
     "tests/integration/conftest.py": "",
     "tests/integration/mail/conftest.py": "",
     "tests/integration/mail/test_inbox.py": "from helpers.mail import VALUE\n",
     "tests/integration/mail/test_outbox.py": "def test_sent() -> None: ...\n",
-    "tests/integration/files/test_upload.py": "def test_upload() -> None: ...\n",
+    "tests/integration/run/test_command.py": 'COMMAND = ("python", "-m", "product")\n',
+    "tests/integration/run/test_program.py": (
+        'PROGRAM = """\\\nfrom product.child import VALUE\nprint(VALUE)\n"""\n'
+    ),
+    "tests/integration/ui/test_driver.py": "import playwright\n",
+    "tests/integration/ui/test_flow.py": "from helpers.page import FLOW\n",
     "tests/unit/conftest.py": "",
 }
-_SUPPORT_OWNERS = {
-    "tests/integration/mail/test_inbox.py": "mailbox",
-    "tests/integration/mail/test_outbox.py": "mailbox",
-    "tests/integration/files/test_upload.py": "files",
-}
+_SUPPORT_TESTS = tuple(
+    path
+    for path in _SUPPORT_FILES
+    if path.startswith("tests/integration/")
+    if Path(path).name.startswith("test_")
+)
+_INBOX = "tests/integration/mail/test_inbox.py"
+_OUTBOX = "tests/integration/mail/test_outbox.py"
+_COMMAND = "tests/integration/run/test_command.py"
+_PROGRAM = "tests/integration/run/test_program.py"
 
 
 @pytest.fixture
@@ -171,37 +134,59 @@ def support_repository(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("changed", "selected"),
     (
-        ("src/product/core.py", {"tests/integration/mail/test_inbox.py"}),
-        ("tests/helpers/mail.py", {"tests/integration/mail/test_inbox.py"}),
+        ("src/product/core.py", {_INBOX, _COMMAND}),
+        ("src/product/__main__.py", {_COMMAND}),
+        ("src/product/child.py", {_PROGRAM}),
         (
-            "tests/integration/mail/conftest.py",
+            "apps/dashboard-web/src/Page.tsx",
             {
-                "tests/integration/mail/test_inbox.py",
-                "tests/integration/mail/test_outbox.py",
+                "tests/integration/ui/test_driver.py",
+                "tests/integration/ui/test_flow.py",
             },
         ),
-        ("tests/integration/conftest.py", set(_SUPPORT_OWNERS)),
+        ("tests/helpers/mail.py", {_INBOX}),
+        ("tests/integration/mail/conftest.py", {_INBOX, _OUTBOX}),
+        ("tests/integration/conftest.py", set(_SUPPORT_TESTS)),
         ("tests/unit/conftest.py", set()),
     ),
-    ids=("product", "helper", "family-conftest", "integration-conftest", "unit"),
+    ids=(
+        "product",
+        "module-launch",
+        "child-program",
+        "front-end",
+        "helper",
+        "directory-conftest",
+        "integration-conftest",
+        "unit",
+    ),
 )
-def test_changed_support_selects_the_test_files_that_reach_it(
+def test_a_changed_path_selects_the_test_files_that_reach_it(
     support_repository: Path, changed: str, selected: set[str]
 ) -> None:
     manifest = _SYNTHETIC_MANIFEST.model_copy(
         update={"test_roots": ("tests",), "selection": DependenceSelection()}
     )
     selection = select_member_integration(
-        support_repository,
-        manifest,
-        (changed,),
-        frozenset(_SUPPORT_OWNERS.values()),
-        _SUPPORT_OWNERS,
+        support_repository, manifest, (changed,), _SUPPORT_TESTS
     )
 
     assert set(selection.files) == selected
-    assert selection.family_paths == {}
     assert selection.fallbacks == {}
+
+
+def test_a_source_no_test_reaches_selects_every_file(
+    support_repository: Path,
+) -> None:
+    manifest = _SYNTHETIC_MANIFEST.model_copy(
+        update={"test_roots": ("tests",), "selection": DependenceSelection()}
+    )
+    unused = "src/product/unused.py"
+    selection = select_member_integration(
+        support_repository, manifest, (unused,), _SUPPORT_TESTS
+    )
+
+    assert set(selection.files) == set(_SUPPORT_TESTS)
+    assert selection.fallbacks == {unused: ("no_integration_import_reach",)}
 
 
 def _replay(tmp_path: Path, paths: tuple[str, ...]) -> set[str]:
@@ -241,7 +226,6 @@ def test_dashboard_member_selects_transitive_contract_readers(tmp_path: Path) ->
             f"{_SOURCE}/contracts/dashboard/activity.py",
             f"{_SOURCE}/contracts/dashboard/inferences.py",
             f"{_SOURCE}/app/context_activity_queries.py",
-            f"{_SOURCE}/app/context_activity_use_cases.py",
             f"{_SOURCE}/app/context_dashboard_queries.py",
             f"{_SOURCE}/app/diagnostics_queries.py",
             f"{_SOURCE}/app/model_failure_view.py",

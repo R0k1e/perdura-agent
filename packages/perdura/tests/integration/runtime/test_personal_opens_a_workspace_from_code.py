@@ -18,8 +18,6 @@ from helpers.queued_inference import configure_local_provider, execute_python_tu
 from perdura.abi.tool.availability import AgentRole
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.mark.anyio
 async def test_personal_opens_a_workspace_and_takes_its_result(

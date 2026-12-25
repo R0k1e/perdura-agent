@@ -214,6 +214,3 @@ async def test_info_drives_same_name_function_correction_and_provenance_advance(
     assert "Defined at CodeRun created." in after
     assert "Last modified at CodeRun modified." in after
     await recorded.held.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")

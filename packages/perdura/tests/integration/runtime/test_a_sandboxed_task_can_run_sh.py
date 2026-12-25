@@ -37,13 +37,10 @@ from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
 )
 from perdura.primitive.identities import ContextId, RunId
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="the /bin/sh trampoline and its selector are macOS facts",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="the /bin/sh trampoline and its selector are macOS facts",
+)
 
 
 async def _run_in_context_shell(

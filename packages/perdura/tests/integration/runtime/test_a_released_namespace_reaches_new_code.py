@@ -43,7 +43,7 @@ from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 # The scripted model ends the Inference once this code returns, so every

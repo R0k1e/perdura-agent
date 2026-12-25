@@ -36,8 +36,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 # Each stand-in records its launch (argv[2]) and reports ready on argv[3].
 
 # Ends with the restart status until it has been started `argv[4]` times, and
@@ -101,7 +99,6 @@ print(json.dumps({"end": supervised.end.value, "restarts": supervised.restarts})
 sys.exit(supervised.exit_status)
 """
 
-
 # Fails before it is ready, as a Host whose port is held does.
 _UNSTARTABLE_HOST = """
 import sys
@@ -128,20 +125,16 @@ from starlette.applications import Starlette
 with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
     stream.write(sys.argv[2] + "\\n")
 
-
 def kill_on_ready(line):
     if "resident ApplicationServices ready" in line:
         os.kill(os.getpid(), signal.SIGKILL)
 
-
 logger.remove()
 logger.add(kill_on_ready)
-
 
 @asynccontextmanager
 async def opened():
     yield object()
-
 
 async def serve():
     async with host_http_lifespan(
@@ -150,7 +143,6 @@ async def serve():
         on_ready=lambda: os.write(int(sys.argv[3]), b"ready"),
     ):
         raise AssertionError("the ready line did not end this Host")
-
 
 anyio.run(serve)
 """
@@ -386,14 +378,12 @@ from perdura.infra.runtime.instance_lock import InstanceLock, InstanceLockHolder
 
 lock = portalocker.lock
 
-
 def report_refusal(stream, flags):
     try:
         lock(stream, flags)
     except portalocker.LockException:
         Path(sys.argv[2]).touch()
         raise
-
 
 portalocker.lock = report_refusal
 holder = InstanceLockHolder(pid=os.getpid(), started_at=1.0, runtime_id="host")

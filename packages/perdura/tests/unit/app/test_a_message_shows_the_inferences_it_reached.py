@@ -20,8 +20,6 @@ from perdura.kernel.inbox.models import RunDelivery
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import LogPosition, MessageId, RunId
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _CHANNEL = operator_channel_id(CONTEXT)
 _FAILURE = RunFailure(
     category=ErrorCategory.EXECUTION_FAILED,

@@ -10,8 +10,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 @pytest.mark.anyio
 async def test_a_tools_only_code_run_continues_to_the_next_turn(

@@ -35,7 +35,7 @@ from perdura.primitive.identities import (
     OccurredAt,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _CHILD = ContextId("context-2")
 _SHARED = ChannelId("shared")

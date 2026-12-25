@@ -45,10 +45,7 @@ from perdura.sdk import (
 from perdura.sdk._generated.models import MCPServerConfig, McpTransport
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.xdist_group("skills-and-mcp-capability-catalog"),
-]
+pytestmark = pytest.mark.xdist_group("skills-and-mcp-capability-catalog")
 
 _OBSERVATION_KEY = "skills-and-mcp-capability-catalog"
 

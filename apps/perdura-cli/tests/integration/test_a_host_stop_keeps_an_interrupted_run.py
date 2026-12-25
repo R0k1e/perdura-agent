@@ -36,10 +36,7 @@ from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 _HOST_READY_LINE = "[api] resident ApplicationServices ready"
 _HOST_STOP_LIMIT_SECONDS = HOST_STOP_DEADLINE_SECONDS

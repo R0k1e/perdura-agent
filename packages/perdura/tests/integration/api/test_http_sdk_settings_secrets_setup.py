@@ -1172,9 +1172,6 @@ async def test_public_setup_views_expose_declared_capability_without_secret_valu
     assert _SECRET_PLAINTEXT not in contract.text
 
 
-pytestmark = pytest.mark.contract_family("public.api")
-
-
 @pytest.mark.asyncio(loop_scope="session")
 async def test_provider_request_validation_is_safe_and_decodes_as_a_problem(
     host: LaneHost,

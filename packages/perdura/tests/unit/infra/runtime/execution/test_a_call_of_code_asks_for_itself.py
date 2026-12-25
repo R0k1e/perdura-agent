@@ -76,7 +76,7 @@ from perdura.primitive.identities import (
     OperationId,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
+pytestmark = pytest.mark.anyio
 
 _TOOL = "communication.channel.send"
 _FOLDER = PermissionRequirement(

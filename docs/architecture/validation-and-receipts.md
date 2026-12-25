@@ -73,16 +73,19 @@ Run it from a toolchain that uses these leases, after any earlier validation
 processes that predate the leases have exited.
 
 [`tools/perdura_development/config/test-gates.toml`](../../tools/perdura_development/config/test-gates.toml)
-owns test sections, contract families, changed impacts, the shared worker
-budget and final shards. The member
-integration shard runs the families declared for the member's own changed
-paths, plus its changed files in the integration partition. Declared family
-impacts keep their families. Other governed source paths, and test helpers,
-conftest modules and fixtures, select the integration test files that reach them
-through the committed import graph, not those files' whole families.
-Dashboard web changes select the public API and the family that exercises
-the Dashboard's Plugin Frame in a browser. A global input or a governed
-source path with no reliable family evidence selects every family. The shard
+owns test sections, changed impacts, the shared worker budget and final shards.
+The member integration shard runs the changed test files in the integration
+partition plus the files that reach a changed path through the committed import
+graph. Governed source paths, and test helpers, conftest modules and fixtures,
+select by that reach. A module reaches what it imports, names to the import
+system, loads through a declared Plugin loader or imports in a program it holds
+as a string; launching a package with `-m` imports its `__main__`; a data file
+is reached by the source that names it. A change to the Dashboard front end or
+its generated clients selects the files whose test side imports Playwright or
+names a program under `apps/dashboard-web`. A global input, or a governed source
+path no integration file reaches, selects every file. Reach a test only creates
+at run time, such as a module name it computes, is invisible to the graph; the
+final stage still runs that test. The shard
 prints the path and reason for each fallback and skips pytest when it selects
 no files. After a passing ready, a follow-up selects only from the paths
 changed since that pass, and the rest of the earlier evidence is inherited; a

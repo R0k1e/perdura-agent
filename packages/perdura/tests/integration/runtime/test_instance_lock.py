@@ -420,6 +420,3 @@ def test_subprocess_owner_blocks_then_crash_releases_lock(tmp_path: Path) -> Non
             child.join(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
         parent_control.close()
         child_control.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

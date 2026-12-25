@@ -532,7 +532,4 @@ async def test_core_dump_joins_the_diagnostics_bundle_redacted(
     assert locals_snapshot["survey_marker"] == "'abort-marker'"
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input

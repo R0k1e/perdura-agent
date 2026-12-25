@@ -12,7 +12,6 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.infra.persistence.instance.store_layout import instance_resources_root
@@ -20,8 +19,6 @@ from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 
 _MISSING = "Registered Resource content is missing"
 

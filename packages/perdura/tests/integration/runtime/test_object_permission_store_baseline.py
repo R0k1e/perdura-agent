@@ -291,7 +291,4 @@ async def test_retained_stores_open_through_the_default_chain(tmp_path: Path) ->
     )
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.storage"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input

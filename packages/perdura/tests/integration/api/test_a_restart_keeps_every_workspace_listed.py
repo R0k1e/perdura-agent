@@ -40,7 +40,7 @@ from perdura.abi.observability import ContextOwnerFailure
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _WAIT_FOR_THE_PERSON = execute_python_turn(
     "Asking the person whether the provider is back, then waiting.",

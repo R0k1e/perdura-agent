@@ -1182,6 +1182,3 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     "skill_state": "active",
                     "activation_state": "active",
                 }
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

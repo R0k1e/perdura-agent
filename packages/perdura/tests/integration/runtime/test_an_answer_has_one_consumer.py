@@ -32,7 +32,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _CARD = (
     "card = me.dashboard.request_choice('Pick', body='Pick one.', "

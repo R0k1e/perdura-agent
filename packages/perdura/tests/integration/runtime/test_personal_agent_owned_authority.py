@@ -29,8 +29,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 @pytest.fixture
 def ungranted_host_files() -> Iterator[Path]:

@@ -16,7 +16,7 @@ from helpers.tool_sandbox_lane_support import execute_agent_program
 from helpers.usage_outputs import cli_usage_outputs, priced_inference
 from perdura.abi.json import is_string_object_dict
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 

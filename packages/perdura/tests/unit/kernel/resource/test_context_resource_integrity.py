@@ -15,8 +15,6 @@ from perdura.kernel.resource.errors import ResourceCorrupt, ResourceNotRegistere
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OccurredAt
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 
 async def _context(opened: NativeExternalRuns, key: str) -> ContextId:
     response = await opened.client.post(

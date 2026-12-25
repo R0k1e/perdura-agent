@@ -18,8 +18,6 @@ from perdura.plugins.builtin.weixin.adapter import (
     WeixinAdapter,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 class _Origin:
     def __init__(self, messages: list[dict[str, object]]) -> None:

@@ -38,10 +38,7 @@ from perdura.kernel.communication.context_opening import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.sandbox"),
-]
+pytestmark = pytest.mark.anyio
 
 _SEND = ChannelOperation.SEND.value
 _SENDER = ContextId("context-1")

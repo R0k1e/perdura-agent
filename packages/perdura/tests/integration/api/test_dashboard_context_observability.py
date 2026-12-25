@@ -4,7 +4,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import anyio
-import pytest
 from anyio import to_thread
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -27,8 +26,6 @@ from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId, InferenceAddress
-
-pytestmark = pytest.mark.contract_family("public.api")
 
 
 async def _lived(path: Path) -> list[str]:

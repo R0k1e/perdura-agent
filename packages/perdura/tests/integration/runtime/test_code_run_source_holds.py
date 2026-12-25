@@ -25,8 +25,6 @@ from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.filesystem_sources import source_binding
 from perdura.primitive.identities import ContextId, InstanceId, RunId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _INSTANCE = InstanceId("code-run-source-instance")
 _CONTEXT = ContextId("code-run-source-context")
 # The fixture names its process by this; no Run owns the source.

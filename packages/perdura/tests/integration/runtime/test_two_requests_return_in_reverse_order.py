@@ -31,8 +31,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _REPORT = """from pathlib import Path
 path = Path(me.workspace) / "{name}"
 path.write_text("done")

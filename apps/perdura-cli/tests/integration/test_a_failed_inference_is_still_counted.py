@@ -41,8 +41,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 _EMPTY = ""
 # A native model may finish without calling code. Use invalid Python to
 # exercise an actually refused, billed answer that the model must correct.

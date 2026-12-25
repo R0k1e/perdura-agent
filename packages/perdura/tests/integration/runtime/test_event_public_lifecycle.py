@@ -211,10 +211,7 @@ while not released.exists():
 
 _ACKNOWLEDGE_SOURCE = "Noted the state of file events."
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 async def _create_context(host: LaneHost, instructions: str) -> ContextId:

@@ -44,7 +44,7 @@ from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from pydantic import BaseModel
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.recovery")]
+pytestmark = pytest.mark.anyio
 
 
 def _ended(phase: InferencePhase) -> InferenceAdmission:

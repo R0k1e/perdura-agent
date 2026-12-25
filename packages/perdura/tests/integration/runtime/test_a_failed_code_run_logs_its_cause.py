@@ -26,8 +26,6 @@ from perdura.primitive.identities import ContextId
 if TYPE_CHECKING:
     from loguru import Message
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _FAILING_PROGRAM = execute_python_turn(
     "Failing on purpose.",
     """raise LookupError("the ledger has no row for this key")""",

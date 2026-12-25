@@ -447,7 +447,6 @@ _CHILD_HTML = b"""<!doctype html>
 </html>
 """
 
-
 _PLUGIN_ASSET_PATH = "/_app/assets/dashboard/index.html"
 _PLUGIN_FRAME_TITLE = "Calculator Workbench"
 # Long enough that the element is attached well before its child document
@@ -1225,6 +1224,3 @@ async def test_browser_create_preserves_the_exact_network_denial() -> None:
         ).object
     )
     assert request.level is PermissionLevel.READ_WRITE
-
-
-pytestmark = pytest.mark.contract_family("runtime.browser")

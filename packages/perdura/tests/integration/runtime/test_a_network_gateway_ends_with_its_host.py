@@ -31,7 +31,7 @@ from perdura.infra.runtime.sandbox import network_gateway, network_gateway_serve
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.network_gateway import TaskNetworkGateway
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _CONSTRUCTOR = """#!{python}
 import os, socket, sys

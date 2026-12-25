@@ -138,7 +138,6 @@ _OPERATOR_WRITES_THE_MODE = {
     "agent_write": {},
 }
 
-
 _NON_INTERACTIVE_RUN = "non-interactive-run-across-a-restart"
 
 
@@ -330,6 +329,3 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
                 mode_read = json.loads(mode_file)
                 assert mode_read == "interactive"
                 assert _interaction_mode(snapshot) is RunInteractionMode.INTERACTIVE
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

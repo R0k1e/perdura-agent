@@ -92,11 +92,7 @@ from perdura.sdk import (
 from perdura.sdk.errors import RemoteProblem
 from returns.result import Failure, Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    # This composition exercises the actual API and Actors without a Host or Step.
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 @dataclass(frozen=True)

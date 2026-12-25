@@ -15,8 +15,6 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
 
 def _succeeded(state: ContextView) -> bool:
     facts = state.inference_facts

@@ -44,10 +44,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.xdist_group("dashboard-access-level-settings-entry"),
-]
+pytestmark = pytest.mark.xdist_group("dashboard-access-level-settings-entry")
 
 _OBSERVATION_KEY = "dashboard-sandbox-settings-entry"
 _SANDBOXES = (SandboxMode.READ_ONLY, SandboxMode.FULL_ACCESS)

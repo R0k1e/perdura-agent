@@ -405,9 +405,6 @@ async def test_non_database_driver_error_is_not_translated_or_retried(
     assert waits == []
 
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
-
 @pytest.fixture
 def log_connections(monkeypatch: pytest.MonkeyPatch):
     """Retain the connections supplied at the public adapter constructor."""

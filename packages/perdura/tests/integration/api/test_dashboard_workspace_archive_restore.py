@@ -34,7 +34,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _WAIT_FOR_ARCHIVE = code_tool_turn(
     "Wait while the directory archives a live workspace.",

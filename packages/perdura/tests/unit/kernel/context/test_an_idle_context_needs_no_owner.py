@@ -78,7 +78,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.recovery")]
+pytestmark = pytest.mark.anyio
 
 _OTHER = ContextId("context-2")
 

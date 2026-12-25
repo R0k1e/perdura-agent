@@ -23,7 +23,7 @@ from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
+pytestmark = pytest.mark.anyio
 
 _SERVER_NAME = "echo-tools"
 _TOKEN = "mcp-boundary-token-value"  # pragma: allowlist secret

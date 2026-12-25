@@ -45,8 +45,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
 _WATCHING = "Watching the mailbox."
 _ACCEPTED = "The email is accepted."
 

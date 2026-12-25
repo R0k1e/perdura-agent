@@ -85,8 +85,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _MODEL = "model"
 _KEY = "configured-test-key"  # pragma: allowlist secret
 _CONFIGURED_HOST = "127.0.0.1"

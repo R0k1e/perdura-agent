@@ -16,7 +16,7 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
+pytestmark = pytest.mark.anyio
 
 _DEFINE = "def calculate_total(items):\n    return len(items)"
 _REDEFINE = "def calculate_total(items):\n    return sum(items)"

@@ -13,8 +13,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _ORIGINAL = "Return two paths."
 _REVISED = "Return two revised paths."
 _LATER = "Return two paths after the revision."

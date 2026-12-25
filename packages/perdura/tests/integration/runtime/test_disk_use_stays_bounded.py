@@ -49,8 +49,6 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 _RUN_LONG_STDOUT = execute_python_turn(
     "Keep a stdout longer than the observation bound.",
     """session = await shell.new_session()

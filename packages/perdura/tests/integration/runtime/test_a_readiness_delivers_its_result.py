@@ -36,11 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
-
-pytestmark = [
-    pytest.mark.xdist_group("readiness-delivers-its-result"),
-    pytest.mark.contract_family("runtime.handles"),
-]
+pytestmark = pytest.mark.xdist_group("readiness-delivers-its-result")
 
 _LONG_OUTPUT_CHARACTERS = 20_000
 _LONG_COMMAND = [

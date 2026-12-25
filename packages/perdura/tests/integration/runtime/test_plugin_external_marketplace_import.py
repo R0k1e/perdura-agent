@@ -438,6 +438,3 @@ async def test_a_hanging_marketplace_repository_does_not_blank_other_sources(
     assert health_by_source[PluginExternalSource.CLAUDE_CODE].available is False
     candidate_names = {candidate.name for candidate in snapshot.candidates}
     assert candidate_names == {"installed-fake"}
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

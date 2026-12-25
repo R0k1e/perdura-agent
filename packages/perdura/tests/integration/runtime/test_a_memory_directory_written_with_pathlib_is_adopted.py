@@ -24,8 +24,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.memory")
-
 _WRITE_WITH_PATHLIB = execute_python_turn(
     "Saving a note with plain file writes.",
     """store = me.userdir / "memory"

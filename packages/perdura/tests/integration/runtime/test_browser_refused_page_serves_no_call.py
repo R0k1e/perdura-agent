@@ -234,6 +234,3 @@ async def test_an_unknown_outcome_is_told_when_the_page_does_not_close(
 
         assert session.live.is_closed()
         assert session.resource.closed
-
-
-pytestmark = [pytest.mark.contract_family("runtime.browser")]

@@ -37,8 +37,6 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, InstanceId, RunId
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _INSTANCE = InstanceId("native-view-instance")
 _CONTEXT = ContextId("native-view-context")
 _RUN = RunId("native-view-run")

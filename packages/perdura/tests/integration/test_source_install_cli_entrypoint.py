@@ -1856,6 +1856,3 @@ def test_uninstall_after_an_install_leaves_the_home_as_it_was(tmp_path: Path) ->
     assert (checkout / "scripts/install.sh").is_file()
     kept = [line for line in removed.stdout.splitlines() if line.startswith("Keep: ")]
     assert [line for line in kept if str(checkout) in line] == kept != []
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

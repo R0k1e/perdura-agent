@@ -40,7 +40,7 @@ from perdura.primitive.identities import (
     OccurredAt,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 CHILD = ContextId("child")
 SHARED = parent_context_channel_id(CHILD, CONTEXT)

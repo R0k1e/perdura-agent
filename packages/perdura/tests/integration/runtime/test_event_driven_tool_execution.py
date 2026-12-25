@@ -140,7 +140,6 @@ _INVALID_OUTPUT_CODE = execute_python_turn(
     """this is not valid Python""",
 )
 
-
 _MEMORY_LIFECYCLE_CODE = execute_python_turn(
     "Executing the requested step.",
     """from pathlib import Path
@@ -660,6 +659,3 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             # The provider request itself failed, so no code ran.
             steps = await read_test_context_steps(store_root, context_id)
             assert steps == []
-
-
-pytestmark = pytest.mark.contract_family("runtime.events")

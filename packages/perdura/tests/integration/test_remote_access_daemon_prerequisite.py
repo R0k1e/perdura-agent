@@ -122,7 +122,4 @@ async def test_unreachable_daemon_projects_no_remote_authority(
     assert access["host_login_name"] is None
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.xdist_group("unreachable-daemon-access"),
-]
+pytestmark = pytest.mark.xdist_group("unreachable-daemon-access")

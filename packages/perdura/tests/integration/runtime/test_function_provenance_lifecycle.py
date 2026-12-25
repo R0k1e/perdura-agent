@@ -375,9 +375,6 @@ async def test_a_lost_value_graph_makes_a_redefined_function_newly_created(
     assert redefined.last_modified_step_id == "step-1"
 
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
-
 def test_a_dump_over_what_the_host_accepts_names_its_largest_values(
     tmp_path: Path,
 ) -> None:

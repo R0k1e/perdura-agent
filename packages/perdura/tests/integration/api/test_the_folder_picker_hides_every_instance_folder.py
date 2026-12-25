@@ -8,7 +8,7 @@ import pytest
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.served_http_app import serve_http_app, served_app_client
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_the_picker_lists_home_without_any_instance_folder(

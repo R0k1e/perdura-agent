@@ -802,10 +802,7 @@ async def test_broker_close_deadline_does_not_wait_for_a_cancel_resistant_reader
             await _bounded(readers[0])
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.shell"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 class _WireReader:

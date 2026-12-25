@@ -38,8 +38,6 @@ if TYPE_CHECKING:
 else:
     RateLimitError = _litellm_bind("litellm.exceptions", "RateLimitError")
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 def _service(
     *,

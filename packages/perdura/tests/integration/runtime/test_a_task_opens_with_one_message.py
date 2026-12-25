@@ -261,6 +261,3 @@ _SERVERS = (
         headers={"Authorization": MCPTextValue(value="secret-2")},
     ),
 )
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

@@ -36,7 +36,7 @@ from perdura.primitive.identities import (
 )
 from returns.result import Result, Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 
 def _command(command_id: str, seed: int) -> Command:

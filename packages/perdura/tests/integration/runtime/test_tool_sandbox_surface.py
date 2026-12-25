@@ -62,7 +62,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _ESCAPE_ARTIFACT = Path("/etc/perdura-lane-sandbox-escape.txt")
 _ESCAPE_NAME = _ESCAPE_ARTIFACT.name
 
-
 _CONTRACT_PROGRAM = execute_python_turn(
     "Executing the requested step.",
     """from pathlib import Path
@@ -488,9 +487,6 @@ async def _contract_observation(
             run.context_id,
             context="callable contract and catalog run output",
         )
-
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
 
 async def _observed_contract(

@@ -38,8 +38,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     prepared_constructor_problem,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.work")
-
 # Past every probe's former fixed deadline (5 s and 30 s). The home probe runs
 # two children inside one backstop, so two of these stay short of it.
 _PROBE_DELAY_SECONDS = LAUNCH_BACKSTOP_SECONDS / 3

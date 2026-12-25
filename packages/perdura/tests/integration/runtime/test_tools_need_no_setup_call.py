@@ -12,8 +12,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.namespace")
-
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_default_session_memory_upsert_and_named_file(

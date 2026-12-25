@@ -171,7 +171,6 @@ report["later_secret_read"] = [later["exit_code"], later["stdout"]]
     + written_report_return(),
 )
 
-
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
 
@@ -284,6 +283,3 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
             }
             assert report["refused_as"] == "OperationFailed"
             assert report["after_cancel"] == ["cancelled"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

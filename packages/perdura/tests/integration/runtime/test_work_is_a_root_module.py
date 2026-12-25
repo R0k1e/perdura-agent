@@ -63,6 +63,3 @@ async def test_work_create_runs_at_the_root_module_and_task_work_is_gone(
         "task_module_has_work": False,
         "file": "tracked\n",
     }
-
-
-pytestmark = pytest.mark.contract_family("runtime.work")

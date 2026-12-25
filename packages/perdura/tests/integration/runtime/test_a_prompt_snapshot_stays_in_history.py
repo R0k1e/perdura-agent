@@ -18,8 +18,6 @@ from perdura.kernel.execution.step_prompt_record import (
 )
 from perdura.primitive.identities import MessageId, StepId
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
 
 def _payload() -> dict[str, object]:
     block = PromptBlockSize.of("recorded block")

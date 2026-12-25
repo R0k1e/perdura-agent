@@ -33,8 +33,6 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 @pytest.mark.anyio
 async def test_the_archive_names_the_configuration_its_context_ran_under(

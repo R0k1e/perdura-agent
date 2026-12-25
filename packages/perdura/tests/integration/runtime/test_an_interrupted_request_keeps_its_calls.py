@@ -40,11 +40,7 @@ from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 # The provider measured this call and then broke off, so it is retried.
 _CUT = CutAfterUsageTurn(input_tokens=100, output_tokens=7)

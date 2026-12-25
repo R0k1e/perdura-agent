@@ -38,10 +38,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.xdist_group("provider-failure-states-its-cause"),
-    pytest.mark.contract_family("runtime.provider"),
-]
+pytestmark = pytest.mark.xdist_group("provider-failure-states-its-cause")
 
 _REFUSED_MESSAGE = (
     f"Unsupported parameter: 'reasoning' for key {SCRIPTED_PROVIDER_API_KEY}. "

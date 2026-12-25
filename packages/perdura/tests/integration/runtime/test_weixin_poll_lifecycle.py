@@ -22,8 +22,6 @@ from perdura.primitive import durable_io
 if TYPE_CHECKING:
     from loguru import Message as LogMessage
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 def _adapter(
     monkeypatch: pytest.MonkeyPatch,

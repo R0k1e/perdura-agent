@@ -39,7 +39,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _ASKED = "Add up the ledger."
