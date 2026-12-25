@@ -1,9 +1,10 @@
 """A Host keeps its diagnostics in bounded log files that later readers see.
 
 A real Host records a provider retry and a failed Context residency. The retry
-counts down on the progress read, the failure stays in Attention across a Host
-restart, and `perdura observe` reads the records once no Host runs. The database
-an earlier release left in the Instance root is never touched.
+counts down on the progress read. The failure asks for attention while the Host
+run that had it lasts, and `perdura observe` reads its record beside the next
+Host and once no Host runs. The database an earlier release left in the Instance
+root is never touched.
 """
 
 from __future__ import annotations
@@ -62,6 +63,20 @@ async def _residency_failures(
     ]
 
 
+async def _recorded_codes(
+    root: Path, context_id: str, capsys: pytest.CaptureFixture[str]
+) -> set[str]:
+    """The diagnostics of the Context that `perdura observe` lists."""
+
+    capsys.readouterr()
+    exit_code = await to_thread.run_sync(
+        cli_entrypoint.main,
+        ["--instance", str(root), "observe", "diagnostics", "--context-id", context_id],
+    )
+    assert exit_code == 0
+    return {record["code"] for record in json.loads(capsys.readouterr().out)}
+
+
 async def test_diagnostics_are_read_live_after_a_restart_and_without_a_host(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -89,6 +104,7 @@ async def test_diagnostics_are_read_live_after_a_restart_and_without_a_host(
 
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", fail_once)
     monkeypatch.setattr(EventSourceBindingRuntime, "start", hold_open)
+    recorded = {_RESIDENCY, RuntimeDiagnosticCode.INFERENCE_RETRY.value}
     root = tmp_path / "instance"
     root.mkdir()
     earlier = root / "runtime-diagnostics.db"
@@ -144,7 +160,9 @@ async def test_diagnostics_are_read_live_after_a_restart_and_without_a_host(
                     await anyio.sleep(0.05)
 
         async with open_lane_host(root) as next_host:
-            assert await _residency_failures(next_host.http, context_id)
+            # This Host had no such failure, so nobody has to handle it now.
+            assert await _residency_failures(next_host.http, context_id) == []
+            assert recorded <= await _recorded_codes(root, context_id, capsys)
 
     capsys.readouterr()
     exit_code = await to_thread.run_sync(
@@ -159,10 +177,4 @@ async def test_diagnostics_are_read_live_after_a_restart_and_without_a_host(
         earlier.name
     ]
     # The recorded faults are listed without a Host, the Context-level one too.
-    exit_code = await to_thread.run_sync(
-        cli_entrypoint.main,
-        ["--instance", str(root), "observe", "diagnostics", "--context-id", context_id],
-    )
-    assert exit_code == 0
-    codes = {record["code"] for record in json.loads(capsys.readouterr().out)}
-    assert {_RESIDENCY, RuntimeDiagnosticCode.INFERENCE_RETRY.value} <= codes
+    assert recorded <= await _recorded_codes(root, context_id, capsys)
