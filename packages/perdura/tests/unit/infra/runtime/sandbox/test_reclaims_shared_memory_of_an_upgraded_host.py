@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -14,7 +15,6 @@ from perdura.infra.runtime.sandbox.blob_store import reclaim_shared_blob_journal
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
-_NAMESPACE = "upgraded-from-0_1_4-ab"
 _ALLOCATIONS = ("0a1b2c", "3d4e5f")
 
 
@@ -23,10 +23,13 @@ class _Store:
 
     def __init__(self, root: Path, release: ExitStack) -> None:
         self.root = root / "shared-blob-owners"
-        self.journal = self.root / _NAMESPACE
+        # A segment name is global to the machine and these tests run in
+        # parallel, so each store takes a namespace of the 22 characters 0.1.4 used.
+        self.namespace = secrets.token_hex(11)
+        self.journal = self.root / self.namespace
         self.journal.mkdir(parents=True)
         self._release = release
-        self._folder = Path("/dev/shm") / _NAMESPACE
+        self._folder = Path("/dev/shm") / self.namespace
         if sys.platform == "linux":
             self._folder.mkdir(mode=0o700)
             release.callback(self._remove_folder)
@@ -41,7 +44,7 @@ class _Store:
         """Mark an allocation, then make its segment, as 0.1.4 did."""
 
         (self.journal / allocation).touch()
-        name = f"{_NAMESPACE}_{allocation}"
+        name = f"{self.namespace}_{allocation}"
         if sys.platform == "linux":
             (self._folder / name).write_bytes(b"left")
             return
@@ -59,7 +62,7 @@ class _Store:
         left.unlink()
 
     def holds(self, allocation: str) -> bool:
-        name = f"{_NAMESPACE}_{allocation}"
+        name = f"{self.namespace}_{allocation}"
         if sys.platform == "linux":
             return (self._folder / name).exists()
         try:

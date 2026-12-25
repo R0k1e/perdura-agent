@@ -798,7 +798,12 @@ async def test_page_condition_polling_is_raf_or_at_least_100_ms(
 def _delivered_waits_program(port: int):
     return execute_python_turn(
         "Starting every durable wait kind and reading none of them.",
-        f"""page_url = "http://0.0.0.0:{port}/held.html"
+        f"""import asyncio
+
+# A later program can start while this one still runs: it waits on these.
+waits_started = asyncio.Event()
+waits_read = asyncio.Event()
+page_url = "http://0.0.0.0:{port}/held.html"
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
@@ -824,7 +829,11 @@ await slow.evaluate(
     " document.readyState === 'complete' ? done() : addEventListener('load', done); }})"
 )
 await page.evaluate("new Promise(r => setTimeout(r, 400))")
-await page.evaluate("fetch('/waits-settled').then(response => response.text())")
+# One evaluate runs under the browser's own short limit, and the waits settle
+# when they settle: the page holds the answer and each look at it is short.
+await page.evaluate("void fetch('/waits-settled').then(() => {{ window.waitsSettled = true }})")
+while not await page.evaluate("window.waitsSettled === true"):
+    await asyncio.sleep(0.1)
 # Observe default and unlimited deadlines without leaving their intentionally
 # unsatisfied waits alive to wake a new Run after the final report.
 waits["default"] = await page.locator("#never").wait_for().handle()
@@ -833,24 +842,28 @@ await session.close()
 observation_report = {{
     "operations": {{name: str(wait.operation_id) for name, wait in waits.items()}},
 }}
+waits_started.set()
 None""",
     )
 
 
 _READ_DELIVERED_WAITS_PROGRAM = execute_python_turn(
     "Reading every wait the previous CodeRun started.",
-    """read = {}
+    """await waits_started.wait()
+read = {}
 for name, wait in waits.items():
     try:
         read[name] = {"value": await wait}
     except BaseException as exc:
         read[name] = {"raised": type(exc).__name__, "message": str(exc)}
-observation_report["read"] = read""",
+observation_report["read"] = read
+waits_read.set()""",
 )
 
 _CLOSE_AND_RETURN_OBSERVATION_PROGRAM = execute_python_turn(
     "Closing the commitment this scenario opened.",
-    """await scenario_work.cancel()
+    """await waits_read.wait()
+await scenario_work.cancel()
 """
     + written_report_return("observation_report"),
 )
