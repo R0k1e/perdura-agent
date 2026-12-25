@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import secrets
-import socket
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -103,7 +101,6 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox import process as sandbox_module
-from perdura.infra.runtime.sandbox.blob_store import decode_uid, open_shared_memory
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunExit
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -115,7 +112,6 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxProcessState,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
-from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannel
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -138,6 +134,7 @@ from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
+    HeldNamespaceBuffer,
     NamespaceGenerationManifest,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
@@ -678,7 +675,7 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
         return {
             "type": "dump_current_task_namespace_ok",
             "_seq": msg["_seq"],
-            "namespace_shm_uid": "segment",
+            "attachments": [b"envelope"],
             "buffers": "not-a-list",
         }
 
@@ -703,7 +700,7 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
     error = failure.value
     assert error.operation == "dump_current_task_namespace"
     assert error.location == "perdura.infra.runtime.sandbox.process.SandboxProcess"
-    assert error.reason.startswith("control response field 'buffers' must list")
+    assert error.reason.startswith("control response must attach the envelope")
     assert f"task_id={_TASK_ID!r}" in error.context
 
 
@@ -1141,36 +1138,12 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
     assert not channel.is_open
 
 
-def _record_announced_segments(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """Every segment a sandbox announces over its real channel, by purpose."""
-
-    purposes: dict[str, str] = {}
-    open_channel = SandboxChannel.open
-
-    async def open_recorded(
-        endpoint: socket.socket,
-        *,
-        on_message: Callable[[BoundaryMessage], None],
-        on_end: Callable[[], None],
-    ) -> SandboxChannel:
-        def recording(msg: BoundaryMessage) -> None:
-            if msg.get("type") == "shm_created":
-                purposes[str(msg["uid"])] = str(msg["purpose"])
-            on_message(msg)
-
-        return await open_channel(endpoint, on_message=recording, on_end=on_end)
-
-    monkeypatch.setattr(SandboxChannel, "open", open_recorded)
-    return purposes
-
-
 async def _live_sandbox(
     runtime_root: Path,
     registry: ProcessRegistry,
     *,
     context_id: ContextId = _CONTEXT_ID,
     process_boundary: ResolvedProcessBoundary | None = None,
-    shared_blob_owners_root: Path | None = None,
 ) -> SandboxProcess:
     runtime_root.mkdir(parents=True, exist_ok=True)
     boundary = process_boundary or _managed_boundary()
@@ -1201,7 +1174,6 @@ async def _live_sandbox(
             media_inputs_root=(runtime_root / "runtime") / "media-inputs",
             workdir=runtime_root,
             private_root=runtime_root / ".perdura",
-            shared_blob_owners_root=shared_blob_owners_root,
             context_id=context_id,
             run_id=_RUN_ID,
             security_config=SecurityConfig(sandbox_silence_timeout=30.0),
@@ -1216,24 +1188,6 @@ async def _live_sandbox(
             ),
         )
     )
-
-
-async def test_successful_sandbox_close_retires_its_allocation_domain(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process_registry: ProcessRegistry
-) -> None:
-    owners = tmp_path / "owners"
-    sandbox = await _live_sandbox(
-        tmp_path / "live", process_registry, shared_blob_owners_root=owners
-    )
-    try:
-        for _ in range(2):
-            await sandbox.start()
-            assert len(tuple(owners.iterdir())) == 1
-            await sandbox.aclose()
-            assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
-            assert tuple(owners.iterdir()) == ()
-    finally:
-        await sandbox.aclose()
 
 
 class _PlainSandboxSyscalls:
@@ -1268,18 +1222,6 @@ def _code_run_context(
         )
 
     return binding
-
-
-def _segment_exists(uid: str) -> bool:
-    shm_name, _, _ = decode_uid(uid)
-    try:
-        segment = open_shared_memory(
-            name=shm_name, namespace=shm_name.rsplit("_", 1)[0]
-        )
-    except FileNotFoundError:
-        return False
-    segment.close()
-    return True
 
 
 async def test_native_code_submission_settles_through_the_live_sandbox(
@@ -1955,79 +1897,66 @@ await asyncio.Event().wait()
         ),
     ],
 )
-@pytest.mark.parametrize("blob_namespace", ["A" * 22, "A-_" * 7 + "A"])
-async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-    strict: bool,
-    blob_namespace: str,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_large_values_cross_whole_in_every_direction(
+    tmp_path: Path, process_registry: ProcessRegistry, strict: bool
 ) -> None:
-    """Each CodeRun namespace generation and finish payload leave no segment behind.
+    """Arguments, a returned value, a dump and a restore, each above the buffers."""
 
-    A live Context produces one namespace-generation segment per snapshot and one
-    finish-payload segment per returned value. Once the Host has read one, nothing may
-    keep it alive until the process closes, or a long Task exhausts the shared
-    memory filesystem.
-    """
-
-    random_token = secrets.token_urlsafe
-
-    def task_token(nbytes: int | None = None) -> str:
-        return blob_namespace if nbytes == 16 else random_token(nbytes)
-
-    monkeypatch.setattr(secrets, "token_urlsafe", task_token)
-    created_purposes = _record_announced_segments(monkeypatch)
     sandbox = await _live_sandbox(
         tmp_path / "live",
         process_registry,
         process_boundary=SHARED_LOOPBACK_BOUNDARY if strict else None,
     )
     sandbox.set_syscall_handler(_PlainSandboxSyscalls())
-    try:
-        await sandbox.start()
-        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
-        await sandbox.run_code(
+    context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+    large = bytes(range(256)) * (16 * 1024)
+
+    async def run(token: str, code: str, args: dict[str, object]) -> object | None:
+        ended = await sandbox.run_code(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
-                token=SubmissionToken("bind"),
+                token=SubmissionToken(token),
                 ordinal=0,
             ),
-            canonical_code="value = 41\nresult = value + 1\n",
-            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            canonical_code=code,
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value(args)),
             context=context,
         )
-        first_snapshot = await sandbox.dump_current_task_namespace()
-        finishing = await sandbox.run_code(
-            submission=SandboxSubmission(
-                kind=SandboxSubmissionKind.CODE_RESOURCE,
-                token=SubmissionToken("finish"),
-                ordinal=1,
-            ),
-            canonical_code="result\n",
-            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
-            context=context,
+        assert ended.exit is CodeRunExit.SUCCEEDED, ended.detail
+        return None if ended.value is None else materialize_python_value(ended.value)
+
+    try:
+        await sandbox.start()
+        bound = await run(
+            "bind", "data = bytearray(args['data'])\nbytes(data)\n", {"data": large}
         )
-        second_snapshot = await sandbox.dump_current_task_namespace()
-        surviving = {
-            uid: purpose
-            for uid, purpose in created_purposes.items()
-            if _segment_exists(uid)
+        first = decode_generation(await sandbox.dump_current_task_namespace())
+        held = {
+            NamespacePayloadChecksum(sha256(buffer).hexdigest())
+            for buffer in first.value_graph_buffers
+            if isinstance(buffer, bytes)
         }
-        announced = sorted(created_purposes.values())
+        second = decode_generation(
+            await sandbox.dump_current_task_namespace(held_buffers=frozenset(held))
+        )
+        await run("change", "data[:] = b''\n", {})
+        await sandbox.restore_current_task_namespace(
+            encode_namespace_restore(first, handles=())
+        )
+        restored = await run("read", "bytes(data)\n", {})
     finally:
         await sandbox.aclose()
 
-    assert finishing.exit is CodeRunExit.SUCCEEDED
-    assert materialize_python_value(finishing.value) == 42
-    assert first_snapshot is not None
-    assert second_snapshot is not None
-    assert announced == [
-        "finish_payload",
-        "namespace_generation",
-        "namespace_generation",
-    ]
-    assert surviving == {}
+    assert bound == large
+    assert restored == large
+    # A part of the value graph is a pickle, which holds the value's own bytes.
+    assert any(
+        isinstance(buffer, bytes) and large in buffer
+        for buffer in first.value_graph_buffers
+    )
+    assert all(
+        isinstance(buffer, HeldNamespaceBuffer) for buffer in second.value_graph_buffers
+    )
 
 
 pytestmark = [

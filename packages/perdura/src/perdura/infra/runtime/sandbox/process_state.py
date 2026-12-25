@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import secrets
+import resource
 import threading
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -67,6 +67,13 @@ def _tracked_source_line(current_line: int) -> int | None:
     if current_line <= 0:
         return None
     return current_line
+
+
+def file_size_limit() -> int | None:
+    """The largest object this process can create, or None when unlimited."""
+
+    soft, _hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    return None if soft == resource.RLIM_INFINITY else int(soft)
 
 
 @dataclass(frozen=True)
@@ -245,13 +252,14 @@ class SandboxSubprocessResources:
     context_id: ContextId
     run_id: RunId | None
     runtime_identity: str
-    blob_namespace: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     private_root: str = ""
     runtime_artifacts_root: str = ""
     media_inputs_root: str = ""
 
     channel_writer: SandboxChannelWriter | None = None
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    # The Python value attached to an answered call, until the call imports it.
+    arrived_values: dict[str, bytes] = field(default_factory=dict)
     # The owner of every running CodeRun, created on the first CodeRun.
     code_run_host: object | None = None
     # The CodeRun that settled last. A namespace commit after a settlement
@@ -349,6 +357,12 @@ class SandboxProcessContext(SandboxSubprocessResources):
         module directly.
         """
         _dispatch_write_msg(self, msg)
+
+    def flush_messages(self) -> None:
+        """Wait until every queued message has left this process."""
+
+        if self.channel_writer is not None:
+            self.channel_writer.flush()
 
     def begin_step_identity(
         self,

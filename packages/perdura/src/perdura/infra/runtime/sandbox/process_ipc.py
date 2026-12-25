@@ -14,7 +14,6 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,13 +52,13 @@ from perdura.abi.json import JsonValue
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.process.process_broker import ProcessBrokerLost
-from perdura.infra.runtime.sandbox.blob_store import BlobPurpose
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     parse_code_run_result,
 )
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelClosed
 from perdura.infra.telemetry import otel as observability_otel
+from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
 )
@@ -236,20 +235,11 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         try:
             if preceding:
                 await asyncio.gather(*preceding, return_exceptions=True)
-            uid = msg.get("value_shm_uid")
-            value = (
-                await anyio.to_thread.run_sync(
-                    partial(
-                        proc._namespace_ipc_store.consume_python_value,
-                        str(uid),
-                        expected_purpose=BlobPurpose.FINISH_PAYLOAD,
-                        runtime_identity=proc._runtime_identity,
-                    )
-                )
-                if isinstance(uid, str) and uid
-                else None
+            attachments = msg.get("attachments", ())
+            result = parse_code_run_result(
+                msg,
+                value=PythonValueGraph(payload=attachments[0]) if attachments else None,
             )
-            result = parse_code_run_result(msg, value=value)
         except Exception as error:
             if future is not None and not future.done():
                 future.set_exception(error)
@@ -294,32 +284,6 @@ def _handle_syscall_wait_abandoned(
     abandoned = proc._abandoned_waits.get(str(msg.get("operation_id")))
     if abandoned is not None:
         abandoned.set()
-
-
-def _handle_shm_created(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    uid = msg.get("uid", "")
-    if uid:
-        proc.track_sandbox_blob(
-            str(uid),
-            purpose=(
-                msg.get("purpose") if isinstance(msg.get("purpose"), str) else None
-            ),
-            request_id=(
-                msg.get("request_id")
-                if isinstance(msg.get("request_id"), str)
-                else None
-            ),
-        )
-
-
-def _handle_shm_consumed(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    uid = msg.get("uid")
-    if not isinstance(uid, str) or not uid:
-        raise ValueError(
-            "process_ipc._handle_shm_consumed: expected a non-empty uid; "
-            f"task_id={proc._runtime_identity!r} actual={uid!r}"
-        )
-    proc.consume_projected_python_value(uid)
 
 
 def _handle_pending_response(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -391,8 +355,6 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
     SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
-    "shm_created": _handle_shm_created,
-    "shm_consumed": _handle_shm_consumed,
 }
 
 
@@ -713,10 +675,14 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                             )
                         ),
                     )
-        projected_reply = await proc.project_syscall_reply(request, reply)
-        result_msg = projected_reply.model_dump(mode="json")
+        projected_reply, attachments = await proc.project_syscall_reply(request, reply)
+        result_msg = _normalize_syscall_result_message(
+            projected_reply.model_dump(mode="json")
+        )
         result_msg["type"] = "syscall_result"
-        send(proc, _normalize_syscall_result_message(result_msg))
+        if attachments:
+            result_msg["attachments"] = attachments
+        send(proc, result_msg)
         logger.debug(
             "[sandbox.syscall] operation_id={} result sent", request.operation_id
         )

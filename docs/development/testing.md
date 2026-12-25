@@ -86,9 +86,8 @@ retaining a private-name alias. Exercise their returned values and lifecycle,
 not their implementation layout.
 
 `ProcessHomeRegistry(namespace_factory=...)` accepts the namespace allocator.
-`SandboxProcess(blob_store=...)` takes ownership of a supplied journal-backed
-store and retires it with the process. `PluginContext.for_plugin` may fill absent
-driver, shell and egress collaborators; an existing Host collaborator wins.
+`PluginContext.for_plugin` may fill absent driver, shell and egress
+collaborators; an existing Host collaborator wins.
 
 The sandbox exposes `PersistentShell`, `build_system_namespace`, `bind_top_level_tool`, `write_msg`,
 `normalize_vfs_error`, `stderr_text` and `filesystem_proposal_veto` for component

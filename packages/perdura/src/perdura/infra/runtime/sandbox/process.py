@@ -114,11 +114,6 @@ from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeS
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.sandbox.blob_store import (
-    BlobPurpose,
-    SharedBlobStore,
-    create_shared_blob_journal,
-)
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,
     LinuxNamespaceView,
@@ -653,37 +648,44 @@ def _control_boundary_context(
     return " ".join(context_items)
 
 
-def _described_namespace_buffers(
-    raw: object, held_buffers: frozenset[NamespacePayloadChecksum]
-) -> list[str | HeldNamespaceBuffer] | None:
-    """Each buffer's segment uid, or the held buffer it names; None if malformed.
+def _dumped_generation(
+    message: dict[str, Any], held_buffers: frozenset[NamespacePayloadChecksum]
+) -> tuple[bytes, tuple[NamespaceGraphBuffer, ...]] | None:
+    """The envelope of a dump and its buffers in order; None if malformed.
 
-    A buffer named without a segment must be one of ``held_buffers``: the
-    sandbox can name only what the Host offered.
+    The attachments are the envelope and then each buffer not named as held.
+    A held buffer must be one of ``held_buffers``: the sandbox can name only
+    what the Host offered.
     """
 
-    if not isinstance(raw, list):
+    described = message.get("buffers")
+    attachments = iter(message.get("attachments", ()))
+    envelope = next(attachments, None)
+    if envelope is None or not isinstance(described, list):
         return None
-    described: list[str | HeldNamespaceBuffer] = []
-    for entry in raw:
+    buffers: list[NamespaceGraphBuffer] = []
+    for entry in described:
         if not isinstance(entry, dict):
             return None
-        digest = entry.get("sha256")
-        size = entry.get("size")
-        uid = entry.get("shm_uid")
-        if not isinstance(digest, str) or not isinstance(size, int):
+        digest, size = entry.get("sha256"), entry.get("size")
+        if not isinstance(digest, str) or type(size) is not int or size < 1:
             return None
-        if isinstance(uid, str) and uid:
-            described.append(uid)
-            continue
-        if uid is not None or digest not in held_buffers or size < 1:
-            return None
-        described.append(
-            HeldNamespaceBuffer(
-                payload_size=size, sha256=NamespacePayloadChecksum(digest)
+        if entry.get("held") is True:
+            if digest not in held_buffers:
+                return None
+            buffers.append(
+                HeldNamespaceBuffer(
+                    payload_size=size, sha256=NamespacePayloadChecksum(digest)
+                )
             )
-        )
-    return described
+            continue
+        buffer = next(attachments, None)
+        if buffer is None or len(buffer) != size:
+            return None
+        buffers.append(buffer)
+    if next(attachments, None) is not None:
+        return None
+    return envelope, tuple(buffers)
 
 
 def _control_failure(
@@ -792,6 +794,7 @@ class SandboxLaunchConfig:
     run_id: RunId | None
     handle_classes: HandleClassRegistry
     storage_available: Callable[[], bool] | None = None
+    # Accepted and unused until the code that passes them drops them.
     shared_blob_owners_root: Path | None = None
     venv_python: Path | None = None
     python_runtime_source: Callable[[], Awaitable[PythonRuntimeSource]] | None = None
@@ -821,7 +824,9 @@ class SandboxLaunchConfig:
     filesystem_sources: FilesystemSourceRegistry | None = None
     filesystem_ownership: tuple[PermissionRequirement, ...] = ()
     filesystem_bindings: tuple[PlannedFilesystemBinding, ...] = ()
-    runtime_ipc_profile: Callable[[Path], CompiledRunSandboxProfile] | None = None
+    # Compiles the profile again once the Task's environment exists: a profile
+    # compiled before that grants no interpreter. Its argument has no use left.
+    runtime_ipc_profile: Callable[[None], CompiledRunSandboxProfile] | None = None
     task_egress_upstream_proxy: TaskEgressUpstreamProxy | None = None
     # Pre-booted interpreters a Seatbelt launch may bind instead of starting one.
     spare_processes: SpareSandboxProcesses | None = None
@@ -916,10 +921,7 @@ class SandboxProcess:
         await sandbox.aclose()
     """
 
-    def __init__(
-        self, launch: SandboxLaunchConfig, *, blob_store: SharedBlobStore | None = None
-    ) -> None:
-        """Own the launch and its supplied or newly allocated IPC blob store."""
+    def __init__(self, launch: SandboxLaunchConfig) -> None:
         self._storage_available = launch.storage_available
         self._environment_root = launch.environment_root
         self._runtime_artifacts_root = launch.runtime_artifacts_root
@@ -938,7 +940,6 @@ class SandboxProcess:
         self._process_home_lease: ProcessHomeLease | None = None
         self._filesystem_sources = launch.filesystem_sources
         self._filesystem_ownership = launch.filesystem_ownership
-        self._runtime_ipc_profile = launch.runtime_ipc_profile
         self._filesystem_planned_bindings = launch.filesystem_bindings
         self._filesystem_intents: tuple[FilesystemBindIntent, ...] = ()
         self._native_filesystem_bindings: tuple[NativeFilesystemBinding, ...] = ()
@@ -983,60 +984,21 @@ class SandboxProcess:
         self._tool_docs_snapshot: ToolDocsSnapshot | None = parse_tool_docs_snapshot(
             launch.tool_docs_snapshot
         )
-        self._sandbox_profile: SandboxProfile | None = launch.sandbox_profile
         self._process_registry: ProcessRegistry | None = launch.process_registry
         self._spare_processes = launch.spare_processes
         self._egress_socket_path = launch.egress_socket_path
         self._network_admission = launch.network_admission
         self._task_session_controlled_routes = launch.task_session_controlled_routes
         self._egress_server: UnixEgressServer | None = None
-        journal_directory = (
-            blob_store.journal_directory
-            if blob_store is not None
-            else create_shared_blob_journal(
-                launch.shared_blob_owners_root
-                if launch.shared_blob_owners_root is not None
-                else launch.runtime_artifacts_root / "shared-blob-owners"
-            )
+        self._sandbox_profile: SandboxProfile | None = (
+            launch.sandbox_profile or SandboxProfile(profile_id="default")
         )
-        if journal_directory is None:
-            raise ValueError(
-                "Sandbox IPC blob store requires its owned journal directory"
-            )
-        self._namespace_ipc_store = (
-            blob_store
-            if blob_store is not None
-            else SharedBlobStore(journal_directory=journal_directory)
-        )
-        self._allocation_domain_retired = False
-        runtime_profile = self._sandbox_profile or SandboxProfile(profile_id="default")
-        if self._runtime_ipc_profile is not None:
-            prepared = self._runtime_ipc_profile(journal_directory)
-            runtime_profile = prepared.profile
-            self._filesystem_sources = prepared.sources
-            self._filesystem_ownership = prepared.ownership
-            self._filesystem_planned_bindings = prepared.bindings
-        self._sandbox_profile = runtime_profile.model_copy(
-            update={
-                "shared_memory_namespace": self._namespace_ipc_store.namespace,
-                "runtime_rw_paths": (
-                    *runtime_profile.runtime_rw_paths,
-                    *(
-                        (str(journal_directory.resolve()),)
-                        if self._runtime_ipc_profile is None
-                        else ()
-                    ),
-                ),
-                "file_scoped_grants": (
-                    *runtime_profile.file_scoped_grants,
-                    *(
-                        (str(journal_directory.resolve()),)
-                        if self._runtime_ipc_profile is None
-                        else ()
-                    ),
-                ),
-            }
-        )
+        if launch.runtime_ipc_profile is not None:
+            compiled = launch.runtime_ipc_profile(None)
+            self._sandbox_profile = compiled.profile
+            self._filesystem_sources = compiled.sources
+            self._filesystem_ownership = compiled.ownership
+            self._filesystem_planned_bindings = compiled.bindings
         self._python_value_repository: PythonValueRepository | None = None
         self._lifecycle = SandboxProcessLifecycle()
         self._bootstrap: ManagedProcess | None = None
@@ -1138,7 +1100,6 @@ class SandboxProcess:
             runtime_artifacts_root=self._runtime_artifacts_root,
             environment_root=self._environment_root,
             media_inputs_root=self._media_inputs_root,
-            shared_blob_journal_directory=self._namespace_ipc_store.journal_directory,
             security_config=self._config,
             compute_ceilings=self._compute_ceilings,
             builtin_module_specs=self._builtin_module_specs,
@@ -1211,7 +1172,6 @@ class SandboxProcess:
             host_execution=self._config.host_execution,
             patch_config_path=patch_config_path,
             runtime_identity=self._runtime_identity,
-            blob_namespace=self._namespace_ipc_store.namespace,
             provider_env_mutators=self._provider_env_mutators,
             task_dotenv=self._task_dotenv,
             workdir=self._workdir,
@@ -1427,37 +1387,14 @@ class SandboxProcess:
         )
         if provider_stop_marked():
             # Already-marked host stop admits no new child. A lifecycle that
-            # has not spawned still releases the journal it owns. A boot that
-            # already finished is not in NEW, and this refusal does not kill it.
+            # has not spawned closes. A boot that already finished is not in
+            # NEW, and this refusal does not kill it.
             if self._lifecycle.state is SandboxProcessState.NEW:
                 await self.aclose()
             raise SandboxCrashError(
                 f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
             )
         if self._lifecycle.state is SandboxProcessState.CLOSED:
-            if not self._allocation_domain_retired:
-                raise MachineError("Sandbox allocation domain release is unconfirmed")
-            previous_directory = self._namespace_ipc_store.journal_directory
-            if previous_directory is None:
-                raise RuntimeError(
-                    "Sandbox has no owned shared-memory allocation domain"
-                )
-            directory = create_shared_blob_journal(previous_directory.parent)
-            self._namespace_ipc_store = SharedBlobStore(journal_directory=directory)
-            self._allocation_domain_retired = False
-            if self._sandbox_profile is not None:
-                if self._runtime_ipc_profile is not None:
-                    prepared = self._runtime_ipc_profile(directory)
-                    self._sandbox_profile = prepared.profile.model_copy(
-                        update={
-                            "shared_memory_namespace": self._namespace_ipc_store.namespace
-                        }
-                    )
-                    self._filesystem_sources = prepared.sources
-                    self._filesystem_ownership = prepared.ownership
-                    self._filesystem_planned_bindings = prepared.bindings
-                else:
-                    self._replace_standalone_ipc_profile(previous_directory, directory)
             self._lifecycle = SandboxProcessLifecycle()
         if self._lifecycle.state is not SandboxProcessState.NEW:
             raise MachineError(
@@ -1466,39 +1403,12 @@ class SandboxProcess:
             )
         await self._start_fresh_lifecycle(boot_started_at_ns)
 
-    def _replace_standalone_ipc_profile(
-        self, previous_directory: Path, directory: Path
-    ) -> None:
-        if self._sandbox_profile is not None:
-            self._sandbox_profile = self._sandbox_profile.model_copy(
-                update={
-                    "runtime_rw_paths": (
-                        *(
-                            path
-                            for path in self._sandbox_profile.runtime_rw_paths
-                            if path != str(previous_directory.resolve())
-                        ),
-                        str(directory.resolve()),
-                    ),
-                    "shared_memory_namespace": self._namespace_ipc_store.namespace,
-                    "file_scoped_grants": (
-                        *(
-                            path
-                            for path in self._sandbox_profile.file_scoped_grants
-                            if path != str(previous_directory.resolve())
-                        ),
-                        str(directory.resolve()),
-                    ),
-                }
-            )
-
     async def _start_fresh_lifecycle(self, boot_started_at_ns: int) -> None:
         self._closing = False
         self._close_finished = asyncio.Event()
         self._reset_boot_state()
         spawn_attempted = [False]
 
-        self._namespace_ipc_store.prepare()
         self._lifecycle.prepare()
         ownership = _UnfinishedBootOwnership()
         boot_scope = anyio.CancelScope()
@@ -1886,7 +1796,6 @@ class SandboxProcess:
                 host_execution=self._config.host_execution,
                 patch_config_path=Path("/dev/null"),
                 runtime_identity="",
-                blob_namespace="",
                 provider_env_mutators=self._provider_env_mutators,
                 task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
                 workdir=None,
@@ -2407,7 +2316,6 @@ class SandboxProcess:
         if (
             not close_scope.cancelled_caught
             and self._lifecycle.state is SandboxProcessState.CLOSED
-            and self._allocation_domain_retired
         ):
             self._boot_cleanup_status = SandboxCleanupStatus.SUCCEEDED
             self._write_boot_state()
@@ -2418,13 +2326,6 @@ class SandboxProcess:
             logger.error(
                 "process.py:SandboxProcess.aclose: child exit remains unconfirmed; "
                 f"task_id={self._runtime_identity!r} pid={self.pid!r}"
-            )
-            return
-        if not self._allocation_domain_retired:
-            logger.error(
-                "process.py:SandboxProcess.aclose: allocation domain release remains "
-                f"unconfirmed; task_id={self._runtime_identity!r} "
-                f"directory={self._namespace_ipc_store.journal_directory!s}"
             )
             return
         logger.error(
@@ -2457,7 +2358,6 @@ class SandboxProcess:
             return
         self._lifecycle.close()
         if self._lifecycle.state is SandboxProcessState.CLOSED:
-            self._allocation_domain_retired = self._namespace_ipc_store.retire()
             return
 
         bg_tasks, syscall_tasks = self._close_background_work()
@@ -2512,9 +2412,6 @@ class SandboxProcess:
             self._finish_close(
                 returncode,
                 dependencies_released=dependencies_released,
-                producers_stopped=all(
-                    task.done() for task in (*bg_tasks, *syscall_tasks)
-                ),
             )
 
     def _finish_close(
@@ -2522,7 +2419,6 @@ class SandboxProcess:
         returncode: int | None,
         *,
         dependencies_released: bool,
-        producers_stopped: bool,
     ) -> None:
         """Record the terminal facts of a close, whatever else got that far.
 
@@ -2538,14 +2434,8 @@ class SandboxProcess:
         child_exited = self._bootstrap is None or not self._bootstrap.is_alive
         if child_exited:
             self._cleanup_patch_config_file()
-            if producers_stopped:
-                self._allocation_domain_retired = self._namespace_ipc_store.retire()
         if self._lifecycle.state is SandboxProcessState.CLOSING:
-            if (
-                child_exited
-                and dependencies_released
-                and self._allocation_domain_retired
-            ):
+            if child_exited and dependencies_released:
                 self._lifecycle.cleanup_complete()
             else:
                 self._lifecycle.fail()
@@ -2673,8 +2563,8 @@ class SandboxProcess:
         future: asyncio.Future[SandboxCodeRunResult] = (
             asyncio.get_running_loop().create_future()
         )
-        preparation_uid = self._namespace_ipc_store.put(
-            dump_namespace({"preparation": code_preparation, "context": context})
+        preparation = dump_namespace(
+            {"preparation": code_preparation, "context": context}
         )
         self._code_run_submissions[token] = submission
         self._code_run_futures[token] = future
@@ -2686,7 +2576,7 @@ class SandboxProcess:
                     "type": CODE_RUN_START,
                     "submission_token": token,
                     "code": canonical_code,
-                    "preparation_shm_uid": preparation_uid,
+                    "attachments": [preparation],
                     "trace_context": inject_trace_context(),
                     "file_limit": None
                     if file_limit is None
@@ -2714,7 +2604,6 @@ class SandboxProcess:
             self._code_run_syscalls.pop(token, None)
             self._code_run_ends.pop(token, None)
             _release_response_future(future)
-            self._namespace_ipc_store.delete(preparation_uid)
 
     def _attribute_address_space_ceiling(
         self, result: SandboxCodeRunResult
@@ -2876,134 +2765,63 @@ class SandboxProcess:
 
     async def dump_current_task_namespace(
         self, *, held_buffers: frozenset[NamespacePayloadChecksum] = frozenset()
-    ) -> bytes | None:
-        """Return the current live task namespace snapshot, if available.
-
-        The sandbox hands the envelope and each out-of-band buffer over as
-        segments of their own; the returned envelope carries the buffers. A
-        buffer whose digest is in ``held_buffers`` crosses as that digest.
-        Every namespace-generation segment the reply does not name is released.
-        """
-        try:
-            msg = await self._send_and_wait(
-                "dump_current_task_namespace",
-                {
-                    "type": "dump_current_task_namespace",
-                    "held_buffers": sorted(held_buffers),
-                },
-            )
-            normalized = _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="dump_current_task_namespace",
-                message=msg,
-                ok_type="dump_current_task_namespace_ok",
-            )
-            namespace_shm_uid = normalized.get("namespace_shm_uid")
-            if not isinstance(namespace_shm_uid, str) or not namespace_shm_uid:
-                return None
-            described = _described_namespace_buffers(
-                normalized.get("buffers", []), held_buffers
-            )
-            if described is None:
-                raise SandboxControlProtocolError(
-                    operation="dump_current_task_namespace",
-                    failure=_control_failure(
-                        task_id=self._runtime_identity,
-                        operation="dump_current_task_namespace",
-                        reason=(
-                            "control response field 'buffers' must list each "
-                            "buffer's digest and size, and a segment for every "
-                            "buffer not held"
-                        ),
-                        response_type=normalized.get("type"),
-                    ),
-                )
-            payload = await self._consume_namespace_segment(
-                namespace_shm_uid,
-                field="namespace_shm_uid",
-                response_type=normalized.get("type"),
-            )
-            buffers: list[NamespaceGraphBuffer] = [
-                held
-                if isinstance(held, HeldNamespaceBuffer)
-                else await self._consume_namespace_segment(
-                    held,
-                    field="buffers",
-                    response_type=normalized.get("type"),
-                )
-                for held in described
-            ]
-        finally:
-            self._namespace_ipc_store.delete_by_purpose(
-                self._runtime_identity, BlobPurpose.NAMESPACE_GENERATION
-            )
-        if not buffers:
-            return payload
-        generation = decode_generation(payload)
-        return encode_generation(
-            generation.model_copy(update={"value_graph_buffers": tuple(buffers)})
-        )
-
-    async def _consume_namespace_segment(
-        self, uid: str, *, field: str, response_type: object
     ) -> bytes:
-        consume = partial(
-            self._namespace_ipc_store.consume,
-            uid,
-            expected_purpose=BlobPurpose.NAMESPACE_GENERATION,
-            runtime_identity=self._runtime_identity,
+        """Return the current live task namespace snapshot.
+
+        The sandbox attaches the envelope and each out-of-band buffer; the
+        returned envelope carries the buffers. A buffer whose digest is in
+        ``held_buffers`` crosses as that digest.
+        """
+
+        operation = "dump_current_task_namespace"
+        msg = await self._send_and_wait(
+            operation, {"type": operation, "held_buffers": sorted(held_buffers)}
         )
-        try:
-            payload = await to_thread.run_sync(consume)
-        except Exception as exc:
+        normalized = _unwrap_control_response(
+            task_id=self._runtime_identity,
+            operation=operation,
+            message=msg,
+            ok_type="dump_current_task_namespace_ok",
+        )
+        dumped = _dumped_generation(normalized, held_buffers)
+        if dumped is None:
             raise SandboxControlProtocolError(
-                operation="dump_current_task_namespace",
+                operation=operation,
                 failure=_control_failure(
                     task_id=self._runtime_identity,
-                    operation="dump_current_task_namespace",
+                    operation=operation,
                     reason=(
-                        f"control response field {field!r} failed shared "
-                        f"memory read type={type(exc).__name__} error={exc}"
+                        "control response must attach the envelope and every "
+                        "buffer it lists as not held"
                     ),
-                    response_type=response_type,
-                ),
-            ) from exc
-        if not isinstance(payload, bytes):
-            raise SandboxControlProtocolError(
-                operation="dump_current_task_namespace",
-                failure=_control_failure(
-                    task_id=self._runtime_identity,
-                    operation="dump_current_task_namespace",
-                    reason="namespace shared-memory payload must decode to bytes",
-                    response_type=response_type,
-                    details={"payload_type": type(payload).__name__},
+                    response_type=normalized.get("type"),
                 ),
             )
-        return payload
+        envelope, buffers = dumped
+        if not buffers:
+            return envelope
+        generation = decode_generation(envelope)
+        return encode_generation(
+            generation.model_copy(update={"value_graph_buffers": buffers})
+        )
 
     async def restore_current_task_namespace(self, payload: bytes) -> None:
-        """Restore one complete namespace generation through volatile SHM IPC."""
+        """Restore one complete namespace generation."""
+
         if payload == b"":
             raise ValueError(
                 "SandboxProcess.restore_current_task_namespace: payload is empty"
             )
-        namespace_shm_uid = self._namespace_ipc_store.put(payload)
-        try:
-            msg = await self._send_and_wait(
-                "restore_current_task_namespace",
-                {
-                    "type": "restore_current_task_namespace",
-                    "namespace_shm_uid": namespace_shm_uid,
-                },
-            )
-            _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="restore_current_task_namespace",
-                message=msg,
-                ok_type="restore_current_task_namespace_ok",
-            )
-        finally:
-            self._namespace_ipc_store.delete(namespace_shm_uid)
+        operation = "restore_current_task_namespace"
+        msg = await self._send_and_wait(
+            operation, {"type": operation, "attachments": [payload]}
+        )
+        _unwrap_control_response(
+            task_id=self._runtime_identity,
+            operation=operation,
+            message=msg,
+            ok_type="restore_current_task_namespace_ok",
+        )
 
     async def observe_data_plane_namespace(
         self,
@@ -3027,25 +2845,6 @@ class SandboxProcess:
         )
         return _validate_namespace_observation(normalized.get("observation"))
 
-    def track_sandbox_blob(
-        self,
-        uid: str,
-        *,
-        purpose: str | None,
-        request_id: str | None,
-    ) -> None:
-        if purpose is None:
-            raise ValueError(
-                "SandboxProcess.track_sandbox_blob: shared-memory purpose is "
-                f"required; uid={uid!r} runtime_identity={self._runtime_identity!r}"
-            )
-        self._namespace_ipc_store.track(
-            uid,
-            runtime_identity=self._runtime_identity,
-            request_id=request_id,
-            purpose=BlobPurpose(purpose),
-        )
-
     def bind_python_value_repository(
         self,
         repository: PythonValueRepository,
@@ -3056,20 +2855,25 @@ class SandboxProcess:
         self,
         request: SandboxSyscallRequest,
         reply: SandboxSyscallReply,
-    ) -> SandboxSyscallReply:
+    ) -> tuple[SandboxSyscallReply, tuple[bytes, ...]]:
+        """The reply as the sandbox reads it, and the Python value it attaches.
+
+        The transfer names the attachment by the call that reads it.
+        """
+
         if str(request.name) != "operation.result.read":
-            return reply
+            return reply, ()
         outer_outcome = reply.outcome
         if not isinstance(outer_outcome, RecordedSyscallSuccess):
-            return reply
+            return reply, ()
         nested_outcome = _OPERATION_RESULT_ADAPTER.validate_python(
             outer_outcome.result.value
         )
         if not isinstance(nested_outcome, RecordedSyscallSuccess):
-            return reply
+            return reply, ()
         raw_reference = nested_outcome.result.value
         if not isinstance(raw_reference, dict):
-            return reply
+            return reply, ()
         reference_fields = frozenset(raw_reference)
         if reference_fields not in {
             frozenset({"python_value_id"}),
@@ -3077,7 +2881,7 @@ class SandboxProcess:
             frozenset({"handle_type", "identity"}),
             frozenset({"handle_type", "identity", "owner_context_id", "owner_run_id"}),
         }:
-            return reply
+            return reply, ()
         reference = _PYTHON_RESULT_REF_ADAPTER.validate_python(raw_reference)
         if isinstance(reference, PythonValueRef):
             repository = self._python_value_repository
@@ -3123,10 +2927,7 @@ class SandboxProcess:
                 "result reference; "
                 f"reference_type={type(reference).__qualname__!r}"
             )
-        put_value = partial(self._namespace_ipc_store.put_python_value, value)
-        transfer = PythonValueTransfer(
-            shared_memory_uid=await to_thread.run_sync(put_value)
-        )
+        transfer = PythonValueTransfer(shared_memory_uid=str(request.operation_id))
         projected_nested = nested_outcome.model_copy(
             update={
                 "result": nested_outcome.result.model_copy(
@@ -3141,10 +2942,7 @@ class SandboxProcess:
                 )
             }
         )
-        return reply.model_copy(update={"outcome": projected_outer})
-
-    def consume_projected_python_value(self, uid: str) -> None:
-        self._namespace_ipc_store.delete(uid, runtime_identity=self._runtime_identity)
+        return reply.model_copy(update={"outcome": projected_outer}), (value.payload,)
 
     def set_syscall_handler(self, handler: OnSyscallCallback | None) -> None:
         """Set (or clear) the syscall callback invoked for each sandbox syscall_request."""

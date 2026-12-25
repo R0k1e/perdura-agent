@@ -44,7 +44,6 @@ sends a request identified by canonical StepId plus operation ordinal.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
@@ -81,12 +80,11 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
-from perdura.infra.runtime.sandbox.blob_store import (
-    read_shm,
-)
+from perdura.infra.runtime.sandbox.sandbox_channel import encode_message
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
+from perdura.kernel.execution.namespace_generation import load_namespace
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -143,7 +141,7 @@ def write_msg(
     writer = ctx.channel_writer
     if writer is None:
         raise RuntimeError("the sandbox channel is not open")
-    writer.put(json.dumps(msg, ensure_ascii=False, default=_json_default).encode())
+    writer.put(encode_message(msg, default=_json_default))
 
 
 def build_syscall_request(
@@ -467,16 +465,8 @@ class SandboxCtxBus:
         transfer: PythonValueTransfer,
     ) -> object:
         value = await to_thread.run_sync(
-            lambda: read_shm(
-                transfer.shared_memory_uid, namespace=self._inner.blob_namespace
-            ),
-        )
-        write_msg(
-            self._inner,
-            {
-                "type": "shm_consumed",
-                "uid": transfer.shared_memory_uid,
-            },
+            load_namespace,
+            self._inner.arrived_values.pop(transfer.shared_memory_uid),
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
