@@ -1595,6 +1595,13 @@ async def test_a_wider_process_holds_what_its_narrower_code_was_allowed(
                 background=True,
             ),
         )
+        inference.answer_when(
+            "still-there",
+            code_tool_turn(
+                "Answer.",
+                'await me.dashboard.send("Still here.")',
+            ),
+        )
         async with open_lane_host(root) as host:
             changed = await host.http.patch(
                 "/ui-api/v1/settings/instance",
@@ -1646,6 +1653,15 @@ async def test_a_wider_process_holds_what_its_narrower_code_was_allowed(
                 predicate=lambda current: len(current.code_run_ends) == 1
                 and len(current.running_code) == 1,
                 what="only the read-only code running",
+            )
+            # The end of the wider code is recorded before the Host lets go of
+            # it. A whole CodeRun later only the read-only code counts.
+            await post_directed_message(host, context_id, "still-there")
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.code_run_ends) == 2,
+                what="a CodeRun after the wider code left",
             )
 
             await allow_instance_leavings(
