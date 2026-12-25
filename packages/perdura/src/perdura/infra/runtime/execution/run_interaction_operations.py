@@ -462,7 +462,8 @@ class RunInteractionOperations:
     ) -> JsonObject:
         await self.context.read(partial(_require_person, channel_id=channel_id))
         _operator_channel, reader = await self.context.read(_operator)
-        if not isinstance(request, ApprovalRequest):
+        if not (isinstance(request, ApprovalRequest) and authorizes_call):
+            # Only the command that authorizes a call admits the reader itself.
             await self.communication.ensure_member(
                 channel_id=channel_id, endpoint_id=reader.endpoint_id
             )
