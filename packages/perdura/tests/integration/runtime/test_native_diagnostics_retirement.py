@@ -30,6 +30,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import ContextId
 
@@ -41,14 +42,11 @@ async def _inference_configurations(
 ) -> tuple[ResolvedContext, ...]:
     runtime = application_services(host).runtime
     view = await view_context(runtime, context_id)
-    # A reopened Host reads an ended Inference's configuration only when asked.
-    return tuple(
-        [
-            await runtime.contexts.read_inference_configuration(
-                context_id, inference.origin.operation_id
-            )
+    return view.ask(
+        lambda rows: tuple(
+            kept_configuration(rows, inference.configuration_ref)
             for inference in view.inferences
-        ]
+        )
     )
 
 

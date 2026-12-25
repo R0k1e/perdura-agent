@@ -150,7 +150,7 @@ def _damage_bytes(store: Path) -> None:
 def _damage_record(store: Path) -> None:
     with closing(sqlite3.connect(store)) as connection, connection:
         changed = connection.execute(
-            "UPDATE object SET body = '{}' WHERE kind = 'endpoint'"
+            "UPDATE object SET body = '{}' WHERE kind = 'context'"
         )
         assert changed.rowcount
 

@@ -6,6 +6,7 @@ The person answers through the request the Dashboard sends.
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -19,7 +20,6 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
@@ -282,10 +282,8 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
             # code returns it.
             stopped_before_delivery.setattr(
                 RunInteractionOperations,
-                "lifecycle",
-                lambda *_: {
-                    "state": InteractionRequestLifecycleState.AWAITING_RESPONSE
-                },
+                "is_open",
+                AsyncMock(return_value=True),
             )
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)

@@ -77,11 +77,11 @@ async def test_an_end_that_cannot_be_recorded_leaves_the_outcome_unknown(
 
     async def raise_before_committing(self: EffectRow, ended: OperationEnd) -> None:
         nonlocal injected
-        recorded = self.recorded()
+        call = self.unrecorded
         if (
             ended.outcome is OperationOutcome.SUCCEEDED
-            and recorded is not None
-            and str(recorded.request.name) == "shell.spawn"
+            and call is not None
+            and str(call.request.request.name) == "shell.spawn"
         ):
             injected += 1
             raise RuntimeError(_CAUSE)

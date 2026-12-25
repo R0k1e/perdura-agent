@@ -172,15 +172,15 @@ async def _global_activity(
         json={"filter": "work", "cursor": future_cursor},
     )
     assert future.status_code == 400, future.text
-    snapshot = LocalContextActivityReads.snapshot
+    read = LocalContextActivityReads.read
 
-    async def unavailable_snapshot(reader, call, context_id):
+    async def unavailable_read(reader, call, context_id, question):
         if str(context_id) == owners[0]:
             raise ContextRuntimeUnavailableError(context_id)
-        return await snapshot(reader, call, context_id)
+        return await read(reader, call, context_id, question)
 
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(LocalContextActivityReads, "snapshot", unavailable_snapshot)
+        unavailable.setattr(LocalContextActivityReads, "read", unavailable_read)
         failed = await host.http.post(
             "/ui-api/v1/activity/query",
             json={"filter": "work", "cursor": continuation},

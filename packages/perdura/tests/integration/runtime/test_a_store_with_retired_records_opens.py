@@ -2,9 +2,9 @@
 
 A Task the released v0.1.4 ran subscribed to the files of its workspace with
 a message action and to a timer with a command action, created a WorkItem
-and waited. Its store upgrades when the Host opens it. The Agent learns once
-that the command's subscription was cancelled, and what the command was;
-each file still hands it the message's text, and it answers after a restart.
+and waited. Its store upgrades when the Host opens it. The timer goes on and
+runs its command as code; each file still hands the Agent the message's text,
+and the Agent answers after a restart.
 """
 
 from __future__ import annotations
@@ -23,7 +23,11 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunSettlement,
+    InferenceAdmission,
+)
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -38,10 +42,6 @@ _TEXT = """Summarize "yesterday's" mail, then file it under \\inbox.
 整理昨天的邮件 — è \t{done}"""
 
 
-_COMMAND = ["bash", "-c", "echo '早' >> log.txt"]
-_SCHEDULE = "3600.0"
-
-
 def _reads(request: dict[str, object], text: str) -> bool:
     """Whether one model request shows every word of `text`.
 
@@ -52,12 +52,9 @@ def _reads(request: dict[str, object], text: str) -> bool:
     return all(word in shown for word in re.split(r'[\\\s"]+', text))
 
 
-def _agent_subscriptions(state: ContextView) -> dict[str, tuple[int, str]]:
+def _agent_subscriptions(state: ContextView) -> dict[str, EventSubscriptionRecord]:
     return {
-        record.subscription.source.kind.value: (
-            record.fire_count,
-            record.status.value,
-        )
+        record.subscription.source.kind.value: record
         for record in state.subscriptions
         if record.subscription.origin.value == "agent"
     }
@@ -73,13 +70,24 @@ def _native_inference_count(state: ContextView) -> int:
     return sum(1 for item in _inferences(state) if item.origin.run_id is None)
 
 
-def _reads_its_last_settlement(state: ContextView) -> bool:
-    """Whether the latest inference read the latest CodeRun's settlement."""
+def _told_of_a_file(state: ContextView) -> tuple[CodeRunSettlement, ...]:
+    """The code of the file subscription that handed the Agent its text.
 
-    latest = _inferences(state)[-1]
-    return state.code_runs[-1].settled_message_id in (
-        latest.origin.input_message_id,
-        *latest.additional_input_ids,
+    The timer runs its command in code of its own, at any time in its hour.
+    """
+
+    return tuple(
+        end
+        for end in state.code_run_ends
+        if end.decision is not None and end.decision.reason == _TEXT
+    )
+
+
+def _readers(state: ContextView, message_id: str) -> int:
+    return sum(
+        message_id
+        in map(str, (item.origin.input_message_id, *item.additional_input_ids))
+        for item in _inferences(state)
     )
 
 
@@ -96,16 +104,12 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
             opened = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: _agent_subscriptions(state).get("timer")
-                == (0, "cancelled")
-                and len(_inferences(state)) > 1
-                and parked(state)
-                and _reads_its_last_settlement(state),
-                what="the Agent to read what the upgrade cancelled",
+                predicate=lambda state: len(_inferences(state)) > 1 and parked(state),
+                what="the Agent to go on with the work the Task left",
             )
             # The released Task's work is its first Inference, and nothing ran
             # it again: its CodeRuns are the ones the upgrade converted. The
-            # cancellation woke the Agent, and so may the WorkItem it left.
+            # WorkItem it left wakes the Agent.
             released, *woken = _inferences(opened)
             assert released.origin.run_id is not None
             assert woken
@@ -121,12 +125,12 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 == 1
             )
             assert opened.latest_phase is RunPhase.SUCCEEDED
-            cancellation = inference.received_payloads[0]
-            assert _reads(cancellation, " ".join((*_COMMAND, _SCHEDULE)))
-            assert _agent_subscriptions(opened) == {
-                "file": (0, "active"),
-                "timer": (0, "cancelled"),
+            held = _agent_subscriptions(opened)
+            assert {kind: item.status.value for kind, item in held.items()} == {
+                "file": "active",
+                "timer": "active",
             }
+            assert held["file"].fire_count == 0
             history = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/history/messages"
             )
@@ -142,7 +146,8 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
             woken = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: _agent_subscriptions(state)["file"][0] == 1
+                predicate=lambda state: _agent_subscriptions(state)["file"].fire_count
+                == 1
                 and _native_inference_count(state) == inference.request_count
                 and any(
                     _reads(request, "order.txt")
@@ -157,27 +162,23 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 if _reads(request, "order.txt")
             )
             assert _reads(firing, _TEXT)
-            told = woken.code_run_ends[-1]
-            assert told.decision is not None and told.decision.reason == _TEXT
-            await post_directed_message(host, context, "Are you there?")
+            assert len(_told_of_a_file(woken)) == 1
+            asked_id = await post_directed_message(host, context, "Are you there?")
             answered = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(_inferences(state))
-                > len(_inferences(woken))
-                and parked(state),
+                predicate=lambda state: _readers(state, asked_id) > 0 and parked(state),
                 what="the Agent to answer",
             )
         assert answered.latest_phase is RunPhase.SUCCEEDED
         async with open_lane_host(root) as host:
-            await post_directed_message(host, context, "And after a restart?")
+            last_id = await post_directed_message(host, context, "And after a restart?")
             again = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(_inferences(state))
-                > len(_inferences(answered))
-                and parked(state),
+                predicate=lambda state: _readers(state, last_id) > 0 and parked(state),
                 what="the Agent to answer after a restart",
             )
-    assert again.code_run_ends == answered.code_run_ends
-    assert len(_inferences(again)) == len(_inferences(answered)) + 1
+    # The restart neither runs the file's code again nor asks the message twice.
+    assert _told_of_a_file(again) == _told_of_a_file(answered)
+    assert _readers(again, asked_id) == _readers(again, last_id) == 1

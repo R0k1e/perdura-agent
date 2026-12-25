@@ -287,7 +287,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
                     deadline=actor_test_deadline(),
                 )
             with pytest.raises(ContextRuntimeUnavailableError):
-                await view_context(runtime, owner)
+                runtime.require_available(owner)
             # The code ends after the fault; its result has no owner to commit
             # to, and the owner's code residency is closed.
             (context_workspace_root(tmp_path, owner) / "release").touch()

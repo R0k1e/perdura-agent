@@ -56,6 +56,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.rows import VALUE
 from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.python_value import (
@@ -268,8 +269,7 @@ def _index(database: Path) -> tuple[str, ...]:
         return tuple(
             key
             for (key,) in db.execute(
-                "SELECT record_key FROM actor_state_record "
-                "WHERE partition IN ('context.history_blob', 'context.value') ORDER BY ordinal"
+                "SELECT key FROM object WHERE kind = ? ORDER BY key", (VALUE.name,)
             )
         )
 
@@ -297,9 +297,7 @@ def _adopting_host(root: Path, connection: Connection, cut: str) -> None:
         async def run() -> None:
             app = create_test_http_app(root)
             async with app.router.lifespan_context(app):
-                await view_context(
-                    host_server_state(app).services.runtime.contexts, context_id
-                )
+                await host_server_state(app).services.runtime.require_owner(context_id)
                 raise AssertionError("The Host never reached its adoption cut")
 
         asyncio.run(run())
@@ -322,10 +320,7 @@ async def test_old_values_are_adopted_once_whatever_a_kill_interrupts(
     for _ in range(2):
         app = create_test_http_app(root)
         async with app.router.lifespan_context(app):
-            state = await view_context(
-                host_server_state(app).services.runtime.contexts, context_id
-            )
-            assert state.record.context_id == context_id
+            await host_server_state(app).services.runtime.require_owner(context_id)
         assert not legacy_values_root(owner).exists()
         assert _adoptions(database) == 1
 

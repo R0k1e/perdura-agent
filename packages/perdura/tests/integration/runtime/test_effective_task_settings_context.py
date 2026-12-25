@@ -38,7 +38,7 @@ async def test_context_prompt_uses_the_host_timezone_without_a_local_declaration
     """Reproduce the reported Settings/prompt disagreement through the HTTP API."""
 
     monkeypatch.setattr(
-        "perdura.infra.runtime.instance_lifecycle.discover_host_environment_defaults",
+        "perdura.infra.runtime.instance_row_reads.discover_host_environment_defaults",
         lambda: HostEnvironmentDefaults(timezone_name="Asia/Singapore"),
     )
     store_root = tmp_path / "instance"

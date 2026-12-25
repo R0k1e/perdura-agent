@@ -231,13 +231,13 @@ async def test_past_the_ceiling_a_context_says_so_and_a_sibling_keeps_working(
 
     root = tmp_path / "instance"
     async with (
-        scripted_inference(root, monkeypatch, ()),
+        scripted_inference(root, monkeypatch, (_SUBSCRIBE_AND_PARK, "Watching.")),
         open_lane_host(root) as host,
     ):
         created = await host.http.post(
             "/ui-api/v1/contexts",
             headers={"Idempotency-Key": "create:always-failing"},
-            json={"name": "always failing"},
+            json={"name": "always failing", "instructions": "Watch an inbox"},
         )
         assert created.status_code == 200, created.text
         context_id = created.json()["context_id"]
@@ -245,8 +245,8 @@ async def test_past_the_ceiling_a_context_says_so_and_a_sibling_keeps_working(
         snapshot = await wait_for_context_state(
             state,
             context_id=context_id,
-            predicate=lambda _snapshot: True,
-            what="the new Context to be readable",
+            predicate=parked,
+            what="the Context to park on its inbox",
         )
 
         target.append(context_id)

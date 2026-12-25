@@ -12,7 +12,6 @@ from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.config.paths import (
     instance_secrets_dir,
@@ -61,8 +60,7 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
                 await anyio.sleep(0.02)
         services = host_server_state(host.app).services
         runtime = services.runtime
-        with pytest.raises(ContextRuntimeUnavailableError):
-            runtime.contexts.now_at_once(context_id)
+        assert runtime.contexts.open_position(context_id) is None
         assert stored() == {"fixture-context", "fixture-instance"}
 
         state = await view_context(runtime.contexts, context_id)

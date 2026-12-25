@@ -105,11 +105,11 @@ async def test_observability_query_uses_canonical_visible_info_tool_call(
     assert summary["code_run_count"] == 2
     assert summary["failed_code_run_count"] == 0
 
-    async def unavailable(self, context_id):
+    async def unavailable(self, context_id, question):
         raise ContextRuntimeUnavailableError(context_id)
 
     with monkeypatch.context() as patch:
-        patch.setattr(LocalObservabilityReadAdapter, "snapshot", unavailable)
+        patch.setattr(LocalObservabilityReadAdapter, "read", unavailable)
         refused = await host.http.get(
             f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
         )

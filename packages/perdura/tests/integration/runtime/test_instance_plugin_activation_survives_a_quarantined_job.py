@@ -134,7 +134,7 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
                 deadline=create_local_deadline(5),
             )
         with pytest.raises(ContextRuntimeUnavailableError):
-            await view_context(opened.contexts, broken)
+            opened.contexts.require_available(broken)
 
         resources = opened.instance.instance_resource_service()
         package_record = await resources.prepare(

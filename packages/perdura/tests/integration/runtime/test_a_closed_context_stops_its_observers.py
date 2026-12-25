@@ -39,6 +39,15 @@ pytestmark = [
 ]
 
 
+# Without anything to observe a Context rests, and nothing observes it.
+_WATCH = execute_python_turn(
+    "Watch the workspace.",
+    """await events.subscribe(
+    source=events.source.file.watch(["*.txt"], changes=["created"]),
+)""",
+)
+
+
 def _parked(snapshot: ContextView) -> bool:
     """The opening code settled and its inference ended."""
 
@@ -81,7 +90,7 @@ async def test_an_observer_failure_does_not_end_the_host_or_a_sibling(
         await original(self, context_id)
 
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", fail_observer)
-    async with scripted_inference(tmp_path, monkeypatch, ()):
+    async with scripted_inference(tmp_path, monkeypatch, (_WATCH, "Watching.")):
         app = create_test_http_app(tmp_path)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
@@ -93,15 +102,20 @@ async def test_an_observer_failure_does_not_end_the_host_or_a_sibling(
                 created = await http.post(
                     "/ui-api/v1/contexts",
                     headers={"Idempotency-Key": "create:observer-fault"},
-                    json={"name": "fault source"},
+                    json={"name": "fault source", "instructions": "Watch"},
                 )
                 assert created.status_code == 200, created.text
-                target = ContextId(created.json()["context_id"])
-                revision = (
-                    await view_context(state.services.runtime, target)
-                ).record.revision
+                watching = ContextId(created.json()["context_id"])
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await started.setdefault(target, anyio.Event()).wait()
+                    await started.setdefault(watching, anyio.Event()).wait()
+                rested = await wait_for_context_state(
+                    state,
+                    context_id=str(watching),
+                    predicate=_parked,
+                    what="the end of the program that watches",
+                )
+                target = watching
+                revision = rested.record.revision
                 changed = await http.patch(
                     f"/ui-api/v1/contexts/{target}",
                     headers={"Idempotency-Key": "change:observer-fault"},
@@ -136,7 +150,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
     entered, release, settled = anyio.Event(), anyio.Event(), anyio.Event()
     target: ContextId | None = None
     original_defaults = EventSourceBindingRuntime.reconcile
-    original_now = ContextHostRuntime.now
+    original_read = ContextHostRuntime.read
     original_stop = ContextObserverSupervisor.stop
     original_release_views = ContextPluginRuntime.release_views
     order: list[str] = []
@@ -153,8 +167,8 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
         finally:
             in_declarations.reset(token)
 
-    async def now(self, context_id):
-        state = await original_now(self, context_id)
+    async def read(self, context_id, question):
+        answer = await original_read(self, context_id, question)
         if context_id == target and in_declarations.get() and not entered.is_set():
             entered.set()
             # Model an accepted read that cannot abandon its dependency until
@@ -162,7 +176,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
             with anyio.CancelScope(shield=True):
                 await release.wait()
             order.append("read-finished")
-        return state
+        return answer
 
     async def stop(self, context_id):
         try:
@@ -173,7 +187,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
 
     monkeypatch.setattr(ContextPluginRuntime, "release_views", release_views)
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", defaults)
-    monkeypatch.setattr(ContextHostRuntime, "now", now)
+    monkeypatch.setattr(ContextHostRuntime, "read", read)
     monkeypatch.setattr(ContextObserverSupervisor, "stop", stop)
     parked = execute_python_turn("Park until close.", PARK_PROGRAM)
     async with scripted_inference(tmp_path, monkeypatch, (parked,)):

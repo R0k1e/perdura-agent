@@ -17,7 +17,6 @@ from perdura.app.application_boundary import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
-from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
@@ -73,9 +72,6 @@ class _Deletions(HeldContexts):
         if context_id in self._unreadable:
             raise ContextRuntimeUnavailableError(context_id)
         return await super().read(context_id, question)
-
-    async def now(self, context_id: ContextId) -> ContextNow:
-        return await self.now(context_id)
 
     async def require_owner(self, context_id: ContextId) -> None:
         if context_id in self._failed:

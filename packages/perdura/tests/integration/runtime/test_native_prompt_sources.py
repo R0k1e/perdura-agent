@@ -20,6 +20,7 @@ from helpers.builtin_plugins import builtin_registry
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
+    first_turn_ends,
     permitted_workspace_context,
     personal_context_id,
 )
@@ -179,6 +180,8 @@ async def test_an_active_skill_is_in_the_request(
             )
             assert isinstance(created, Success), created
             context = str(created.unwrap().context_id)
+            # Its end first, so that no Inference reads the message with it.
+            await first_turn_ends(host, context)
             await converse(host, context, "Are you ready?")
             # The opening and the message, and no inference for the Skill that
             # each of their Runs carries on.
