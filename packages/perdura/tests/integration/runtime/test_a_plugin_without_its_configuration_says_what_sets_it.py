@@ -7,8 +7,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_view import view_context
-from helpers.conversation_runs import converse
-from helpers.host_context_observation import wait_for_context_state
+from helpers.conversation_runs import converse, first_turn_ends
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
@@ -18,7 +17,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import allow_instance_leavings
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -82,15 +80,7 @@ async def test_the_refusal_names_a_secret_that_makes_the_plugin_enable(
         await allow_instance_leavings(
             host.http, (("plugin-change", _NAME),), idempotency_key="allow-change"
         )
-        # Otherwise the first turn, which only reports, answers the message too.
-        await wait_for_context_state(
-            host_server_state(host.app),
-            context_id=context_id,
-            predicate=lambda view: any(
-                fact.phase in SETTLED_RUN_PHASES for fact in view.inference_facts
-            ),
-            what="the end of the first turn",
-        )
+        await first_turn_ends(host, context_id)
         await converse(host, context_id, "Install it.")
         # What the model reads as the result of its code.
         told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])

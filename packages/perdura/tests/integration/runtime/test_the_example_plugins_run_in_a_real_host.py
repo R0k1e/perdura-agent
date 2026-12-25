@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse
+from helpers.conversation_runs import converse, first_turn_ends
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -72,6 +72,7 @@ async def test_every_call_of_the_example_plugins_answers(
                 idempotency_key=IdempotencyKey("examples"),
             )
         ).unwrap()
+        await first_turn_ends(host, str(created.context_id))
         await converse(host, str(created.context_id), "Go on.")
     # What the model reads as the result of its code.
     told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])

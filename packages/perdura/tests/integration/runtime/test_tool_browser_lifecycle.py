@@ -3238,11 +3238,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     raise AssertionError(fact.error)
                             parents = tuple(
                                 item
-                                for item in (
-                                    current.recent_operations
-                                    if native_child
-                                    else current.operations
-                                )
+                                for item in current.operations
                                 if str(item.request.name)
                                 == (
                                     "browser.page.wait_for_function"
