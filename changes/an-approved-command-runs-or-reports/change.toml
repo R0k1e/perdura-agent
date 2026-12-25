@@ -13,7 +13,7 @@ statement = "Covered by the approved architecture consolidation plan as a repair
 
 [change.contract]
 version = 1
-approved_base = "71ca0686902862a419842549a007a2dcce210814" # pragma: allowlist secret
+approved_base = "aa881c9d7b79d6f913e625f5f50ca50dc118acd6" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
