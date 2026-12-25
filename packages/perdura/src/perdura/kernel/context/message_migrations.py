@@ -78,6 +78,16 @@ def without_retired_action(holder: JsonObject) -> JsonObject:
     return {**holder, "action": None}
 
 
+def _fired(payload: JsonObject) -> JsonObject:
+    """A firing, with what a released `spawn` action did with it."""
+
+    action = payload.get("action")
+    current = without_retired_action(payload)
+    if not isinstance(action, dict) or action.get("kind") != "spawn":
+        return current
+    return {**current, "command_selected": action["selected"]}
+
+
 def without_retired_boundary(error: JsonObject) -> JsonObject:
     """`error` with no mention of a WorkItem wait in its boundary refusal."""
 
@@ -252,7 +262,11 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 introduces=(("channel_id",),),
                 migrate=_named_channel,
             ),
-            _chain("event.fired", migrate=without_retired_action),
+            _chain(
+                "event.fired",
+                introduces=(("command_selected",),),
+                migrate=_fired,
+            ),
             _chain("event.subscription_registered", migrate=_subscription),
             _chain("event.subscription_updated", migrate=_subscription),
             _chain("run.admitted", _RUN_WAIT_TIMEOUT),

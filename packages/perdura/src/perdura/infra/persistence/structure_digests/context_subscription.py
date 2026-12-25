@@ -19,7 +19,7 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("event.fired"): PersistedStructure(
-        digest="656d3de959714fd1f0d0314ccfbbd96507b37e9d76953a9fc9b89818089fa82c"
+        digest="29881b046a31022828f50d407ff728d6944a28eaa2cb08973f75cc358c32b7a8"
     ),
     MessageName("event.source_condition_failed"): PersistedStructure(
         digest="89738b180dc8fa6c8be0f297d7519d0feda7340b32ccb7df07b82bf17437776b"

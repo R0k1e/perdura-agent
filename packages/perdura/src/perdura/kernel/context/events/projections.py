@@ -51,11 +51,14 @@ from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
+    OPERATION,
+    PENDING_FIRING,
     SUBSCRIPTION,
 )
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import MessageLogPage, PositionedMessage
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import BaseModel, Field
 
@@ -205,6 +208,29 @@ def _subscriptions(rows: ContextRows) -> _Subscriptions:
     )
 
 
+def _command_pause_errors(
+    rows: RowReader,
+    paused: tuple[SubscriptionId, ...],
+    fires: dict[str, tuple[_RecordedFire, ...]],
+) -> dict[SubscriptionId, str]:
+    """How the last command of each subscription a release paused ended.
+
+    No CodeRun of these states it; the newest command that ran does.
+    """
+
+    errors: dict[SubscriptionId, str] = {}
+    for subscription_id in paused:
+        for fire in reversed(fires.get(subscription_id, ())):
+            if (
+                fire.payload.command_selected
+                and (command := _command_operation(rows, fire)) is not None
+            ):
+                if (error := _command_end(command)[1]) is not None:
+                    errors[subscription_id] = error
+                break
+    return errors
+
+
 def _pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
     """How the run that paused this subscription failed."""
 
@@ -224,6 +250,19 @@ async def build_context_events(
     held = await access.read(context_id, _subscriptions)
     registrations, fires, _rejections = await _event_history(
         access, context_id, held.position
+    )
+    unexplained = tuple(
+        record.subscription.subscription_id
+        for record in held.records
+        if record.hold is not None
+        and record.subscription.subscription_id not in held.pause_errors
+    )
+    pause_errors = held.pause_errors | (
+        await access.read(
+            context_id, lambda rows: _command_pause_errors(rows, unexplained, fires)
+        )
+        if unexplained
+        else {}
     )
     file_events_unavailable = await _file_events_unavailable(
         access, context_id, held.position
@@ -268,7 +307,7 @@ async def build_context_events(
                 last_fired_at=last_fired_at,
                 name=subscription.name,
                 pause_reason=record.hold,
-                pause_error=held.pause_errors.get(subscription.subscription_id),
+                pause_error=pause_errors.get(subscription.subscription_id),
             )
         )
     records.sort(
@@ -312,10 +351,11 @@ async def build_context_event_activity(
     ran = await access.read(
         context_id,
         lambda rows: {
-            fire.message_id: _code_execution(rows, fire)
+            fire.message_id: _execution(rows, fire)
             for record in selected
             for fire in fires.get(record.subscription.subscription_id, ())
             if fire.payload.action is not None
+            or fire.payload.command_selected is not None
         },
     )
     activities: list[EventActivityRecord] = []
@@ -323,6 +363,17 @@ async def build_context_event_activity(
         subscription_id = record.subscription.subscription_id
         current_event_id = str(subscription_id)
         for fire in fires.get(subscription_id, ()):
+            if fire.message_id in ran and ran[fire.message_id] is None:
+                activities.append(
+                    EventActivityRecord(
+                        activity_id=fire.message_id,
+                        event_id=current_event_id,
+                        occurred_at=fire.fired_at,
+                        occurrence=fire.payload.source,
+                        rejection=_COMMAND_NOT_RUN,
+                    )
+                )
+                continue
             execution, outcome = ran.get(fire.message_id) or (
                 EventWakeExecutionRecord(
                     owner_context_id=str(record.subscription.owner_context_id)
@@ -513,6 +564,61 @@ _CODE_RUN_OUTCOMES = {
     # The handler finished by yielding a request for a separate inference.
     CodeRunOutcome.NEEDS_DECISION: OperationOutcome.SUCCEEDED,
 }
+
+
+# A release ran one command of a subscription at a time and kept one waiting.
+_COMMAND_NOT_RUN = (
+    "The command did not run for this firing: an earlier firing's command had "
+    "not finished, or the subscription stopped first."
+)
+# The end of a failed command's error output that is shown.
+_COMMAND_STDERR_CHARS = 2000
+
+
+def _execution(
+    rows: RowReader, fire: _RecordedFire
+) -> tuple[EventCodeExecutionRecord, OperationOutcome | None] | None:
+    """What a firing ran and how it ended, or None when a release ran nothing."""
+
+    if fire.payload.command_selected is None:
+        return _code_execution(rows, fire)
+    if (command := _command_operation(rows, fire)) is not None:
+        outcome, error = _command_end(command)
+        return EventCodeExecutionRecord(phase=command.phase, error=error), outcome
+    # A command selected and not started runs once after the upgrade, as code.
+    execution, outcome = _code_execution(rows, fire)
+    if (
+        execution.phase is None
+        and rows.get(PENDING_FIRING, str(fire.message_id)) is None
+    ):
+        return None
+    return execution, outcome
+
+
+def _command_operation(
+    rows: RowReader, fire: _RecordedFire
+) -> NativeOperationRecord | None:
+    """The Operation that ran a released subscription's command for a firing."""
+
+    ran = rows.where(OPERATION, "claim", str(fire.message_id))
+    return ran[0] if ran else None
+
+
+def _command_end(
+    command: NativeOperationRecord,
+) -> tuple[OperationOutcome | None, str | None]:
+    """How a command ended; one that exits with another status than 0 failed."""
+
+    if command.error is not None:
+        return command.outcome, command.error.developer.summary
+    value = None if command.result is None else command.result.value
+    exit_code = value.get("exit_code") if isinstance(value, dict) else None
+    if not isinstance(value, dict) or exit_code in (None, 0):
+        return command.outcome, None
+    stderr = str(value.get("stderr") or "").strip()[-_COMMAND_STDERR_CHARS:]
+    return OperationOutcome.FAILED, f"The command exited with {exit_code}" + (
+        f": {stderr}" if stderr else ""
+    )
 
 
 def _code_execution(

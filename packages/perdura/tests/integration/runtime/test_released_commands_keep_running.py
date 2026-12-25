@@ -5,7 +5,9 @@ Each store is one a v0.1.4 Host left with an Agent's timer subscription whose
 command that fails with its run count). After the upgrade the same command
 runs at each firing, once; a used-up or cancelled one never runs; a paused one
 stays paused until it is resumed; a firing v0.1.4 selected while its Context
-was paused runs once when the Context is resumed.
+was paused runs once when the Context is resumed. Its Event pages still say
+how each earlier firing's command ended, which firings ran none, and why a
+paused one stopped.
 """
 
 from __future__ import annotations
@@ -85,6 +87,91 @@ async def _reached(
         predicate=predicate,
         what=what,
     )
+
+
+async def _shown(
+    host: LaneHost, context_id: str, subscription_id: str
+) -> tuple[dict[str, object], list[tuple[object, ...]]]:
+    """The subscription's row, and each firing's (kind, ran, outcome, error)."""
+
+    events = await host.http.get(f"/ui-api/v1/contexts/{context_id}/events")
+    assert events.status_code == 200, events.text
+    (listed,) = [row for row in events.json() if row["event_id"] == subscription_id]
+    activity = await host.http.get(
+        f"/ui-api/v1/contexts/{context_id}/events/activity",
+        params={"event_id": subscription_id},
+    )
+    assert activity.status_code == 200, activity.text
+    return listed, [
+        (row["kind"],)
+        if row["kind"] == "source_rejected"
+        else (
+            row["kind"],
+            row["execution"]["kind"],
+            row["outcome"],
+            row["execution"].get("error"),
+        )
+        for row in reversed(activity.json())
+    ]
+
+
+_RAN = ("fired", "code", "succeeded", None)
+_SKIPPED = ("source_rejected",)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "firings", "released_runs"),
+    [
+        ("used_up_command", [_RAN] * 2, 2),
+        ("cancelled_command", [_RAN] * 3, 2),
+        ("pending_command", [_RAN, ("fired", "code", None, None)], 1),
+    ],
+)
+async def test_each_earlier_firing_says_how_its_command_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    firings: list[tuple[object, ...]],
+    released_runs: int,
+) -> None:
+    root, context_id = _released(tmp_path, scenario)
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4):
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, lambda view: bool(view.subscriptions), "the upgrade"
+            )
+            subscription_id = str(_command(opened).subscription.subscription_id)
+            listed, shown = await _shown(host, context_id, subscription_id)
+    assert shown == firings
+    # What an earlier firing states wakes no Agent: every Run is a released one.
+    assert len(opened.inferences) == released_runs
+    assert listed["pause_error"] is None
+
+
+async def test_a_paused_command_says_which_failures_paused_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context_id = _released(tmp_path, "paused_trigger")
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4):
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, parked, "the upgraded Context to open and idle"
+            )
+            subscription_id = str(_command(opened).subscription.subscription_id)
+            listed, shown = await _shown(host, context_id, subscription_id)
+    ran = [firing for firing in shown if firing != _SKIPPED]
+    assert ran == [
+        ("fired", "code", "failed", f"The command exited with {code}")
+        for code in (1, 2, 3)
+    ]
+    # v0.1.4 ran one command at a time, so the other firings ran none.
+    assert len(shown) == _command(opened).fire_count == 15
+    assert listed["status"] == "paused"
+    assert listed["pause_reason"] == "consecutive_failures"
+    assert listed["pause_error"] == "The command exited with 3"
+    # No CodeRun is made up for them, so none counts toward the next pause.
+    assert not _runs(opened)
+    assert len(opened.inferences) == 3
 
 
 async def test_a_live_command_runs_once_at_each_of_its_times(
@@ -212,6 +299,11 @@ async def test_a_firing_selected_while_paused_runs_once_after_the_resume(
                 and _all_ran(view),
                 "the command to use its last firing",
             )
+            _, shown = await _shown(
+                host, context_id, str(_command(done).subscription.subscription_id)
+            )
+    # One firing v0.1.4 ran, the one it had selected, and the three after.
+    assert shown == [_RAN] * 5
     # The selected firing ran once, then the three firings left.
     assert _command(done).fire_count == 5
     assert len(_runs(done)) == 4

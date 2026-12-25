@@ -7,8 +7,10 @@ now, or removes them where nothing replaces them:
 - the admission-wait log index is dropped;
 - a WorkItem's registered wait, a Run wait's timeout and a Step failure's
   wait-boundary refusal are removed;
-- work and suspend deadline schedules, and the Operations an event `spawn`
-  action started, are removed;
+- work and suspend deadline schedules are removed;
+- an Operation an event `spawn` action started is claimed by the firing it ran
+  for, so the firing still states how its command ended. No CodeRun is made up
+  for it, so it counts toward no failure limit;
 - an Agent's event subscription with a `msg` action gets a function that
   raises `NeedsDecision` with the text, so each firing still hands the model
   the text and the event; the Runtime's own instruction watches lose their
@@ -40,6 +42,7 @@ from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
 
+from perdura.abi.execution.syscall import OperationOriginKind
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.events import SubscriptionHoldReason
@@ -457,10 +460,18 @@ def _schedule(stopped: frozenset[str], record: _Payload) -> _Payload | None:
 
 
 def _operation(record: _Payload) -> _Payload | None:
+    """The command of a firing, named by the firing's Message as its claim."""
+
     origin = record.get("origin")
-    if isinstance(origin, dict) and origin.get("kind") == "event":
-        return None
-    return record
+    if not isinstance(origin, dict) or origin.get("kind") != "event":
+        return record
+    return {
+        **record,
+        "origin": {
+            "kind": OperationOriginKind.CODE_RUN.value,
+            "claim_message_id": origin["fired_message_id"],
+        },
+    }
 
 
 def _retired_inputs(

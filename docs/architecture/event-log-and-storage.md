@@ -283,10 +283,14 @@ untouched. The writer packs a payload as it stores it. The third
 (`retired_waits_and_actions_upgrade`) drops the admission-wait log
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields; work and suspend
-deadline schedules and Operations started by an event `spawn` action are
-removed. The `msg` action of an Agent's subscription becomes a function that
+deadline schedules are removed. An Operation an event `spawn` action started
+stays and names the firing it ran for as its claim, and the firing's fact reads
+as one that selected a command or skipped it, so the Event pages state how each
+earlier command ended and which failure paused its subscription. No CodeRun is
+made for them, so none counts toward the failure limit. The `msg` action of an Agent's subscription becomes a function that
 raises `NeedsDecision` with the text, and the Runtime's own watches lose
-theirs. A live subscription with a `spawn` or `code` action is cancelled with
+theirs. A `spawn` action becomes a function that runs the same command, and its
+subscription goes on. A live subscription with a `code` action is cancelled with
 its pending timer; its action becomes a function that prints the original, from
 which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
@@ -344,8 +348,9 @@ row. They are current Messages the current reader decodes, and they wake no
 Agent and send nothing: the input such a Run answered stays for the Context.
 Work whose end a stored Message states, such as a Run that waited for input,
 points to that Message, and a store with no open work gains no row.
-A workspace or Agent a Step opened and that still works is not settled: it
-records its own end, as it does for a current build.
+A call that opened a workspace or an Agent ends as succeeded with the Step that
+recorded its Handle, and appends nothing: the released build kept it open until
+the goal it handed over settled, which the delegation states now.
 What named a Run in current state names its Inference: an input the Run
 read or held for its prompt is claimed by that Inference, a pause or cancel
 asked of the Run controls it, and a subscription the Run registered is the

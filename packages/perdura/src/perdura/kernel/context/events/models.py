@@ -119,6 +119,12 @@ class EventFired(BaseModel):
     claimed_input: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Set only on a firing of a released `spawn` action: whether its command
+    # was to run, or was skipped because an earlier firing's still waited.
+    # The Operation that ran it is claimed by the firing's own Message.
+    command_selected: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventTimerMissed(BaseModel):

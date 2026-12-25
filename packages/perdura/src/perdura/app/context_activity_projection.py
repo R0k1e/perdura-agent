@@ -643,7 +643,7 @@ async def _project_event_fired(
         source_kind=payload.source.kind,
         source=await facts.event_source(payload.subscription_id),
         action_kind=EventExecutionKind.WAKE
-        if payload.action is None
+        if payload.action is None and payload.command_selected is None
         else EventExecutionKind.CODE,
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
