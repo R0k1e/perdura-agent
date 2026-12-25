@@ -1,8 +1,7 @@
-"""A syscall command reduces once, and an execution owns its calls.
+"""A syscall command is written once, and an execution owns its calls.
 
 Every observation is taken through the production Context Command write path: the
-real Command registry decides, the real reducers fold, and one real SQLite Context
-log commits the batch. A refusal is observed as the error the caller receives
+real Command registry decides and one real SQLite Context log commits the batch. A refusal is observed as the error the caller receives
 together with an available owner and a log that did not grow -- which is what "refused before append"
 means for a caller.
 """
@@ -18,28 +17,25 @@ import pytest
 from helpers.active_code_run import active_code_run, admit_active_code
 from helpers.actor_deadline import actor_test_deadline
 from helpers.native_external_runs import NativeExternalRuns
-from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RECORD_SYSCALL_SUCCESS,
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    RecordSyscallSuccess,
 )
 from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
@@ -48,16 +44,12 @@ from perdura.kernel.syscall.messages import (
 )
 from perdura.primitive.identities import (
     CommandId,
-    CommandName,
     ContextId,
     LogPosition,
     MessageId,
     OperationId,
-    RunId,
-    StepId,
 )
 from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
     FIRST_SANDBOX_OPERATION_ORDINAL,
     derive_operation_id,
 )
@@ -69,13 +61,25 @@ pytestmark = pytest.mark.contract_family("runtime.storage")
 class ContextWritePath:
     opened: NativeExternalRuns
     context_id: ContextId
-    run_id: RunId | None
-    origin: StepOperationOrigin | CodeRunOperationOrigin
+    origin: CodeRunOperationOrigin
     bystander_context_id: ContextId
 
-    @property
-    def state(self) -> ContextState:
-        return self.opened.contexts.resident_state(self.context_id)
+    async def read(self, question):
+        return await self.opened.contexts.read(self.context_id, question)
+
+    async def position(self) -> LogPosition:
+        return (await self.opened.contexts.now(self.context_id)).position
+
+    async def operation(self, operation_id: OperationId):
+        return await self.read(lambda rows: rows.get(OPERATION, str(operation_id)))
+
+    async def of_code_run(self, claim_id: MessageId):
+        return await self.read(
+            lambda rows: rows.where(OPERATION, "claim", str(claim_id))
+        )
+
+    async def operations(self):
+        return await self.read(lambda rows: rows.all(OPERATION))
 
     async def commit(self, command: Command) -> None:
         await self.opened.commands.submit(
@@ -88,31 +92,15 @@ class ContextWritePath:
         )
 
 
-def _active_step_id(owner: ContextWritePath) -> StepId:
-    assert isinstance(owner.origin, StepOperationOrigin)
-    step = owner.state.step(owner.origin.step_id)
-    assert step.run_id == owner.run_id
-    return step.step_id
+def _command(data: RecordOperation, *, command_id: str) -> Command:
+    return Command(command_id=CommandId(command_id), name=RECORD_OPERATION, data=data)
 
 
-def _command(name: CommandName, data, *, command_id: str) -> Command:
-    return Command(command_id=CommandId(command_id), name=name, data=data)
-
-
-def _sandbox_operation_id(owner_id: StepId | MessageId, ordinal: int) -> OperationId:
+def _sandbox_operation_id(owner_id: MessageId, ordinal: int) -> OperationId:
     return OperationId(
         derive_operation_id(
             step_id=str(owner_id),
             operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL + ordinal,
-        )
-    )
-
-
-def _decision_operation_id(step_id: StepId) -> OperationId:
-    return OperationId(
-        derive_operation_id(
-            step_id=str(step_id),
-            operation_ordinal=DECISION_OPERATION_ORDINAL,
         )
     )
 
@@ -122,34 +110,27 @@ def _request_command(
     *,
     operation_id: OperationId,
     command_id: str,
-    name: str = "shell.execute",
     occurred_at: float = 100.0,
 ) -> Command:
-    arguments: dict[str, object] = {"count": 16}
-    if name == "model.infer":
-        arguments = {
-            "driver": LlmDriverSpec(
-                kind=DriverKind.LLM,
-                model_id="provider/model",
-                description="Do the work",
-            ).model_dump(mode="json"),
-        }
     return _command(
-        RECORD_SYSCALL_REQUEST,
-        RecordSyscallRequest(
-            host_handle_source_operation_id=None,
+        RecordOperation(
             operation_id=operation_id,
-            context_id=job.context_id,
-            run_id=job.run_id,
-            origin=job.origin,
-            request=SyscallRequest(
-                name=SyscallName(name),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments=arguments,
-            ),
-            message_id=derive_message_id(CommandId(command_id), 0),
             occurred_at=occurred_at,
-            deadline_at=None,
+            request=RecordSyscallRequest(
+                host_handle_source_operation_id=None,
+                operation_id=operation_id,
+                context_id=job.context_id,
+                run_id=None,
+                origin=job.origin,
+                request=SyscallRequest(
+                    name=SyscallName("shell.execute"),
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={"count": 16},
+                ),
+                message_id=derive_message_id(CommandId(command_id), 0),
+                occurred_at=occurred_at,
+                deadline_at=None,
+            ),
         ),
         command_id=command_id,
     )
@@ -157,11 +138,14 @@ def _request_command(
 
 def _started_command(operation_id: OperationId, *, command_id: str) -> Command:
     return _command(
-        RECORD_SYSCALL_EXECUTION_STARTED,
-        RecordSyscallExecutionStarted(
+        RecordOperation(
             operation_id=operation_id,
-            message_id=derive_message_id(CommandId(command_id), 0),
             occurred_at=100.1,
+            started=RecordSyscallExecutionStarted(
+                operation_id=operation_id,
+                message_id=derive_message_id(CommandId(command_id), 0),
+                occurred_at=100.1,
+            ),
         ),
         command_id=command_id,
     )
@@ -169,12 +153,14 @@ def _started_command(operation_id: OperationId, *, command_id: str) -> Command:
 
 def _success_command(operation_id: OperationId, *, command_id: str) -> Command:
     return _command(
-        RECORD_SYSCALL_SUCCESS,
-        RecordSyscallSuccess(
+        RecordOperation(
             operation_id=operation_id,
-            result=SyscallResult(value={"bytes": "00" * 16}),
-            message_id=derive_message_id(CommandId(command_id), 0),
             occurred_at=100.2,
+            end=OperationEnd(
+                outcome=OperationOutcome.SUCCEEDED,
+                result=SyscallResult(value={"bytes": "00" * 16}),
+            ),
+            end_message_id=derive_message_id(CommandId(command_id), 0),
         ),
         command_id=command_id,
     )
@@ -189,7 +175,6 @@ async def _open(store_root: Path, label: str) -> AsyncIterator[ContextWritePath]
         yield ContextWritePath(
             opened,
             context_id,
-            None,
             CodeRunOperationOrigin(claim_message_id=claim.claim_id),
             bystander_context_id,
         )
@@ -204,31 +189,30 @@ async def _refuses_and_appends_nothing(
 ) -> None:
     """Submit one illegal command and retain a readable, unchanged owner."""
 
-    before_position = job.state.log_position
+    before_position = await job.position()
     before_requests = len(await job.read_by_name(SYSCALL_REQUESTED))
     before_successes = len(await job.read_by_name(SYSCALL_SUCCEEDED))
     with pytest.raises(error_type, match=match):
         await job.commit(command)
-    assert job.state.log_position == before_position
+    assert await job.position() == before_position
     assert len(await job.read_by_name(SYSCALL_REQUESTED)) == before_requests
     assert len(await job.read_by_name(SYSCALL_SUCCEEDED)) == before_successes
-    available = await job.opened.contexts.snapshot(job.context_id)
-    assert available.log_position == before_position
-    bystander = await job.opened.contexts.snapshot(job.bystander_context_id)
+    available = await job.opened.contexts.now(job.context_id)
+    assert available.position == before_position
+    bystander = await job.opened.contexts.now(job.bystander_context_id)
     assert bystander.record.context_id == job.bystander_context_id
 
 
 @pytest.mark.anyio
-async def test_one_syscall_commits_its_four_commands_exactly_as_before(
+async def test_one_syscall_commits_its_three_writes_exactly_as_before(
     tmp_path: Path,
 ) -> None:
-    """COST-INDEX-004: the four commands commit the same Messages and state."""
+    """COST-INDEX-004: the three writes commit the same Messages and row."""
 
     async with _open(tmp_path, "four-commands") as job:
-        assert isinstance(job.origin, CodeRunOperationOrigin)
         claim_id = job.origin.claim_message_id
         operation_id = _sandbox_operation_id(claim_id, 0)
-        opening_position = job.state.log_position
+        opening_position = await job.position()
 
         await job.commit(
             _request_command(
@@ -240,8 +224,8 @@ async def test_one_syscall_commits_its_four_commands_exactly_as_before(
         await job.commit(_started_command(operation_id, command_id="syscall-started"))
         await job.commit(_success_command(operation_id, command_id="syscall-success"))
 
-        assert job.state.log_position == LogPosition(opening_position + 3)
-        record = job.state.operations.require(operation_id)
+        assert await job.position() == LogPosition(opening_position + 3)
+        record = await job.operation(operation_id)
         assert record.phase is OperationPhase.SETTLED
         assert record.outcome is OperationOutcome.SUCCEEDED
         assert record.result == SyscallResult(value={"bytes": "00" * 16})
@@ -253,8 +237,8 @@ async def test_one_syscall_commits_its_four_commands_exactly_as_before(
             SYSCALL_EXECUTION_STARTED,
             SYSCALL_SUCCEEDED,
         )
-        assert job.state.operations.of_code_run(claim_id) == (record,)
-        assert job.state.operations.of_context(job.context_id) == (record,)
+        assert await job.of_code_run(claim_id) == (record,)
+        assert await job.operations() == (record,)
 
 
 @pytest.mark.anyio
@@ -264,7 +248,6 @@ async def test_an_illegal_transition_is_refused_before_anything_is_appended(
     """COST-INDEX-004: each illegal command is refused with the log unchanged."""
 
     async with _open(tmp_path, "illegal") as job:
-        assert isinstance(job.origin, CodeRunOperationOrigin)
         claim_id = job.origin.claim_message_id
         operation_id = _sandbox_operation_id(claim_id, 0)
         await job.commit(
@@ -304,9 +287,8 @@ async def test_an_illegal_transition_is_refused_before_anything_is_appended(
             error_type=ContextCommandRefused,
             match="conflicting settlement",
         )
-        assert (
-            job.state.operations.require(operation_id).phase is OperationPhase.SETTLED
-        )
+        record = await job.operation(operation_id)
+        assert record.phase is OperationPhase.SETTLED
 
 
 @pytest.mark.anyio
@@ -316,7 +298,6 @@ async def test_every_query_lists_operations_in_the_order_they_were_requested(
     """COST-INDEX-005: recorded order is request order, not identity order."""
 
     async with _open(tmp_path, "recorded-order") as job:
-        assert isinstance(job.origin, CodeRunOperationOrigin)
         claim_id = job.origin.claim_message_id
         requested = tuple(
             _sandbox_operation_id(claim_id, ordinal) for ordinal in range(5)
@@ -332,17 +313,10 @@ async def test_every_query_lists_operations_in_the_order_they_were_requested(
                 )
             )
 
-        operations = job.state.operations
         assert (
-            tuple(record.operation_id for record in operations.of_code_run(claim_id))
+            tuple(record.operation_id for record in await job.of_code_run(claim_id))
             == requested
         )
         assert (
-            tuple(
-                record.operation_id for record in operations.of_context(job.context_id)
-            )
-            == requested
-        )
-        assert (
-            tuple(record.operation_id for record in operations.operations) == requested
+            tuple(record.operation_id for record in await job.operations()) == requested
         )
