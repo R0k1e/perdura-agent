@@ -47,7 +47,9 @@ SHOWN_MEDIA_LIMIT = 20
 _ITEM_OVERHEAD_CHARS = 40
 
 
-def _shown_item(message: Message) -> CodeRunShown | None:
+def shown_item(message: Message) -> CodeRunShown | None:
+    """What a fact shows the model; None when no call showed it."""
+
     if message.meta.name == FILE_SHOWN:
         fact = revalidate_closed_frozen_model(
             message.data, model_type=FileShownFact, location="code_run_shown.file"
@@ -82,7 +84,7 @@ def _shown_item(message: Message) -> CodeRunShown | None:
 def record_code_run_shown(state: ContextState, message: Message) -> ContextState:
     """Keep a show fact on the record of the running CodeRun that committed it."""
 
-    item = _shown_item(message)
+    item = shown_item(message)
     if item is None:
         return state
     operation = state.operations.get(item.operation_id)
@@ -222,5 +224,6 @@ __all__ = [
     "code_run_shown",
     "record_code_run_shown",
     "shown_delivery",
+    "shown_item",
     "undelivered_shown",
 ]

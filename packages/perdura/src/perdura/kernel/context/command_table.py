@@ -21,6 +21,7 @@ from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
 from perdura.kernel.context.routing_rows import ROUTING_COMMANDS
 from perdura.kernel.context.rows import ContextTransaction
+from perdura.kernel.context.shown_rows import SHOWN_COMMANDS
 from perdura.kernel.context.skill.commands import SkillAvailability
 from perdura.kernel.context.skill_rows import skill_commands
 from perdura.kernel.context.value_rows import VALUE_COMMANDS
@@ -61,6 +62,7 @@ def context_commands(
         skill_commands(skill_is_effective),
         INFERENCE_COMMANDS,
         CODE_RUN_COMMANDS,
+        SHOWN_COMMANDS,
         WORK_COMMANDS,
         DELEGATION_COMMANDS,
         VALUE_COMMANDS,

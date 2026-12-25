@@ -8,6 +8,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
 )
+from perdura.kernel.execution.file_shown_messages import file_shown_message_definition
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -19,7 +20,7 @@ from perdura.primitive.identities import PluginName
 def context_message_registry() -> EffectiveMessageDefinitionRegistry:
     """The native core definitions and presentations used by Context commands."""
     registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
+    for definition in (*context_message_definitions(), file_shown_message_definition()):
         registry.register(definition)
     install_context_message_visibility(
         registry=registry,

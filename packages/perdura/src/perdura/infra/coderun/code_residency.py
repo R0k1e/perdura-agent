@@ -728,9 +728,7 @@ class ContextCodeEffects:
         """This Context's policy as it is; the caller holds the coordinator."""
 
         self.runtime.coordinator.require_held()
-        return await self._file_policy(
-            await self.runtime.contexts.now(self.context_id)
-        )
+        return await self._file_policy(await self.runtime.contexts.now(self.context_id))
 
     async def __call__(
         self,
