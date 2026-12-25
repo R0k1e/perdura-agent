@@ -544,7 +544,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_communication_definitions.py",
                 "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
                 "packages/perdura/tests/unit/infra/persistence/"
-                "test_one_partition_per_context_object.py",
+                "test_released_context_objects_become_rows.py",
             ),
         ),
         PersistedContractOwner(

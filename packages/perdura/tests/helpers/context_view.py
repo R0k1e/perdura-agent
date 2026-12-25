@@ -171,6 +171,14 @@ class _StoredRows:
             if name == lookup
         )
 
+    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+        return len(self.select(kind, RowPage(lookup=lookup, after=after)))
+
+    def keys(self, kind: str, lookup: tuple[str, str]) -> tuple[tuple[int, str], ...]:
+        return tuple(
+            (row.number, row.key) for row in self.select(kind, RowPage(lookup=lookup))
+        )
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:
@@ -545,7 +553,8 @@ class ContextView:
     def received_as(self, source_message_id: MessageId) -> MessageId | None:
         """The id under which this Context received a Message of another one."""
 
-        return self._state.inbox.received_as(source_message_id)
+        received = self._where(INPUT, "source", str(source_message_id))
+        return received[0].message_id if received else None
 
     def inputs_named(self, name: MessageName) -> tuple[InboxEntry, ...]:
         return tuple(item for item in self.inputs if item.name == name)
