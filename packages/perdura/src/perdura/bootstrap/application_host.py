@@ -67,6 +67,10 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
 )
+from perdura.app.context_secret_writes import (
+    ContextSecretWriter,
+    PersonalContextSecrets,
+)
 from perdura.app.delivery_executor import (
     ContextDeliveryResourceReader,
     DurableDeliveryExecutor,
@@ -329,7 +333,12 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.resource.models import ResourceScope
-from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OperationId,
+    RuntimeComponentId,
+)
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
@@ -1575,6 +1584,16 @@ async def _build_application_services(
             ),
         ),
         secrets=settings,
+        access_tokens=PersonalContextSecrets(
+            coordinator=context.admission,
+            writer=ContextSecretWriter(
+                instance=context.runtime,
+                contexts=context.runtime,
+                commands=context.runtime.commands,
+                settings=settings,
+                component=RuntimeComponentId("mcp-oauth"),
+            ),
+        ),
         client_factory=httpx.AsyncClient,
     )
     context_creation = LocalExternalContextCreation(

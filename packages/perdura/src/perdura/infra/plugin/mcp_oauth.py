@@ -129,6 +129,7 @@ class InstalledPackageMcpOAuthAdapter(PackageMcpOAuthServerPort):
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> None:
         if descriptor.origin is not McpOAuthServerOrigin.PACKAGE:
             raise TypeError(
@@ -167,13 +168,14 @@ class InstalledPackageMcpOAuthAdapter(PackageMcpOAuthServerPort):
             "credentials": [
                 credential.model_dump(mode="json") for credential in credentials
             ],
+            "mcp_eager_activation": settings.mcp_eager_activation,
         }
         await self._plugins.write_instance_config(
             runtime,
             _MCP_PLUGIN_NAME,
             str(binding.version),
             values,
-            _binding_idempotency_key(descriptor.connect_id, reference),
+            idempotency_key,
         )
 
     def _package_content(
@@ -211,13 +213,6 @@ def _split_connect_id(connect_id: str) -> tuple[str, str]:
         )
     qualified_mcp_connect_id(parts[0], parts[1])
     return parts[0], parts[1]
-
-
-def _binding_idempotency_key(
-    connect_id: str,
-    reference: OpaqueSecretRef,
-) -> IdempotencyKey:
-    return IdempotencyKey(f"mcp-oauth-bind-{connect_id}-{reference.name}")
 
 
 __all__ = ["InstalledPackageMcpOAuthAdapter", "PackageMcpOAuthConfigPort"]

@@ -66,6 +66,7 @@ def test_authorization_request_contains_pkce_state_and_resource() -> None:
         state="state-123",
         code_challenge="challenge-123",
         scopes=("issues:read",),
+        redirect_uri="http://127.0.0.1:8420/mcp/oauth/callback",
     )
 
     query = parse_qs(urlsplit(request.url).query)
@@ -92,6 +93,7 @@ def test_token_request_contains_verifier_and_resource() -> None:
         resource="https://mcp.example.test/mcp",
         code="code-123",
         code_verifier="verifier-123",
+        redirect_uri="http://127.0.0.1:8420/mcp/oauth/callback",
     )
 
     assert request.url == metadata.token_endpoint
@@ -99,7 +101,7 @@ def test_token_request_contains_verifier_and_resource() -> None:
         "grant_type": "authorization_code",
         "code": "code-123",
         "client_id": "client-123",
-        "redirect_uri": "http://127.0.0.1:8765/mcp/oauth/callback",
+        "redirect_uri": "http://127.0.0.1:8420/mcp/oauth/callback",
         "code_verifier": "verifier-123",
         "resource": "https://mcp.example.test/mcp",
     }
