@@ -1,9 +1,11 @@
 """A Context whose watched files are real, as its event binding reaches it."""
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
+from anyio import fail_after, sleep, to_thread, wait_all_tasks_blocked
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
@@ -22,7 +24,7 @@ from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import MessageLogPage
+from perdura.kernel.messaging.message_log import AppendReceipt, MessageLogPage
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -33,6 +35,7 @@ from perdura.primitive.identities import (
 
 from helpers.context_store import open_context_store
 from helpers.lived_context import LivedContext
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 
 class WatchedContext(LivedContext):
@@ -42,6 +45,8 @@ class WatchedContext(LivedContext):
     workspace: Path
     # Runs before the log is read for registrations, as another writer may.
     before_reading_registrations: Callable[[], Awaitable[object]] | None = None
+    # Questions and Commands its store still works on.
+    _answering = 0
 
     async def watches(
         self, subscription: EventSubscription, *, registered_at: float | None = None
@@ -101,13 +106,46 @@ class WatchedContext(LivedContext):
 
         await self.ends(await self.runs(f"code-run-{self.time}"))
 
+    async def settled(self) -> None:
+        """Return once everything that began has ended or waits for an event.
+
+        A change belongs to whoever reads it first: the installation of a
+        watcher or a kernel notification can have taken it and still be on the
+        way to submit it. Blocked tasks alone do not show that, because a task
+        whose store or worker thread works for it is blocked too.
+        """
+
+        threads = to_thread.current_default_thread_limiter()
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await wait_all_tasks_blocked()
+            while self._answering or threads.borrowed_tokens:
+                await sleep(0.001)
+                await wait_all_tasks_blocked()
+
+    @contextmanager
+    def _answers(self) -> Iterator[None]:
+        self._answering += 1
+        try:
+            yield
+        finally:
+            self._answering -= 1
+
+    async def read[AnswerT](self, *asked: object) -> AnswerT:
+        with self._answers():
+            return await super().read(*asked)
+
+    async def submit(self, *sent: object, **deadline: object) -> AppendReceipt:
+        with self._answers():
+            return await super().submit(*sent, **deadline)
+
     async def read_by_name(
         self, *asked: object, after: LogPosition, limit: int
     ) -> MessageLogPage:
         if (interrupt := self.before_reading_registrations) is not None:
             self.before_reading_registrations = None
             await interrupt()
-        return await super().read_by_name(*asked, after=after, limit=limit)
+        with self._answers():
+            return await super().read_by_name(*asked, after=after, limit=limit)
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(time.time())
