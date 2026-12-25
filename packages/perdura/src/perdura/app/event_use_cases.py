@@ -11,6 +11,7 @@ from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
+    EventSourceKind,
     EventSubscriptionStatus,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
@@ -363,7 +364,7 @@ class EventUseCases:
                 )
                 if prior is not None:
                     return await self._replayed_resumption(
-                        context_id, event_id, command_id, prior
+                        context_id, record, command_id, prior
                     )
                 status = record.status
                 if status is not EventSubscriptionStatus.PAUSED:
@@ -419,15 +420,17 @@ class EventUseCases:
     async def _replayed_resumption(
         self,
         context_id: ContextId,
-        event_id: SubscriptionId,
+        record: EventSubscriptionRecord,
         command_id: CommandId,
         prior: CommandCommitReceipt,
     ) -> Result[EventResumption, BoundaryError]:
         """The answer a committed resume gave, read from what it committed.
 
-        A resume that armed a next time left its subscription active; one with
-        no firing left to arm left it exhausted.
+        A resumed timer was active if the resume armed a next time. Another
+        source waits for no time: it was active unless it fires only once.
         """
+
+        event_id = record.subscription.subscription_id
 
         message_id = stored_message_id(command_id, prior.receipt.message_ids)
         if message_id is None:
@@ -446,11 +449,15 @@ class EventUseCases:
                     )
                 )
             )
-        armed = len(prior.receipt.message_ids) > 1
+        if record.subscription.source.kind is EventSourceKind.TIMER:
+            active = len(prior.receipt.message_ids) > 1
+        else:
+            running = record.model_copy(update={"cancelled": False, "hold": None})
+            active = running.status is EventSubscriptionStatus.ACTIVE
         return Success(
             EventResumption(
                 status=EventSubscriptionStatus.ACTIVE
-                if armed
+                if active
                 else EventSubscriptionStatus.EXHAUSTED,
                 context_id=context_id,
                 event_id=event_id,
