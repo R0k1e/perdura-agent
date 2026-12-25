@@ -7,6 +7,7 @@ import type { LocalizedSettingsDocument, LocalizedSettingsGroup } from "./settin
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { t } from "@/infra/i18n/t";
 import { FailureNote } from "@/infra/platform/failurePresentation";
+import { queryKeys } from "@/infra/query/keys";
 import { createMutationIntent } from "@/infra/platform/mutationIntent";
 import { SettingsGroup, SettingsSectionFrame } from "@/primitives/settingsDisplay";
 import { Button } from "@/primitives/Button";
@@ -63,7 +64,7 @@ export function SecretsSection({
   async function decide(key: string, request: SecretDecisionRequest) {
     if (writeTarget === null) return;
     await decideSecretAtScope(api, createMutationIntent({ target: writeTarget, key, request }));
-    await queryClient.invalidateQueries({ queryKey: ["settings", "scoped", connectionId] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.scopedSettings(connectionId) });
   }
 
   return (

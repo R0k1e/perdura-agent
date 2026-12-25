@@ -52,6 +52,7 @@ export const queryKeys = {
   backendSection: (connectionId: string, runtimeMode: string) =>
     ["backend", "section", connectionId, runtimeMode] as const,
   backendPairing: (connectionId: string) => ["backend", "pairing", connectionId] as const,
+  scopedSettings: (connectionId: string) => ["settings", "scoped", connectionId] as const,
   scopedSettingsDocument: (
     connectionId: string,
     scope: string,

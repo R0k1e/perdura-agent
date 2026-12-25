@@ -167,10 +167,6 @@
   text-align: left;
 }
 
-.btn--option.is-muted {
-  color: var(--text-tertiary);
-}
-
 .btn--option:hover,
 .btn--option[aria-selected="true"] {
   transform: none;

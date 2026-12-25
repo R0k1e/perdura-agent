@@ -587,10 +587,6 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
   font-size: var(--role-list-primary-size);
   font-weight: var(--weight-semibold);
 }
-.is-destructive:hover,
-.is-destructive:focus-visible {
-  color: var(--status-error);
-}
 .code-run-detail-code > .perdura-text-supporting,
 .code-run-detail-code > .failure-note {
   margin: 0;

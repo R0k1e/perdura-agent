@@ -1,4 +1,5 @@
 import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
+import { isLiveRun } from "./pageStatus";
 
 export type AgentStatus = "unavailable" | "decision" | "processing" | "waiting" | "problem" | "idle";
 
@@ -14,7 +15,7 @@ export function agentStatus({ available, pendingDecisions, runs, needsAttention 
 }): AgentStatus {
   if (!available) return "unavailable";
   if (pendingDecisions > 0) return "decision";
-  if (runs.some((run) => ["queued", "running", "pausing", "cancelling"].includes(run.phase))) return "processing";
+  if (runs.some(isLiveRun)) return "processing";
   const newest = runs.reduce<DashboardInferenceSummaryViewOutput | undefined>((latest, run) => latest === undefined || run.admitted_at > latest.admitted_at ? run : latest, undefined);
   if (newest !== undefined && (newest.phase === "waiting" || newest.phase === "paused")) return "waiting";
   if (needsAttention) return "problem";

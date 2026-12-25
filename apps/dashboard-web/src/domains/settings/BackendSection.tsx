@@ -1,6 +1,6 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { CheckCircle, CopySimple, Plus, Trash } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   useQueries,
@@ -192,44 +192,33 @@ function resolveConnectionStatusDisplay({
   loading: boolean;
   report: DashboardHealthReportView | undefined;
 }): ConnectionStatusDisplay {
-  if (loading) {
-    return {
-      failingChecks: [],
-      failure: null,
-      label: t("settings.backendSection.connections.statusChecking"),
-      tone: "unknown",
-    };
-  }
-  if (failure instanceof ApiError) {
-    return {
-      failingChecks: [],
-      failure,
-      label: t("settings.backendSection.connections.statusCheckFailed"),
-      tone: "failed",
-    };
-  }
-  if (failure !== null && failure !== undefined) {
-    return {
-      failingChecks: [],
-      failure: null,
-      label: t("settings.backendSection.connections.statusUnreachable"),
-      tone: "failed",
-    };
-  }
-  if (report === undefined) {
-    return {
-      failingChecks: [],
-      failure: null,
-      label: t("settings.backendSection.connections.statusUnknown"),
-      tone: "unknown",
-    };
-  }
-  return {
-    failingChecks: report.items.filter((item) => item.status !== "ok"),
-    failure: null,
-    label: t(HEALTH_STATUS_LABEL_KEYS[report.status]),
-    tone: report.status,
-  };
+  const stated = (label: string, tone: HealthStatus, shown: unknown = null): ConnectionStatusDisplay => ({ failingChecks: [], failure: shown, label, tone });
+  if (loading) return stated(t("settings.backendSection.connections.statusChecking"), "unknown");
+  if (failure instanceof ApiError) return stated(t("settings.backendSection.connections.statusCheckFailed"), "failed", failure);
+  if (failure !== null && failure !== undefined) return stated(t("settings.backendSection.connections.statusUnreachable"), "failed");
+  if (report === undefined) return stated(t("settings.backendSection.connections.statusUnknown"), "unknown");
+  return { ...stated(t(HEALTH_STATUS_LABEL_KEYS[report.status]), report.status), failingChecks: report.items.filter((item) => item.status !== "ok") };
+}
+
+/** One row of the surface: what it is about, what is so, and what a person can do. */
+function ConnectionRow({ children, className, controls, identity, label, labelId, ...data }: {
+  children?: ReactNode;
+  className?: string;
+  controls?: ReactNode;
+  identity?: ReactNode;
+  label?: ReactNode;
+  labelId?: string;
+  "data-device-id"?: string;
+  "data-pairing-id"?: string;
+}) {
+  return (
+    <Grid align="center" columns="implicit" gap="normal" className={className === undefined ? "connection-row" : `connection-row ${className}`} {...data}>
+      <div className="connection-row-label" id={labelId} tabIndex={labelId === undefined ? undefined : -1}>{label}</div>
+      {identity === undefined ? null : <Grid columns="implicit" gap="tight" className="connection-row-identity">{identity}</Grid>}
+      {controls === undefined ? null : <Row align="center" gap="loose" className="connection-row-controls">{controls}</Row>}
+      {children}
+    </Grid>
+  );
 }
 
 function ConnectionsBlock() {
@@ -269,41 +258,31 @@ function ConnectionsBlock() {
         const isActive = entry.id === connectionBook.activeId;
         const hasDetails = status.failingChecks.length > 0 || status.failure !== null;
         return (
-          <Grid align="center" columns="implicit" gap="normal" className={`connection-row${isActive ? " is-active" : ""}`} key={entry.id}>
-            <div className="connection-row-label">
-              {entry.kind === ClientConnectionKind.Remote ? entry.label : t("settings.backendSection.connections.localAddress")}
-            </div>
-            <Grid columns="implicit" gap="tight" className="connection-row-identity">
-              <strong {...hint(apiOrigin)}>{connectionLabel(apiOrigin)}</strong>
-              {isActive && connectionBook.entries.length > 1 ? <span>{t("settings.backendSection.connections.active")}</span> : null}
-            </Grid>
-            <Row align="center" gap="loose" className="connection-row-controls">
-              <Inline as="span" align="center" className={`perdura-text-tertiary perdura-text-tag perdura-text-regular ${`connection-status is-${status.tone}`}`}>{status.label}</Inline>
-              {isActive ? null : (
-                <Button onClick={() => setActiveConnection(entry.id)}>
-                  {t("settings.backendSection.connections.useBackend")}
-                </Button>
-              )}
-              {canEditConnections &&
-              entry.kind === ClientConnectionKind.Remote ? (
-                <Button
-                  aria-label={t("settings.backendSection.connections.removeBackend", {
-                    label: entry.label,
-                  })}
-                  onClick={() => removeConnection(entry.id)}
-                  variant="secondary"
-                >
+          <ConnectionRow
+            className={isActive ? "is-active" : undefined}
+            controls={<>
+              <Inline as="span" align="center" className={`perdura-text-tertiary perdura-text-tag perdura-text-regular connection-status is-${status.tone}`}>{status.label}</Inline>
+              {isActive ? null : <Button onClick={() => setActiveConnection(entry.id)}>{t("settings.backendSection.connections.useBackend")}</Button>}
+              {canEditConnections && entry.kind === ClientConnectionKind.Remote ? (
+                <Button aria-label={t("settings.backendSection.connections.removeBackend", { label: entry.label })} onClick={() => removeConnection(entry.id)} variant="secondary">
                   <Trash size={15} />
                   {t("settings.backendSection.connections.remove")}
                 </Button>
               ) : null}
-            </Row>
+            </>}
+            identity={<>
+              <strong {...hint(apiOrigin)}>{connectionLabel(apiOrigin)}</strong>
+              {isActive && connectionBook.entries.length > 1 ? <span>{t("settings.backendSection.connections.active")}</span> : null}
+            </>}
+            key={entry.id}
+            label={entry.kind === ClientConnectionKind.Remote ? entry.label : t("settings.backendSection.connections.localAddress")}
+          >
             <FailureNote className="connection-row-failure" failure={status.failure} />
             {hasDetails ? <DisclosurePanel className="connection-row-details" summary={t("settings.backendSection.connections.details")}>
               <code>{apiOrigin}</code>
               <HealthItemList className="connection-row-health" items={status.failingChecks} />
             </DisclosurePanel> : null}
-          </Grid>
+          </ConnectionRow>
         );
       })}
       {canEditConnections ? (
@@ -398,21 +377,16 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const remoteChosen = remoteEnabled || remoteOpening || choosingRemote;
   // A projected scope command is expressed by the option it makes selectable.
   const actionLabelKey = projectedAction === null ? null : ACCESS_ACTION_BUTTON_LABEL_KEYS[projectedAction];
-  const heading = <div className="connection-row-label" id="settings-connections-dashboard-access" tabIndex={-1}>{t("settings.backendSection.access.groupTitle")}</div>;
+  const heading = { label: t("settings.backendSection.access.groupTitle"), labelId: "settings-connections-dashboard-access" };
 
   return (
     <>
     {liveAccess?.paired_device != null ? (
-      <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-        {heading}
+      <ConnectionRow {...heading}>
         <p role="status" className="perdura-text-secondary perdura-text-prose settings-inline-note">{t("settings.backendSection.access.pairedDevice")}</p>
-      </Grid>
+      </ConnectionRow>
     ) : <>
-      <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-        {heading}
-        <Grid columns="implicit" gap="tight" className="connection-row-identity">
-          {loading ? <LoadingIndicator label={t("settings.backendSection.access.loadingLabel")} size="sm" /> : null}
-        </Grid>
+      <ConnectionRow {...heading} identity={loading ? <LoadingIndicator label={t("settings.backendSection.access.loadingLabel")} size="sm" /> : null}>
         <Grid columns="implicit" gap="normal" aria-label={t("settings.backendSection.access.scopeAriaLabel")} className="settings-scope-switch" role="group">
           <Button
             aria-pressed={!remoteChosen}
@@ -447,10 +421,9 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             {t("settings.backendSection.access.remoteTitle")}
           </Button>
         </Grid>
-      </Grid>
+      </ConnectionRow>
       {showsNextStep ? (
-        <Grid align="center" columns="implicit" gap="normal" className="connection-row connection-row--next-step">
-          <div className="connection-row-label" />
+        <ConnectionRow className="connection-row--next-step">
           <Grid columns="implicit" gap="tight" className="connection-next-step">
             {status.failure !== null ? (
               <FailureNote context={status.sentence} failure={status.failure} />
@@ -485,13 +458,10 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
               </Button>
             ) : null}
           </Row>
-        </Grid>
+        </ConnectionRow>
       ) : null}
       {liveAccess?.host_login_name != null && remoteChosen ? (
-        <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-          <div className="connection-row-label">{t("settings.backendSection.access.signedInAsLabel")}</div>
-          <Grid columns="implicit" gap="tight" className="connection-row-identity"><IdentityValue>{liveAccess.host_login_name}</IdentityValue></Grid>
-        </Grid>
+        <ConnectionRow identity={<IdentityValue>{liveAccess.host_login_name}</IdentityValue>} label={t("settings.backendSection.access.signedInAsLabel")} />
       ) : null}
       {remoteEnabled && liveAccess.remote_url != null ? <PublicUrlRow url={liveAccess.remote_url} /> : null}
       {remoteEnabled ? <RemoteConnectionGuide dashboardUrl={liveAccess.pairing?.dashboard_url ?? null} /> : null}
@@ -513,13 +483,11 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
 
 function PublicUrlRow({ url }: { url: string }) {
   const { copied, copy } = useCopyToClipboard();
-  return <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-    <div className="connection-row-label">{t("settings.backendSection.access.publicUrl")}</div>
-    <Grid columns="implicit" gap="tight" className="connection-row-identity"><strong {...whenTruncated()}>{url}</strong></Grid>
-    <Row align="center" gap="loose" className="connection-row-controls">
-      <Button onClick={() => copy(url)} variant="secondary"><CopySimple aria-hidden="true" size={15} />{t(copied ? "settings.backendSection.access.copied" : "settings.backendSection.access.copy")}</Button>
-    </Row>
-  </Grid>;
+  return <ConnectionRow
+    controls={<Button onClick={() => copy(url)} variant="secondary"><CopySimple aria-hidden="true" size={15} />{t(copied ? "settings.backendSection.access.copied" : "settings.backendSection.access.copy")}</Button>}
+    identity={<strong {...whenTruncated()}>{url}</strong>}
+    label={t("settings.backendSection.access.publicUrl")}
+  />;
 }
 
 // The QR carries no code to read: after scanning, the phone shows one and this
@@ -544,17 +512,19 @@ function PendingDevices({ pairings }: { pairings: ReturnType<typeof usePendingPa
   if (pairings.pending.length === 0) return null;
   return <Grid as="section" columns="single" gap="tight" className="settings-connection-section">
     <h2>{t("settings.backendSection.access.pendingHeading")}</h2>
-    {pairings.pending.map((device) => <Grid align="center" columns="implicit" gap="normal" className="connection-row" data-pairing-id={device.pairing_id} key={device.pairing_id}>
-      <div className="connection-row-label">{device.label}</div>
-      <Grid columns="implicit" gap="tight" className="connection-row-identity">
-        <span>{t("settings.backendSection.access.pendingSource", { address: device.source_address })} · {t("settings.backendSection.access.pairingCodeLabel", { code: device.display_code })}</span>
-        <span className="pairing-device-detail">{device.user_agent}</span>
-      </Grid>
-      <Row align="center" gap="loose" className="connection-row-controls">
+    {pairings.pending.map((device) => <ConnectionRow
+      controls={<>
         <Button disabled={pairings.deciding} onClick={() => pairings.decide(device.pairing_id, false)} variant="secondary">{t("settings.backendSection.access.denyDevice")}</Button>
         <Button disabled={pairings.deciding} onClick={() => pairings.decide(device.pairing_id, true)} variant="primary">{t("settings.backendSection.access.allowDevice")}</Button>
-      </Row>
-    </Grid>)}
+      </>}
+      data-pairing-id={device.pairing_id}
+      identity={<>
+        <span>{t("settings.backendSection.access.pendingSource", { address: device.source_address })} · {t("settings.backendSection.access.pairingCodeLabel", { code: device.display_code })}</span>
+        <span className="pairing-device-detail">{device.user_agent}</span>
+      </>}
+      key={device.pairing_id}
+      label={device.label}
+    />)}
     <FailureNote failure={pairings.failure} />
   </Grid>;
 }
@@ -576,18 +546,20 @@ function AuthorizedDevices({ access, error, loading, onRename, onRevoke }: {
     {error !== null ? <FailureNote failure={error} /> : null}
     {devices.length === 0
       ? <Grid align="center" columns="implicit" gap="normal" className="connection-row"><p className="status-note">{t("settings.backendSection.access.noDevices")}</p></Grid>
-      : devices.map((device) => <Grid align="center" columns="implicit" gap="normal" className="connection-row" key={device.device_id} data-device-id={device.device_id}>
-        <div className="connection-row-label">{device.label}</div>
-        <Grid columns="implicit" gap="tight" className="connection-row-identity">
+      : devices.map((device) => <ConnectionRow
+        controls={access.can_manage_devices === true ? <>
+          <DeviceRename device={device} onRename={onRename} />
+          <Button onClick={() => onRevoke(device.device_id)} variant="secondary">{t("settings.backendSection.access.revokeDevice")}</Button>
+        </> : undefined}
+        data-device-id={device.device_id}
+        identity={<>
           {device.device_id === access.paired_device?.device_id ? <span>{t("settings.backendSection.access.currentDevice")}</span> : null}
           <span>{t("settings.backendSection.access.pairedAt")} <time dateTime={device.created_at}>{new Date(device.created_at).toLocaleString()}</time></span>
           <span>{t("settings.backendSection.access.lastSeen")} <time dateTime={device.last_seen_at}>{new Date(device.last_seen_at).toLocaleString()}</time></span>
-        </Grid>
-        {access.can_manage_devices === true ? <Row align="center" gap="loose" className="connection-row-controls">
-          <DeviceRename device={device} onRename={onRename} />
-          <Button onClick={() => onRevoke(device.device_id)} variant="secondary">{t("settings.backendSection.access.revokeDevice")}</Button>
-        </Row> : null}
-      </Grid>)}
+        </>}
+        key={device.device_id}
+        label={device.label}
+      />)}
   </Grid>;
 }
 

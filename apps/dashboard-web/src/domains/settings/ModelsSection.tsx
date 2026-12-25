@@ -119,28 +119,23 @@ export function ModelsSection({
     }
     setTestingModelId(model.id);
     const signature = modelTestSignature(model, providerDetails);
+    const record = (result: ModelTestResult) => setTestResults((current) => new Map(current).set(model.id, result));
     try {
-      const intent = createMutationIntent({ modelId: model.id });
-      const result = await setupProviderTestUiApiV1SetupProviderTestPost(
-        {
-          model_entry: providerTestRequest(model, providerDetails).model_entry,
-          auth_mode: model.auth_mode,
-        },
-        mutationRequestOptions(intent),
-        api.fetch,
-      );
-      setTestResults((prev) =>
-        new Map(prev).set(model.id, {
-          kind: "answered",
-          response: result,
-          signature,
-        }),
-      );
-    } catch (error) {
-      setTestResults((prev) => new Map(prev).set(model.id, { kind: "failed", failure: error, signature }));
+      record({ kind: "answered", response: await testDraft(model, model.auth_mode), signature });
+    } catch (failure) {
+      record({ kind: "failed", failure, signature });
     } finally {
       setTestingModelId(null);
     }
+  }
+
+  function testDraft(draft: ModelRegistryDraft, authMode?: ModelRegistryDraft["auth_mode"]) {
+    const request = providerTestRequest(draft, providerDetails);
+    return setupProviderTestUiApiV1SetupProviderTestPost(
+      authMode === undefined ? request : { ...request, auth_mode: authMode },
+      mutationRequestOptions(createMutationIntent({ modelId: draft.id })),
+      api.fetch,
+    );
   }
   const scopedRegistryField =
     scopedSettingsDocument === null
@@ -152,11 +147,7 @@ export function ModelsSection({
       : findScopedField(scopedSettingsDocument, "models.default_model_id");
   const registryMetadata = scopedRegistryField?.metadata;
   const providerDetails = useMemo(() => ProviderOptionsCatalogView.safeParse(registryMetadata).data?.protocol_details ?? [], [registryMetadata]);
-  const effectiveDefaultModelId =
-    typeof scopedDefaultModelValueField?.effective_value === "string"
-      ? scopedDefaultModelValueField.effective_value
-      : "";
-  const registrySourceModels = draftsFromModelEntries(scopedRegistryField?.effective_value, "settings-model");
+  const canonical = registryDraftOf(scopedSettingsDocument);
   const {
     probes: subscriptionProbes,
     recheck: recheckSubscriptions,
@@ -164,11 +155,9 @@ export function ModelsSection({
     refreshFailure: subscriptionRefreshFailure,
   } =
     useSubscriptionProbes(api, providerDetails, onRefreshScopedSettings);
-  const [{ defaultModelId, modelsDraft }, setRegistryDraft] = useState({ defaultModelId: effectiveDefaultModelId, modelsDraft: registrySourceModels });
-  const setDefaultModelId = (value: string) => setRegistryDraft(current => ({ ...current, defaultModelId: value }));
-  const setModelsDraft = (value: ModelRegistryDraft[] | ((current: ModelRegistryDraft[]) => ModelRegistryDraft[])) => setRegistryDraft(current => ({ ...current, modelsDraft: typeof value === "function" ? value(current.modelsDraft) : value }));
-  const latestCanonical = useRef({ document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels });
-  latestCanonical.current = { document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels };
+  const [{ defaultModelId, modelsDraft }, setRegistryDraft] = useState(canonical);
+  const latestCanonical = useRef({ document: scopedSettingsDocument, draft: canonical });
+  latestCanonical.current = { document: scopedSettingsDocument, draft: canonical };
   const recovery = useSettingsDraftRecovery();
   const scopedModelSave = useImmediateSettingsSave(onSaveScopedSettings);
   const [saveFailure, setSaveFailure] = useState<unknown>(null);
@@ -196,29 +185,17 @@ export function ModelsSection({
 
   useEffect(() => {
     if (modelEdits.current.version !== modelEdits.current.saved) return;
-    setDefaultModelId(effectiveDefaultModelId);
-    setModelsDraft(registrySourceModels);
-  }, [effectiveDefaultModelId, scopedRegistryField?.effective_value]);
+    setRegistryDraft(canonical);
+  }, [canonical.defaultModelId, scopedRegistryField?.effective_value]);
 
   const selectedModelIndex = selectedIndexIn(modelsDraft, selectedModelId, defaultModelId);
 
   const duplicateModelIds = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const model of modelsDraft) {
-      const id = model.model_id.trim();
-      if (id) {
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
-    }
-    return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
+    const ids = modelsDraft.map((model) => model.model_id.trim()).filter(Boolean);
+    return new Set(ids.filter((id, index) => ids.indexOf(id) !== index));
   }, [modelsDraft]);
 
-  const modelsDirty =
-    registryEditable &&
-    modelEdits.current.version !== modelEdits.current.saved;
-
-  const registryDirty =
-    registryEditable && modelsDirty && duplicateModelIds.size === 0;
+  const registryDirty = registryEditable && modelEdits.current.version !== modelEdits.current.saved && duplicateModelIds.size === 0;
   const saveModelsRegistry = async (save = saveIntent.current) => {
     const validationMessage = validateRegistryForSave(defaultModelId, modelsDraft);
     if (validationMessage !== null) {
@@ -231,12 +208,8 @@ export function ModelsSection({
     try {
       await save({ models: modelSettingsPatchFromDrafts(defaultModelId, modelsDraft, providerDetails) });
       modelEdits.current.saved = dispatchedVersion;
-      if (modelEdits.current.version === dispatchedVersion && latestCanonical.current.document !== dispatchedDocument) {
-        setDefaultModelId(latestCanonical.current.defaultModelId);
-        setModelsDraft(latestCanonical.current.models);
-      } else {
-        setModelsDraft((current) => [...current]);
-      }
+      const settled = modelEdits.current.version === dispatchedVersion && latestCanonical.current.document !== dispatchedDocument;
+      setRegistryDraft((current) => settled ? latestCanonical.current.draft : { ...current });
       setSaveFailure(null);
     } catch (error) {
       setSaveFailure(error);
@@ -269,8 +242,7 @@ export function ModelsSection({
   /** Adds one model to the registry, makes it the reader's place and saves. */
   function addDraft(draft: ModelRegistryDraft) {
     markModelEdit();
-    setModelsDraft((current) => [...current, draft]);
-    if (!defaultModelId) setDefaultModelId(draft.model_id);
+    setRegistryDraft((current) => ({ defaultModelId: current.defaultModelId || draft.model_id, modelsDraft: [...current.modelsDraft, draft] }));
     setSelectedModelId(draft.model_id);
     setAdding(false);
     setConnectFailure(null);
@@ -284,11 +256,7 @@ export function ModelsSection({
     setConnectFailure(null);
     const draft = connectedDraft({ idPrefix: "settings-model", fields, existing: modelsDraft, providerDetails });
     try {
-      const response = await setupProviderTestUiApiV1SetupProviderTestPost(
-        providerTestRequest(draft, providerDetails),
-        mutationRequestOptions(createMutationIntent({ modelId: draft.model_id })),
-        api.fetch,
-      );
+      const response = await testDraft(draft);
       if (response.ok) addDraft(draft);
       else setConnectFailure(providerTestFailure(response));
     } catch (error) {
@@ -328,7 +296,7 @@ export function ModelsSection({
   function removeModel(removed: ModelRegistryDraft) {
     markModelEdit();
     const nextModels = modelsDraft.filter((model) => model.id !== removed.id);
-    setModelsDraft(nextModels);
+    setRegistryDraft((current) => ({ ...current, modelsDraft: nextModels }));
     setSelectedModelId(nextModels[Math.min(selectedModelIndex, nextModels.length - 1)]?.model_id ?? null);
     setLocalError("");
     bumpModelsCommit();
@@ -347,7 +315,7 @@ export function ModelsSection({
     ...new Set(
       [
         ...registryModelIds,
-        effectiveDefaultModelId,
+        canonical.defaultModelId,
         defaultModelLocalValue ?? "",
       ]
         .map((value) => value.trim())
@@ -366,7 +334,7 @@ export function ModelsSection({
   function changeDefaultModel(nextValue: string) {
     if (registryEditable) {
       markModelEdit();
-      setDefaultModelId(nextValue);
+      setRegistryDraft((current) => ({ ...current, defaultModelId: nextValue }));
       bumpModelsCommit();
       return;
     }
@@ -427,11 +395,8 @@ export function ModelsSection({
       <SettingsDraftRecovery failure={saveFailure} onRetry={() => saveModelsRegistry(recovery?.retry ?? onSaveScopedSettings)} onReload={async () => {
         try {
           const reloaded = recovery === null ? scopedSettingsDocument : await recovery.reload();
-          const defaultValue = reloaded?.fields.find((field) => field.key === "models.default_model_id")?.effective_value;
-          const registryValue = reloaded?.fields.find((field) => field.key === "models.models")?.effective_value;
           modelEdits.current.saved = modelEdits.current.version;
-          setDefaultModelId(typeof defaultValue === "string" ? defaultValue : "");
-          setModelsDraft(draftsFromModelEntries(registryValue, "settings-model"));
+          setRegistryDraft(registryDraftOf(reloaded));
           setSaveFailure(null);
         } catch (failure) { setSaveFailure(failure); }
       }} />
@@ -552,6 +517,13 @@ export function ModelsSection({
       ) : null}
     </SettingsSectionFrame>
   );
+}
+
+/** The registry a settings document holds, as the editor drafts it. */
+function registryDraftOf(document: { fields: readonly { key: string; effective_value?: unknown }[] } | null): { defaultModelId: string; modelsDraft: ModelRegistryDraft[] } {
+  const value = (key: string) => document?.fields.find((field) => field.key === key)?.effective_value;
+  const defaultModelId = value("models.default_model_id");
+  return { defaultModelId: typeof defaultModelId === "string" ? defaultModelId : "", modelsDraft: draftsFromModelEntries(value("models.models"), "settings-model") };
 }
 
 function modelTestSignature(
@@ -760,30 +732,13 @@ function validateRegistryForSave(
   defaultModelId: string,
   models: readonly ModelRegistryDraft[],
 ): string | null {
-  if (models.length === 0) {
-    return t("settings.modelsSection.validation.addAtLeastOneModel");
-  }
-  const normalizedDefault = defaultModelId.trim();
-  if (normalizedDefault.length === 0) {
-    return t("settings.modelsSection.validation.selectDefaultModel");
-  }
+  const missing = (field: "model_id" | "model_name" | "protocol") => models.some((model) => model[field].trim() === "");
   const modelIds = models.map((model) => model.model_id.trim());
-  if (modelIds.some((modelId) => modelId.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsId");
-  }
-  const modelNames = models.map((model) => model.model_name.trim());
-  if (modelNames.some((modelName) => modelName.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsName");
-  }
-  const providers = models.map((model) => model.protocol.trim());
-  if (providers.some((provider) => provider.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsProvider");
-  }
-  if (new Set(modelIds).size !== modelIds.length) {
-    return t("settings.modelsSection.duplicateModelIds");
-  }
-  if (!modelIds.includes(normalizedDefault)) {
-    return t("settings.modelsSection.validation.defaultModelMustReferenceConfigured");
-  }
-  return null;
+  if (models.length === 0) return t("settings.modelsSection.validation.addAtLeastOneModel");
+  if (defaultModelId.trim() === "") return t("settings.modelsSection.validation.selectDefaultModel");
+  if (missing("model_id")) return t("settings.modelsSection.validation.everyModelNeedsId");
+  if (missing("model_name")) return t("settings.modelsSection.validation.everyModelNeedsName");
+  if (missing("protocol")) return t("settings.modelsSection.validation.everyModelNeedsProvider");
+  if (new Set(modelIds).size !== modelIds.length) return t("settings.modelsSection.duplicateModelIds");
+  return modelIds.includes(defaultModelId.trim()) ? null : t("settings.modelsSection.validation.defaultModelMustReferenceConfigured");
 }

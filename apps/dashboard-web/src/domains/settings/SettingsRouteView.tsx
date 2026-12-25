@@ -462,8 +462,9 @@ function SettingsNavRail({
     [query, searchTargets],
   );
   const searching = query.trim().length > 0;
-  function selectSurface(surfaceId: string) {
-    onSelectSurface(surfaceId);
+  function search(next: string) {
+    setQuery(next);
+    setActiveResultIndex(0);
   }
 
   function moveFocus(key: string, index: number, itemCount: number) {
@@ -487,14 +488,13 @@ function SettingsNavRail({
     event.preventDefault();
     const nextItem = items[nextIndex];
     if (nextItem !== undefined) {
-      selectSurface(nextItem.id);
+      onSelectSurface(nextItem.id);
     }
   }
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") {
-      setQuery("");
-      setActiveResultIndex(0);
+      search("");
       return;
     }
     if (!searching || matchingTargets.length === 0) {
@@ -529,8 +529,7 @@ function SettingsNavRail({
   ) {
     if (event.key === "Escape") {
       event.preventDefault();
-      setQuery("");
-      setActiveResultIndex(0);
+      search("");
       inputRef.current?.focus();
       return;
     }
@@ -558,14 +557,8 @@ function SettingsNavRail({
           ariaLabel={t("settings.routeView.findSectionLabel")}
           id="settings-nav-search"
           clearAriaLabel={t("settings.routeView.clearSearch")}
-          onChange={(event) => {
-            setQuery(event.currentTarget.value);
-            setActiveResultIndex(0);
-          }}
-          onClear={() => {
-            setQuery("");
-            setActiveResultIndex(0);
-          }}
+          onChange={(event) => search(event.currentTarget.value)}
+          onClear={() => search("")}
           onKeyDown={handleSearchKeyDown}
           placeholder={t("settings.routeView.searchPlaceholder")}
           inputRef={inputRef}
@@ -583,7 +576,7 @@ function SettingsNavRail({
                   aria-selected={selected}
                   className={`settings-nav-item${selected ? " is-active" : ""}`}
                   id={`settings-tab-${item.id}`}
-                  onClick={() => selectSurface(item.id)}
+                  onClick={() => onSelectSurface(item.id)}
                   onKeyDown={(event) => handleSurfaceKeyDown(event, itemIndex)}
                   ref={(element) => {
                     itemRefs.current[itemIndex] = element;

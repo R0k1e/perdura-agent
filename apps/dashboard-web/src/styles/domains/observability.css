@@ -207,11 +207,6 @@ button.observability-target:hover {
   font-family: var(--font-mono);
 }
 
-.attention-row.is-warning .attention-count {
-  background: color-mix(in srgb, var(--status-warn) 12%, transparent);
-  color: var(--status-warn);
-}
-
 .attention-where code {
   color: var(--text-primary);
   font-size: var(--role-meta-size);
@@ -477,9 +472,6 @@ button.observability-target:hover {
   font-weight: var(--weight-semibold);
 }
 
-.is-absent {
-  color: var(--text-tertiary);
-}
 .context-diagnostics {
   flex: 1;
   overflow: hidden;
