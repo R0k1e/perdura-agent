@@ -232,6 +232,36 @@ async def test_looking_for_a_file_and_its_neighbours_asks_nobody(
     }
 
 
+async def test_a_tool_goes_on_without_a_file_and_leaves_nothing_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    (home / ".netrc").unlink()
+    shutil.rmtree(home / ".docker")
+    program = f"""report = {{}}
+for name in (".netrc", ".docker/config.json", ".codex/auth.json"):
+    try:
+        ran = await shell.spawn(["/bin/cat", str(home / name)])
+        report[name] = ran["stderr"].strip().rpartition(": ")[2]
+    except OperationFailed as error:
+        report[name] = error.error.code
+{_report("report")}"""
+    async with _agent(tmp_path, monkeypatch, work=program) as (person, agent):
+        await person.write(agent, "work")
+        report = _said(await person.told(agent, "Report "))
+        # While the Host runs, as a backup would meet it.
+        unreadable = [
+            path
+            for path in tmp_path.rglob("*")
+            if path.is_file() and not os.access(path, os.R_OK)
+        ]
+    assert report == {
+        ".netrc": "No such file or directory",
+        ".docker/config.json": "No such file or directory",
+        ".codex/auth.json": "shell_boundary_denied",
+    }
+    assert unreadable == []
+
+
 async def test_a_link_another_spelling_and_a_replaced_file_ask_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> None:

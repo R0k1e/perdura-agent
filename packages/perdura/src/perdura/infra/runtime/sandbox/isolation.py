@@ -20,6 +20,7 @@ from perdura.abi.execution.sandbox import (
     SandboxFileGrant,
     SandboxFileRange,
     SandboxProfile,
+    credential_mask_entry,
     private_home_hides_without_bind,
     process_home_has_host_lower,
     task_upper_entry,
@@ -818,7 +819,8 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
 
     Rendered after every bind, so no read or write root re-exposes it: a
     directory becomes an empty read-only tmpfs, a file becomes `/dev/null`.
-    A root that does not exist has nothing to hide.
+    A root that does not exist has nothing to hide. A credential file the
+    private home already presents as absent stays absent.
     """
 
     mounts: list[str] = []
@@ -839,6 +841,8 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
             Path(path).is_relative_to(grant) for grant in profile.file_scoped_grants
         ):
             continue
+        if _absent_in_private_home(profile, path):
+            continue
         upper = (
             None
             if profile.process_home is None
@@ -852,6 +856,32 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
         elif upper is not None or os.path.lexists(path):
             mounts.extend(["--ro-bind", os.devnull, path])
     return mounts
+
+
+def _absent_in_private_home(profile: SandboxProfile, path: str) -> bool:
+    """Whether the private home shows no Host credential file at this name.
+
+    Its mask layer decides, not the Host now: a file the person makes later
+    stays absent for as long as the view lives. What the Task itself put at
+    such a name is its own.
+    """
+
+    home = profile.process_home
+    if (
+        home is None
+        or not process_home_has_host_lower(profile)
+        or path not in profile.file_excluded_files
+        or not Path(path).is_relative_to(home.host_home)
+    ):
+        return False
+    mask = credential_mask_entry(home, path)
+    own = task_upper_entry(home, path)
+    if mask is None:
+        # No mask hides this name below, so the bind has to.
+        return False
+    return not stat.S_ISREG(mask.st_mode) or (
+        own is not None and not stat.S_ISREG(own.st_mode)
+    )
 
 
 def _behind_a_home_link(profile: SandboxProfile, path: str) -> bool:

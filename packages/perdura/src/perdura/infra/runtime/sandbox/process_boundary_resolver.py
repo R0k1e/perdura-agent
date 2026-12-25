@@ -29,6 +29,7 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.sandbox import (
     SandboxProcessHome,
     SandboxProfile,
+    process_home_private_roots,
 )
 from perdura.abi.plugin.permission import NetworkEndpointPermissionObject
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
@@ -504,7 +505,8 @@ async def probe_copy_on_write_home(
     The probe composes the view production composes: a read-only Host lower and
     a Context-private upper inside that home, presented at its original path.
     It proves that ordinary files read through the view, existing files copy
-    up without changing their Host source, private state remains masked,
+    up without changing their Host source, private state remains masked, a
+    credential file stays closed and one the Host lacks is absent,
     and that writes of both namespace credentials land in the private upper
     alone. A platform that cannot is not offered the Host-CLI profile at all;
     only a configuration that explicitly demands it gets a refusal.
@@ -521,6 +523,8 @@ async def probe_copy_on_write_home(
         granted.write_text("granted", encoding="utf-8")
         ordinary_source = host_home / "ordinary-source.txt"
         ordinary_source.write_text("ordinary-source", encoding="utf-8")
+        closed, missing = host_home / "closed-file", host_home / "missing-file"
+        closed.write_text("closed", encoding="utf-8")
         private = host_home / ".context-private"
         process_home = SandboxProcessHome(
             host_home=str(host_home),
@@ -533,6 +537,12 @@ async def probe_copy_on_write_home(
             profile_id="process-home-probe",
             file_read_roots=("/",),
             file_scoped_roots=(str(private),),
+            file_excluded_roots=(
+                str(closed),
+                str(missing),
+                *process_home_private_roots(process_home),
+            ),
+            file_excluded_files=(str(closed), str(missing)),
             process_home=process_home,
         )
         awaited = "home setup"
@@ -553,6 +563,7 @@ async def probe_copy_on_write_home(
                         'test "$(cat "$1/ordinary-source.txt")" = ordinary-source && '
                         'printf copy-up >"$1/ordinary-source.txt" && '
                         'test ! -e "$1/.context-private/upper" && '
+                        '! cat "$1/closed-file" && test ! -e "$1/missing-file" && '
                         'printf ordinary >"$1/ordinary.txt"',
                         "process-home-probe",
                         process_home.host_home,

@@ -333,8 +333,10 @@ path. A replacement by rename is a write of the path.
 A credential file is protected alone: its folder and its neighbours keep the
 ordinary rule. Whether it exists, its size and its times are read without a
 question, because libraries look for `~/.netrc` before each request, and reading
-an absent one fails as absent. The Linux mask of a file is one that cannot be
-opened, also where the Host has none.
+an absent one fails as absent, in a shell command too. A Linux view of the home
+fixes that when it is built: a file the Host has cannot be opened there, and one
+it lacks stays absent for that view, also when the person creates it later. A
+Task may then write a private file of that name, which the Host never sees.
 
 An approval performs Host I/O and never opens the path to a native process. A
 shell command stopped at a protected path settles as a refusal of kind

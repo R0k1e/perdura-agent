@@ -18,6 +18,7 @@ from perdura.abi.execution.sandbox import (
     ProcessMode,
     SandboxProcessHome,
     SandboxProfile,
+    process_home_private_roots,
 )
 from perdura.abi.execution.sandbox_policy import (
     LINUX_KEYRING_DIRECTORIES,
@@ -601,6 +602,7 @@ def base_sandbox_profile(
             *_macos_host_credential_store_roots(host_environment, facts),
             *_linux_host_credential_store_roots(host_environment, facts),
             *(str(facts.resolved(root)) for root in file_excluded_roots),
+            *(() if process_home is None else process_home_private_roots(process_home)),
         ),
         file_scoped_roots=tuple(
             str(facts.resolved(root)) for root in file_scoped_roots

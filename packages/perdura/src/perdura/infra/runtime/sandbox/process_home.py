@@ -14,6 +14,11 @@ The namespace is assembled once by a short-lived setup process, kept alive by
 the descriptors this registry holds, and destroyed when the last process of
 that Task releases its lease.
 
+The credential files of the Host home are hidden one layer below the Task's
+upper, by a second overlay the Task never writes to. A file the Host does not
+have is a whiteout there, so a program meets it as absent, and removing a file
+of the same name from the upper never uncovers one the person made meanwhile.
+
 A host that cannot prove both a read-only lower and an isolated writable upper
 raises before any process is spawned. There is no writable-Host-home fallback
 and no alternative ``HOME``. A mode that releases isolation does not assemble
@@ -41,7 +46,10 @@ from anyio import CancelScope, Lock, fail_after
 from perdura.abi.execution.sandbox import (
     SandboxProcessHome,
     SandboxProfile,
+    credential_mask_layer,
+    masked_home_view,
     process_home_has_host_lower,
+    process_home_private_roots,
     task_upper_entry,
 )
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
@@ -310,8 +318,21 @@ class ProcessHomeNamespaceFactory(Protocol):
     """Construct a namespace whose lifetime is transferred to the registry."""
 
     async def __call__(
-        self, *, runtime_identity: str, process_home: SandboxProcessHome
+        self,
+        *,
+        runtime_identity: str,
+        process_home: SandboxProcessHome,
+        credential_files: tuple[Path, ...],
     ) -> TaskProcessHomeNamespace: ...
+
+
+@dataclass(frozen=True)
+class _AssembledView:
+    """The namespaces one setup process made, with the overlay it mounted."""
+
+    user_namespace_fd: int
+    mount_namespace_fd: int
+    anchor: HeldDirectoryAnchor
 
 
 class ProcessHomeRegistry:
@@ -346,14 +367,18 @@ class ProcessHomeRegistry:
                 registered = self._namespaces.get(process_home.upper)
                 if registered is None:
                     await _await_pending_destructions(process_home)
+                    credential_files: tuple[Path, ...] = ()
                     if profile is not None:
                         if profile.process_home != process_home:
                             raise ProcessHomeUnavailable(
                                 "Home masks belong to another view"
                             )
                         _prepare_masked_home_entries(profile)
+                        credential_files = _credential_files_to_hide(profile)
                     namespace = await self._namespace_factory(
-                        runtime_identity=runtime_identity, process_home=process_home
+                        runtime_identity=runtime_identity,
+                        process_home=process_home,
+                        credential_files=credential_files,
                     )
                     self._namespaces[process_home.upper] = _RegisteredNamespace(
                         namespace=namespace,
@@ -473,6 +498,7 @@ class ProcessHomeRegistry:
         *,
         runtime_identity: str,
         process_home: SandboxProcessHome,
+        credential_files: tuple[Path, ...],
     ) -> TaskProcessHomeNamespace:
         if sys.platform != "linux":
             raise ProcessHomeUnavailable(
@@ -481,20 +507,81 @@ class ProcessHomeRegistry:
                 f"platform={sys.platform!r} runtime_identity={runtime_identity!r}"
             )
         _prepare_layers(process_home)
-        setup = await ManagedProcess.spawn(
-            (
+        with ExitStack() as below:
+            masked: _AssembledView | None = None
+            if credential_files:
+                work, view = _prepare_credential_masks(process_home, credential_files)
+                masked = await self._assemble(
+                    (
+                        CONSTRUCTOR_PATH,
+                        HOME_SETUP_COMMAND,
+                        process_home.lower,
+                        credential_mask_layer(process_home),
+                        str(work),
+                        str(view),
+                    ),
+                    merged=str(view),
+                    runtime_identity=runtime_identity,
+                    process_home=process_home,
+                )
+                # The Task's own namespace keeps the mount below it alive.
+                below.callback(os.close, masked.user_namespace_fd)
+                below.callback(os.close, masked.mount_namespace_fd)
+                below.callback(masked.anchor.close)
+            command = (
                 CONSTRUCTOR_PATH,
                 HOME_SETUP_COMMAND,
-                process_home.lower,
+                process_home.lower
+                if masked is None
+                else masked_home_view(process_home),
                 process_home.upper,
                 process_home.work,
                 process_home.merged,
-            ),
+            )
+            assembled = await self._assemble(
+                command
+                if masked is None
+                else join_command(
+                    user_namespace_fd=masked.user_namespace_fd,
+                    mount_namespace_fd=masked.mount_namespace_fd,
+                    network_namespace_fd=ABSENT_DESCRIPTOR,
+                    credential=NamespaceCredential.ELEVATED,
+                    argv=command,
+                ),
+                merged=process_home.merged,
+                runtime_identity=runtime_identity,
+                process_home=process_home,
+                pass_fds=()
+                if masked is None
+                else (masked.user_namespace_fd, masked.mount_namespace_fd),
+            )
+        return TaskProcessHomeNamespace(
+            runtime_identity=runtime_identity,
+            process_home=process_home,
+            user_namespace_fd=assembled.user_namespace_fd,
+            mount_namespace_fd=assembled.mount_namespace_fd,
+            merged_anchor=assembled.anchor,
+        )
+
+    async def _assemble(
+        self,
+        command: tuple[str, ...],
+        *,
+        merged: str,
+        runtime_identity: str,
+        process_home: SandboxProcessHome,
+        pass_fds: tuple[int, ...] = (),
+    ) -> _AssembledView:
+        """Run one setup process and take what it built before it ends."""
+
+        setup = await ManagedProcess.spawn(
+            command,
             kind=ManagedProcessKind.SETUP,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             registry=self._process_registry,
+            pass_fds=pass_fds,
         )
         with ExitStack() as acquired:
             try:
@@ -512,12 +599,12 @@ class ProcessHomeRegistry:
                 ):
                     raise ProcessHomeUnavailable("Home setup owner is unavailable")
                 descriptor = os.open(
-                    f"/proc/{identity.pid}/root{process_home.merged}",
-                    os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC,
+                    f"/proc/{identity.pid}/root{merged}",
+                    getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC,
                 )
                 try:
-                    merged_anchor = HeldDirectoryAnchor(descriptor)
-                    acquired.callback(merged_anchor.close)
+                    anchor = HeldDirectoryAnchor(descriptor)
+                    acquired.callback(anchor.close)
                 finally:
                     os.close(descriptor)
                 if (
@@ -530,15 +617,8 @@ class ProcessHomeRegistry:
                     await setup.hard_kill(wait_timeout=5.0)
             if setup.is_alive:
                 raise ProcessHomeUnavailable("Home setup release is unconfirmed")
-            namespace = TaskProcessHomeNamespace(
-                runtime_identity=runtime_identity,
-                process_home=process_home,
-                user_namespace_fd=descriptors[0],
-                mount_namespace_fd=descriptors[1],
-                merged_anchor=merged_anchor,
-            )
             acquired.pop_all()
-            return namespace
+            return _AssembledView(*descriptors, anchor)
 
 
 async def _await_ready(
@@ -609,11 +689,29 @@ def _discard_overlay_scratch(process_home: SandboxProcessHome) -> None:
     The kernel leaves the overlay work directory holding an entry with no
     permissions at all, which an ordinary recursive delete cannot enter; a Task
     deletion would fail on it long after the mount is gone. Every directory is
-    made traversable first, so one ordinary delete then succeeds. The merged
-    mount point is a bare directory once the namespace is destroyed.
+    made traversable first, so one ordinary delete then succeeds. A mount point
+    is a bare directory once the namespace is destroyed. The credential masks
+    are built anew for each namespace and leave with it.
     """
 
-    work = Path(process_home.work)
+    scratch = (Path(process_home.work), _credential_masks_root(process_home))
+    mount_points = (Path(process_home.merged), Path(masked_home_view(process_home)))
+    for work in scratch:
+        _discard_scratch_tree(work)
+    for mount_point in mount_points:
+        with suppress(FileNotFoundError):
+            mount_point.rmdir()
+    for path in (*scratch, *mount_points):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise OSError(f"Process-home scratch remains after release: {path}")
+
+
+def _discard_scratch_tree(work: Path) -> None:
+    """Delete one tree of overlay scratch, with the entries nobody may enter."""
+
     if work.is_dir():
         work.chmod(0o700)
         for directory, subdirectories, _files in os.walk(work):
@@ -625,14 +723,6 @@ def _discard_overlay_scratch(process_home: SandboxProcessHome) -> None:
                     Path(directory, name).chmod(0o700)
         with suppress(FileNotFoundError):
             shutil.rmtree(work)
-    with suppress(FileNotFoundError):
-        Path(process_home.merged).rmdir()
-    for path in (work, Path(process_home.merged)):
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            continue
-        raise OSError(f"Process-home scratch remains after release: {path}")
 
 
 async def reclaim_process_home(entry: UnreleasedProcessHome) -> None:
@@ -677,7 +767,8 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
     A live Host symlink or a later Host directory cannot replace these lexical
     entries. All mutations stay below a no-follow descriptor of the Task upper.
     A folder above a mask that the Host has as a link is kept as that link, as
-    it is now: what it leads to has its own mask.
+    it is now: what it leads to has its own mask. Credential files are hidden
+    below the upper instead, by their own layer.
     """
     home = profile.process_home
     if home is None or not process_home_has_host_lower(profile):
@@ -688,11 +779,12 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
         {
             Path(root)
             for root in (*profile.file_excluded_roots, *profile.file_scoped_roots)
-            if Path(root) != base and Path(root).is_relative_to(base)
+            if root not in profile.file_excluded_files
+            and Path(root) != base
+            and Path(root).is_relative_to(base)
         },
         key=lambda root: len(root.parts),
     )
-    files = {Path(path) for path in profile.file_excluded_files}
     selected: list[Path] = []
     for root in roots:
         if not any(root.is_relative_to(parent) for parent in selected):
@@ -722,17 +814,6 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
                 if entry is not None and stat.S_ISLNK(entry.st_mode):
                     os.unlink(name, dir_fd=descriptor)
                     entry = None
-                if entry is None and final and root in files:
-                    # A program meets a file it may not open, not a folder.
-                    os.close(
-                        os.open(
-                            name,
-                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
-                            0o000,
-                            dir_fd=descriptor,
-                        )
-                    )
-                    break
                 if entry is None:
                     os.mkdir(name, mode=0o700, dir_fd=descriptor)
                     entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
@@ -744,6 +825,79 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
                     )
                 descriptor = os.open(name, flags, dir_fd=descriptor)
                 acquired.callback(os.close, descriptor)
+
+
+def _credential_masks_root(process_home: SandboxProcessHome) -> Path:
+    return Path(credential_mask_layer(process_home)).parent
+
+
+def _credential_files_to_hide(profile: SandboxProfile) -> tuple[Path, ...]:
+    """The credential files in the Host home that no hidden folder covers."""
+
+    home = profile.process_home
+    if home is None or not process_home_has_host_lower(profile):
+        return ()
+    base = Path(home.host_home)
+    files = tuple(Path(path) for path in profile.file_excluded_files)
+    folders = tuple(
+        Path(root)
+        for root in (*profile.file_excluded_roots, *profile.file_scoped_roots)
+        if Path(root) not in files
+    )
+    hidden = tuple(
+        file
+        for file in dict.fromkeys(files)
+        if file != base
+        and file.is_relative_to(base)
+        and not any(file.is_relative_to(folder) for folder in folders)
+    )
+    if hidden and not set(process_home_private_roots(home)) <= set(
+        profile.file_excluded_roots
+    ):
+        raise ProcessHomeUnavailable("The profile leaves the home masks reachable")
+    return hidden
+
+
+def _prepare_credential_masks(
+    process_home: SandboxProcessHome, credential_files: tuple[Path, ...]
+) -> tuple[Path, Path]:
+    """Write the mask layer; answer its overlay work directory and mount point.
+
+    A folder above a mask that the Host has as a link is kept as that link, as
+    it is now: what it leads to has its own mask.
+    """
+
+    _discard_scratch_tree(_credential_masks_root(process_home))
+    base = Path(process_home.host_home)
+    layer = Path(credential_mask_layer(process_home))
+    work, view = layer.with_name("work"), Path(masked_home_view(process_home))
+    for directory in (layer, work, view):
+        make_directories(directory)
+    for file in credential_files:
+        _write_credential_mask(base, layer, file.relative_to(base).parts)
+    return work, view
+
+
+def _write_credential_mask(base: Path, layer: Path, parts: tuple[str, ...]) -> None:
+    source, target = base, layer
+    for index, name in enumerate(parts):
+        if name in {"", ".", ".."}:
+            raise ProcessHomeUnavailable("Home mask is not a canonical child")
+        source, target = source / name, target / name
+        final = index == len(parts) - 1
+        if not final and source.is_symlink():
+            if not os.path.lexists(target):
+                target.symlink_to(source.readlink())
+            return
+        if not (os.path.exists(source) if final else os.path.isdir(source)):
+            # An overlay whiteout: nothing of this name shows from below.
+            if not os.path.lexists(target):
+                os.mknod(target, stat.S_IFCHR, os.makedev(0, 0))
+            return
+        if final:
+            target.touch(mode=0o600)
+        else:
+            target.mkdir(mode=0o700, exist_ok=True)
 
 
 __all__ = [
