@@ -512,6 +512,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/fixtures/persisted/native_inference_pre_authority_1/**",
                 "packages/perdura/tests/fixtures/persisted/context_step_history_1/**",
                 "packages/perdura/tests/fixtures/persisted/step_era_work_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_step_work_1/**",
             ),
             fixture_versions=(1,),
             schemas=(

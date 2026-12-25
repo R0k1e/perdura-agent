@@ -641,6 +641,7 @@ def _validate_domain_database(
             materialization = read_current_state_on(
                 connection,
                 path=database_path,
+                owner_database=database_path,
                 scope=scope,
                 omitted_partitions=metadata_only_partitions()
                 if scope is MessageScope.CONTEXT

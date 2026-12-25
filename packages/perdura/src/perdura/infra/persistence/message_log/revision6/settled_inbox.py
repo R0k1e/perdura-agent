@@ -25,7 +25,7 @@ from ..record_payload import pack_record_payload
 from .retired import captured_payload
 
 
-def settle_inbox(connection: sqlite3.Connection) -> None:
+def settle_inbox(connection: sqlite3.Connection, owner_database: Path) -> None:
     root = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
@@ -33,7 +33,12 @@ def settle_inbox(connection: sqlite3.Connection) -> None:
         return
     reseal_partition_root(connection)
     state = assemble_context_state(
-        read_current_state_on(connection, path=Path(), scope=MessageScope.CONTEXT)
+        read_current_state_on(
+            connection,
+            path=owner_database,
+            owner_database=owner_database,
+            scope=MessageScope.CONTEXT,
+        )
     )
     settled = settle_ended_inputs(state).inbox
     if not settled.settled:

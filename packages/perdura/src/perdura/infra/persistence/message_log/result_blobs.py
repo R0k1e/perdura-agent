@@ -49,8 +49,7 @@ def compacted_result_payload(payload: dict[str, object]) -> str:
 def hydrate_result_payload(
     payload: object,
     *,
-    database: Path,
-    owner_database: Path | None = None,
+    owner_database: Path,
     bodies: dict[HistoryBlob, bytes] | None = None,
 ) -> object:
     if not is_string_object_dict(payload) or payload.get("value_ref") is None:
@@ -66,7 +65,7 @@ def hydrate_result_payload(
     body = bodies.get(reference.blob) if bodies is not None else None
     if body is None:
         store = ContentAddressedResourceStore(
-            store_resources_root((owner_database or database).parent)
+            store_resources_root(owner_database.parent)
         )
         body = store.read_history_body(reference.blob.sha256, reference.blob.size)
         if bodies is not None:

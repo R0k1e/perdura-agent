@@ -422,7 +422,7 @@ class SQLiteMessageLog:
         self._definitions = definitions
         self._scope = scope
         self._owner_id = owner_id
-        self._owner_database = owner_database
+        self._owner_database = path if owner_database is None else owner_database
         self._operation_lock = anyio.Lock()
         self._closing = False
         self._closed = False

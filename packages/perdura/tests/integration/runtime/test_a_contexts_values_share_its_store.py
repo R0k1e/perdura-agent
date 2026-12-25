@@ -195,23 +195,39 @@ def _prepare_upgraded_store(root: Path) -> tuple[ContextId, dict[str, bytes]]:
 async def test_the_values_a_release_kept_outlive_the_next_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The upgrade drops the record that named an old value, not its bytes."""
+    """What the released Steps, calls and creations wrote is all still there."""
 
+    released = _FIXTURE.parent / "released_step_work_1" / "delegated"
     root = tmp_path / "instance"
-    context_id, values = _prepare_upgraded_store(root)
+    shutil.copytree(released / "instance", root)
+    identity = json.loads((released / "identities.json").read_text())
+    context_ids = [
+        ContextId(context_id)
+        for context_id in (identity["personal_id"], *identity["workspace_ids"])
+    ]
+    values = {
+        context_id: [
+            path.read_bytes()
+            for path in legacy_values_root(context_store_root(root, context_id)).glob(
+                "*/value-graph.cloudpickle"
+            )
+        ]
+        for context_id in context_ids
+    }
+    assert all(values.values())
+
+    turns = (code_tool_turn("Wait for more.", PARK_PROGRAM),) * len(context_ids)
     async with (
-        scripted_inference(
-            root, monkeypatch, (code_tool_turn("Wait for more.", PARK_PROGRAM),)
-        ),
+        scripted_inference(root, monkeypatch, turns),
         open_lane_host(root) as host,
     ):
-        await converse(host, str(context_id), "Go on")
+        for context_id in context_ids:
+            await converse(host, str(context_id), "Go on")
 
-    kept = _stored(root, context_id)
-    assert {
-        python_value_id: kept.get(sha256(payload).hexdigest())
-        for python_value_id, payload in values.items()
-    } == values
+    for context_id, payloads in values.items():
+        kept = _stored(root, context_id)
+        for payload in payloads:
+            assert kept.get(sha256(payload).hexdigest()) == payload
 
 
 async def test_the_first_bytes_put_after_a_restart_are_kept(

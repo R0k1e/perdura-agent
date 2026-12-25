@@ -147,7 +147,7 @@ async def test_a_packed_revision_three_store_retires_its_program_action(tmp_path
             if step.to_generation <= 3:
                 connection = sqlite3.connect(database)
                 try:
-                    step.upgrade(connection)
+                    step.upgrade(connection, database)
                     connection.commit()
                 finally:
                     connection.close()

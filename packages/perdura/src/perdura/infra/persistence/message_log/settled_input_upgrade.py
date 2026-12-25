@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from hashlib import sha256
+from pathlib import Path
 
 from perdura.kernel.legacy.stored_execution import (
     STORED_PENDING_DELIVERY_PHASE,
@@ -38,7 +39,9 @@ _INPUT = RetiredPartition.CONVERSATION_INPUT.value
 
 
 @register_generation_migrator(from_generation=1, to_generation=2)
-def release_settled_input_and_prompt_copies(connection: sqlite3.Connection) -> None:
+def release_settled_input_and_prompt_copies(
+    connection: sqlite3.Connection, _owner_database: Path
+) -> None:
     scope = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
     ).fetchone()

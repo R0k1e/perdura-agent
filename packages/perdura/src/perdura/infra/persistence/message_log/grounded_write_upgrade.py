@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from hashlib import sha256
+from pathlib import Path
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
 from perdura.kernel.execution.grounded_write_gate import (
@@ -56,7 +57,9 @@ def _version_key(version: GroundedWriteVersion) -> str:
 
 
 @register_generation_migrator(from_generation=4, to_generation=5)
-def materialize_grounded_write_versions(connection: sqlite3.Connection) -> None:
+def materialize_grounded_write_versions(
+    connection: sqlite3.Connection, _owner_database: Path
+) -> None:
     """Build the projection once during storage admission, without replay."""
 
     _materialize_context_projection(connection)

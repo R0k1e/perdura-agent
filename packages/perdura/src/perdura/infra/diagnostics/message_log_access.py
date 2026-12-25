@@ -75,7 +75,7 @@ class SqliteDiagnosticsMessageLogReader:
             if scope is not MessageScope.CONTEXT:
                 raise ValueError("Diagnostics requires a native Context store")
             materialization = read_current_state_on(
-                connection, path=self._path, scope=scope
+                connection, path=self._path, owner_database=self._path, scope=scope
             )
             state = assemble_context_state(materialization)
         return state
