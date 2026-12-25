@@ -1105,7 +1105,23 @@ def _request(card: PostedCommunicationMessage) -> InteractionRequestContent:
 def _lifecycle(
     rows: RowReader, card: PostedCommunicationMessage
 ) -> InteractionRequestLifecycleView:
-    return card_lifecycle(rows, _request(card), card.message_id)
+    """The state of a card as code reads it.
+
+    The upgrade ended the released Run that asked, so no code gets the answer
+    to its card. A person may still answer a question; the Agent reads that as
+    a message.
+    """
+
+    content = _request(card)
+    lifecycle = card_lifecycle(rows, content, card.message_id)
+    if content.run_id is None or lifecycle.state in {
+        InteractionRequestLifecycleState.INVALID,
+        InteractionRequestLifecycleState.ANSWERED,
+    }:
+        return lifecycle
+    return InteractionRequestLifecycleView(
+        state=InteractionRequestLifecycleState.UNANSWERABLE
+    )
 
 
 def _shown_state(rows: RowReader, *, card: PostedCommunicationMessage) -> JsonObject:
