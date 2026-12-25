@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import ClassVar, Self
+from typing import ClassVar, NewType, Self
 
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
@@ -285,6 +285,12 @@ class ResolvedContext(BaseModel):
         if reading is None:
             raise LookupError(f"Unknown execution setting: {name}")
         return reading
+
+
+# A configuration whose Plugin view the Host built. Only the reads that build one
+# answer with it, and only it can be looked up, so the type checker refuses a
+# lookup of a configuration that was merely resolved.
+BuiltContext = NewType("BuiltContext", ResolvedContext)
 
 
 def with_builtin_bindings(

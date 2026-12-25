@@ -107,6 +107,14 @@ describe("CodeRunDetailBody", () => {
       expect(host.querySelector(".is-raised")).toBeNull();
     });
 
+    it("states where an error is located only when the CodeRun records it", async () => {
+      const location = "LiveAgentStepExecution.run.sandbox";
+      await render({ pane: "output", detail: recordedCodeRunDetail({ status: "interrupted" }, { error: { summary: "killed", location } }) });
+      expect(host.querySelector("small")?.textContent).toBe(location);
+      await render({ pane: "output", detail: recordedCodeRunDetail({ status: "interrupted" }, { error: { summary: "killed" } }) });
+      expect(host.textContent).not.toContain(location);
+    });
+
     it("says whether an interrupted CodeRun had begun", async () => {
       await render({ pane: "output", detail: recordedCodeRunDetail({ status: "interrupted", started_at: null }) });
       expect(host.textContent).toContain(t("workbench.codeRun.interruptedBeforeCode"));

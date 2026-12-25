@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "only-a-built-view-can-be-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a lookup of a Plugin view that nothing built was still possible in places a review of the callers could miss."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "71ca0686902862a419842549a007a2dcce210814" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Plugin view can only be looked up with a configuration whose view the Host built."
+acceptance = ["The type checker refuses a lookup of a configuration that was merely resolved.", "The callers it refused build the view first or answer for its absence."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names"]
+requires_confirmation = ["Reading a view other than the one the configuration selects"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give built configurations a type of their own, require it for a lookup, and repair every caller the type checker refuses."

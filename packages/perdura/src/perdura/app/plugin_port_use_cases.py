@@ -38,7 +38,7 @@ from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority, PluginAssetReader
 from perdura.contracts.dashboard.plugins import PluginAssetContent
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.primitive.identities import (
     CapabilityToken,
     ContextId,
@@ -109,7 +109,7 @@ class PluginPortRegistry(Protocol):
 
 
 class PluginPortRuntime(Protocol):
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView: ...
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
@@ -118,7 +118,7 @@ class PluginPortRuntime(Protocol):
 
     async def plugin_configuration(
         self, context_id: ContextId, inference_id: InferenceAddress | None
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Read an available Context or its exact frozen Run configuration."""
         ...
 

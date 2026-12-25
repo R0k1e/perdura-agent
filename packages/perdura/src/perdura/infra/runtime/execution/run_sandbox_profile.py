@@ -57,7 +57,7 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.kernel.execution.directives import RunActivation
 from perdura.primitive.identities import ContextId, InstanceId
 
@@ -249,7 +249,7 @@ class ContextRunSandboxProfileResolver:
     protected_storage_roots: Callable[[], tuple[Path, ...]]
     protected_storage_directories: Callable[[], tuple[Path, ...]]
     sealed_runtime_roots: Callable[[Path], tuple[Path, ...]]
-    plugin_packages: Callable[[ResolvedContext], tuple[PluginModulePackage, ...]]
+    plugin_packages: Callable[[BuiltContext], tuple[PluginModulePackage, ...]]
     _kept: _KeptProfiles = field(
         default_factory=_KeptProfiles, init=False, repr=False, compare=False
     )
@@ -258,6 +258,7 @@ class ContextRunSandboxProfileResolver:
         self,
         *,
         activation: RunActivation,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         runtime_root: Path,
         environment_root: Path,
@@ -268,9 +269,11 @@ class ContextRunSandboxProfileResolver:
         constructs_process_home: bool = True,
     ) -> CompiledRunSandboxProfile:
         self._require_run_projection(activation, projection)
+        if configuration != activation.run.configuration:
+            raise ValueError("Sandbox configuration belongs to another Run")
         return self.compile_for_owner(
             policy=activation.file_policy,
-            configuration=activation.run.configuration,
+            configuration=configuration,
             projection=projection,
             runtime_root=runtime_root,
             environment_root=environment_root,
@@ -297,7 +300,7 @@ class ContextRunSandboxProfileResolver:
         self,
         *,
         policy: CurrentFilePolicy,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         runtime_root: Path,
         environment_root: Path,

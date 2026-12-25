@@ -26,6 +26,7 @@ PYPROJECT_RELATIVE_PATH = Path("pyproject.toml")
 DECLARED_PATH_SET_NAMES = ("source", "test", "tooling")
 # The gate reads its scope from `[tool.perdura.python-paths]`, which is why this
 # check has no list of its own to drift from it.
+_TEST_FILE_PATTERN = r"(?:packages|apps)/[\w./-]*tests/[\w./-]+\.py"
 MEMBER_GATE_BEGIN = "# MEMBER-GATE BEGIN"
 MEMBER_GATE_END = "# MEMBER-GATE END"
 MEMBER_GATE_SCOPE_MARKER = "_SCOPE[@]}"
@@ -355,6 +356,24 @@ def _test_input_violations(
         steps = job.get("steps")
         if not isinstance(steps, list):
             continue
+        # A step may also take its test files from a variable.
+        for target in sorted(
+            {
+                target
+                for scope in (workflow, job, *map(_mapping, steps))
+                if scope is not None
+                for value in (_mapping(scope.get("env")) or {}).values()
+                if isinstance(value, str)
+                for target in re.findall(_TEST_FILE_PATTERN, value)
+            }
+        ):
+            if not (repository_root / target).is_file():
+                yield _violation(
+                    location=f"{CI_WORKFLOW_RELATIVE_PATH}:job={job_name}",
+                    cause="CI test input does not exist",
+                    context=target,
+                    expected="an existing test file",
+                )
         for raw_step in steps:
             step = _mapping(raw_step)
             if step is None:
@@ -367,9 +386,7 @@ def _test_input_violations(
             if re.search(r"\btest_gate\.py\s+targeted\b", command):
                 targets.extend(
                     (target, repository_root / target)
-                    for target in re.findall(
-                        r"(?:packages|apps)/[\w./-]*tests/[\w./-]+\.py", command
-                    )
+                    for target in re.findall(_TEST_FILE_PATTERN, command)
                 )
                 section_match = re.search(r"--section\s+([\w-]+)", command)
                 if section_match is not None:

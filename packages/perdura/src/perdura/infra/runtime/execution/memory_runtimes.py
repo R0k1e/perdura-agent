@@ -41,7 +41,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.stop_budget import unwind_seconds
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.memory.message_recall import MemoryRecallPolicy
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.models import RunRecord
@@ -62,7 +62,7 @@ class MemoryPluginRuntime(Protocol):
 
 class MemoryRuntimeMaterializer(Protocol):
     async def ensure(self, configuration: ResolvedContext) -> None: ...
-    def runtime_for(self, configuration: ResolvedContext) -> MemoryPluginRuntime: ...
+    def runtime_for(self, configuration: BuiltContext) -> MemoryPluginRuntime: ...
 
 
 class MemoryRuntimeResolver(Protocol):
@@ -520,7 +520,7 @@ class MemoryRuntimes:
                 raise ExceptionGroup("Memory resource cleanup failed", cleanup_failures)
 
     def _provider(
-        self, configuration: ResolvedContext
+        self, configuration: BuiltContext
     ) -> tuple[MemoryRuntime, MemoryRecallPolicy] | None:
         registry = self._materializer.runtime_for(configuration).registry
         if len(registry.memory_providers) > 1:
@@ -554,7 +554,7 @@ class MemoryRuntimes:
                 return self._held[key]
             # Closure can release the view while this waits for the lock.
             await self._materializer.ensure(configuration)
-            configured = self._provider(configuration)
+            configured = self._provider(BuiltContext(configuration))
             owner = configuration.lineage[-1].context_id
             if configured is None:
                 held = _HeldMemory(owner, None, MemoryRecallPolicy())
@@ -692,7 +692,7 @@ class MemoryRuntimes:
 
     async def memory_root(self, run: RunRecord) -> str | None:
         await self._materializer.ensure(run.configuration)
-        if self._provider(run.configuration) is None:
+        if self._provider(BuiltContext(run.configuration)) is None:
             return None
         return self._directories.memory_relative(
             run.configuration.workspace_id or run.configuration.lineage[0].context_id

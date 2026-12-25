@@ -285,7 +285,11 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+    ResolvedContext,
+)
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.publications import PublicationFile
@@ -616,15 +620,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             else authorization.goal_epoch
         )
 
-    async def _configuration_held(self, state: ContextState) -> ResolvedContext:
+    async def _configuration_held(self, state: ContextState) -> BuiltContext:
         """A Run keeps the configuration it was admitted with; code reads the current one."""
 
         self.coordinator.require_held()
-        if self.origin_run_id is not None:
-            return await self._run_configuration(state, self.origin_run_id)
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("A CodeRun's call requires current configuration")
+        if self.origin_run_id is not None:
+            return await queries.prepare_configuration(
+                await self._run_configuration(state, self.origin_run_id)
+            )
         return await queries.configuration_for_held(state)
 
     async def _run_configuration(
@@ -640,14 +646,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _prepared_configuration(
         self, configurations: ContextRuntimeQueries
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """What this call reads its registrations under, with its view built."""
 
         if self.origin_run_id is None:
             return await configurations.prepared_resident(self.context_id)
         configuration = run_by_id(self.snapshot(), self.origin_run_id).configuration
-        await configurations.prepare_configuration(configuration)
-        return configuration
+        return await configurations.prepare_configuration(configuration)
 
     @property
     def caller(self) -> ContextCaller:
@@ -1918,7 +1923,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
 
     def _provider_search_selection_held(
-        self, configuration: ResolvedContext, lineage: ContextLineage
+        self, configuration: BuiltContext, lineage: ContextLineage
     ) -> _ProviderSearchSelection:
         self.coordinator.require_held()
         queries = self.services.configurations
@@ -1963,7 +1968,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def _service_credentials_held(
         self,
         target: ServicePermissionObject,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
     ) -> SelectedServiceCredentials:
         keyed = self._configured_search_service_held(configuration, lineage)
@@ -2002,7 +2007,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     def _search_implementation_held(
         self,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
         provider_name: str | None,
     ) -> SearchImplementationPin:
@@ -2059,7 +2064,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     def _search_admission_held(
         self,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
     ) -> SearchAdmission:
         keyed = self._configured_search_service_held(configuration, lineage)
@@ -2491,7 +2496,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return _PreparedProviderSearch(actual.target, admission, invoke)
 
     def _configured_search_service_held(
-        self, configuration: ResolvedContext, lineage: ContextLineage
+        self, configuration: BuiltContext, lineage: ContextLineage
     ) -> PreparedWebSearchService | None:
         self.coordinator.require_held()
         queries = self.services.configurations
@@ -2714,12 +2719,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     disclosure=disclosure,
                 )
 
+        def built(current: ResolvedContext) -> BuiltContext:
+            # The same lineage selects the view that was built above.
+            if queries.materialized_runtime(current) is None:
+                raise PermissionError("The Context closed before its secrets were used")
+            return BuiltContext(current)
+
         def binding_configuration(current: ResolvedContext) -> ResolvedContext | None:
             if request.service is None:
                 return self._messaging_binding_configuration_held(
                     request.account, current, lineage, inheritance_units
                 )
-            selected = self._service_credentials_held(request.service, current, lineage)
+            selected = self._service_credentials_held(
+                request.service, built(current), lineage
+            )
             if selected.target.owner.scope is OwnerScopeKind.INSTANCE:
                 return None
             for index, node in enumerate(lineage.nodes):
@@ -2737,7 +2750,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             target = request.service
             if target is None:
                 return None
-            return self._service_credentials_held(target, current, lineage)
+            return self._service_credentials_held(target, built(current), lineage)
 
         return await materialize_current_secrets(
             request,

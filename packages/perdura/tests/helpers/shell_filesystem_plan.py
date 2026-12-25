@@ -125,6 +125,7 @@ def compiled_shell_filesystem_plan(
             settings=settings,
             file_policy=policy,
         ),
+        configuration=run.configuration,
         projection=projection,
         runtime_root=context_runtime_root(root, record.context_id)
         if constructed_projection

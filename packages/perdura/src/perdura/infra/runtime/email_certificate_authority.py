@@ -73,6 +73,9 @@ class EmailCertificateAuthority:
                 authority = run_rebind_authority(state, run, file_policy=policy)
                 compiled = self.profile(
                     activation=RunActivation(**authority.model_dump()),
+                    configuration=await self.configurations.prepare_configuration(
+                        run.configuration
+                    ),
                     projection=projection,
                     runtime_root=runtime_root,
                     environment_root=environment_root,
