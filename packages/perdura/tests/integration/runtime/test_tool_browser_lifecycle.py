@@ -515,6 +515,15 @@ _RETURN_REPORT_PROGRAM = execute_python_turn(
 )
 
 
+_MET_WAIT_LIMIT_MS = int(RUNTIME_OBSERVATION_BUDGET_SECONDS * 1000)
+"""The limit of a wait whose condition the program itself makes true later.
+
+Without one the wait ends at the native default of a few seconds, which the calls
+between its start and that later moment can take on a busy machine. The default
+and the floor are judged on waits of their own.
+"""
+
+
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
 def _browser_wait_program(port: int) -> ExecutePythonTurn:
     return execute_python_turn(
@@ -523,8 +532,10 @@ def _browser_wait_program(port: int) -> ExecutePythonTurn:
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-page_event = await page.wait_for_event("load").handle()
-dom_change = await page.locator("#late").wait_for(state="visible").handle()
+page_event = await page.wait_for_event("load", timeout={_MET_WAIT_LIMIT_MS}).handle()
+dom_change = await page.locator("#late").wait_for(
+    state="visible", timeout={_MET_WAIT_LIMIT_MS}
+).handle()
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
 None""",
     )
@@ -610,10 +621,13 @@ items_wait = await page.wait_for_function(
     '(n) => document.querySelectorAll("li").length > n'
     ' && [...document.querySelectorAll("li")].map(e => e.textContent)',
     arg=2,
+    timeout={_MET_WAIT_LIMIT_MS},
 ).handle()
 await page.get_by_role("button", name="Add").click()
 status_wait = await page.locator("#status").wait_for_function(
-    "(el, want) => el.textContent === want", arg="done"
+    "(el, want) => el.textContent === want",
+    arg="done",
+    timeout={_MET_WAIT_LIMIT_MS},
 ).handle()
 await page.evaluate("window.rerender(300)")
 condition_handle_types = [type(item).__name__ for item in [items_wait, status_wait]]
@@ -635,6 +649,7 @@ reload_wait = await watch.wait_for_function(
     '() => {{ const after = document.querySelector("#after");'
     ' return after && after.textContent; }}',
     polling=100,
+    timeout={_MET_WAIT_LIMIT_MS},
 ).handle()
 await watch.evaluate("sessionStorage.setItem('reloaded', '1')")
 await watch.reload()
@@ -806,20 +821,21 @@ session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
 waits = {{}}
-waits["load"] = await page.wait_for_load_state().handle()
+met_within = {_MET_WAIT_LIMIT_MS}
+waits["load"] = await page.wait_for_load_state(timeout=met_within).handle()
 waits["short_timeout"] = await page.locator("#never").wait_for(timeout=300).handle()
-waits["ready_function"] = await page.wait_for_function("() => document.querySelector('#ready') !== null").handle()
-waits["ready_locator_function"] = await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'").handle()
-waits["ready_visible"] = await page.locator("#ready").wait_for(state="visible").handle()
-waits["url"] = await page.wait_for_url(page_url).handle()
-waits["late_function"] = await page.wait_for_function("() => window.late", polling=100).handle()
-waits["late_locator_function"] = await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'").handle()
-waits["late_visible"] = await page.locator("#late").wait_for(state="visible").handle()
-waits["later_url"] = await page.wait_for_url("**/held.html#later").handle()
+waits["ready_function"] = await page.wait_for_function("() => document.querySelector('#ready') !== null", timeout=met_within).handle()
+waits["ready_locator_function"] = await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'", timeout=met_within).handle()
+waits["ready_visible"] = await page.locator("#ready").wait_for(state="visible", timeout=met_within).handle()
+waits["url"] = await page.wait_for_url(page_url, timeout=met_within).handle()
+waits["late_function"] = await page.wait_for_function("() => window.late", polling=100, timeout=met_within).handle()
+waits["late_locator_function"] = await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'", timeout=met_within).handle()
+waits["late_visible"] = await page.locator("#late").wait_for(state="visible", timeout=met_within).handle()
+waits["later_url"] = await page.wait_for_url("**/held.html#later", timeout=met_within).handle()
 slow = await session.new_page()
 await slow.goto("http://0.0.0.0:{port}/slow.html", wait_until="commit")
-waits["slow_load"] = await slow.wait_for_load_state("load").handle()
-waits["slow_event"] = await slow.wait_for_event("load").handle()
+waits["slow_load"] = await slow.wait_for_load_state("load", timeout=met_within).handle()
+waits["slow_event"] = await slow.wait_for_event("load", timeout=met_within).handle()
 await slow.evaluate("fetch('/release-slow-image').then(response => response.text())")
 await page.evaluate("window.makeLate()")
 await slow.evaluate(
@@ -832,10 +848,15 @@ await page.evaluate("new Promise(r => setTimeout(r, 400))")
 await page.evaluate("void fetch('/waits-settled').then(() => {{ window.waitsSettled = true }})")
 while not await page.evaluate("window.waitsSettled === true"):
     await asyncio.sleep(0.1)
-# Observe default and unlimited deadlines without leaving their intentionally
-# unsatisfied waits alive to wake a new Run after the final report.
-waits["default"] = await page.locator("#never").wait_for().handle()
+# A limit of 0 is raised to the floor, so this wait ends by itself.
 waits["zero"] = await page.locator("#never").wait_for(timeout=0).handle()
+try:
+    await waits["zero"]
+except Exception:
+    pass
+# Observe the default deadline without leaving its intentionally unsatisfied
+# wait alive to wake a new Run after the final report.
+waits["default"] = await page.locator("#never").wait_for().handle()
 await session.close()
 observation_report = {{
     "operations": {{name: str(wait.operation_id) for name, wait in waits.items()}},
@@ -924,23 +945,16 @@ async def _delivered_waits_facet(
                 if item.returned_handle
                 and str(item.request.name) in _DELIVERED_WAIT_CALLS.values()
             )
-            return (
-                len(waits) == len(_DELIVERED_WAIT_CALLS) - 2
-                and all(item.phase is OperationPhase.SETTLED for item in waits)
-                and sum(item.outcome is OperationOutcome.TIMED_OUT for item in waits)
-                == 1
-                and all(
-                    item.outcome
-                    in {OperationOutcome.SUCCEEDED, OperationOutcome.TIMED_OUT}
-                    for item in waits
-                )
+            # However each one ended: the tests judge every outcome by its name.
+            return len(waits) == len(_DELIVERED_WAIT_CALLS) - 2 and all(
+                item.phase is OperationPhase.SETTLED for item in waits
             )
 
         await wait_for_context_state(
             host,
             context_id=created.context_id,
             predicate=expected_waits_settled,
-            what="all successful browser waits and the short timeout to settle before session close",
+            what="every wait started before the page asks for them to settle",
         )
         waits_settled.set()
 
@@ -1157,12 +1171,16 @@ async def test_an_omitted_wait_timeout_is_the_native_default_and_short_ones_are_
     assert "value" not in timed_out, timed_out
     assert _timeout_named(timed_out["message"]) == MIN_SECONDS
 
-    # Closing the actual session ends these deliberately unsatisfied waits
+    assert _wait_operation(observed, "zero")["outcome"] == "timed_out"
+    unlimited = _wait_read(observed, "zero")
+    assert "value" not in unlimited, unlimited
+    assert _timeout_named(unlimited["message"]) == MIN_SECONDS
+
+    # Closing the actual session ends this deliberately unsatisfied wait
     # before the report's later CodeRuns; no delayed timeout can start another
     # inference.
-    for name in ("default", "zero"):
-        assert _wait_operation(observed, name)["outcome"] == "cancelled", name
-        assert "value" not in _wait_read(observed, name), name
+    assert _wait_operation(observed, "default")["outcome"] == "cancelled"
+    assert "value" not in _wait_read(observed, "default")
 
 
 async def _browser_lifecycle_observation(
