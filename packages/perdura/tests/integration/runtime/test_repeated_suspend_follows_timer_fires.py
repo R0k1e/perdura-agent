@@ -12,11 +12,11 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.native_inference_inputs import native_input_facts
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.told_firing import ToldFiring
 from perdura.abi.plugin.events import TimerEventValue
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.events.models import EventFired
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
@@ -183,7 +183,7 @@ async def test_each_fired_timer_wakes_an_idle_agent(
                 zip(triggered[::2], triggered[1::2], strict=True), 1
             ):
                 assert first == continued
-                fact = EventFired.model_validate(first["body"])
+                fact = ToldFiring.model_validate(first["body"])
                 assert fact.subscription_id == subscription_id
                 assert isinstance(fact.source, TimerEventValue)
                 assert fact.source.fire_ordinal == ordinal

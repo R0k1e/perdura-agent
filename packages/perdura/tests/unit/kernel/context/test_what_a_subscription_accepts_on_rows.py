@@ -41,7 +41,7 @@ from perdura.kernel.context.events.models import (
     derive_event_schedule_id,
 )
 from perdura.kernel.context.models import ContextLifecycle
-from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
+from perdura.kernel.context.rows import EVENT_OCCURRENCE, INPUT, SUBSCRIPTION
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _WATCH = SubscriptionId("watch")
@@ -119,10 +119,10 @@ async def test_only_a_webhook_that_meets_the_condition_fires(tmp_path: Path) -> 
     await _arrives(store, _price("low", 59_900))
 
     fired = await _stated(store, "low")
-    fact = EventFired.model_validate(fired.data)
-    assert isinstance(fact.source, WebhookEventValue)
-    assert fact.source.payload == {"usd": 59_900}
-    assert fact.action is None
+    occurred = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, "low"))
+    assert occurred is not None and isinstance(occurred.source, WebhookEventValue)
+    assert occurred.source.payload == {"usd": 59_900}
+    assert occurred.action is None
     assert (await _record(store)).fire_count == 1
     (told,) = await store.read(lambda rows: rows.all(INPUT))
     assert told.message_id == "low"
@@ -145,7 +145,9 @@ async def test_a_condition_that_cannot_be_checked_is_told_and_does_not_fire(
     stated = await _stated(store, "no-price")
     failure = EventSourceConditionFailed.model_validate(stated.data)
     assert failure.subscription_id == _WATCH
-    assert failure.detail
+    refused = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, "no-price"))
+    assert refused is not None and refused.refused is not None
+    assert refused.refused.detail
     assert stated.meta.caused_by is None
     assert stated.meta.source.content_authority is MessageAuthority.RUNTIME
     assert (await _record(store)).fire_count == 0

@@ -26,13 +26,12 @@ from perdura.kernel.context.events.commands import (
     resumed_timer_due,
 )
 from perdura.kernel.context.events.firing_rows import hold_subscription
-from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.messages import EVENT_TIMER_MISSED
 from perdura.kernel.context.events.models import (
-    EventFired,
     EventSubscriptionRecord,
     EventTimerMissed,
 )
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.rows import EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
@@ -116,7 +115,7 @@ async def test_a_timer_waits_for_a_time_ahead_or_for_none(
         assert due == min(ahead, default=None)
         assert all(time > context.time for time in ahead)
 
-    fired = await store.log.read_by_name(EVENT_FIRED, after=LogPosition(0), limit=5_000)
+    fired = await store.read(lambda rows: rows.all(EVENT_OCCURRENCE))
     missed = await store.log.read_by_name(
         EVENT_TIMER_MISSED, after=LogPosition(0), limit=5_000
     )
@@ -124,11 +123,10 @@ async def test_a_timer_waits_for_a_time_ahead_or_for_none(
         own = record.subscription.subscription_id
         # No firing is lost, repeated or counted for another timer.
         assert [
-            fact.data.source.fire_ordinal
-            for _position, _version, fact in fired
-            if isinstance(fact.data, EventFired)
-            and fact.data.subscription_id == own
-            and isinstance(fact.data.source, TimerEventValue)
+            occurrence.source.fire_ordinal
+            for occurrence in fired
+            if occurrence.subscription_id == own
+            and isinstance(occurrence.source, TimerEventValue)
         ] == list(range(1, record.fire_count + 1))
         assert record.missed_count == sum(
             fact.data.missed_count

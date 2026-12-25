@@ -46,7 +46,7 @@ from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.open_code import open_code_runs
@@ -62,6 +62,7 @@ from perdura.kernel.context.rows import (
     CONTEXT_KINDS,
     DELEGATION,
     ENDPOINT,
+    EVENT_OCCURRENCE,
     GROUNDED_WRITE_VERSION,
     INFERENCE,
     INPUT,
@@ -71,7 +72,6 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     NOTE,
     OPERATION,
-    PENDING_FIRING,
     READ_CURSOR,
     RESOURCE,
     RESULT_PUBLICATION,
@@ -673,10 +673,10 @@ class ContextView:
         )
 
     @property
-    def pending_firings(self) -> tuple[PendingEventFiring, ...]:
-        """The firings that have not reached the model yet."""
+    def pending_firings(self) -> tuple[EventOccurrence, ...]:
+        """The firings whose code has not been submitted yet."""
 
-        return self._all(PENDING_FIRING)
+        return self._where(EVENT_OCCURRENCE, "waits", "1")
 
     @property
     def waiting_timers(self) -> tuple[EventSubscriptionRecord, ...]:

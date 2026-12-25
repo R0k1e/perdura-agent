@@ -19,6 +19,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.native_inference_inputs import native_input_facts
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.told_firing import ToldFiring
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
@@ -27,7 +28,7 @@ from perdura.abi.plugin.events import (
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
@@ -171,7 +172,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
             )
             assert inference.request_count == 4
             firings = [
-                EventFired.model_validate(fact["body"])
+                ToldFiring.model_validate(fact["body"])
                 for fact in native_input_facts(inference, kinds={"event.fired"})
             ]
 

@@ -9,7 +9,7 @@ from perdura.abi.plugin.events import (
     RecurringTimerEventSource,
 )
 from perdura.kernel.context.events.commands import next_recurring_due, within_max_fires
-from perdura.kernel.context.events.projections import EventQueryAccess
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -47,7 +47,7 @@ class EventScheduleRange(BaseModel, frozen=True):
 
 
 async def build_context_event_schedule(
-    access: EventQueryAccess,
+    access: ContextReads,
     context_id: ContextId,
     *,
     since: float,

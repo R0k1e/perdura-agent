@@ -10,6 +10,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.native_inference_inputs import native_input_facts
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.told_firing import ToldFiring
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
@@ -19,7 +20,6 @@ from perdura.abi.plugin.events import (
     TimerEventValue,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.events.models import EventFired
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -86,8 +86,8 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
                 inference, kinds={"event.fired"}
             )
             assert file == continued
-            file_fired = EventFired.model_validate(file["body"])
-            timer_fired = EventFired.model_validate(timer["body"])
+            file_fired = ToldFiring.model_validate(file["body"])
+            timer_fired = ToldFiring.model_validate(timer["body"])
             (watch_id,) = [
                 record.subscription.subscription_id
                 for record in state.subscriptions
@@ -108,13 +108,13 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
 
 async def _sole_firing(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch, source: str
-) -> EventFired:
+) -> ToldFiring:
     observation = await observed_once(
         module_temp_root,
         _OBSERVATION_KEY,
         lambda attempt_root: _both_firings(attempt_root, monkeypatch),
     )
-    return EventFired.model_validate(observation[source])
+    return ToldFiring.model_validate(observation[source])
 
 
 @pytest.mark.anyio

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
-from perdura.abi.notice.message_name import MessageName
+from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
@@ -44,28 +44,35 @@ from perdura.contracts.public.events.views import (
     EventWakeExecutionView,
     WebhookEventSourceView,
 )
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOutcome
 from perdura.kernel.context.events.commands import (
     cancel_subscription_command,
     resume_subscription_command,
 )
+from perdura.kernel.context.events.firing_rows import subscription_row
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionResumed,
 )
-from perdura.kernel.context.events.projections import (
-    EventActivityRecord,
-    EventExecutionRecord,
-    EventWakeExecutionRecord,
-    build_context_event_activity,
-    pause_error,
+from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.projections import occurrences, pause_error
+from perdura.kernel.context.events.released_commands import (
+    command_end,
+    released_command,
 )
 from perdura.kernel.context.events.schedule_projections import (
     EventScheduleOccurrenceRecord,
     build_context_event_schedule,
 )
 from perdura.kernel.context.events.source_failure import SourceKind
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import SUBSCRIPTION, UNAVAILABLE_SOURCE
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+    SUBSCRIPTION,
+    UNAVAILABLE_SOURCE,
+)
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -75,13 +82,12 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
-    MessageLogPage,
     PositionedMessage,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
 )
@@ -93,16 +99,6 @@ class ContextEventRuntime(OperatorRowReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
 
     def command_time(self) -> OccurredAt: ...
-
-    async def read_by_name(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage: ...
 
     async def submit(
         self,
@@ -132,18 +128,6 @@ class _AuthorizedEventRead:
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         return await self._runtime.read(self._call, context_id, question)
-
-    async def context_read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage:
-        return await self._runtime.read_by_name(
-            self._call, context_id, name, after=after, limit=limit
-        )
 
 
 _SOURCE_SPEC_VIEW = TypeAdapter(EventSourceSpecView)
@@ -208,29 +192,97 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
     return events
 
 
-# The projection already decided what executed and how it ended; this restates
-# those values in the public shape and decides nothing of its own.
-def _event_activity(record: EventActivityRecord) -> EventActivityView:
-    if record.rejection is not None:
+_CODE_RUN_OUTCOMES = {
+    CodeRunOutcome.SUCCEEDED: OperationOutcome.SUCCEEDED,
+    CodeRunOutcome.FAILED: OperationOutcome.FAILED,
+    CodeRunOutcome.CANCELLED: OperationOutcome.CANCELLED,
+    CodeRunOutcome.INTERRUPTED: OperationOutcome.OUTCOME_UNKNOWN,
+    # The handler finished by yielding a request for a separate inference.
+    CodeRunOutcome.NEEDS_DECISION: OperationOutcome.SUCCEEDED,
+}
+
+
+# A release ran one command of a subscription at a time and kept one waiting.
+_COMMAND_NOT_RUN = (
+    "The command did not run for this firing: an earlier firing's command had "
+    "not finished, or the subscription stopped first."
+)
+
+
+def _code_execution(
+    rows: RowReader, code_run_id: CodeRunId
+) -> tuple[EventCodeExecutionView, OperationOutcome | None]:
+    """Where the code of a firing stands, and how it ended."""
+
+    settled = rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
+    if settled is not None:
+        outcome = _CODE_RUN_OUTCOMES[settled.outcome]
+        return EventCodeExecutionView(
+            phase=OperationPhase.SETTLED,
+            error=None
+            if outcome is OperationOutcome.SUCCEEDED
+            else settled.detail or None,
+        ), outcome
+    if rows.where(CODE_RUN_CLAIM, "code_run", str(code_run_id)):
+        return EventCodeExecutionView(phase=OperationPhase.EXECUTING), None
+    if open_code_run(rows, code_run_id) is not None:
+        return EventCodeExecutionView(phase=OperationPhase.REQUEST_COMMITTED), None
+    return EventCodeExecutionView(), None
+
+
+def _command_execution(
+    rows: RowReader, occurrence: EventOccurrence
+) -> tuple[EventCodeExecutionView, OperationOutcome | None] | None:
+    """How the command of a released firing ended, or None when none ran."""
+
+    if (command := released_command(rows, occurrence)) is not None:
+        outcome, error = command_end(command)
+        return EventCodeExecutionView(phase=command.phase, error=error), outcome
+    # A command selected and not started runs once after the upgrade, as code.
+    execution, outcome = _code_execution(rows, occurrence.code_run_id)
+    if execution.phase is None and not occurrence.waits:
+        return None
+    return execution, outcome
+
+
+def _event_activity(rows: RowReader, occurrence: EventOccurrence) -> EventActivityView:
+    if (refused := occurrence.refused) is not None:
         return EventSourceRejectedView(
-            activity_id=record.activity_id,
-            event_id=record.event_id,
-            occurred_at=record.occurred_at,
-            occurrence=record.occurrence,
-            rejection=record.rejection,
+            activity_id=occurrence.message_id,
+            event_id=occurrence.subscription_id,
+            occurred_at=occurrence.occurred_at,
+            occurrence=occurrence.source,
+            rejection=f"{refused.reason.value}: {refused.detail}",
         )
-    if record.execution is None:
-        raise ValueError(
-            "event_use_cases._event_activity: fired activity has no execution; "
-            f"activity_id={record.activity_id!r} event_id={record.event_id!r}"
+    execution: EventActionExecutionView
+    if occurrence.command_selected is not None:
+        ran = _command_execution(rows, occurrence)
+        if ran is None:
+            return EventSourceRejectedView(
+                activity_id=occurrence.message_id,
+                event_id=occurrence.subscription_id,
+                occurred_at=occurrence.occurred_at,
+                occurrence=occurrence.source,
+                rejection=_COMMAND_NOT_RUN,
+            )
+        execution, outcome = ran
+    elif occurrence.action is None:
+        record = subscription_row(rows, occurrence.subscription_id)
+        execution, outcome = (
+            EventWakeExecutionView(
+                owner_context_id=record.subscription.owner_context_id
+            ),
+            None,
         )
+    else:
+        execution, outcome = _code_execution(rows, occurrence.code_run_id)
     return EventFiredView(
-        activity_id=record.activity_id,
-        event_id=record.event_id,
-        occurred_at=record.occurred_at,
-        occurrence=record.occurrence,
-        execution=_execution_view(record.execution),
-        outcome=record.outcome,
+        activity_id=occurrence.message_id,
+        event_id=occurrence.subscription_id,
+        occurred_at=occurrence.occurred_at,
+        occurrence=occurrence.source,
+        execution=execution,
+        outcome=outcome,
     )
 
 
@@ -242,14 +294,6 @@ def _event_schedule_occurrence(
         owner_context_id=ContextId(record.owner_context_id),
         scheduled_at=record.scheduled_at,
     )
-
-
-def _execution_view(record: EventExecutionRecord) -> EventActionExecutionView:
-    if isinstance(record, EventWakeExecutionRecord):
-        return EventWakeExecutionView(
-            owner_context_id=ContextId(record.owner_context_id)
-        )
-    return EventCodeExecutionView(phase=record.phase, error=record.error)
 
 
 class EventUseCases:
@@ -279,16 +323,33 @@ class EventUseCases:
         event_id: str | None = None,
         since: float | None = None,
         until: float | None = None,
+        limit: int | None = None,
+        before: MessageId | None = None,
     ) -> Result[list[EventActivityView], BoundaryError]:
         async def read() -> list[EventActivityView]:
-            records = await build_context_event_activity(
-                _AuthorizedEventRead(self._runtime, call),
-                context_id,
-                event_id=event_id,
-                since=since,
-                until=until,
-            )
-            return [_event_activity(record) for record in records]
+            def within(at: OccurredAt) -> bool:
+                return (since is None or at >= since) and (until is None or at <= until)
+
+            def activity(rows: ContextRows) -> list[EventActivityView]:
+                found = occurrences(
+                    rows,
+                    subscription_id=None
+                    if event_id is None
+                    else SubscriptionId(event_id),
+                    before=before,
+                    within=within,
+                    limit=limit,
+                )
+                return [_event_activity(rows, occurrence) for occurrence in found]
+
+            if limit is not None and limit < 1:
+                raise ValueError(f"A page holds at least one entry; limit={limit!r}")
+            listed = await self._runtime.read(call, context_id, activity)
+            if limit is not None:
+                # The last entry of a page is where the next one goes on.
+                return listed
+            # One clock can go back, so the order of recording is not that of time.
+            return sorted(listed, key=lambda item: item.occurred_at, reverse=True)
 
         return await boundary_result(read)
 

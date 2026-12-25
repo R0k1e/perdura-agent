@@ -432,38 +432,18 @@ _FACTS = {
         EVENT_FIRED,
         lambda run: {
             "subscription_id": f"{run}-timer",
-            "source": {
-                "kind": "timer",
-                "schedule_id": "schedule",
-                "fired_at": 1,
-                "fire_ordinal": 1,
-            },
         },
     ),
     "file": (
         EVENT_FIRED,
         lambda run: {
             "subscription_id": f"{run}-watch",
-            "source": {
-                "kind": "file",
-                "path": "inbox/one.txt",
-                "change": "created",
-                "occurred_at": 1,
-            },
         },
     ),
     "webhook": (
         EVENT_FIRED,
         lambda run: {
             "subscription_id": f"{run}-hook",
-            "source": {
-                "kind": "webhook",
-                "endpoint_id": "orders",
-                "event_name": "order.created",
-                "headers": [],
-                "payload": {"order": "42"},
-                "occurred_at": 1,
-            },
         },
     ),
     "missed-timer": (

@@ -11,6 +11,7 @@ from helpers.conversation_rows import CONVERSATION_ROWS
 from helpers.event_rows import EVENT_COMMANDS, waiting_timers
 from helpers.held_contexts import HeldContext
 from helpers.row_commands import commit
+from helpers.told_firing import ToldFiring
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
     Message,
@@ -80,7 +81,6 @@ from perdura.kernel.context.events.messages import (
     EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.models import (
-    EventFired,
     EventSubscriptionRecord,
     derive_event_schedule_id,
 )
@@ -88,6 +88,7 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
+from perdura.kernel.inbox.said_rows import what_input_says
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -407,12 +408,13 @@ async def _times(store: ContextStore) -> dict[str, float]:
     }
 
 
-async def _told(store: ContextStore) -> EventFired:
+async def _told(store: ContextStore) -> ToldFiring:
     """The one firing the Agent was given to read."""
 
     (told,) = await store.read(lambda rows: rows.all(INPUT))
     assert told.name == EVENT_FIRED
-    return EventFired.model_validate(told.body)
+    said = await store.read(lambda rows: what_input_says(rows, told))
+    return ToldFiring.model_validate(said.body)
 
 
 def _fire_command(
@@ -563,7 +565,7 @@ async def test_webhook_fire_retains_its_payload_without_a_follow_up_action(
         assert (await _told(store)).source.payload == payload
 
 
-async def test_a_firing_without_an_action_carries_none(tmp_path: Path) -> None:
+async def test_a_firing_without_an_action_is_told_without_one(tmp_path: Path) -> None:
     async with _registered(tmp_path, TimerEverySource(seconds=60.0, max_fires=1)) as (
         store
     ):

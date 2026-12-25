@@ -92,6 +92,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired, EventSourceConditionFailed
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -181,6 +182,8 @@ class ActivityFactReads(Protocol):
     async def inference_wake_message_id(
         self, run_id: InferenceAddress
     ) -> MessageId | None: ...
+
+    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence: ...
 
     async def event_source(
         self, event_id: SubscriptionId
@@ -636,6 +639,7 @@ async def _project_event_fired(
     payload = message.data
     if not isinstance(payload, EventFired):
         raise ValueError("Event firing requires its typed immutable payload")
+    occurrence = await facts.event_occurrence(message.meta.id)
     return DashboardWorkActivityEventFired(
         context_id=context_id,
         message_id=message.meta.id,
@@ -643,10 +647,10 @@ async def _project_event_fired(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=payload.source.kind,
+        source_kind=occurrence.source.kind,
         source=await facts.event_source(payload.subscription_id),
         action_kind=EventExecutionKind.WAKE
-        if payload.action is None and payload.command_selected is None
+        if occurrence.action is None and occurrence.command_selected is None
         else EventExecutionKind.CODE,
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
@@ -667,6 +671,7 @@ async def _project_event_rejected(
     payload = message.data
     if not isinstance(payload, EventSourceConditionFailed):
         raise ValueError("Event rejection requires its typed immutable payload")
+    occurrence = await facts.event_occurrence(message.meta.id)
     return DashboardWorkActivityEventSourceRejected(
         context_id=context_id,
         message_id=message.meta.id,
@@ -674,7 +679,7 @@ async def _project_event_rejected(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=payload.source.kind,
+        source_kind=occurrence.source.kind,
         source=await facts.event_source(payload.subscription_id),
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,

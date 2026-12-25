@@ -14,11 +14,16 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.delegation import WORK_DELEGATED
+from perdura.kernel.context.events.messages import (
+    EVENT_FIRED,
+    EVENT_SOURCE_CONDITION_FAILED,
+)
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_SETTLEMENT,
     DELEGATION,
+    EVENT_OCCURRENCE,
     MESSAGE,
     NAMESPACE_VIEW,
     OPERATION,
@@ -76,6 +81,10 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
         WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
         CODE_RUN_SUBMITTED: _Names(CODE_RUN, _field("code_run_id"), since=1),
+        **dict.fromkeys(
+            (EVENT_FIRED, EVENT_SOURCE_CONDITION_FAILED),
+            _Names(EVENT_OCCURRENCE, _own_id, since=2),
+        ),
         CODE_RUN_SETTLED: _Names(CODE_RUN_SETTLEMENT, _field("code_run_id"), since=1),
         **dict.fromkeys(
             (SYSCALL_REQUESTED, *CALL_END_MESSAGE_NAMES),

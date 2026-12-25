@@ -33,6 +33,7 @@ from perdura.infra.persistence.message_log.record_payload import unpack_record_p
 from perdura.kernel.context.rows import (
     CONTEXT,
     CONTEXT_KINDS,
+    EVENT_OCCURRENCE,
     INFERENCE,
     INPUT,
     SUBSCRIPTION,
@@ -255,6 +256,66 @@ async def test_a_released_subscription_says_when_it_was_registered_and_fired(
 
 
 @pytest.mark.parametrize(
+    "scenario", sorted(path.name for path in _COMMANDS.iterdir() if path.is_dir())
+)
+async def test_what_a_released_build_recorded_is_an_occurrence(
+    tmp_path: Path, scenario: str
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_COMMANDS / scenario / "instance", root)
+    (store,) = (
+        path
+        for path in sorted((root / "contexts").glob("*/domain.db"))
+        if _event_times(path, "event.fired")
+    )
+    with closing(sqlite3.connect(store)) as connection, connection:
+        _refuse_an_arrival(connection)
+    log = _log(store)
+
+    await run_message_log_generation_upgrades(root, (store,))
+
+    with closing(sqlite3.connect(store)) as connection:
+        facts = [
+            (message_id, at, json.loads(decode_payload_bytes(payload)))
+            for message_id, at, payload in connection.execute(
+                "SELECT message_id, occurred_at, data_json FROM message_log "
+                "WHERE name IN ('event.fired', 'event.source_condition_failed') "
+                "ORDER BY seq"
+            )
+        ]
+    with _rows(store) as rows:
+        held = rows.all(EVENT_OCCURRENCE)
+    assert [
+        (row.message_id, row.occurred_at, row.source.model_dump(mode="json"))
+        for row in held
+    ] == [(message_id, at, said["source"]) for message_id, at, said in facts]
+    refused = held[-1].refused
+    assert refused is not None and refused.detail == "webhook.payload: no such key"
+    # Only the command that v0.1.4 had selected and not started still runs.
+    assert sum(row.waits for row in held) == (scenario == "pending_command")
+    assert _log(store)[: len(log)] == log
+
+
+def _refuse_an_arrival(connection: sqlite3.Connection) -> None:
+    """The fact v0.1.4 recorded when a source condition could not be checked."""
+
+    (payload,) = connection.execute(
+        "SELECT data_json FROM message_log WHERE name = 'event.fired' LIMIT 1"
+    ).fetchone()
+    fired = json.loads(decode_payload_bytes(payload))
+    _state_fact(
+        connection,
+        "event.source_condition_failed",
+        {
+            "subscription_id": fired["subscription_id"],
+            "source": fired["source"],
+            "reason": "evaluation_failed",
+            "detail": "webhook.payload: no such key",
+        },
+    )
+
+
+@pytest.mark.parametrize(
     ("facts", "missing"),
     [
         ((("event.source_unavailable", "file_events"),), True),
@@ -285,19 +346,29 @@ async def test_missing_file_events_are_still_missing_after_the_upgrade(
 
 
 def _state_source(connection: sqlite3.Connection, name: str, kind: str) -> None:
-    """Commit one fact about a source, framed as the last fact of the store is."""
-
-    payload = {"owner_context_id": "context", "source": {"kind": kind}}
+    payload: dict[str, object] = {
+        "owner_context_id": "context",
+        "source": {"kind": kind},
+    }
     if name == "event.source_unavailable":
         payload["reason"] = "It is down."
+    _state_fact(connection, name, payload)
+
+
+def _state_fact(
+    connection: sqlite3.Connection, name: str, payload: dict[str, object]
+) -> None:
+    """Commit one version 1 fact, framed as the last fact of the store is."""
+
     connection.execute("CREATE TEMP TABLE fact AS SELECT * FROM message_log LIMIT 0")
     connection.execute(
         "INSERT INTO fact SELECT * FROM message_log ORDER BY seq DESC LIMIT 1"
     )
     connection.execute(
         "UPDATE fact SET seq = seq + 1, message_id = ?, command_id = ?, "
-        "batch_index = 0, batch_size = 1, name = ?, data_json = ?",
+        "batch_index = 0, batch_size = 1, schema_version = 1, name = ?, data_json = ?",
         (name, name, name, encode_payload_bytes(json.dumps(payload))),
     )
     connection.execute("INSERT INTO message_log SELECT * FROM fact")
     connection.execute("DROP TABLE fact")
+    connection.execute("UPDATE actor_state_root SET position = position + 1")

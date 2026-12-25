@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 5a6802afd6ed7081aa9cb4dd0155817c47f0a537fde12a672ec0cacf0b15e009
+# Public OpenAPI SHA256: 4cb7a8e83d30f56baa7e49219aacbe4db6e2da8ed17dad121dad4a8bfb7292a5
 from __future__ import annotations
 
 import re
@@ -756,6 +756,8 @@ class GeneratedPublicTransport:
         event_id: str | None,
         since: float | None,
         until: float | None,
+        limit: int | None,
+        before: str | None,
         *,
         call_options: ClientCallOptions,
     ) -> Result[EventActivityListResponse, RemoteFailure]:
@@ -764,7 +766,13 @@ class GeneratedPublicTransport:
             path_parameters=_context_path(context_id),
             decode=TypeAdapter(EventActivityListResponse).validate_json,
             call_options=call_options,
-            params=_query(event_id=event_id, since=since, until=until),
+            params=_query(
+                event_id=event_id,
+                since=since,
+                until=until,
+                limit=limit,
+                before=before,
+            ),
         )
 
     async def event_schedule(

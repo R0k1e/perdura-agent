@@ -28,6 +28,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
+from helpers.told_firing import ToldFiring
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import (
@@ -43,7 +44,6 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
 )
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.context.events.models import EventFired
 from perdura.primitive.identities import ContextId, RunId
 from perdura.sdk import (
     Client,
@@ -449,7 +449,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         )
         # The inference the Event woke was given what fired.
         [fired] = native_input_facts(session.inference, kinds={"event.fired"})
-        source = EventFired.model_validate(fired["body"]).source
+        source = ToldFiring.model_validate(fired["body"]).source
         assert isinstance(source, FileEventValue)
         assert (source.path, str(source.change)) == ("arrivals/hit.txt", "created")
 

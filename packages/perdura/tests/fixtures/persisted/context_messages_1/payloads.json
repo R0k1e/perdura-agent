@@ -112,6 +112,21 @@
       "subscription_id": "event:0202020202020202020202020202020202020202020202020202020202020202",
       "timer_due_at": null
     },
+    "event.source_condition_failed": {
+      "detail": "webhook.payload.amount: no such key",
+      "reason": "evaluation_failed",
+      "source": {
+        "endpoint_id": "payments",
+        "event_name": "push",
+        "headers": [],
+        "kind": "webhook",
+        "occurred_at": 1797740702.95278,
+        "payload": {
+          "branch": "main"
+        }
+      },
+      "subscription_id": "event:0202020202020202020202020202020202020202020202020202020202020202"
+    },
     "event.subscription_registered": {
       "subscription": {
         "action": {

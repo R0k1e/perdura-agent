@@ -25,7 +25,7 @@ def _runs_no_action(message: Message, context: MessageVisibilityContext) -> bool
     fired = require_closed_frozen_model_instance(
         message.data, model_type=EventFired, location="context.event_fired.admit"
     )
-    return fired.action is None
+    return not fired.runs_code
 
 
 EVENT_FIRED_VISIBILITY = MessageVisibility(

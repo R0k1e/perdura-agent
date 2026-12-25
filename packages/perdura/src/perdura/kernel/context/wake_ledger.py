@@ -45,6 +45,7 @@ from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
+    EVENT_OCCURRENCE,
     INFERENCE,
     INPUT,
     MESSAGE,
@@ -290,10 +291,10 @@ def _classify(
     elif name == "event.timer_missed":
         event = EventCategory.TIMER
     elif name == "event.fired":
-        source = body.get("source")
+        occurred = rows.get(EVENT_OCCURRENCE, str(message_id))
         event = (
             EventCategory.TIMER
-            if isinstance(source, dict) and source.get("kind") == EventSourceKind.TIMER
+            if occurred is not None and occurred.source.kind is EventSourceKind.TIMER
             else EventCategory.SUBSCRIPTION
         )
     elif name in SOURCE_FAILURE_MESSAGE_NAMES:

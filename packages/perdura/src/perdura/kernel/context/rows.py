@@ -76,7 +76,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionStatus,
 )
-from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.source_failure import UnavailableSource
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import (
@@ -590,8 +590,20 @@ SUBSCRIPTION = RowKind(
 UNAVAILABLE_SOURCE = RowKind(
     "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value,)
 )
-PENDING_FIRING = RowKind(
-    "pending_firing", (PendingEventFiring,), lambda row: (str(row.message_id),)
+# One row for each firing and each refused arrival, in the order they came.
+EVENT_OCCURRENCE = RowKind(
+    "event_occurrence",
+    (EventOccurrence,),
+    lambda row: (str(row.message_id),),
+    lookups={
+        "waits": lambda row: _when(row.waits),
+        "subscription": lambda row: str(row.subscription_id),
+        "code_run": lambda row: None if row.action is None else str(row.code_run_id),
+        "file": lambda row: row.file,
+        "released_command": lambda row: (
+            str(row.subscription_id) if row.command_selected else None
+        ),
+    },
 )
 RESOURCE = RowKind(
     "resource",
@@ -663,7 +675,7 @@ CONTEXT_KINDS = KindTable(
     RESULT_PUBLICATION,
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
-    PENDING_FIRING,
+    EVENT_OCCURRENCE,
     RESOURCE,
     RESOURCE_EXPORT,
     REFERENCE,
@@ -910,6 +922,7 @@ __all__ = [
     "CONTEXT_KINDS",
     "DELEGATION",
     "ENDPOINT",
+    "EVENT_OCCURRENCE",
     "GOAL_REVISION",
     "GROUNDED_WRITE_VERSION",
     "INFERENCE",
@@ -920,7 +933,6 @@ __all__ = [
     "NAMESPACE_VIEW",
     "NOTE",
     "OPERATION",
-    "PENDING_FIRING",
     "PERMISSION_RULE",
     "PLUGIN_BINDING",
     "PLUGIN_CONFIGURATION",

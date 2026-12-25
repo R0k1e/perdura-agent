@@ -18,9 +18,16 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import MESSAGE, OPERATION, context_of
+from perdura.kernel.context.rows import (
+    EVENT_OCCURRENCE,
+    MESSAGE,
+    OPERATION,
+    context_of,
+)
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.captured_file_operations import files_settled_by
 from perdura.kernel.inbox.claims import input_message
@@ -83,6 +90,27 @@ def _settled_code(rows: RowReader, entry: InboxEntry) -> SaidInput:
     )
 
 
+def _firing(rows: RowReader, entry: InboxEntry) -> SaidInput:
+    """A firing that wakes the model, with what occurred."""
+
+    fired = EventFired.model_validate(entry.body)
+    occurrence = rows.get(EVENT_OCCURRENCE, str(entry.message_id))
+    if occurrence is None:
+        raise LookupError(
+            "An input names an occurrence this Context does not hold; "
+            f"message_id={entry.message_id!r}"
+        )
+    return SaidInput(
+        entry.name,
+        {
+            "subscription_id": str(fired.subscription_id),
+            "source": occurrence.source.model_dump(mode="json"),
+            "action": None,
+            **fired.model_dump(mode="json", exclude={"subscription_id", "runs_code"}),
+        },
+    )
+
+
 def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
     """How a call ended. An end that a released build recorded says it itself."""
 
@@ -107,6 +135,7 @@ _SAID_BY_ITS_ROW: Mapping[MessageName, Callable[[RowReader, InboxEntry], SaidInp
     MESSAGE_POSTED: _message,
     CONTEXT_MESSAGE_RECEIVED: _message,
     CODE_RUN_SETTLED: _settled_code,
+    EVENT_FIRED: _firing,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_end),
 }
 

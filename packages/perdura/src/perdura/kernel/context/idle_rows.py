@@ -24,6 +24,7 @@ from perdura.kernel.communication.pending_requests import (
     unanswered_requests,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.events.firing_rows import waiting_firings
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -38,6 +39,7 @@ from perdura.kernel.context.rows import (
     CONTEXT_KINDS,
     DELEGATION,
     ENDPOINT,
+    EVENT_OCCURRENCE,
     GOAL_REVISION,
     GROUNDED_WRITE_VERSION,
     INFERENCE,
@@ -48,7 +50,6 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     NOTE,
     OPERATION,
-    PENDING_FIRING,
     PERMISSION_RULE,
     PLUGIN_BINDING,
     PLUGIN_CONFIGURATION,
@@ -92,6 +93,7 @@ UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
     SUBSCRIPTION.name: ("live", "1"),
     WORK_ITEM.name: ("live", "1"),
     DELEGATION.name: ("live", "1"),
+    EVENT_OCCURRENCE.name: ("waits", "1"),
 }
 
 # Kinds that state what is, or what was: none of their rows waits for anything.
@@ -202,12 +204,7 @@ def awaits_nothing(
     }
     return not (
         has_open_code(rows)
-        # A paused trigger keeps its firings until a person resumes it.
-        or any(
-            (fired := rows.get(SUBSCRIPTION, str(firing.subscription_id))) is None
-            or fired.hold is None
-            for firing in rows.all(PENDING_FIRING)
-        )
+        or next(waiting_firings(rows), None) is not None
         or any(
             rows.count(kind, *UNFINISHED_ROWS[kind.name])
             for kind in (OPERATION, DELEGATION)

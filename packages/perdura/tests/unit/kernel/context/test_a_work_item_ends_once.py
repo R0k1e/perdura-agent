@@ -12,6 +12,7 @@ from helpers.conversation_rows import (
     code_call,
     post,
 )
+from helpers.event_rows import waiting_callbacks
 from helpers.row_commands import commit, refuse
 from helpers.work_rows import (
     completes,
@@ -50,7 +51,6 @@ from perdura.kernel.context.context_sections import (
 )
 from perdura.kernel.context.rows import (
     INPUT,
-    PENDING_FIRING,
     RESULT_PUBLICATION,
     RESULT_VERSION,
     SUBSCRIPTION,
@@ -763,7 +763,7 @@ async def _told(store: ContextStore) -> tuple[int, int, list[int]]:
     return await store.read(
         lambda rows: (
             len(rows.all(INPUT)),
-            len(rows.all(PENDING_FIRING)),
+            len(waiting_callbacks(rows)),
             [record.fire_count for record in rows.all(SUBSCRIPTION)],
         )
     )

@@ -78,7 +78,7 @@ _COPIED = {
     "code_run_record": "context.code_run_record",
     "code_run_archive": "context.code_run_archive",
     "subscription": "context.event_subscription",
-    "pending_firing": "context.pending_event_firing",
+    "event_occurrence": "context.pending_event_firing",
     "resource": "context.resource",
     "resource_export": "context.resource_export",
     "reference": "context.reference",

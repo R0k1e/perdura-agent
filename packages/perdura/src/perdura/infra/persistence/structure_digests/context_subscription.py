@@ -12,17 +12,17 @@ ROWS: dict[str, PersistedStructure] = {
     "unavailable_source": PersistedStructure(
         digest="d60148b60e555a6e8219825587de2fd6f44dad486c2681083f93742e9b416ae1"  # pragma: allowlist secret
     ),
-    "pending_firing": PersistedStructure(
-        digest="ab2e2a620b024f3b4c9899e0b5b0ca023a1effd12c1408f397296bafa97b7d86"  # pragma: allowlist secret
+    "event_occurrence": PersistedStructure(
+        digest="a59fc794ea6b3f7e226688dce677f82daeb21ed469c5985ea32bfdefe8e87eed"  # pragma: allowlist secret
     ),
 }
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("event.fired"): PersistedStructure(
-        digest="29881b046a31022828f50d407ff728d6944a28eaa2cb08973f75cc358c32b7a8"
+        digest="95fadd8d447dd1b094c3419d042eb4d799811fec7d68b9cfbcd113cc916f3c88"
     ),
     MessageName("event.source_condition_failed"): PersistedStructure(
-        digest="89738b180dc8fa6c8be0f297d7519d0feda7340b32ccb7df07b82bf17437776b"
+        digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"
     ),
     MessageName("event.timer_missed"): PersistedStructure(
         digest="5cc9d5af84cef5d1336376fdd786ff80ad5653db46ddf28a61ddbae9e7a28131"  # pragma: allowlist secret

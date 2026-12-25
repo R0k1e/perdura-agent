@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
@@ -87,6 +86,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired, EventSourceConditionFailed
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -173,6 +173,18 @@ class ExactFacts:
         self.goals = goals or {}
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
+
+    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence:
+        return EventOccurrence(
+            message_id=message_id,
+            subscription_id=SubscriptionId("rule"),
+            occurred_at=OccurredAt(1),
+            source=TimerEventValue(
+                schedule_id=ScheduleId("timer"),
+                fired_at=OccurredAt(1),
+                fire_ordinal=FireOrdinal(1),
+            ),
+        )
 
     async def posted_message(
         self, message_id: MessageId
@@ -553,11 +565,6 @@ async def test_a_code_run_shows_its_outcome_from_its_exact_fact_position(
 async def test_creation_request_and_actual_event_facts_keep_distinct_exact_destinations() -> (
     None
 ):
-    source = TimerEventValue(
-        schedule_id=ScheduleId("timer"),
-        fired_at=OccurredAt(1),
-        fire_ordinal=FireOrdinal(1),
-    )
     creation = fact(
         CONTEXT_OPENED,
         ContextOpened(
@@ -571,7 +578,6 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EVENT_FIRED,
         EventFired(
             subscription_id=SubscriptionId("rule"),
-            source=source,
         ),
         identity="fired",
     )
@@ -579,9 +585,6 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EVENT_SOURCE_CONDITION_FAILED,
         EventSourceConditionFailed(
             subscription_id=SubscriptionId("rule"),
-            source=source,
-            reason=ConditionRejection.EVALUATION_FAILED,
-            detail="Condition could not be evaluated",
         ),
         identity="rejected",
     )

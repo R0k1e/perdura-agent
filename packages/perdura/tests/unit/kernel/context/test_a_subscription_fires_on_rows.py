@@ -8,7 +8,7 @@ from helpers.conversation_rows import (
     post,
     state_facts,
 )
-from helpers.event_rows import waiting_timers
+from helpers.event_rows import register, waiting_callbacks, waiting_timers
 from helpers.python_values import encoded_python_value
 from helpers.row_commands import commit, refuse
 from perdura.abi.context import ContextLifecycle
@@ -53,9 +53,9 @@ from perdura.kernel.context.events.commands import (
 )
 from perdura.kernel.context.events.firing_rows import (
     FIRING_COMMANDS,
-    dispatchable_firings,
     fire_for_work,
     hold_subscription,
+    startable_firings,
     take_pending_firing,
 )
 from perdura.kernel.context.events.models import (
@@ -63,6 +63,7 @@ from perdura.kernel.context.events.models import (
     EventTimerMissed,
     derive_event_schedule_id,
 )
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
@@ -77,10 +78,10 @@ from perdura.kernel.context.routing import (
 )
 from perdura.kernel.context.rows import (
     INPUT,
-    PENDING_FIRING,
     SUBSCRIPTION,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
@@ -219,7 +220,7 @@ async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> N
     (told,) = await store.read(lambda rows: rows.all(INPUT))
     fact = EventTimerMissed.model_validate(told.body)
     assert (fact.missed_count, fact.next_due_at) == (3, 140.0)
-    assert not await store.read(lambda rows: rows.all(PENDING_FIRING))
+    assert not await store.read(waiting_callbacks)
     await refuse(
         store,
         _COMMANDS,
@@ -267,6 +268,10 @@ def _arrived(name: str, value: WebhookEventValue) -> RecordExternalEventFire:
     )
 
 
+def _startable(rows: RowReader) -> tuple[EventOccurrence, ...]:
+    return startable_firings(rows, limit=9)
+
+
 async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> None:
     store = await _registered(
         tmp_path, WebhookEventSource(endpoint_id="hook"), action=_ACTION
@@ -285,7 +290,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         ) == ("event.fired",)
     # Its function is told of the firing, so the model is not.
     assert await _inputs(store) == []
-    first, second = await store.read(dispatchable_firings)
+    first, second = await store.read(_startable)
     submission = CodeRunSubmission(
         code_run_id=first.code_run_id,
         context_id=CONTEXT,
@@ -294,7 +299,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         subscription_id=_WATCH,
     )
     await store.step(lambda tx: take_pending_firing(tx, submission))
-    assert await store.read(dispatchable_firings) == (second,)
+    assert await store.read(_startable) == (second,)
 
     # Held, it keeps the firing and starts nothing; resumed, it goes on.
     await store.step(
@@ -302,14 +307,14 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
             tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
     )
-    assert await store.read(dispatchable_firings) == ()
+    assert await store.read(_startable) == ()
     resume = ResumeEventSubscription(
         subscription_id=_WATCH,
         event_message_id=MessageId("resumed"),
         occurred_at=OccurredAt(102.0),
     )
     await _do(store, RESUME_EVENT_SUBSCRIPTION, resume, "resume")
-    assert await store.read(dispatchable_firings) == (second,)
+    assert await store.read(_startable) == (second,)
     await refuse(
         store,
         _COMMANDS,
@@ -325,7 +330,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         occurred_at=OccurredAt(103.0),
     )
     await _do(store, CANCEL_EVENT_SUBSCRIPTION, cancel, "cancel")
-    assert not await store.read(lambda rows: rows.all(PENDING_FIRING))
+    assert not await store.read(waiting_callbacks)
     for name, data, match in (
         (CANCEL_EVENT_SUBSCRIPTION, cancel, "was already cancelled"),
         (RECORD_EXTERNAL_EVENT_FIRE, _arrived("late", _webhook()), "was cancelled"),
@@ -338,6 +343,39 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
             error=ContextCommandRefused,
             match=match,
         )
+    await store.log.close()
+
+
+async def test_the_firings_of_a_paused_subscription_hold_up_no_other(tmp_path) -> None:
+    store = await _registered(
+        tmp_path, WebhookEventSource(endpoint_id="hook"), action=_ACTION
+    )
+    for number in range(70):
+        await _do(
+            store,
+            RECORD_EXTERNAL_EVENT_FIRE,
+            _arrived(f"held-{number}", _webhook()),
+            f"held-{number}",
+        )
+    await store.step(
+        lambda tx: hold_subscription(
+            tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        )
+    )
+    other = await register(
+        store, "other", WebhookEventSource(endpoint_id="hook"), action=_ACTION
+    )
+    await _do(
+        store,
+        RECORD_EXTERNAL_EVENT_FIRE,
+        _arrived("free", _webhook()).model_copy(update={"subscription_id": other}),
+        "free",
+    )
+
+    (ready,) = await store.read(_startable)
+
+    assert ready.message_id == "free"
+    assert len(await store.read(waiting_callbacks)) == 71
     await store.log.close()
 
 
@@ -439,7 +477,7 @@ async def test_a_subscription_takes_a_message_before_the_model(tmp_path) -> None
     assert entry.claimed_by == InputClaim(
         kind=InputClaimKind.SUBSCRIPTION, consumer_id=str(_WATCH)
     )
-    (firing,) = await store.read(dispatchable_firings)
+    (firing,) = await store.read(_startable)
     assert firing.claimed_message_id == "hello"
     await refuse(
         store,

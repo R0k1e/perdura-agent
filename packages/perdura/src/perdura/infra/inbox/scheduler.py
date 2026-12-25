@@ -118,9 +118,7 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.events.pending_firings import EventFiringDispatchRefused
+from perdura.kernel.context.events.occurrences import EventFiringDispatchRefused
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
@@ -151,6 +149,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
+    EVENT_OCCURRENCE,
     OPERATION,
     SUBSCRIPTION,
     active_inference,
@@ -183,7 +182,6 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     MessageLogPage,
-    MessageTimeKey,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -256,15 +254,6 @@ class ExecutionContexts(ContextReads, Protocol):
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage: ...
-    async def read_named_before_time(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        high_water: LogPosition,
-        before: MessageTimeKey | None,
-        limit: int,
-    ) -> MessageLogPage: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
     def subscribe_changes(self) -> ContextChangeSubscription: ...
     async def submit(
@@ -303,7 +292,6 @@ _HOST_STOPPED_FIRST = "The Host stopped before this code started"
 _CONTEXT_STOPPED_FIRST = "The Agent stopped before this code started"
 # What an interrupted action says of its event: a webhook may carry a long body.
 _EVENT_CHARS = 2_000
-_FIRING_PAGE = 64
 _REVOCATION_PAGE = 64
 
 
@@ -1027,36 +1015,18 @@ class ContextLanes:
         """The event an action's code was given, from the firing that started it.
 
         The arguments in the submission are a value graph only the sandbox may
-        decode. The firing holds the same event, and names its CodeRun.
+        decode. The occurrence holds the same event.
         """
 
-        if submission.subscription_id is None:
-            return None
-        high_water = (await self._contexts.now(self.context_id)).position
-        before: MessageTimeKey | None = None
-        while True:
-            page = await self._contexts.read_named_before_time(
-                self.context_id,
-                EVENT_FIRED,
-                high_water=high_water,
-                before=before,
-                limit=_FIRING_PAGE,
+        found = await self._read(
+            lambda rows: rows.where(
+                EVENT_OCCURRENCE, "code_run", str(submission.code_run_id)
             )
-            for position, _version, message in page:
-                fired = message.data
-                if (
-                    isinstance(fired, EventFired)
-                    and fired.subscription_id == submission.subscription_id
-                    and submission.code_run_id
-                    == code_run_id_of(event_code_command_id(message.meta.id))
-                ):
-                    event = json.dumps(
-                        event_task_argument(fired.source), ensure_ascii=False
-                    )
-                    return clip_cell(event, _EVENT_CHARS)
-                before = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
-            if len(page) < _FIRING_PAGE:
-                return None
+        )
+        if not found:
+            return None
+        event = json.dumps(event_task_argument(found[0].source), ensure_ascii=False)
+        return clip_cell(event, _EVENT_CHARS)
 
     async def _claim_code_run(
         self, submission: CodeRunSubmission, limit: CodeRunLimit | None
@@ -1216,6 +1186,11 @@ class ContextLanes:
             subscription = record.subscription
             command_id = event_code_command_id(fire.message_id)
             code_run_id = fire.code_run_id
+            if fire.action is None:
+                raise ValueError(
+                    "A firing that waits names no function; "
+                    f"message_id={fire.message_id!r}"
+                )
             program = action_program(fire.action)
             parsed = parse_agent_code(program)
             arguments = {"event": event_task_argument(fire.source)}

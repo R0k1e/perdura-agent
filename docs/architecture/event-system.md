@@ -396,7 +396,8 @@ Idempotency-Key answers what the first one answered.
 Only webhook ingress accepts a source condition. That CEL expression is
 evaluated once against `webhook.event_name`, `webhook.allowed_headers`, and
 `webhook.payload` before `event.fired` is committed. False produces no fire;
-evaluation failure records one bounded condition-failure Message. Timer and
+evaluation failure records one bounded condition-failure occurrence and the
+fact that names it. Timer and
 file sources have no general condition field.
 
 Public `ContextEvent` and `EventActivity` values are disposable Public HTTP read
@@ -405,8 +406,7 @@ records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
 `last_fired_at`, fire count, `notify`, and any pause reason. The name is
 presentation metadata on the
-subscription. Every value is read from the subscription's row and the rows of its
-timer, so the list costs the same however often a subscription fired. An unnamed subscription leaves it unset; the Dashboard then
+subscription. Every value is read from the subscription's row, so the list costs the same however often a subscription fired. An unnamed subscription leaves it unset; the Dashboard then
 labels the row by the source kind and does not derive a name from the action.
 
 A fired activity presents committed fire identity and its consumer: the Inbox
@@ -415,10 +415,18 @@ action. A pending consumer is not success or failure, and no activity infers a
 WorkItem result from a CodeRun terminal. Dashboard CodeRun attribution is
 read-only evidence; Public/SDK event views expose no execution id.
 
-Activity is read through one Context-scoped operation whose `event_id`, `since`,
-and `until` filters are applied to a single walk. That walk selects the Event
-Message names over the log's `(name, seq)` index rather than reading the Context
-log in full. The Dashboard rule detail does not call this walk when it opens.
+Each firing, and each arrival whose condition could not be checked, is one
+`event_occurrence` row. It holds the time, what occurred, the function it runs
+and whether that function still waits to be submitted. The facts
+`event.fired` and `event.source_condition_failed`, and the input of a firing
+that wakes the model, name the row and do not repeat it. The row stays, and
+only the waiting ones are read for dispatch, so past firings cost a firing, a
+start or an idle Context nothing.
+
+Activity is read through one Context-scoped operation over those rows, newest
+first, narrowed by `event_id`, `since` and `until`. An optional `limit` reads
+one page in the order of recording, and `before`, the `activity_id` of its last
+entry, reads the next. Without `limit` the answer holds everything, by time. The Dashboard rule detail does not call this walk when it opens.
 It states the subscription's recorded count, last firing, pause reason and
 source readiness,
 and links to the bounded Records history. A selected activity reads that one
@@ -456,8 +464,8 @@ Recurrence uses APScheduler 3's `CronTrigger.from_crontab` and
 `get_next_fire_time` contract, so the dependency stays below version 4.
 The Context's ScheduleService owns dispatch; it does not run another scheduler.
 
-Events own no store. Their history is the Context MessageLog, like every other
-fact, and every view above is projected from it per read.
+Events own no store. Their rows are in the store of the Context, and every view
+above is read from them.
 
 Plugin source/action declarations and fire Commands live in
 `perdura.abi.plugin.events`. Disposable Public read views live in

@@ -10,8 +10,9 @@ from perdura.abi.plugin.events import (
 )
 from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.rows import EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -60,3 +61,9 @@ async def register(
         command_id=f"register-{name}",
     )
     return subscription.subscription_id
+
+
+def waiting_callbacks(rows: RowReader) -> tuple[EventOccurrence, ...]:
+    """The firings whose code has not been submitted, of paused ones too."""
+
+    return rows.where(EVENT_OCCURRENCE, "waits", "1")

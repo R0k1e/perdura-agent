@@ -2,14 +2,16 @@
 
 A firing is one fact. In the same transaction it is counted on its
 subscription and goes to one consumer: the subscription's function, for which
-it waits as a pending firing until that code is submitted, or the model of the
-owning Context, as an input. A message a subscription takes is claimed there
+its occurrence waits until that code is submitted, or the model of the owning
+Context, as an input. A message a subscription takes is claimed there
 too, so nobody else answers it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from fnmatch import fnmatch
+from itertools import islice
 
 from perdura.abi.execution.done_when import evaluate_condition
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -23,6 +25,7 @@ from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     RECORD_EXTERNAL_EVENT_FIRE,
     EventSourceKind,
+    EventSourceValue,
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
@@ -61,9 +64,10 @@ from perdura.kernel.context.events.models import (
     EventSourceConditionFailed,
     EventSubscriptionRecord,
 )
-from perdura.kernel.context.events.pending_firings import (
+from perdura.kernel.context.events.occurrences import (
     EventFiringDispatchRefused,
-    PendingEventFiring,
+    EventOccurrence,
+    SourceRefusal,
 )
 from perdura.kernel.context.routing import (
     CLAIM_MESSAGE_FOR_SUBSCRIPTION,
@@ -71,8 +75,8 @@ from perdura.kernel.context.routing import (
 )
 from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
+    EVENT_OCCURRENCE,
     INPUT,
-    PENDING_FIRING,
     SUBSCRIPTION,
     ContextTransaction,
     context_of,
@@ -96,6 +100,8 @@ from returns.result import Failure
 
 # Firings read at a time to find the latest that counted.
 _JUDGED_PAGE = 8
+# Occurrences read at a time to find those whose code may start.
+_WAITING_PAGE = 64
 
 
 def event_source(
@@ -141,38 +147,54 @@ def due_timer(
 def _fire(
     tx: ContextTransaction,
     record: EventSubscriptionRecord,
-    fired: EventFired,
+    value: EventSourceValue,
     message_id: MessageId,
     *,
     at: OccurredAt,
     source: MessageSource,
     caused_by: MessageId | None = None,
+    timer_due_at: OccurredAt | None = None,
+    last_firing: bool = False,
+    claimed_input: MessageId | None = None,
 ) -> None:
     """Count one firing and give it to the function, or else to the model."""
+
+    subscription_id = record.subscription.subscription_id
 
     if record.status is not EventSubscriptionStatus.ACTIVE:
         raise ValueError(
             "event fire requires a subscription that was not cancelled; "
-            f"subscription_id={fired.subscription_id!r}"
+            f"subscription_id={subscription_id!r}"
         )
     counted = record.model_copy(
         update={"fire_count": record.fire_count + 1, "last_fired_at": at}
     )
     tx.put(counted)
-    position = tx.fact(
-        message_id, EVENT_FIRED, fired, at=at, source=source, caused_by=caused_by
-    )
     owner = tx.context.context_id
-    firing = PendingEventFiring.from_fire(
-        fired,
+    occurrence = EventOccurrence(
         message_id=message_id,
-        position=position,
-        record=counted,
-        owner=owner,
+        subscription_id=subscription_id,
+        occurred_at=at,
+        source=value,
+        action=record.subscription.action,
     )
-    if firing is not None:
-        tx.put(firing)
-    elif fired.action is None and record.subscription.owner_context_id == owner:
+    waits = occurrence.runs_for(counted, owner=owner)
+    tx.put(occurrence.model_copy(update={"waits": waits}))
+    tx.fact(
+        message_id,
+        EVENT_FIRED,
+        EventFired(
+            subscription_id=subscription_id,
+            runs_code=occurrence.action is not None,
+            timer_due_at=timer_due_at,
+            last_firing=last_firing,
+            claimed_input=claimed_input,
+        ),
+        at=at,
+        source=source,
+        caused_by=caused_by,
+    )
+    if occurrence.action is None and record.subscription.owner_context_id == owner:
         receive_own_fact(tx)
 
 
@@ -192,20 +214,16 @@ def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:
     _fire(
         tx,
         record.model_copy(update={"due_at": next_due}),
-        EventFired(
-            subscription_id=record.subscription.subscription_id,
-            source=TimerEventValue(
-                schedule_id=data.schedule_id,
-                fired_at=data.fired_at,
-                fire_ordinal=ordinal,
-            ),
-            action=record.subscription.action,
-            timer_due_at=next_due if isinstance(source, TimerCronSource) else None,
-            last_firing=next_due is None,
+        TimerEventValue(
+            schedule_id=data.schedule_id,
+            fired_at=data.fired_at,
+            fire_ordinal=ordinal,
         ),
         data.event_message_id,
         at=data.fired_at,
         source=event_source(),
+        timer_due_at=next_due if isinstance(source, TimerCronSource) else None,
+        last_firing=next_due is None,
     )
 
 
@@ -241,12 +259,21 @@ def record_external_fire(tx: ContextTransaction, data: RecordExternalEventFire) 
     if isinstance(value, WebhookEventValue) and isinstance(source, WebhookEventSource):
         if value.endpoint_id != source.endpoint_id:
             raise ValueError("webhook ingress endpoint does not match subscription")
-        holds = _condition_holds(data.subscription_id, source, value)
-        if isinstance(holds, EventSourceConditionFailed):
+        holds = _condition_holds(source, value)
+        if isinstance(holds, SourceRefusal):
+            tx.put(
+                EventOccurrence(
+                    message_id=data.event_message_id,
+                    subscription_id=data.subscription_id,
+                    occurred_at=data.occurred_at,
+                    source=value,
+                    refused=holds,
+                )
+            )
             tx.fact(
                 data.event_message_id,
                 EVENT_SOURCE_CONDITION_FAILED,
-                holds,
+                EventSourceConditionFailed(subscription_id=data.subscription_id),
                 at=data.occurred_at,
                 source=event_source(),
                 caused_by=caused_by,
@@ -258,11 +285,7 @@ def record_external_fire(tx: ContextTransaction, data: RecordExternalEventFire) 
     _fire(
         tx,
         record,
-        EventFired(
-            subscription_id=data.subscription_id,
-            source=value,
-            action=record.subscription.action,
-        ),
+        value,
         data.event_message_id,
         at=data.occurred_at,
         source=event_source(
@@ -295,16 +318,12 @@ def claim_message(tx: ContextTransaction, data: ClaimMessageForSubscription) -> 
     _fire(
         tx,
         record,
-        EventFired(
-            subscription_id=data.subscription_id,
-            source=value,
-            action=record.subscription.action,
-            claimed_input=data.input_message_id,
-        ),
+        value,
         data.event_message_id,
         at=data.occurred_at,
         source=data.source,
         caused_by=data.input_message_id,
+        claimed_input=data.input_message_id,
     )
     end_inputs(tx)
 
@@ -331,11 +350,7 @@ def fire_for_work(tx: ContextTransaction, value: WorkItemEventValue) -> None:
         _fire(
             tx,
             record,
-            EventFired(
-                subscription_id=subscription_id,
-                source=value,
-                action=record.subscription.action,
-            ),
+            value,
             MessageId(
                 derive_intent_digest(
                     "event.work-item-terminal",
@@ -349,32 +364,53 @@ def fire_for_work(tx: ContextTransaction, value: WorkItemEventValue) -> None:
         )
 
 
-def dispatchable_firings(rows: RowReader) -> tuple[PendingEventFiring, ...]:
-    """The firings whose code may start now, in the order they fired."""
+def waiting_firings(rows: RowReader) -> Iterator[EventOccurrence]:
+    """The firings whose code still has to start, in the order they fired.
+
+    A paused subscription keeps its firings until it is resumed, and they are
+    passed over.
+    """
+
+    held: dict[SubscriptionId, bool] = {}
+    after = None
+    while page := rows.page(
+        EVENT_OCCURRENCE,
+        RowPage(lookup=("waits", "1"), after=after, limit=_WAITING_PAGE),
+    ):
+        after = page[-1][0]
+        for _number, firing in page:
+            identity = firing.subscription_id
+            if identity not in held:
+                held[identity] = subscription_row(rows, identity).hold is not None
+            if not held[identity]:
+                yield firing
+
+
+def startable_firings(rows: RowReader, *, limit: int) -> tuple[EventOccurrence, ...]:
+    """The oldest firings whose code may start now."""
 
     if context_of(rows).paused:
         return ()
-    return tuple(
-        firing
-        for firing in rows.all(PENDING_FIRING)
-        if subscription_row(rows, firing.subscription_id).hold is None
-    )
+    return tuple(islice(waiting_firings(rows), limit))
 
 
 def take_pending_firing(
     tx: ContextTransaction, submission: CodeRunSubmission
 ) -> MessageId | None:
-    """Submit the code of a firing: it is pending no longer."""
+    """Submit the code of a firing, which waits no longer, and name its fact."""
 
     if submission.subscription_id is None:
         return None
-    for firing in dispatchable_firings(tx):
+    found = tx.where(EVENT_OCCURRENCE, "code_run", str(submission.code_run_id))
+    for firing in found:
         if (
-            firing.subscription_id == submission.subscription_id
-            and submission.code_run_id == firing.code_run_id
-            and submission.claimed_message_id == firing.claimed_message_id
+            firing.waits
+            and firing.subscription_id == submission.subscription_id
+            and firing.claimed_message_id == submission.claimed_message_id
+            and not tx.context.paused
+            and subscription_row(tx, firing.subscription_id).hold is None
         ):
-            tx.delete(firing)
+            tx.put(firing.model_copy(update={"waits": False}))
             return firing.message_id
     raise EventFiringDispatchRefused(
         "Event callback requires its eligible pending firing"
@@ -382,17 +418,17 @@ def take_pending_firing(
 
 
 def drop_unowned_firings(tx: ContextTransaction) -> None:
-    """Discard firings whose subscription ended or has another function now.
+    """Let no firing wait whose subscription ended or has another function now.
 
     A held subscription keeps its firings for when it is resumed.
     """
 
     owner = tx.context.context_id
-    for firing in tx.all(PENDING_FIRING):
-        if not firing.matches(
+    for firing in tx.where(EVENT_OCCURRENCE, "waits", "1"):
+        if not firing.runs_for(
             tx.get(SUBSCRIPTION, str(firing.subscription_id)), owner=owner
         ):
-            tx.delete(firing)
+            tx.put(firing.model_copy(update={"waits": False}))
 
 
 def firing_chain(subscription_id: SubscriptionId) -> str:
@@ -441,10 +477,8 @@ def hold_subscription(
 
 
 def _condition_holds(
-    subscription_id: SubscriptionId,
-    source: WebhookEventSource,
-    value: WebhookEventValue,
-) -> bool | EventSourceConditionFailed:
+    source: WebhookEventSource, value: WebhookEventValue
+) -> bool | SourceRefusal:
     """Whether a webhook meets the subscription's condition, or why it cannot say."""
 
     if source.condition is None:
@@ -464,9 +498,7 @@ def _condition_holds(
     if not isinstance(evaluated, Failure):
         return evaluated.unwrap()
     failure = evaluated.failure()
-    return EventSourceConditionFailed(
-        subscription_id=subscription_id,
-        source=value,
+    return SourceRefusal(
         reason=failure.reason,
         detail=clip_cell(failure.detail, MESSAGE_PREVIEW_CHARS),
     )
@@ -485,12 +517,13 @@ FIRING_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 
 __all__ = [
     "FIRING_COMMANDS",
-    "dispatchable_firings",
     "drop_unowned_firings",
     "due_timer",
     "event_source",
     "fire_for_work",
     "hold_subscription",
+    "startable_firings",
     "subscription_row",
     "take_pending_firing",
+    "waiting_firings",
 ]

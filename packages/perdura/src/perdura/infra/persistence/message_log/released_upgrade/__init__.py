@@ -28,11 +28,11 @@ from ..settled_input_upgrade import release_settled_input_and_prompt_copies
 from .active_work import activate_created_work_items
 from .context_rows import write_context_rows
 from .deliveries import convert_deliveries
+from .event_occurrences import write_event_occurrences
 from .inbox import build_inbox
 from .instance_rows import write_instance_rows
 from .legacy_execution import move_legacy_execution
 from .object_tables import create_object_tables
-from .pending_event_firings import materialize_pending_event_firings
 from .permission_entries import (
     add_released_grants_to_always_allow,
     drop_rules_that_decide_nothing,
@@ -50,7 +50,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     pack_history_and_current_steps,
     retire_waits_and_event_actions,
     materialize_grounded_write_versions,
-    materialize_pending_event_firings,
+    write_event_occurrences,
     materialize_wait_positions,
     build_inbox,
     move_results,

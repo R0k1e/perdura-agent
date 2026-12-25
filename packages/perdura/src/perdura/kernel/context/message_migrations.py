@@ -3,9 +3,10 @@
 Schema version 1 of most of these Messages could state mechanisms that no longer
 exist: a WorkItem wait, a timed suspend, an event subscription's `msg`,
 `spawn` or `code` action, and the notice a spawned command left. Version 1 of a
-posted or received Message, and of a call, repeated what its row holds. Version 2 is the current
-shape, and each chain reads version 1 as version 2. The stored
-bytes never change, so raw history still shows what was recorded.
+posted or received Message, of a call and of a firing repeated what its row
+holds. Version 2 is the current shape, and each chain reads version 1 as
+version 2. The stored bytes never change, so raw history still shows what was
+recorded.
 
 Some version 1 facts are about a retired mechanism and nothing else, so they
 have no current form. `is_retired_fact` names them: those waits and actions, and
@@ -78,16 +79,6 @@ def without_retired_action(holder: JsonObject) -> JsonObject:
     if not isinstance(action, dict) or "kind" not in action:
         return holder
     return {**holder, "action": None}
-
-
-def _fired(payload: JsonObject) -> JsonObject:
-    """A firing, with what a released `spawn` action did with it."""
-
-    action = payload.get("action")
-    current = without_retired_action(payload)
-    if not isinstance(action, dict) or action.get("kind") != "spawn":
-        return current
-    return {**current, "command_selected": action["selected"]}
 
 
 def without_retired_boundary(error: JsonObject) -> JsonObject:
@@ -179,6 +170,11 @@ def _subscription(payload: JsonObject) -> JsonObject:
     if not isinstance(subscription, dict):
         return payload
     return {**payload, "subscription": without_retired_action(subscription)}
+
+
+def _named_occurrence(payload: JsonObject) -> JsonObject:
+    runs_code = without_retired_action(payload).get("action") is not None
+    return {**payload, "runs_code": True} if runs_code else payload
 
 
 def _step_report(payload: JsonObject) -> JsonObject:
@@ -295,8 +291,16 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
             ),
             _chain(
                 "event.fired",
-                introduces=(("command_selected",),),
-                migrate=_fired,
+                ("source",),
+                ("action",),
+                introduces=(("runs_code",),),
+                migrate=_named_occurrence,
+            ),
+            _chain(
+                "event.source_condition_failed",
+                ("source",),
+                ("reason",),
+                ("detail",),
             ),
             _chain("event.subscription_registered", migrate=_subscription),
             _chain("event.subscription_updated", migrate=_subscription),

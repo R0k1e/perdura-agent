@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import SOURCE
+from helpers.event_rows import waiting_callbacks
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.events import (
@@ -41,16 +42,16 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
 )
 from perdura.kernel.context.events.firing_rows import (
-    dispatchable_firings,
+    startable_firings,
     subscription_row,
 )
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.events.pending_firings import (
+from perdura.kernel.context.events.occurrences import (
     EventFiringDispatchRefused,
-    PendingEventFiring,
+    EventOccurrence,
 )
 from perdura.kernel.context.events.registration import action_program
-from perdura.kernel.context.rows import CODE_RUN_RECORD, PENDING_FIRING
+from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
@@ -83,13 +84,13 @@ async def _register(context: LivedContext, directory: Path, label: str) -> None:
     )
 
 
-async def _pending(context: LivedContext) -> tuple[PendingEventFiring, ...]:
-    return await context.store.read(lambda rows: rows.all(PENDING_FIRING))
+async def _pending(context: LivedContext) -> tuple[EventOccurrence, ...]:
+    return await context.store.read(waiting_callbacks)
 
 
 async def _fire(
     context: LivedContext, subscription: str, label: str
-) -> PendingEventFiring:
+) -> EventOccurrence:
     identity = MessageId(label)
     await context.happens(
         RECORD_EXTERNAL_EVENT_FIRE,
@@ -108,7 +109,7 @@ async def _fire(
     return pending
 
 
-async def _submit(context: LivedContext, firing: PendingEventFiring) -> CodeRunClaim:
+async def _submit(context: LivedContext, firing: EventOccurrence) -> CodeRunClaim:
     """The code of a firing is submitted, and starts to run."""
 
     return await context.runs(
@@ -138,8 +139,8 @@ async def _settle(
     )
 
 
-async def _dispatchable(context: LivedContext) -> tuple[PendingEventFiring, ...]:
-    return await context.store.read(dispatchable_firings)
+async def _dispatchable(context: LivedContext) -> tuple[EventOccurrence, ...]:
+    return await context.store.read(lambda rows: startable_firings(rows, limit=9))
 
 
 async def _subscribed(context: LivedContext, label: str) -> EventSubscriptionRecord:

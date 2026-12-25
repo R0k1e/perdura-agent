@@ -35,12 +35,11 @@ from perdura.abi.plugin.events import (
     UpdateEventSubscription,
 )
 from perdura.kernel.context.events.models import (
-    EventFired,
     EventSubscriptionRecord,
     EventSubscriptionUpdated,
     derive_event_schedule_id,
 )
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.rows import EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
 _OWNER_CONTEXT_ID = ContextId("owner-context")
@@ -113,8 +112,8 @@ async def test_a_firing_carries_the_action_it_was_registered_with(
 
     await _fire(store)
 
-    fact = EventFired.model_validate((await _stated(store, "fired")).data)
-    assert fact.action == _ACTION
+    occurred = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, "fired"))
+    assert occurred is not None and occurred.action == _ACTION
     await store.log.close()
 
 

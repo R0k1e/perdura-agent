@@ -64,7 +64,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CONTEXT_KINDS,
     MESSAGE,
-    PENDING_FIRING,
     context_of,
 )
 from perdura.kernel.context.section_rows import read_sections
@@ -214,7 +213,7 @@ def test_every_kind_of_row_is_a_record_or_can_be_work() -> None:
     """A kind named nowhere would keep each Context that holds one awake."""
 
     # Any row of these is work: it is deleted once an owner has finished it.
-    always_work = {CODE_RUN_CLAIM.name, PENDING_FIRING.name}
+    always_work = {CODE_RUN_CLAIM.name}
     named = [*RECORD_KINDS, *UNFINISHED_ROWS, *always_work]
     assert sorted(named) == sorted(kind.name for kind in CONTEXT_KINDS)
 

@@ -46,6 +46,7 @@ from perdura.infra.runtime.file_event_questions import (
     FileEvents,
     RootKey,
     file_events,
+    last_told,
     watched_root,
     webhook_subscriptions,
 )
@@ -64,10 +65,7 @@ from perdura.infra.runtime.native_notification import (
 )
 from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.messages import (
-    EVENT_FIRED,
-)
-from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
@@ -924,9 +922,6 @@ class _Binding:
         self._read_stored = False
         self._telling_depth = 0
         self._telling_failed = False
-        # When each path was last told, by subscription, from the fires the log
-        # holds. Read once, when the binding found subscriptions.
-        self._told_ns: dict[tuple[SubscriptionId, str], int] = {}
         self._reopened_ns = 0
         self.runtime = runtime
         self._entry_budget = entry_budget
@@ -1157,24 +1152,11 @@ class _Binding:
         return targets
 
     async def _read_history(self) -> None:
-        """Read what each found subscription was told, and the last reopening.
+        """Read when the Context was last reopened.
 
-        What was written while the Context was archived is not owed.
+        What was written while it was archived is not owed.
         """
 
-        after = LogPosition(0)
-        while page := await self.runtime.read_by_name(
-            self.context_id, EVENT_FIRED, after=after, limit=256
-        ):
-            for position, _, message in page:
-                after = position
-                fired = message.data
-                if isinstance(fired, EventFired) and isinstance(
-                    fired.source, FileEventValue
-                ):
-                    self._told_ns[(fired.subscription_id, fired.source.path)] = int(
-                        float(fired.source.occurred_at) * 1_000_000_000
-                    )
         after = LogPosition(0)
         while page := await self.runtime.read_by_name(
             self.context_id, CONTEXT_REOPENED, after=after, limit=256
@@ -1183,10 +1165,13 @@ class _Binding:
             self._reopened_ns = int(float(message.meta.at) * 1_000_000_000)
         self._history_read = True
 
-    def _owed_at_first_reading(
-        self, subscription_id: SubscriptionId, read_ns: int
-    ) -> Callable[[str, _Present], Change | None] | None:
-        """How each entry of a first reading changed, `None` for a baseline.
+    async def _owed_at_first_reading(
+        self,
+        subscription_id: SubscriptionId,
+        entries: Mapping[str, _Present],
+        read_ns: int,
+    ) -> Mapping[str, Change]:
+        """How the entries of a first reading changed; a baseline has none.
 
         A path told before is told again only for content written since. One
         reading cannot tell another path's creation from its modification.
@@ -1195,26 +1180,49 @@ class _Binding:
         registered_ns = self._registered_ns.get(subscription_id)
         found = subscription_id in self._found_active
         if registered_ns is None and not found:
-            return None
+            return {}
         fired = subscription_id in self._found_fired
         since_ns = max(read_ns, self._reopened_ns)
         if registered_ns is not None:
             registered_ns -= _REGISTRATION_SLACK_NS
             since_ns = max(since_ns, registered_ns)
 
-        def owed(path: str, entry: _Present) -> Change | None:
-            told_ns = self._told_ns.get((subscription_id, path))
-            if told_ns is not None:
-                return Change.modified if entry.mtime_ns > told_ns else None
+        untold = {
+            path
+            for path, entry in entries.items()
             if (
                 registered_ns is not None
                 and not fired
                 and entry.mtime_ns >= registered_ns
-            ) or (found and entry.ctime_ns >= since_ns):
-                return Change.added
-            return None
-
-        return owed
+            )
+            or (found and entry.ctime_ns >= since_ns)
+        }
+        if not found:
+            return dict.fromkeys(untold, Change.added)
+        target = self._agent_targets.get(subscription_id)
+        if target is None:
+            # It ended while its files were read.
+            return {}
+        # Nothing was told before the registration, so what is older is owed
+        # only by the rule above.
+        earliest = int(float(target.record.registered_at) * 1_000_000_000)
+        told = await self.runtime.read(
+            self.context_id,
+            partial(
+                last_told,
+                subscription_id=subscription_id,
+                paths=tuple(
+                    path
+                    for path, entry in entries.items()
+                    if path in untold or entry.mtime_ns > earliest
+                ),
+            ),
+        )
+        return {
+            path: Change.modified if path in told else Change.added
+            for path, entry in entries.items()
+            if (entry.mtime_ns > told[path] if path in told else path in untold)
+        }
 
     @contextmanager
     def _telling(self) -> Iterator[None]:
@@ -1323,11 +1331,11 @@ class _Binding:
                     continue
                 prefix = f"{compared.directory}/" if compared.directory else ""
                 if previous is None:
-                    owed = self._owed_at_first_reading(
-                        subscription_id, self._read_ns[0]
+                    owed = await self._owed_at_first_reading(
+                        subscription_id,
+                        {f"{prefix}{name}": entry for name, entry in current.items()},
+                        self._read_ns[0],
                     )
-                    if owed is None:
-                        continue
                     changed = [
                         (
                             name,
@@ -1336,8 +1344,8 @@ class _Binding:
                             and FileChangeKind.CREATED in target.changes
                             else FileChangeKind.MODIFIED,
                         )
-                        for name, entry in sorted(current.items())
-                        if (change := owed(f"{prefix}{name}", entry)) is not None
+                        for name in sorted(current)
+                        if (change := owed.get(f"{prefix}{name}")) is not None
                     ]
                 else:
                     changed = [
@@ -2009,7 +2017,7 @@ class _Binding:
             if tree.directories
         }
         self._census_directories = directories
-        self._judge_first_census(
+        await self._judge_first_census(
             {
                 subscription_id: trees[subscription_id].readings
                 if subscription_id in trees
@@ -2093,7 +2101,7 @@ class _Binding:
             # Never retain current authority across this cooperative yield.
             await checkpoint()
 
-    def _judge_first_census(
+    async def _judge_first_census(
         self, readings: Mapping[SubscriptionId, Mapping[tuple[str, str], _Present]]
     ) -> None:
         """Owe a subscription what changed before its census could see it.
@@ -2128,13 +2136,13 @@ class _Binding:
                     if baseline.get(path) != present
                 }
             else:
-                is_owed = self._owed_at_first_reading(subscription_id, self._read_ns[1])
-                if is_owed is None:
-                    continue
+                changes = await self._owed_at_first_reading(
+                    subscription_id,
+                    {path: present for (_token, path), present in reading.items()},
+                    self._read_ns[1],
+                )
                 owed = {
-                    path: change
-                    for path, present in reading.items()
-                    if (change := is_owed(path[1], present)) is not None
+                    entry: changes[entry[1]] for entry in reading if entry[1] in changes
                 }
             if self._installing:
                 # The installation's last census is its baseline.

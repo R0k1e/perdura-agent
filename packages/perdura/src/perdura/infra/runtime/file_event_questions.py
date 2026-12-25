@@ -11,6 +11,7 @@ from perdura.abi.plugin.events import (
     RUNTIME_INSTRUCTION_WATCH_ID_PREFIX,
     EventSubscriptionOrigin,
     FileEventSource,
+    FileEventValue,
     SubscriptionId,
     WebhookEventSource,
 )
@@ -18,9 +19,15 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionStatus,
 )
+from perdura.kernel.context.events.occurrences import file_lookup
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT, INFERENCE, SUBSCRIPTION
+from perdura.kernel.context.rows import (
+    CODE_RUN_SETTLEMENT,
+    EVENT_OCCURRENCE,
+    INFERENCE,
+    SUBSCRIPTION,
+)
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
 from pydantic import BaseModel
 
@@ -79,6 +86,23 @@ def file_events(rows: ContextRows) -> FileEvents:
     )
 
 
+def last_told(
+    rows: ContextRows, *, subscription_id: SubscriptionId, paths: tuple[str, ...]
+) -> dict[str, int]:
+    """When a subscription last told of each path, in nanoseconds, if it did."""
+
+    told: dict[str, int] = {}
+    for path in paths:
+        lookup = ("file", file_lookup(subscription_id, path))
+        page = rows.page(
+            EVENT_OCCURRENCE, RowPage(lookup=lookup, limit=1, newest_first=True)
+        )
+        for _number, occurrence in page:
+            if isinstance(occurrence.source, FileEventValue):
+                told[path] = int(float(occurrence.source.occurred_at) * 1_000_000_000)
+    return told
+
+
 def active_watches(
     rows: ContextRows, records: tuple[EventSubscriptionRecord, ...]
 ) -> tuple[ContextNow, tuple[ActiveWatch, ...]]:
@@ -132,6 +156,7 @@ __all__ = [
     "RootKey",
     "active_watches",
     "file_events",
+    "last_told",
     "watched_root",
     "webhook_subscriptions",
 ]

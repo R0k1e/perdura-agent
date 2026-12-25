@@ -16,11 +16,11 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
 )
 from perdura.kernel.context.events.firing_rows import (
-    dispatchable_firings,
+    startable_firings,
     subscription_row,
 )
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_code import cancel_reasons, open_code_runs
 from perdura.kernel.context.reads import ContextRows
@@ -106,12 +106,12 @@ def interrupted_maintenance(rows: RowReader) -> InferenceAdmission | None:
 
 def firings_to_start(
     rows: RowReader, *, limit: int
-) -> tuple[tuple[PendingEventFiring, EventSubscriptionRecord], ...]:
+) -> tuple[tuple[EventOccurrence, EventSubscriptionRecord], ...]:
     """The oldest firings whose code may start, each with its subscription."""
 
     return tuple(
         (firing, subscription_row(rows, firing.subscription_id))
-        for firing in dispatchable_firings(rows)[:limit]
+        for firing in startable_firings(rows, limit=limit)
     )
 
 

@@ -64,13 +64,17 @@ async def test_operation_path_parameters_are_encoded_as_single_segments() -> Non
         "http://sdk.example", transport=httpx.MockTransport(handler)
     ) as client:
         assert await client.events.list_event_activity(
-            ContextId("ctx/1"), event_id="event?#"
+            ContextId("ctx/1"), event_id="event?#", limit=20, before="last&seen"
         ) == Success(EventActivityListResponse(root=[]))
     assert (
         requests[0].url.raw_path.split(b"?")[0]
         == b"/api/v1/contexts/ctx%2F1/events/activity"
     )
-    assert dict(requests[0].url.params) == {"event_id": "event?#"}
+    assert dict(requests[0].url.params) == {
+        "event_id": "event?#",
+        "limit": "20",
+        "before": "last&seen",
+    }
 
 
 async def test_event_schedule_query_uses_the_half_open_window() -> None:

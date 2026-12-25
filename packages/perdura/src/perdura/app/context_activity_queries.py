@@ -82,6 +82,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -89,6 +90,7 @@ from perdura.kernel.context.messages import (
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
+    EVENT_OCCURRENCE,
     INFERENCE,
     MESSAGE,
     OPERATION,
@@ -861,6 +863,17 @@ class _ScopedFacts:
             )
         )
 
+    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence:
+        occurrence = await self._ask(
+            lambda rows: rows.get(EVENT_OCCURRENCE, str(message_id))
+        )
+        if occurrence is None:
+            raise LookupError(
+                "An event fact names an occurrence this Context does not hold; "
+                f"message_id={message_id!r}"
+            )
+        return occurrence
+
     async def event_source(
         self, event_id: SubscriptionId
     ) -> TimerEventSource | FileEventSource | None:
@@ -953,7 +966,7 @@ class _ScopedFacts:
             if isinstance(payload, MessagePosted):
                 return DashboardWorkActivityTrigger.MESSAGE
             if isinstance(payload, EventFired):
-                return _EVENT_TRIGGERS[payload.source.kind]
+                return _EVENT_TRIGGERS[(await self.event_occurrence(asked)).source.kind]
             following = await self._ask(
                 lambda rows, payload=payload: _asker_of_wake(rows, payload)
             )

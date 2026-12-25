@@ -36,6 +36,7 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.told_firing import ToldFiring
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.plugin.events import (
     FILE_WATCH_DIRECTORY_MISSING,
@@ -44,7 +45,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
-from perdura.kernel.context.events.models import EventFired
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -220,7 +220,7 @@ async def _wake_on(
         final = await view_context(state.services.runtime, ContextId(context_id))
 
     fired = [
-        EventFired.model_validate(fact["body"]).source
+        ToldFiring.model_validate(fact["body"]).source
         for fact in native_input_facts(inference, kinds={"event.fired"})
     ]
     watch = _watch(final)

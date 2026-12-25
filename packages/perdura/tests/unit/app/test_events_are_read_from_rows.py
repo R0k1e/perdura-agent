@@ -10,20 +10,24 @@ from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.rows_read import record_rows_read
 from helpers.stored_context import StoredContext
 from perdura.abi.plugin.events import (
+    RECORD_EXTERNAL_EVENT_FIRE,
     EventFunctionAction,
     EventSubscriptionStatus,
     FileEventSource,
+    RecordExternalEventFire,
     RuntimeEventSourceSpec,
     SubscriptionHoldReason,
     SubscriptionId,
     TimerEverySource,
     WebhookEventSource,
+    WebhookEventValue,
     WorkItemEventSource,
 )
 from perdura.app.application_boundary import MutationCallContext
 from perdura.app.event_use_cases import EventUseCases
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.contracts.public.events.views import (
+    EventActivityView,
     EventCodeExecutionView,
     EventWakeExecutionView,
 )
@@ -211,6 +215,73 @@ async def test_a_long_past_costs_the_list_nothing(
     first = await listed_after(1)
     assert first
     assert await listed_after(200) == first
+    await store.log.close()
+
+
+async def test_the_activity_is_read_in_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page reads itself, however much occurred, and the pages are the list."""
+
+    store = await open_context_store(tmp_path / "domain.db")
+    for name in ("watch", "other"):
+        await register(store, name, TimerEverySource(seconds=10), at=100.0)
+    hooks = {
+        name: await register(store, name, WebhookEventSource(endpoint_id="hook"))
+        for name in ("hook", "other-hook")
+    }
+    runtime = StoredContext(store, commands=EVENT_COMMANDS, time=100.0)
+    clock = DurableScheduleExecutor(runtime=runtime)
+    for _ in range(88):
+        runtime.time += 10.0
+        await clock.reconcile(CONTEXT)
+    # The clock of the machine was set back before these.
+    for number, at in enumerate((300.0, 200.0)):
+        for name in ("hook", "other-hook"):
+            await store.run(
+                EVENT_COMMANDS,
+                RECORD_EXTERNAL_EVENT_FIRE,
+                RecordExternalEventFire(
+                    subscription_id=hooks[name],
+                    source=WebhookEventValue(
+                        endpoint_id="hook",
+                        event_name="push",
+                        headers=(),
+                        payload={},
+                        occurred_at=OccurredAt(at),
+                    ),
+                    event_message_id=MessageId(f"{name}-{number}"),
+                    occurred_at=OccurredAt(at),
+                ),
+                command_id=f"{name}-{number}",
+            )
+    events = EventUseCases(runtime, public_base_url="http://localhost")
+
+    for chosen, total in ((None, 180), (_WATCH, 88)):
+        whole = (
+            await events.list_event_activity(_CALL, CONTEXT, event_id=chosen)
+        ).unwrap()
+        assert len(whole) == total
+        paged: list[EventActivityView] = []
+        while page := (
+            await events.list_event_activity(
+                _CALL,
+                CONTEXT,
+                event_id=chosen,
+                limit=70,
+                before=paged[-1].activity_id if paged else None,
+            )
+        ).unwrap():
+            assert len(page) <= 70
+            paged += page
+        assert sorted(paged, key=lambda item: -item.occurred_at) == whole
+    seen = record_rows_read(monkeypatch)
+    await events.list_event_activity(_CALL, CONTEXT, limit=5)
+    assert seen.take(tmp_path / "domain.db").get("event_occurrence") == 5
+    for wrong in ({"limit": 0}, {"before": MessageId("nothing")}):
+        assert not is_successful(
+            await events.list_event_activity(_CALL, CONTEXT, **wrong)
+        )
     await store.log.close()
 
 

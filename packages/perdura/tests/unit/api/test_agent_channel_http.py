@@ -124,9 +124,17 @@ class _Events:
         return Success([])
 
     async def list_event_activity(
-        self, call_context, context_id, *, event_id=None, since=None, until=None
+        self,
+        call_context,
+        context_id,
+        *,
+        event_id=None,
+        since=None,
+        until=None,
+        limit=None,
+        before=None,
     ):
-        del call_context, event_id, since, until
+        del call_context, event_id, since, until, limit, before
         self.calls.append(("list_event_activity", context_id))
         return Success([])
 

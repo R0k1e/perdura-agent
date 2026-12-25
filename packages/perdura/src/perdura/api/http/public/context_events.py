@@ -1,6 +1,6 @@
 """Public transport for Context-owned event rules and recorded firings."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, PublicMutationContextDep
@@ -12,7 +12,7 @@ from perdura.contracts.public.events.views import (
     EventActivityListResponse,
     EventScheduleListResponse,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 
 router = APIRouter(
     prefix="/api/v1/contexts/{context_id}/events",
@@ -41,12 +41,20 @@ async def event_activity(
     event_id: str | None = None,
     since: float | None = None,
     until: float | None = None,
+    limit: int | None = Query(None, ge=1),
+    before: MessageId | None = None,
 ) -> EventActivityListResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
     rows = await invoke_application(
         request,
         services.events.list_event_activity(
-            call, ContextId(context_id), event_id=event_id, since=since, until=until
+            call,
+            ContextId(context_id),
+            event_id=event_id,
+            since=since,
+            until=until,
+            limit=limit,
+            before=before,
         ),
     )
     return EventActivityListResponse.model_validate(

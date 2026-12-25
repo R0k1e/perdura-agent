@@ -5,10 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from hashlib import sha256
 
-from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.plugin.events import (
-    EventFunctionAction,
-    EventSourceValue,
     EventSubscription,
     EventSubscriptionStatus,
     FireOrdinal,
@@ -115,24 +112,19 @@ class EventSubscriptionResumed(BaseModel):
 
 
 class EventFired(BaseModel):
+    """A subscription fired. What occurred is in the row of the occurrence."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
-    source: EventSourceValue
-    # The subscription's function, or None for a firing that wakes the model.
-    action: EventFunctionAction | None = None
+    # It runs the subscription's function; any other firing wakes the model.
+    runs_code: bool = Field(default=False, exclude_if=lambda value: not value)
     timer_due_at: OccurredAt | None = None
     # The timer occurrence that used the subscription's last firing: nothing
     # fires after it, so its notice tells the owner the subscription ended.
     last_firing: bool = Field(default=False, exclude_if=lambda value: not value)
     # The message input a message-source subscription claimed with this firing.
     claimed_input: MessageId | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    # Set only on a firing of a released `spawn` action: whether its command
-    # was to run, or was skipped because an earlier firing's still waited.
-    # The Operation that ran it is claimed by the firing's own Message.
-    command_selected: bool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -167,12 +159,11 @@ class EventTimerMissed(BaseModel):
 
 
 class EventSourceConditionFailed(BaseModel):
+    """An arrival did not fire. The row of the occurrence says which and why."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
-    source: EventSourceValue
-    reason: ConditionRejection
-    detail: str = Field(min_length=1, max_length=512)
 
 
 class EventSubscriptionRecord(BaseModel):

@@ -40,12 +40,22 @@ class EventAPI:
         event_id: str | None = None,
         since: float | None = None,
         until: float | None = None,
+        limit: int | None = None,
+        before: str | None = None,
     ) -> Result[EventActivityListResponse, RemoteFailure]:
+        """What occurred, newest first; all of it unless `limit` says how much.
+
+        A page is in the order of recording, and `before`, the `activity_id` of
+        its last entry, reads the next one.
+        """
+
         return await self._backend.event_activity(
             context_id,
             event_id,
             since,
             until,
+            limit,
+            before,
             call_options=stamped_options(self._options),
         )
 
