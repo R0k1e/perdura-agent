@@ -192,7 +192,8 @@ runs and names the line, `asyncio.to_thread` and `cancel`.
 The `code` tool's `progress_reminder`, a tool's `timeout=` or
 `asyncio.timeout(...)`, and the Agent's `progress_reminder` and
 `operation_timeout` settings change these values. The Runtime sets lower bounds
-only.
+only. No timeout applies to waiting itself: `await handle` waits until the
+Operation ends, and an `asyncio.timeout` around it ends only the wait.
 
 ### NeedsDecision
 

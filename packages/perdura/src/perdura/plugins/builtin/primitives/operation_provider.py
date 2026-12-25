@@ -34,12 +34,12 @@ class OperationExecutionProvider:
                     operation.value,
                     KernelMethodBinding(cls._operation, operation, owner_type=cls),
                     prepare=KernelPreparationBinding(cls._prepare, owner_type=cls),
-                    # A five-second Handle settle needs a ceiling above SETTLE's
-                    # equal five-second limit, including boundary overhead.
+                    # Reading a result waits for the Operation as long as its
+                    # argument says; `await handle` says until it ends.
                     ceiling=(
                         SyscallCeiling.LOCAL
                         if operation is OperationOperation.STATE_READ
-                        else SyscallCeiling.EXTERNAL
+                        else SyscallCeiling.STEP
                     ),
                 )
                 for operation in OperationOperation

@@ -2,8 +2,13 @@
 
 import pytest
 from perdura.abi.execution.context_operations import ContextHostOperation
-from perdura.abi.execution.run_owned_operations import PluginOperation
+from perdura.abi.execution.run_owned_operations import (
+    InteractionOperation,
+    OperationOperation,
+    PluginOperation,
+)
 from perdura.abi.execution.syscall_budget import SyscallCeiling
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.plugins.builtin.context.execution_provider import ContextExecutionProvider
 from perdura.plugins.builtin.email.connect_driver import EmailConnectDriver
 from perdura.plugins.builtin.im.setup_driver import IMSetupDriver
@@ -11,6 +16,9 @@ from perdura.plugins.builtin.mcp.driver import MCPDriver
 from perdura.plugins.builtin.plugin.execution_provider import PluginExecutionProvider
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
+)
+from perdura.plugins.builtin.primitives.operation_provider import (
+    OperationExecutionProvider,
 )
 from perdura.plugins.builtin.web.driver import (
     WebDownloadDriver,
@@ -104,6 +112,21 @@ def test_ending_outside_work_has_the_time_of_what_it_waits_for(
     )
 
     assert registration.ceiling is ceiling
+
+
+def test_no_clock_ends_a_call_that_only_waits() -> None:
+    """`await handle` waits until the Operation ends, however long that is."""
+
+    waits = {
+        registration.name: registration.ceiling.seconds
+        for provider in (OperationExecutionProvider, PrimitiveExecutionProvider)
+        for registration in provider.operation_declarations()
+        if registration.name in WAIT_ONLY_SYSCALLS
+    }
+    assert waits == {
+        OperationOperation.RESULT_READ.value: None,
+        InteractionOperation.GET.value: None,
+    }
 
 
 def _management_tool(tool_type, wire):
