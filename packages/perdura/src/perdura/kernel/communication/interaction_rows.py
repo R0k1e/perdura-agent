@@ -205,23 +205,26 @@ def _require_code_call(
 
     A call that has not entered asks with its pre-effect note; a call in
     flight asks with a card that names it. Either way it is its code's call.
+    A card that waits for no decision explains a refusal, at either time.
     """
 
     operation = (
         None if data.operation_id is None else tx.get(OPERATION, str(data.operation_id))
     )
     in_flight = content.in_flight_operation_id
-    phase = (
+    phases = {
         OperationPhase.REQUEST_COMMITTED
         if in_flight is None
         else OperationPhase.EXECUTING
-    )
+    }
+    if not request.waits_for_decision:
+        phases.add(OperationPhase.EXECUTING)
     claim = (
         tx.get(CODE_RUN_CLAIM, str(operation.origin.claim_message_id))
         if operation is not None
         and operation.context_id == tx.context.context_id
         and operation.run_id is None
-        and operation.phase is phase
+        and operation.phase in phases
         and in_flight in {None, operation.operation_id}
         and isinstance(operation.origin, CodeRunOperationOrigin)
         else None
