@@ -884,6 +884,7 @@ async def test_what_a_killed_binding_had_not_told_is_told_once(
 
     registered_at = time.time() - 100.0
     watchers = _Watchers()
+    folder = "inbox" if pattern == "inbox/*.txt" else "inbox/a"
     runtime, bindings, workdir = await _restarted_binding(
         tmp_path.resolve(),
         monkeypatch,
@@ -894,12 +895,11 @@ async def test_what_a_killed_binding_had_not_told_is_told_once(
         ),
         registered_at=registered_at,
         before={"inbox/a/old.txt": registered_at - 60.0},
-        fired="inbox/earlier.txt",
+        fired=f"{folder}/earlier.txt",
     )
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
     )
-    folder = "inbox" if pattern == "inbox/*.txt" else "inbox/a"
     for name in ("told", "rewritten"):
         (workdir / folder / f"{name}.txt").write_text("written\n")
     assert len(await _fires_of_a_binding(runtime, bindings, watchers)) == 2
@@ -1235,7 +1235,8 @@ async def test_a_write_between_start_up_censuses_fires_once(
 
     root = tmp_path.resolve()
     subscription = _agent_subscription(root, "logs/**/*.log", "logs/*.log")
-    runtime, workdir = await _agent_context(root, extra=subscription)
+    runtime, workdir = await _agent_context(root)
+    await runtime.watches(subscription, registered_at=time.time() - 100.0)
     await runtime.fired(
         subscription.subscription_id, "logs/first.log", FileChangeKind.CREATED
     )

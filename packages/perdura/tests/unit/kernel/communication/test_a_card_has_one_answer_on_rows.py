@@ -336,7 +336,14 @@ async def test_a_notice_belongs_to_a_new_card_and_never_asks(tmp_path) -> None:
 
     await _ask(store, "first", telling("card", says("told")))
     # The card is there already: nobody is told of it a second time.
-    await _ask(store, "again", telling("card-2", says("told again")))
+    await refuse(
+        store,
+        INTERACTION_COMMANDS,
+        ADMIT_PERMISSION_APPROVAL,
+        telling("card-2", says("told again")),
+        error=CommandDecisionRefused,
+        match="changes nothing",
+    )
     held = await store.read(lambda rows: rows.all(MESSAGE))
     assert {(message.message_id, message.channel_id) for message in held} == {
         ("card", CONVERSATION),

@@ -57,7 +57,8 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
                 name="look", code="async def look(event):\n    pass"
             ),
             origin=EventSubscriptionOrigin.AGENT,
-        )
+        ),
+        registered_message_id=MessageId("registered"),
     )
     store = await open_context_store(tmp_path / "domain.db", active)
     rounds = count(1)
