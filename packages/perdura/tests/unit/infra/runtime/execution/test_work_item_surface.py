@@ -3,34 +3,29 @@
 Every call below travels the production route: the declared ``WorkItemHandle``
 method, the real visible-tool invoker, the real VFS syscall dispatcher, the real
 ``RunOwnedOperationExecutor``, and the real Work Command definitions that decide
-and reduce the canonical Work facts. The fixture isolates persistence and external providers. Public argument binding,
+and reduce the canonical Work facts. The fixture isolates external providers. Public argument binding,
 recorded-source admission and canonical command/reducer behavior stay real;
 this component boundary makes no Host or HTTP acceptance claim.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from helpers.context_execution import responsible_descriptor
-from helpers.instance_rows import with_views
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
+from helpers.code_call_operations import (
+    CodeCallContext,
+    CodeCallPorts,
+    open_code_call_context,
 )
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport, ToolReturned
@@ -39,10 +34,9 @@ from perdura.abi.notice.message import (
     MessageAuthority,
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import project_local_handle_state
-from perdura.abi.tool.handle_ready import ContextGoalIdentity
+from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     invoke_visible_tool_async,
     tool_contract_payload,
@@ -54,33 +48,18 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.scheduling.models import ScheduleState
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.messages import (
-    WORK_CANCELLED,
-    WORK_MESSAGE_PAYLOADS,
-)
+from perdura.kernel.context.rows import WORK_ITEM
+from perdura.kernel.context.work.commands import CREATE_WORK
+from perdura.kernel.context.work.messages import WORK_CANCELLED
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
+    CreateWorkItem,
     WorkCancellationOutcome,
     WorkCancellationReason,
     WorkCancelled,
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
 )
-from perdura.kernel.instance.context_provisioning import (
-    ContextDirectory,
-    ContextDirectoryEntry,
-    ContextProvisioningIntent,
-    ContextProvisioningPhase,
-)
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
@@ -89,23 +68,14 @@ from perdura.plugins.builtin.work.execution_provider import WorkExecutionProvide
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_tool_defs import WorkCreateTool
 from perdura.primitive.identities import (
-    ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
 
-_CONTEXT_ID = ContextId("long-context")
-_RUN_ID = RunId("run-0")
 _WORK_ITEM_ID = WorkItemId("work-item-surface")
-_STEP_ID = StepId("run-0:step-1")
 _MAILBOX_MESSAGE_ID = MessageId("question-posted")
-_AWAITED_OPERATION_ID = OperationId("operation-child")
-_WORK_MESSAGE_NAMES = frozenset(name for name, _payload in WORK_MESSAGE_PAYLOADS)
 
 
 @pytest.fixture(autouse=True)
@@ -117,183 +87,57 @@ def _sandbox_dispatch() -> Iterator[None]:
     set_tool_invoker(None)
 
 
-def _select_work(
-    state: object,
-) -> tuple[WorkState, ScheduleState, NativeOperationState]:
-    if not isinstance(state, ContextState):
-        raise AssertionError(f"unexpected state type={type(state).__name__!r}")
-    return (state.work, state.schedules, state.operations)
-
-
-def _message_definitions() -> EffectiveMessageDefinitionRegistry:
-    """The Job's installed definitions, as this surface's Work commands read them.
-
-    Empty of presentations: every wait this module registers is observed at
-    registration, and a Task is shown no Message here, so no `cel_condition`
-    is evaluated against a candidate through this registry.
-    """
-
-    bootstrap = MessageDefinitionRegistry()
-    bootstrap.close()
-    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
-    return definitions
-
-
-def _active_work_state(phase: WorkPhase = WorkPhase.ACTIVE) -> WorkState:
-    return WorkState(
-        items=(
-            WorkItemRecord(
-                work_item_id=_WORK_ITEM_ID,
-                context_id=_CONTEXT_ID,
-                created_by_run_id=_RUN_ID,
-                created_from_step_id=_STEP_ID,
-                goal="await the answer",
-                phase=phase,
-            ),
-        )
+def _creation(context: CodeCallContext) -> CreateWorkItem:
+    return CreateWorkItem(
+        work_item_id=_WORK_ITEM_ID,
+        context_id=context.context_id,
+        goal="await the answer",
+        initial_refs=(_MAILBOX_MESSAGE_ID,),
+        origin=WorkItemOrigin.AGENT,
+        message_id=MessageId("work-item-surface-created"),
+        occurred_at=OccurredAt(context.held.time),
     )
 
 
-def _awaited_handle_operations(
-    *, settled: bool = False, include_identity: bool = True, name: str = "agents.create"
-) -> NativeOperationState:
-    """The source Operation for a AgentHandle, optionally before target admission."""
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    """Running code, a message of the person and one active WorkItem."""
 
-    return NativeOperationState(
-        operations=(
-            NativeOperationRecord(
-                host_handle_source_operation_id=None,
-                operation_id=_AWAITED_OPERATION_ID,
-                context_id=_CONTEXT_ID,
-                run_id=_RUN_ID,
-                origin=StepOperationOrigin(step_id=_STEP_ID),
-                request=SyscallRequest(
-                    name=SyscallName(name),
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments=(
-                        {
-                            "identity": ContextGoalIdentity(
-                                context_id=ContextId("child-context"),
-                            ).model_dump(mode="json"),
-                        }
-                        if include_identity
-                        else {}
-                    ),
-                ),
-                request_message_id=MessageId("operation-child:requested"),
-                deadline_at=OccurredAt(90.0),
-                requested_at=OccurredAt(1.0),
-                phase=(OperationPhase.SETTLED if settled else OperationPhase.EXECUTING),
-                outcome=(OperationOutcome.SUCCEEDED if settled else None),
-                terminal_message_id=(
-                    MessageId("operation-child:succeeded") if settled else None
-                ),
-                terminal_at=OccurredAt(11.0) if settled else None,
-                result=SyscallResult(value={}) if settled else None,
-            ),
-        )
-    )
+    opened = await open_code_call_context(tmp_path)
+    try:
+        await opened.held.hears(str(_MAILBOX_MESSAGE_ID))
+        await opened.held.happens(CREATE_WORK, _creation(opened))
+        yield opened
+    finally:
+        await opened.held.close()
 
 
-@dataclass(frozen=True)
-class ChildSnapshots:
-    state: ContextState
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        if context_id != self.state.record.context_id:
-            raise ValueError("Unknown child")
-        return self.state
-
-
-class _Access(NativeRunOperationBoundary):
-    def __init__(
-        self,
-        root: Path,
-        *,
-        settled_operation: bool = False,
-        include_handle_identity: bool = True,
-        operation_name: str = "agents.create",
-    ):
-        super().__init__(root)
-        self.state = self.state.model_copy(
-            update={
-                "work": _active_work_state(),
-                "operations": _awaited_handle_operations(
-                    settled=settled_operation,
-                    include_identity=include_handle_identity,
-                    name=operation_name,
-                ),
-            }
-        )
-        # A creator's operation alone is not the child's current goal. Retain
-        # the actual provisioning identity and expose the current pending goal,
-        # including when the creator's operation settled at an older outcome.
-        child_record = ContextRecord(
-            context_id=ContextId("child-context"),
-            parent_context_id=_CONTEXT_ID,
-            layer=AgentRole.WORKSPACE,
-            instructions="Await the next result",
-            opened_message_id=MessageId("child-opened"),
-        )
-        self.peers = ChildSnapshots(ContextState(record=child_record))
-        entries = tuple(
-            ContextDirectoryEntry(
-                intent=ContextProvisioningIntent(
-                    context_id=record.context_id,
-                    parent_context_id=record.parent_context_id,
-                    layer=record.layer,
-                    operation_id=operation_id,
-                    source_context_id=source_context,
-                    source_run_id=source_run,
-                    instructions=record.instructions,
-                    initial_responsible=responsible_descriptor(record.context_id),
-                    initial_declarations=record.declarations,
-                    parent_endpoint=responsible_descriptor(_CONTEXT_ID)
-                    if source_context
-                    else None,
-                ),
-                provisioning_message_id=MessageId(f"{record.context_id}:provisioned"),
-                phase=ContextProvisioningPhase.READY,
-                opened_message_id=record.opened_message_id,
-            )
-            for record, operation_id, source_context, source_run in (
-                (self.state.record, OperationId("parent-created"), None, None),
-                (child_record, _AWAITED_OPERATION_ID, _CONTEXT_ID, _RUN_ID),
-            )
-        )
-        instance = with_views(
-            self.template.services.instance_state(),
-            contexts=ContextDirectory(personal_context_id=_CONTEXT_ID, entries=entries),
-        )
-        self.template = replace(
-            self.template,
-            services=replace(
-                self.template.services,
-                instance_state=lambda: instance,
-            ),
-        )
+async def _work(
+    context: CodeCallContext, identity: str = str(_WORK_ITEM_ID)
+) -> WorkItemRecord:
+    item = await context.rows(lambda rows: rows.get(WORK_ITEM, identity))
+    assert item is not None
+    return item
 
 
 class _Sandbox:
     """Sandbox surface routing every Tool call through the real kernel dispatcher."""
 
-    context_id = str(_CONTEXT_ID)
-    run_id = str(_RUN_ID)
+    run_id = None
     namespace_ref: ClassVar[dict[str, object]] = {}
 
-    def __init__(self, access: _Access) -> None:
-        self._access = access
+    def __init__(self, context: CodeCallContext) -> None:
+        self._context = context
+        self.context_id = str(context.context_id)
+        self.services: dict[str, object] = {}
         self._dispatcher = VFSDispatcher()
         self._dispatcher.register_kernel_ops(
             tuple(PrimitiveExecutionProvider().ops()),
-            owner=contribution_owner_chain(context_lineage=(_CONTEXT_ID,))[0],
+            owner=contribution_owner_chain(context_lineage=(context.context_id,))[0],
         )
         self._dispatcher.register_kernel_ops(
             tuple(WorkExecutionProvider().ops()),
-            owner=contribution_owner_chain(context_lineage=(_CONTEXT_ID,))[0],
+            owner=contribution_owner_chain(context_lineage=(context.context_id,))[0],
         )
         self.calls: list[tuple[str, JsonObject]] = []
         self.tool_outcome_reports: list[ToolOutcomeReport] = []
@@ -308,28 +152,39 @@ class _Sandbox:
         self.tool_outcome_reports.append(report)
 
     async def sys_call(self, name: str, arguments: JsonObject) -> JsonValue:
+        if name == OBJECT_GET:
+            # The CodeRun host answers this: here, from the item's own row.
+            item = await _work(self._context, str(arguments["object_id"]))
+            return ResolvedObject(
+                handle_type="WorkItemHandle",
+                fields={
+                    "context_id": str(item.context_id),
+                    "work_item_id": str(item.work_item_id),
+                    "goal": item.goal,
+                    "phase": item.phase.value,
+                },
+            ).model_dump(mode="json")
         self.calls.append((name, arguments))
+        call = await self._context.records_call(
+            name, arguments, phase=OperationPhase.EXECUTING
+        )
         result = await self._dispatcher.dispatch(
             SyscallRequest(
                 name=SyscallName(name),
                 result_authority=MessageAuthority.RUNTIME,
                 arguments=arguments,
             ),
-            NativeProviderContext(
-                self._access.executor(
-                    name, arguments, operation_id=OperationId(f"op-{len(self.calls)}")
-                )
-            ),
+            CodeCallPorts(self._context.executor(call, services=self.services)),
         )
         return result.value
 
 
-def _bound_work_item(access: _Access) -> tuple[WorkItemHandle, _Sandbox]:
-    sandbox = _Sandbox(access)
+def _bound_work_item(context: CodeCallContext) -> tuple[WorkItemHandle, _Sandbox]:
+    sandbox = _Sandbox(context)
     set_sandbox_ctx(sandbox)
     handle = WorkItemHandle(
         work_item_id=str(_WORK_ITEM_ID),
-        context_id=str(_CONTEXT_ID),
+        context_id=str(context.context_id),
         goal="await the answer",
         phase=WorkPhase.ACTIVE.value,
     )
@@ -342,56 +197,59 @@ def _mailbox_item(message_id: MessageId = _MAILBOX_MESSAGE_ID) -> str:
     return str(message_id)
 
 
-def _committed_cancellation(access: _Access) -> WorkCancelled:
+async def _committed_cancellation(context: CodeCallContext) -> WorkCancelled:
     """The one ``work.cancelled`` fact the last committed batch carries."""
 
-    return next(
-        WorkCancelled.model_validate(message.data)
-        for message in access.batches[-1]
+    (fact,) = [
+        message
+        for message in await context.committed()
         if message.meta.name == WORK_CANCELLED
-    )
+    ]
+    return WorkCancelled.model_validate(fact.data)
 
 
-def _committed_cancel_line(access: _Access) -> WorkChangeLine:
+async def _committed_cancel_line(context: CodeCallContext) -> WorkChangeLine:
     """The one Work line the last committed batch's ``job.changed`` carries."""
 
-    changed = next(
+    (changed,) = [
         ContextChanged.model_validate(message.data)
-        for message in access.batches[-1]
+        for message in await context.committed()
         if message.meta.name == CONTEXT_CHANGED
-    )
+    ]
     lines = tuple(line for line in changed.lines if isinstance(line, WorkChangeLine))
     assert len(lines) == 1
     return lines[0]
 
 
 async def test_foreign_context_work_handle_cannot_cancel_a_colliding_local_identity(
-    tmp_path,
+    context: CodeCallContext,
 ):
-    access = _Access(tmp_path)
-    work, _ = _bound_work_item(access)
+    work, sandbox = _bound_work_item(context)
+    # No Host here delegates work, so another Context's item is out of reach.
+    sandbox.services = {"cancel_delegated": None}
     foreign = work.model_copy(update={"context_id": "foreign-context"})
     with pytest.raises(PermissionError, match="another Context"):
         await foreign.cancel()
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
+    assert context.commands == []
+    assert (await _work(context)).phase is WorkPhase.ACTIVE
 
 
 @pytest.mark.parametrize("receiver", ["", 42])
 async def test_work_mutation_refuses_a_malformed_explicit_context_receiver(
-    tmp_path, receiver
+    context: CodeCallContext, receiver
 ):
-    access = _Access(tmp_path)
-    _, sandbox = _bound_work_item(access)
+    _, sandbox = _bound_work_item(context)
     with pytest.raises(ValidationError):
         await sandbox.sys_call(
             "work.cancel", {"context_id": receiver, "work_item_id": _WORK_ITEM_ID}
         )
-    assert access.commands == []
+    assert context.commands == []
 
 
 @pytest.mark.anyio
-async def test_complete_no_longer_accepts_an_output_refs_keyword(tmp_path) -> None:
+async def test_complete_no_longer_accepts_an_output_refs_keyword(
+    context: CodeCallContext,
+) -> None:
     """COMPLETE-NO-LONGER-ACCEPTS-OUTPUT-REFS (output-refs-deletion.toml).
 
     ``output_refs`` is deleted outright from ``complete()``'s signature, not
@@ -401,8 +259,7 @@ async def test_complete_no_longer_accepts_an_output_refs_keyword(tmp_path) -> No
     longer has anywhere to put the value at all.
     """
 
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
+    work_item, _sandbox = _bound_work_item(context)
     mailbox_item = _mailbox_item()
 
     with pytest.raises(TypeError, match="output_refs"):
@@ -410,12 +267,14 @@ async def test_complete_no_longer_accepts_an_output_refs_keyword(tmp_path) -> No
             output_refs=[{"message": mailbox_item, "kind": "file"}]
         )
 
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
+    assert context.commands == []
+    assert (await _work(context)).phase is WorkPhase.ACTIVE
 
 
 @pytest.mark.anyio
-async def test_cancel_with_no_argument_commits_the_abandoned_outcome(tmp_path) -> None:
+async def test_cancel_with_no_argument_commits_the_abandoned_outcome(
+    context: CodeCallContext,
+) -> None:
     """CANCEL-OUTCOME-003: the default is exactly today's cancel.
 
     The outcome dimension is orthogonal, so the no-argument call is asserted
@@ -424,24 +283,23 @@ async def test_cancel_with_no_argument_commits_the_abandoned_outcome(tmp_path) -
     after-state. `abandoned` is a genuine default, not a compatibility shim.
     """
 
-    access = _Access(tmp_path)
-    work_item, sandbox = _bound_work_item(access)
+    work_item, sandbox = _bound_work_item(context)
 
     await work_item.cancel()
 
-    cancelled = CancelWorkItem.model_validate(access.commands[-1].data)
+    cancelled = CancelWorkItem.model_validate(context.commands[-1].data)
     assert cancelled.reason is WorkCancellationReason.REQUESTED
     assert cancelled.result is WorkCancellationOutcome.ABANDONED
     assert cancelled.note is None
-    committed = _committed_cancellation(access)
+    committed = await _committed_cancellation(context)
     assert committed.result is WorkCancellationOutcome.ABANDONED
     assert committed.note is None
     assert committed.reason is WorkCancellationReason.REQUESTED
-    line = _committed_cancel_line(access)
+    line = await _committed_cancel_line(context)
     assert line.transition is WorkChangeTransition.CANCELLED
     assert line.cause is WorkChangeCause.OWNER_CALL
     assert line.goal == "await the answer"
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.CANCELLED
+    assert (await _work(context)).phase is WorkPhase.CANCELLED
     assert work_item.phase == WorkPhase.CANCELLED.value
     # No Agent-authored string travels the syscall path to the committed reason.
     assert [name for name, _arguments in sandbox.calls] == ["work.cancel"]
@@ -450,7 +308,7 @@ async def test_cancel_with_no_argument_commits_the_abandoned_outcome(tmp_path) -
 
 @pytest.mark.anyio
 async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
-    tmp_path,
+    context: CodeCallContext,
 ) -> None:
     """CANCEL-OUTCOME-007: one Agent call, one Command, one fact, one line.
 
@@ -461,44 +319,46 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     replaced.
     """
 
-    access = _Access(tmp_path)
-    work_item, sandbox = _bound_work_item(access)
+    work_item, sandbox = _bound_work_item(context)
     note = "tried both documented paths; each returned 404 with no alternate route"
 
     after = await work_item.cancel(result="failed", note=note)
 
     # The submitted Command.
-    submitted = CancelWorkItem.model_validate(access.commands[-1].data)
+    submitted = CancelWorkItem.model_validate(context.commands[-1].data)
     assert submitted.work_item_id == _WORK_ITEM_ID
     assert submitted.result is WorkCancellationOutcome.FAILED
     assert submitted.note == note
     assert submitted.reason is WorkCancellationReason.REQUESTED
 
     # The committed work.cancelled fact.
-    committed = _committed_cancellation(access)
+    committed = await _committed_cancellation(context)
     assert committed.work_item_id == _WORK_ITEM_ID
     assert committed.result is WorkCancellationOutcome.FAILED
     assert committed.note == note
     assert committed.reason is WorkCancellationReason.REQUESTED
 
     # The committed job.changed Work line, in the same batch.
-    line = _committed_cancel_line(access)
+    line = await _committed_cancel_line(context)
     assert line.transition is WorkChangeTransition.CANCELLED
     assert line.cause is WorkChangeCause.OWNER_CALL
     assert line.goal == "await the answer"
-    assert line.owner_context_id == _CONTEXT_ID
+    assert line.owner_context_id == context.context_id
 
     # The item's own state and its Handle.
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.CANCELLED
+    assert (await _work(context)).phase is WorkPhase.CANCELLED
     assert work_item.phase == WorkPhase.CANCELLED.value
 
     # The call's own Mailbox row: the after-state, unchanged by the outcome.
     # Stated as a relation between two observations rather than as an equality
     # on one projection's key set: the same call with the default outcome
     # produces the same after-state, so the outcome reaches no handle field.
-    abandoned_access = _Access(tmp_path)
-    abandoned_item, _abandoned_sandbox = _bound_work_item(abandoned_access)
+    abandoned = await open_code_call_context(context.root / "abandoned")
+    await abandoned.held.hears(str(_MAILBOX_MESSAGE_ID))
+    await abandoned.held.happens(CREATE_WORK, _creation(abandoned))
+    abandoned_item, _abandoned_sandbox = _bound_work_item(abandoned)
     abandoned_after = await abandoned_item.cancel()
+    await abandoned.held.close()
 
     assert after == abandoned_after
     assert after == {
@@ -526,24 +386,23 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     ids=["omitted", "none", "blank"],
 )
 async def test_a_failed_cancel_without_a_note_settles(
-    tmp_path,
+    context: CodeCallContext,
     kwargs: dict[str, object],
 ) -> None:
     """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
 
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
+    work_item, _sandbox = _bound_work_item(context)
 
     after = await work_item.cancel(**kwargs)  # type: ignore[arg-type]
 
-    submitted = CancelWorkItem.model_validate(access.commands[-1].data)
+    submitted = CancelWorkItem.model_validate(context.commands[-1].data)
     assert submitted.result is WorkCancellationOutcome.FAILED
     assert after["phase"] == WorkPhase.CANCELLED.value
 
 
 @pytest.mark.anyio
 async def test_a_cancel_result_outside_the_closed_set_is_a_binding_refusal(
-    tmp_path,
+    context: CodeCallContext,
 ) -> None:
     """CANCEL-OUTCOME-002: a value outside the set is shape, not domain.
 
@@ -551,14 +410,13 @@ async def test_a_cancel_result_outside_the_closed_set_is_a_binding_refusal(
     `work.list(phase=...)` already is, and no Operation exists.
     """
 
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
+    work_item, _sandbox = _bound_work_item(context)
 
     with pytest.raises(TypeError):
         await work_item.cancel(result="cancelled")  # type: ignore[arg-type]
 
-    assert access.commands == []
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.ACTIVE
+    assert context.commands == []
+    assert (await _work(context)).phase is WorkPhase.ACTIVE
 
 
 async def _call_create(sandbox: _Sandbox, *args: object, **kwargs: object) -> object:
@@ -584,30 +442,30 @@ async def _call_create(sandbox: _Sandbox, *args: object, **kwargs: object) -> ob
 
 
 @pytest.mark.anyio
-async def test_work_create_without_refs_records_no_citations(tmp_path) -> None:
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+async def test_work_create_without_refs_records_no_citations(
+    context: CodeCallContext,
+) -> None:
+    _work_item, sandbox = _bound_work_item(context)
     handle = await _call_create(
         sandbox, "Book the confirmed hotel stay", done_when=["the stay is booked"]
     )
     assert isinstance(handle, WorkItemHandle)
-    assert access.state.work.require(WorkItemId(handle.work_item_id)).refs == ()
-    assert len(access.commands) == 1
+    assert (await _work(context, handle.work_item_id)).refs == ()
+    assert len(context.commands) == 1
 
 
 @pytest.mark.anyio
-async def test_work_create_accepts_an_empty_ref_list(tmp_path) -> None:
+async def test_work_create_accepts_an_empty_ref_list(context: CodeCallContext) -> None:
     """Both an explicit empty list and omission record no citations."""
 
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+    _work_item, sandbox = _bound_work_item(context)
 
     handle = await _call_create(
         sandbox, "Book the hotel", refs=[], done_when=["the stay is booked"]
     )
 
     assert isinstance(handle, WorkItemHandle)
-    assert len(access.commands) == 1
+    assert len(context.commands) == 1
 
 
 @pytest.mark.anyio
@@ -617,31 +475,31 @@ async def test_work_create_accepts_an_empty_ref_list(tmp_path) -> None:
     ids=["empty-tuple", "none", "bare-string"],
 )
 async def test_work_create_refuses_a_non_list_refs_as_a_type_error(
-    tmp_path,
+    context: CodeCallContext,
     refs: object,
 ) -> None:
     """A non-list is a type error, with no remedy essay, and no Operation."""
 
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+    _work_item, sandbox = _bound_work_item(context)
 
     with pytest.raises(TypeError):
         await _call_create(
             sandbox, "Book the hotel", refs=refs, done_when=["the stay is booked"]
         )
 
-    assert access.commands == []
+    assert context.commands == []
 
 
 @pytest.mark.anyio
-async def test_work_create_without_done_when_records_no_clause(tmp_path) -> None:
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+async def test_work_create_without_done_when_records_no_clause(
+    context: CodeCallContext,
+) -> None:
+    _work_item, sandbox = _bound_work_item(context)
     cited = _mailbox_item()
 
     await _call_create(sandbox, "Book the hotel", refs=[cited])
 
-    assert not access.commands[-1].data.done_when
+    assert not context.commands[-1].data.done_when
 
 
 @pytest.mark.anyio
@@ -651,17 +509,16 @@ async def test_work_create_without_done_when_records_no_clause(tmp_path) -> None
     ids=["empty-list", "blank", "legacy-mapping"],
 )
 async def test_work_create_refuses_ill_shaped_done_when_before_any_operation(
-    tmp_path,
+    context: CodeCallContext,
     done_when: object,
 ) -> None:
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+    _work_item, sandbox = _bound_work_item(context)
     cited = _mailbox_item()
 
     with pytest.raises((ValueError, TypeError)):
         await _call_create(sandbox, "Book the hotel", refs=[cited], done_when=done_when)
 
-    assert access.commands == []
+    assert context.commands == []
 
 
 _EXECUTOR_CLOCK = 10.0
@@ -669,25 +526,25 @@ _EXECUTOR_CLOCK = 10.0
 
 @pytest.mark.anyio
 async def test_a_work_create_operation_with_no_initial_refs_is_refused_at_the_host(
-    tmp_path,
+    context: CodeCallContext,
 ) -> None:
     """WCR-PATH-001: the Host executor reads `initial_refs` as required."""
 
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+    _work_item, sandbox = _bound_work_item(context)
 
     with pytest.raises(ValueError, match="initial_refs"):
         await sandbox.sys_call("work.create", {"goal": "Book the hotel"})
 
-    assert access.commands == []
+    assert context.commands == []
 
 
 @pytest.mark.anyio
-async def test_a_work_mutation_returns_the_items_declared_projection(tmp_path) -> None:
+async def test_a_work_mutation_returns_the_items_declared_projection(
+    context: CodeCallContext,
+) -> None:
     """The terminal value extends the item projection with live subscriptions."""
 
-    access = _Access(tmp_path, settled_operation=False)
-    work_item, sandbox = _bound_work_item(access)
+    work_item, sandbox = _bound_work_item(context)
 
     cancelled = await work_item.cancel()
 
@@ -701,9 +558,10 @@ async def test_a_work_mutation_returns_the_items_declared_projection(tmp_path) -
 
 
 @pytest.mark.anyio
-async def test_state_projects_the_same_fields_as_a_mutation(tmp_path) -> None:
-    access = _Access(tmp_path)
-    work_item, _sandbox = _bound_work_item(access)
+async def test_state_projects_the_same_fields_as_a_mutation(
+    context: CodeCallContext,
+) -> None:
+    work_item, _sandbox = _bound_work_item(context)
 
     cancelled = await work_item.cancel()
     observed = await work_item.state()
@@ -722,12 +580,11 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 
 @pytest.mark.anyio
 async def test_work_create_sends_every_cited_ref_as_a_required_initial_ref(
-    tmp_path,
+    context: CodeCallContext,
 ) -> None:
     """WCR-PATH-001: the tool always states `initial_refs`; none is defaulted."""
 
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+    _work_item, sandbox = _bound_work_item(context)
     cited = _mailbox_item()
 
     await _call_create(
@@ -750,9 +607,10 @@ async def test_work_create_sends_every_cited_ref_as_a_required_initial_ref(
 
 
 @pytest.mark.anyio
-async def test_work_create_accepts_a_done_when_sentence(tmp_path) -> None:
-    access = _Access(tmp_path)
-    _work_item, sandbox = _bound_work_item(access)
+async def test_work_create_accepts_a_done_when_sentence(
+    context: CodeCallContext,
+) -> None:
+    _work_item, sandbox = _bound_work_item(context)
     cited = _mailbox_item()
 
     await _call_create(
@@ -772,10 +630,11 @@ async def test_work_create_accepts_a_done_when_sentence(tmp_path) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_null_work_receiver_selects_the_current_context(tmp_path):
-    access = _Access(tmp_path)
-    _, sandbox = _bound_work_item(access)
+async def test_a_null_work_receiver_selects_the_current_context(
+    context: CodeCallContext,
+):
+    _, sandbox = _bound_work_item(context)
     await sandbox.sys_call(
         "work.cancel", {"context_id": None, "work_item_id": _WORK_ITEM_ID}
     )
-    assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.CANCELLED
+    assert (await _work(context)).phase is WorkPhase.CANCELLED
