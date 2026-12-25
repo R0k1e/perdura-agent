@@ -107,6 +107,10 @@ class TaskPermissionsRuntime(Protocol):
         question: Callable[[ContextRows], AnswerT],
     ) -> AnswerT: ...
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None: ...
+
     def hold(self) -> AbstractAsyncContextManager[None]: ...
 
     async def submit(
@@ -157,12 +161,9 @@ def _source() -> RuntimeMessageSource:
 async def read_task_permissions(
     runtime: TaskPermissionsRuntime,
     call: BoundaryCallContext,
-    *,
-    stored_title: Callable[[BoundaryCallContext, ContextId], object] | None = None,
 ) -> TaskPermissionsListing:
     """Read the workspace grants row from each open Context without loading history."""
 
-    del stored_title
     authorize_operator_call(call)
     directory = await runtime.snapshot_directory(call)
     entries_by_id = {entry.intent.context_id: entry for entry in directory.entries}
@@ -193,14 +194,12 @@ async def read_task_permissions(
         except ContextRuntimeUnavailableError as error:
             cause, failure, plugins = error.seen_from(context_id)
             title = entry.intent.title
-            reader = getattr(runtime, "stored_title", None)
-            if callable(reader):
-                try:
-                    found_title = await reader(call, context_id)
-                except (ContextRuntimeUnavailableError, TimeoutError, OSError):
-                    found_title = None
-                if isinstance(found_title, str) and found_title:
-                    title = found_title
+            try:
+                found_title = await runtime.stored_title(call, context_id)
+            except (ContextRuntimeUnavailableError, TimeoutError, OSError):
+                found_title = None
+            if found_title:
+                title = found_title
             unavailable.append(
                 UnreadableTaskPermissionContext(
                     context_id=context_id,

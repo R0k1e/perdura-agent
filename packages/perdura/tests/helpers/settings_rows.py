@@ -44,6 +44,12 @@ class SettingsRows:
         authorize_operator_call(call)
         return await self._contexts.read(context_id, question)
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        authorize_operator_call(call)
+        return self._contexts.now_at_once(context_id).record.title
+
     async def pending_requests(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
