@@ -78,12 +78,11 @@ class DashboardChannel(BaseModel, frozen=True):
     has_active_run: bool = False
 
 
-class DashboardChannelMessagePage(BaseModel, frozen=True):
-    messages: list[ChannelMessageView] = Field(
+class DashboardChannelActivityPage(BaseModel, frozen=True):
+    items: list[DashboardChannelActivityItem] = Field(
         default_factory=list,
         json_schema_extra={"default": []},
     )
-    activity: list[DashboardChannelActivityItem] | None = None
     has_more: bool
     next_cursor: str | None = None
     stream_cursor: MessageLogCursor
@@ -97,8 +96,8 @@ __all__ = (
     "DashboardChannel",
     "DashboardChannelActivityItem",
     "DashboardChannelActivityKind",
+    "DashboardChannelActivityPage",
     "DashboardChannelListResponse",
-    "DashboardChannelMessagePage",
     "DashboardChannelParticipant",
 )
 

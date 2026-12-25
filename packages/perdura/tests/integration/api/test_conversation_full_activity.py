@@ -57,24 +57,25 @@ async def test_conversation_full_activity_interleaves_real_code_runs_and_message
                 what="all four CodeRuns to settle",
             )
 
-            # Conversation-only (default) omits activity and returns only messages.
+            # Conversation-only /messages stays message-only with no duplicated activity.
             convo_resp = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/channels/{channel}/messages"
             )
             assert convo_resp.status_code == 200, convo_resp.text
             convo_body = convo_resp.json()
-            assert convo_body["activity"] is None
+            assert "activity" not in convo_body
             assert len(convo_body["messages"]) == 2
 
-            # Full activity interleaves messages and CodeRuns with recorded facts.
+            # Dedicated /activity interleaves messages and CodeRuns with recorded facts.
             full_resp = await host.http.get(
-                f"/ui-api/v1/contexts/{context}/channels/{channel}/messages",
-                params={"include_activity": "true", "limit": 50},
+                f"/ui-api/v1/contexts/{context}/channels/{channel}/activity",
+                params={"limit": 50},
             )
             assert full_resp.status_code == 200, full_resp.text
             full_body = full_resp.json()
+            assert "messages" not in full_body
             assert full_body["has_more"] is False
-            activity = list(reversed(full_body["activity"]))
+            activity = list(reversed(full_body["items"]))
 
             kinds = [entry["kind"] for entry in activity]
             assert kinds[0] == "message"
@@ -91,8 +92,15 @@ async def test_conversation_full_activity_interleaves_real_code_runs_and_message
             assert created["wake_kind"] == "message"
             assert created["namespace_change_counts"] is not None
             assert created["namespace_change_counts"]["variables"] >= 1
-            assert any(op["name"] == "work.create" for op in created["operations"])
+            work_ops = [
+                op for op in created["operations"] if op["name"] == "work.create"
+            ]
+            assert len(work_ops) == 1
+            assert work_ops[0]["external_effect"] is False
             assert created["execution_ms"] is not None
+
+            replied = by_title["Reply to operator"]
+            assert any(op["external_effect"] is True for op in replied["operations"])
 
             silent = by_title["Check current count"]
             assert silent["head_call"] is None
@@ -105,25 +113,26 @@ async def test_conversation_full_activity_interleaves_real_code_runs_and_message
 
             failed = by_title["Read missing key"]
             assert failed["status"] == "failed"
+            assert failed["error"]
 
             # Paged reads cover the exact same sequence with no duplicates or gaps.
             paged = []
             cursor = None
             while True:
-                params: dict[str, object] = {"include_activity": "true", "limit": 2}
+                params: dict[str, object] = {"limit": 2}
                 if cursor is not None:
                     params["cursor"] = cursor
                 page_resp = await host.http.get(
-                    f"/ui-api/v1/contexts/{context}/channels/{channel}/messages",
+                    f"/ui-api/v1/contexts/{context}/channels/{channel}/activity",
                     params=params,
                 )
                 assert page_resp.status_code == 200, page_resp.text
                 page = page_resp.json()
-                paged.extend(page["activity"])
+                paged.extend(page["items"])
                 if not page["has_more"]:
                     break
                 cursor = page["next_cursor"]
                 assert cursor is not None
             assert [item["order_key"] for item in paged] == [
-                item["order_key"] for item in full_body["activity"]
+                item["order_key"] for item in full_body["items"]
             ]

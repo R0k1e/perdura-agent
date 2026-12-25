@@ -17,12 +17,12 @@ from perdura.api.http.streaming import ServerSentEventResponse, event_stream_res
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.dashboard.channels import (
     DashboardChannel,
+    DashboardChannelActivityPage,
     DashboardChannelListResponse,
-    DashboardChannelMessagePage,
     DashboardChannelSeen,
     DashboardMarkChannelSeenRequest,
 )
-from perdura.contracts.messaging.channels import ChannelEvent
+from perdura.contracts.messaging.channels import ChannelEvent, ChannelMessagePage
 from perdura.contracts.public.channels.commands import (
     MarkChannelSeenRequest,
     MessageReceipt,
@@ -67,7 +67,7 @@ async def list_channels(
 
 @router.get(
     "/{channel_id}/messages",
-    response_model=DashboardChannelMessagePage,
+    response_model=ChannelMessagePage,
     operation_id="dashboard_channels.messages",
 )
 async def list_messages(
@@ -77,33 +77,46 @@ async def list_messages(
     services: ApplicationServicesDep,
     limit: int = Query(200, ge=1, le=200),
     cursor: str | None = None,
-    include_activity: bool = Query(default=False),
-) -> DashboardChannelMessagePage:
-    call_context = request_call_context(
-        request, source_plane=BoundarySourcePlane.DASHBOARD
-    )
-    if include_activity:
-        return await invoke_application(
-            request,
-            services.channels.list_activity_page(
-                ContextId(context_id),
-                ChannelId(channel_id),
-                limit=limit,
-                cursor=cursor,
-                call_context=call_context,
-            ),
-        )
-    view = await invoke_application(
+) -> ChannelMessagePage:
+    return await invoke_application(
         request,
         services.channels.list_messages(
             ContextId(context_id),
             ChannelId(channel_id),
             limit=limit,
             cursor=None if cursor is None else MessageId(cursor),
-            call_context=call_context,
+            call_context=request_call_context(
+                request, source_plane=BoundarySourcePlane.DASHBOARD
+            ),
         ),
     )
-    return DashboardChannelMessagePage.model_validate(view.model_dump())
+
+
+@router.get(
+    "/{channel_id}/activity",
+    response_model=DashboardChannelActivityPage,
+    operation_id="dashboard_channels.activity",
+)
+async def list_activity(
+    request: Request,
+    context_id: str,
+    channel_id: str,
+    services: ApplicationServicesDep,
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = None,
+) -> DashboardChannelActivityPage:
+    return await invoke_application(
+        request,
+        services.channels.list_activity_page(
+            ContextId(context_id),
+            ChannelId(channel_id),
+            limit=limit,
+            cursor=cursor,
+            call_context=request_call_context(
+                request, source_plane=BoundarySourcePlane.DASHBOARD
+            ),
+        ),
+    )
 
 
 @router.post(

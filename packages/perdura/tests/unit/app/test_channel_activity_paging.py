@@ -10,9 +10,17 @@ from pathlib import Path
 import pytest
 from helpers.channel_runtime import ChannelRuntime
 from helpers.context_store import CONTEXT
-from helpers.conversation_rows import AGENT, PERSON
+from helpers.conversation_rows import AGENT, PERSON, channel_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.long_context_reads import call_context
+from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import (
+    EventFunctionAction,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    TimerEverySource,
+)
 from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.contracts.dashboard.channels import DashboardChannelActivityKind
 from perdura.contracts.dashboard.code_runs import (
@@ -32,14 +40,29 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunRecord,
     CodeRunSettlement,
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
 )
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
-from perdura.primitive.identities import EndpointId, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    ChannelId,
+    EndpointId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    SubscriptionId,
+)
 from returns.result import Failure
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 _CHANNEL = operator_channel_id(CONTEXT)
+_SIDE_CHANNEL = ChannelId("side-channel")
+_DEFAULT_COUNTS = StepNamespaceChangeCounts(variables=1, functions=0, handles=0)
 
 
 @asynccontextmanager
@@ -55,10 +78,15 @@ async def _opened(
 
 
 def _message(
-    sender: EndpointId, text: str, *, at: float, message_id: str
+    sender: EndpointId,
+    text: str,
+    *,
+    at: float,
+    message_id: str,
+    channel_id: ChannelId = _CHANNEL,
 ) -> PostedCommunicationMessage:
     return PostedCommunicationMessage(
-        channel_id=_CHANNEL,
+        channel_id=channel_id,
         message_id=MessageId(message_id),
         sender_endpoint_id=sender,
         content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
@@ -69,27 +97,60 @@ def _message(
     )
 
 
-_DEFAULT_COUNTS = StepNamespaceChangeCounts(variables=1, functions=0, handles=0)
+def _channel_inference(
+    operation_id: str,
+    *,
+    channel_id: ChannelId = _CHANNEL,
+    input_message_id: str = "m-1",
+) -> InferenceAdmission:
+    return InferenceAdmission(
+        context_id=CONTEXT,
+        origin=ContextInferenceOrigin(
+            operation_id=OperationId(operation_id),
+            input_message_id=MessageId(input_message_id),
+        ),
+        admission_message_id=MessageId(f"adm-{operation_id}"),
+        admitted_at=OccurredAt(1.0),
+        request_message_id=MessageId(input_message_id),
+        communication_origin=RunCommunicationOrigin(
+            channel_id=channel_id,
+            source_context_id=CONTEXT,
+            message_id=MessageId(input_message_id),
+        ),
+        configuration_ref=RunConfigurationRef(sha256="0" * 64, size=1),
+        request_flags=RequestFlags(),
+        permission_goal_epoch=0,
+        goal_revision=0,
+        responsible_endpoint_id=context_endpoint_id(CONTEXT),
+        lifecycle=InferenceLifecycle(),
+    )
 
 
 def _code_run_rows(
     *,
     seq: int,
     submitted_at: float,
+    inference_id: str | None = "inf-main",
+    subscription_id: SubscriptionId | None = None,
     execution_ms: int | None = 1500,
+    settled: bool = True,
     origin: CodeRunOrigin = CodeRunOrigin.INFERENCE,
     title: str | None = None,
     head_call: str | None = "await work.create(...)",
     outcome: CodeRunOutcome = CodeRunOutcome.SUCCEEDED,
     counts: StepNamespaceChangeCounts | None = _DEFAULT_COUNTS,
-) -> tuple[CodeRunRecord, CodeRunSettlement]:
+) -> tuple[CodeRunRecord, ...]:
     code_run_id = CodeRunId(f"r{seq:012d}")
     submitted_id = MessageId(f"sub-{seq}")
     claim_id = MessageId(f"claim-{seq}")
-    settled_id = MessageId(f"settled-{seq}")
-    started_at = OccurredAt(submitted_at) if execution_ms is not None else None
+    settled_id = MessageId(f"settled-{seq}") if settled else None
+    started_at = (
+        OccurredAt(submitted_at) if (execution_ms is not None or not settled) else None
+    )
     settled_at = (
-        OccurredAt(submitted_at + execution_ms / 1000.0)
+        None
+        if not settled
+        else OccurredAt(submitted_at + execution_ms / 1000.0)
         if execution_ms is not None
         else OccurredAt(submitted_at)
     )
@@ -99,14 +160,18 @@ def _code_run_rows(
         submitted_message_id=submitted_id,
         submitted_at=OccurredAt(submitted_at),
         origin=origin,
+        inference_id=None if inference_id is None else OperationId(inference_id),
+        subscription_id=subscription_id,
         title=title,
         claim_id=claim_id,
         started_at=started_at,
         settled_message_id=settled_id,
         settled_at=settled_at,
         head_call=head_call,
-        namespace_change_counts=counts,
+        namespace_change_counts=counts if settled else None,
     )
+    if not settled:
+        return (record,)
     settlement = CodeRunSettlement(
         claim=CodeRunClaim(
             code_run_id=code_run_id,
@@ -116,7 +181,7 @@ def _code_run_rows(
         outcome=outcome,
         detail="boom" if outcome is CodeRunOutcome.FAILED else "",
     )
-    return record, settlement
+    return (record, settlement)
 
 
 async def test_activity_paging_preserves_commit_order_at_equal_timestamps(
@@ -126,6 +191,7 @@ async def test_activity_paging_preserves_commit_order_at_equal_timestamps(
         same_time = 1_700_000_100.0
         await context.store.step(
             lambda tx: tx.put(
+                _channel_inference("inf-main", input_message_id="m-1"),
                 _message(PERSON, "Question", at=same_time, message_id="m-1"),
                 *_code_run_rows(
                     seq=0,
@@ -150,14 +216,13 @@ async def test_activity_paging_preserves_commit_order_at_equal_timestamps(
         ).unwrap()
         assert page_one.has_more is True
         assert page_one.next_cursor is not None
-        assert page_one.activity is not None
         assert [
             item.code_run.title
             if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
             else item.message.message_id
             if item.message
             else None
-            for item in page_one.activity
+            for item in page_one.items
         ] == ["Follow up", "m-2"]
 
         page_two = (
@@ -171,20 +236,16 @@ async def test_activity_paging_preserves_commit_order_at_equal_timestamps(
         ).unwrap()
         assert page_two.has_more is False
         assert page_two.next_cursor is None
-        assert page_two.activity is not None
         assert [
             item.code_run.title
             if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
             else item.message.message_id
             if item.message
             else None
-            for item in page_two.activity
+            for item in page_two.items
         ] == ["Inspect input", "m-1"]
 
-        oldest_first = [
-            *reversed(page_two.activity),
-            *reversed(page_one.activity),
-        ]
+        oldest_first = [*reversed(page_two.items), *reversed(page_one.items)]
         assert [item.order_key for item in oldest_first] == sorted(
             item.order_key for item in oldest_first
         )
@@ -196,6 +257,7 @@ async def test_activity_hides_maintenance_and_computes_complete_group_duration(
     async with _opened(tmp_path) as (context, channels):
         await context.store.step(
             lambda tx: tx.put(
+                _channel_inference("inf-main", input_message_id="m-start"),
                 _message(PERSON, "Start", at=10.0, message_id="m-start"),
                 *_code_run_rows(
                     seq=0,
@@ -227,21 +289,154 @@ async def test_activity_hides_maintenance_and_computes_complete_group_duration(
             )
         ).unwrap()
         assert page.has_more is False
-        assert page.activity is not None
         code_items = [
             item
-            for item in page.activity
+            for item in page.items
             if item.kind is DashboardChannelActivityKind.CODE_RUN
         ]
         assert [item.code_run.title for item in code_items if item.code_run] == [
             "Second step",
             "First step",
         ]
-        # Maintenance was excluded, so the two runs form one complete group of 400 + 1600 ms.
         assert [item.group_duration_ms for item in code_items] == [2000, 2000]
         assert code_items[0].code_run is not None
         assert code_items[0].code_run.status is DashboardCodeRunStatus.FAILED
-        assert code_items[0].code_run.wake_kind is DashboardCodeRunWakeKind.CODE
+        assert code_items[0].code_run.wake_kind is DashboardCodeRunWakeKind.MESSAGE
+
+
+async def test_activity_group_duration_is_none_when_any_member_is_unmeasured_or_running(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, channels):
+        await context.store.step(
+            lambda tx: tx.put(
+                _channel_inference("inf-main", input_message_id="m-1"),
+                _message(PERSON, "Group one", at=1.0, message_id="m-1"),
+                *_code_run_rows(
+                    seq=0, submitted_at=2.0, execution_ms=400, title="Measured"
+                ),
+                *_code_run_rows(
+                    seq=1, submitted_at=3.0, execution_ms=None, title="Unmeasured"
+                ),
+                _message(AGENT, "Between", at=4.0, message_id="m-2"),
+                *_code_run_rows(
+                    seq=2, submitted_at=5.0, execution_ms=500, title="Done"
+                ),
+                *_code_run_rows(
+                    seq=3,
+                    submitted_at=6.0,
+                    execution_ms=None,
+                    settled=False,
+                    title="Still running",
+                ),
+                _message(AGENT, "End", at=7.0, message_id="m-3"),
+            )
+        )
+
+        page = (
+            await channels.list_activity_page(
+                CONTEXT, _CHANNEL, limit=50, call_context=call_context()
+            )
+        ).unwrap()
+        code_items = [
+            item
+            for item in page.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN
+        ]
+        assert len(code_items) == 4
+        # Neither group may report a partial sum when a member is unmeasured or active.
+        assert [item.group_duration_ms for item in code_items] == [
+            None,
+            None,
+            None,
+            None,
+        ]
+
+
+async def test_activity_scopes_code_runs_to_one_channel_and_excludes_other_channels_and_subscriptions(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        await context.store.step(
+            lambda tx: tx.put(
+                *channel_rows(_SIDE_CHANNEL, AGENT, PERSON),
+                timer_sub,
+                _channel_inference(
+                    "inf-a", channel_id=_CHANNEL, input_message_id="m-a1"
+                ),
+                _channel_inference(
+                    "inf-b", channel_id=_SIDE_CHANNEL, input_message_id="m-b1"
+                ),
+                _message(
+                    PERSON, "Ask A", at=10.0, message_id="m-a1", channel_id=_CHANNEL
+                ),
+                *_code_run_rows(
+                    seq=0,
+                    submitted_at=11.0,
+                    inference_id="inf-a",
+                    title="Work for channel A",
+                ),
+                _message(
+                    PERSON,
+                    "Ask B",
+                    at=12.0,
+                    message_id="m-b1",
+                    channel_id=_SIDE_CHANNEL,
+                ),
+                *_code_run_rows(
+                    seq=1,
+                    submitted_at=13.0,
+                    inference_id="inf-b",
+                    title="Work for channel B",
+                ),
+                *_code_run_rows(
+                    seq=2,
+                    submitted_at=14.0,
+                    inference_id=None,
+                    subscription_id=timer_sub_id,
+                    origin=CodeRunOrigin.SUBSCRIPTION,
+                    title="Timer tick",
+                ),
+            )
+        )
+
+        page_a = (
+            await channels.list_activity_page(
+                CONTEXT, _CHANNEL, limit=50, call_context=call_context()
+            )
+        ).unwrap()
+        page_b = (
+            await channels.list_activity_page(
+                CONTEXT, _SIDE_CHANNEL, limit=50, call_context=call_context()
+            )
+        ).unwrap()
+
+        runs_a = [
+            item.code_run.title
+            for item in page_a.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+        ]
+        runs_b = [
+            item.code_run.title
+            for item in page_b.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+        ]
+        assert runs_a == ["Work for channel A"]
+        assert runs_b == ["Work for channel B"]
 
 
 async def test_activity_rejects_malformed_cursor(tmp_path: Path) -> None:
@@ -260,8 +455,9 @@ async def test_activity_pages_2000_executions_without_scanning_whole_context(
     tmp_path: Path,
 ) -> None:
     async with _opened(tmp_path) as (context, channels):
-        rows: list[PostedCommunicationMessage | CodeRunRecord | CodeRunSettlement] = [
-            _message(PERSON, "Run a long batch", at=1.0, message_id="m-open")
+        rows: list[object] = [
+            _channel_inference("inf-main", input_message_id="m-open"),
+            _message(PERSON, "Run a long batch", at=1.0, message_id="m-open"),
         ]
         for index in range(2_000):
             rows.extend(
@@ -287,15 +483,13 @@ async def test_activity_pages_2000_executions_without_scanning_whole_context(
         ).unwrap()
         first_ms = (time.perf_counter() - t0) * 1000.0
 
-        assert first.activity is not None
-        assert len(first.activity) == 50
+        assert len(first.items) == 50
         assert first.has_more is True
         assert first.next_cursor is not None
-        assert first.activity[0].kind is DashboardChannelActivityKind.MESSAGE
-        assert first.activity[0].message is not None
-        assert first.activity[0].message.message_id == "m-close"
-        # Group continues onto older pages, so server does not invent a partial duration.
-        assert first.activity[1].group_duration_ms is None
+        assert first.items[0].kind is DashboardChannelActivityKind.MESSAGE
+        assert first.items[0].message is not None
+        assert first.items[0].message.message_id == "m-close"
+        assert first.items[1].group_duration_ms is None
 
         t1 = time.perf_counter()
         second = (
@@ -309,10 +503,9 @@ async def test_activity_pages_2000_executions_without_scanning_whole_context(
         ).unwrap()
         second_ms = (time.perf_counter() - t1) * 1000.0
 
-        assert second.activity is not None
-        assert len(second.activity) == 50
+        assert len(second.items) == 50
         assert second.has_more is True
-        assert second.activity[0].order_key < first.activity[-1].order_key
-        assert second.activity[0].code_run is not None
-        assert second.activity[0].code_run.number == 1950
+        assert second.items[0].order_key < first.items[-1].order_key
+        assert second.items[0].code_run is not None
+        assert second.items[0].code_run.number == 1950
         assert first_ms < 5000.0 and second_ms < 5000.0

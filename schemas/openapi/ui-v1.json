@@ -1897,6 +1897,44 @@
         "title": "ChannelMessageOriginView",
         "type": "object"
       },
+      "ChannelMessagePage": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "messages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChannelMessageView"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "stream_cursor": {
+            "title": "Stream Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "stream_cursor"
+        ],
+        "title": "ChannelMessagePage",
+        "type": "object"
+      },
       "ChannelMessageReplyParentView": {
         "description": "What a Message answers, stated where the answer is read.\n\nA consumer cannot be asked to find the parent among the pages it happens to\nhold: an older reply's parent is routinely outside all of them.",
         "properties": {
@@ -3877,39 +3915,18 @@
         "title": "DashboardChannelActivityKind",
         "type": "string"
       },
-      "DashboardChannelListResponse": {
-        "items": {
-          "$ref": "#/components/schemas/DashboardChannel"
-        },
-        "title": "DashboardChannelListResponse",
-        "type": "array"
-      },
-      "DashboardChannelMessagePage": {
+      "DashboardChannelActivityPage": {
         "properties": {
-          "activity": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/DashboardChannelActivityItem"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Activity"
-          },
           "has_more": {
             "title": "Has More",
             "type": "boolean"
           },
-          "messages": {
+          "items": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/ChannelMessageView"
+              "$ref": "#/components/schemas/DashboardChannelActivityItem"
             },
-            "title": "Messages",
+            "title": "Items",
             "type": "array"
           },
           "next_cursor": {
@@ -3932,8 +3949,15 @@
           "has_more",
           "stream_cursor"
         ],
-        "title": "DashboardChannelMessagePage",
+        "title": "DashboardChannelActivityPage",
         "type": "object"
+      },
+      "DashboardChannelListResponse": {
+        "items": {
+          "$ref": "#/components/schemas/DashboardChannel"
+        },
+        "title": "DashboardChannelListResponse",
+        "type": "array"
       },
       "DashboardChannelParticipant": {
         "properties": {
@@ -4665,14 +4689,7 @@
             ]
           },
           "wake_kind": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardCodeRunWakeKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/DashboardCodeRunWakeKind"
           },
           "work_item_transitions": {
             "default": [],
@@ -4689,6 +4706,7 @@
           "number",
           "inference_id",
           "origin",
+          "wake_kind",
           "title",
           "status",
           "submitted_at",
@@ -11142,6 +11160,11 @@
               }
             ],
             "title": "Error Summary"
+          },
+          "external_effect": {
+            "default": false,
+            "title": "External Effect",
+            "type": "boolean"
           },
           "name": {
             "title": "Name",
@@ -30331,6 +30354,175 @@
         ]
       }
     },
+    "/ui-api/v1/contexts/{context_id}/channels/{channel_id}/activity": {
+      "get": {
+        "operationId": "dashboard_channels.activity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "title": "Channel Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardChannelActivityPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "List Activity",
+        "tags": [
+          "channels"
+        ]
+      }
+    },
     "/ui-api/v1/contexts/{context_id}/channels/{channel_id}/events": {
       "get": {
         "operationId": "dashboard_channels.events",
@@ -30537,16 +30729,6 @@
               ],
               "title": "Cursor"
             }
-          },
-          {
-            "in": "query",
-            "name": "include_activity",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Include Activity",
-              "type": "boolean"
-            }
           }
         ],
         "responses": {
@@ -30554,7 +30736,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardChannelMessagePage"
+                  "$ref": "#/components/schemas/ChannelMessagePage"
                 }
               }
             },
