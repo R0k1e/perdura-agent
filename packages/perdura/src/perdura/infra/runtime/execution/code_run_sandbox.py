@@ -129,10 +129,11 @@ class ResidentCodeRunExecutor:
         *,
         on_namespace_reads: Callable[[tuple[str, ...]], None] | None = None,
     ) -> CodeRunSettlement:
-        restore_notes, self._restore_notes = self._restore_notes, ()
         settlement = await self._settle(
             submission, claim, on_namespace_reads=on_namespace_reads
         )
+        # Code cancelled before it was sent leaves the notes for the next.
+        restore_notes, self._restore_notes = self._restore_notes, ()
         if not restore_notes:
             return settlement
         return settlement.model_copy(

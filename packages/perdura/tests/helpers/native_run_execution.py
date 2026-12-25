@@ -138,8 +138,9 @@ class CallbackCodeRuns:
         await settle(settlement)
         return settlement
 
-    async def cancel(self, claim: CodeRunClaim) -> None:
+    async def cancel(self, claim: CodeRunClaim) -> bool:
         self.cancelled.append(claim)
+        return True
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return {}

@@ -1756,8 +1756,8 @@ class _ResidentCodeRuns:
     def accepts_code(self) -> bool:
         return self._process.accepts_code
 
-    async def cancel(self, claim: CodeRunClaim) -> None:
-        await self._process.cancel_code(str(claim.claim_id))
+    async def cancel(self, claim: CodeRunClaim) -> bool:
+        return await self._process.cancel_code(str(claim.claim_id))
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return self._process.code_run_positions()
