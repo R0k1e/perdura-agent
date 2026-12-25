@@ -149,13 +149,22 @@ A leaving's item is exact: a path, a `host:port`, a package, or a one-shot
 command's argv in its cwd. Allow once admits that item for the one
 Operation whose call waits on the card, and for no other Operation. A
 subscription's observations and actions read the Context's workspace grants.
-A workspace answer records the chosen scope on the requesting Context. It
-covers that Context's later calls, inferences, CodeRuns and subscription
-firings, whatever its instructions say, across Host restarts until the
-Context closes. It is durable Context state, recorded through the Context's
-records and read from its snapshot. A child Agent starts with its parent's
-workspace grants as they stand at its creation, at every level; a child's
-later answers stay on that child and reach no parent or sibling. Always allow updates the
+A workspace answer records the chosen scope (and grant timestamp) on the
+requesting Context. It covers that Context's later calls, inferences, CodeRuns
+and subscription firings, whatever its instructions say, across Host restarts
+until the Context closes or the entry is revoked. It is durable Context state,
+recorded through the Context's records and read from its snapshot. Listing
+active task permissions reads only the `CONTEXT` and `WORKSPACE_GRANTS` rows of
+each open Context without loading full state or history, naming any unreadable
+Context separately without failing the list. A Context Command revokes one
+exact workspace grant entry idempotently on commit, clears in-memory approval
+caches, advances the Context's permission revision, reconciles file watches,
+and stops running code and replaces the resident process when held file or
+network authority narrows—matching always-allow revocation. A child Agent
+starts with its parent's workspace grants as they stand at its creation, at
+every level; a child's later answers stay on that child and reach no parent or
+sibling, and revoking a parent's grant does not remove the independent copy
+held by an already-created child. Always allow updates the
 instance's revocable list of leaving grants and applies under either approval
 policy. Deny stores no grant: it answers later identical requests of the same
 work, and ends when a Run of the Context returns or finally fails, or when its

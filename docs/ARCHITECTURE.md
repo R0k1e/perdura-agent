@@ -190,9 +190,14 @@ an always-allow entry, and an all-objects grant do not authorize an account.
 A grant answered on a card is either once, for one Operation, or for the
 workspace. A workspace grant is durable state of the requesting Context,
 recorded through its normal records and read from its snapshot; it survives
-Host restarts and ends when the Context closes. A child Agent starts with its
+Host restarts and ends when the Context closes or when a Context Command
+revokes that exact entry. Revoking a workspace grant commits before answering,
+clears runtime caches, and enforces the same effect on running code,
+connections and file watches as revoking an always-allow entry; listing reads
+only open Context metadata and grant rows. A child Agent starts with its
 parent's workspace grants as they stand at its creation, at every level; a
-grant made later stays on the Context that received it. Neither scope depends
+grant made or revoked later affects only the Context it targets and does not
+alter an already-created child's copy. Neither scope depends
 on the instructions. Continuing
 object rules inherit through lineage. A leaving under on-request records or reuses one
 approval and the work waits. A call made by a CodeRun waits inside that

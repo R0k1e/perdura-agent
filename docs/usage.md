@@ -199,8 +199,14 @@ choices:
 - **Allow, don't ask again in this task** covers the item for that workspace
   or helper Agent, including its scheduled continuations, and is kept when the
   Host restarts, when a Run ends and when its instructions change. It ends
-  when that Agent closes. A helper Agent started afterwards begins with it; one
-  already running, the parent and other helpers do not get it.
+  when that Agent closes or when you revoke it in **Settings → Permissions**
+  (where per-task grants appear below permanently allowed actions, grouped by
+  open workspace or helper Agent). Revoking one takes effect immediately—future
+  calls ask again, and running code, open connections or file watches that
+  depended on it behave the same as when a permanently allowed action is
+  revoked. A helper Agent started afterwards does not inherit a revoked grant;
+  one already running keeps its own separate entry until you revoke it or that
+  helper closes.
 - **Allow, never ask again** is stored on the instance, works under either
   policy and can be revoked in Permissions settings.
 - **Deny, tell the Agent what to do instead…** ends the pending call without
