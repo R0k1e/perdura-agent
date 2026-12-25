@@ -105,7 +105,6 @@ export function ModelRegistryEditor({
   detailContent,
   detailToolbar,
   duplicateNames,
-  emptyDetail,
   emptyTitle,
   listFooter,
   modelStatus,
@@ -130,7 +129,6 @@ export function ModelRegistryEditor({
   detailContent?: ReactNode;
   detailToolbar?: ReactNode;
   duplicateNames: ReadonlySet<string>;
-  emptyDetail: string;
   emptyTitle: string;
   listFooter?: ReactNode;
   modelStatus?: (model: ModelRegistryDraft) => ModelListStatus;
@@ -594,7 +592,6 @@ export function ModelRegistryEditor({
             {models.length === 0 ? (
               <Grid columns="implicit" gap="tight" className="settings-empty-note">
                 <strong>{emptyTitle}</strong>
-                {emptyDetail ? <small>{emptyDetail}</small> : null}
               </Grid>
             ) : null}
             {models.map((model, index) => {

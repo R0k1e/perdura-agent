@@ -195,9 +195,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
   if (status.attachedOrigin) {
     return (
       <RuntimeHealthGate
-        enabled
         opensWhen="answered"
-        profile="startup"
         queryKey={["desktop-runtime", "health", status.attachedOrigin]}
         renderFailure={({ apiRootUrl, failure, refetch, report }) => (
           <BootCard>
@@ -249,9 +247,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
 
   return (
     <RuntimeHealthGate
-      enabled
       opensWhen="answered"
-      profile="startup"
       queryKey={["desktop-runtime", "health"]}
       renderFailure={({ apiRootUrl, failure, refetch, report }) => (
         <BootCard>

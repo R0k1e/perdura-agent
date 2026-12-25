@@ -1,4 +1,4 @@
-import type { LeafCardTone } from "@/primitives/LeafCard";
+import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardCodeRunStatus, DashboardCodeRunViewOutput, OperationOutcome } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { formatSpan } from "@/primitives/span";
@@ -41,7 +41,7 @@ export function operationOutcomeLabel(outcome: OperationOutcome): string {
   return t(`workbench.codeRun.operationOutcome.${outcome}`);
 }
 
-const CODE_RUN_TONE: Readonly<Record<DashboardCodeRunStatus, LeafCardTone>> = {
+const CODE_RUN_TONE: Readonly<Record<DashboardCodeRunStatus, StatusTone>> = {
   queued: "neutral",
   running: "active",
   succeeded: "done",
@@ -51,7 +51,7 @@ const CODE_RUN_TONE: Readonly<Record<DashboardCodeRunStatus, LeafCardTone>> = {
   needs_decision: "wait",
 };
 
-export function codeRunTone(status: DashboardCodeRunStatus): LeafCardTone {
+export function codeRunTone(status: DashboardCodeRunStatus): StatusTone {
   return CODE_RUN_TONE[status];
 }
 

@@ -61,11 +61,11 @@ it("states a failed model request's reason in the reader's language, with what t
 
 it("keeps a delivered version visible when the item reopens", () => {
   const item = { work_item_id: "report", goal: "Publish", phase: "completed" as const, result_version: 2, wait: null };
-  expect(planItemStatus(item, [item]).tone).toBe("done");
-  expect(planItemStatus(item, [item]).word).toContain("v2");
+  expect(planItemStatus(item).tone).toBe("done");
+  expect(planItemStatus(item).word).toContain("v2");
   const reopened = { ...item, phase: "active" as const };
-  expect(planItemStatus(reopened, [reopened]).tone).toBe("active");
-  expect(planItemStatus(reopened, [reopened]).word).toContain("v2");
+  expect(planItemStatus(reopened).tone).toBe("active");
+  expect(planItemStatus(reopened).word).toContain("v2");
 });
 
 it.each([Locale.EN, Locale.ZH_CN])("states a settled Run's time and a failed model request's elapsed time in the shared span format of %s", async (locale) => {

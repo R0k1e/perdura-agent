@@ -14,7 +14,7 @@ import { Button } from "@/primitives/Button";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
 import { PageHead } from "@/shell/PageHead";
 import { ProductSection } from "@/shell/ProductPage";
-import { useContextProgressQuery, useContextResultsQuery, useContextRunsQuery } from "@/domains/personal/contextQueries";
+import { useContextResultsQuery, useContextRunsQuery } from "@/domains/personal/contextQueries";
 import { ContextQueryView, SourceUnavailable } from "@/domains/personal/ContextQueryView";
 import { planItemStatus } from "@/domains/personal/pageStatus";
 
@@ -28,15 +28,14 @@ type Navigate = (target: ContextTarget, page?: ContextPage, focus?: ContextFocus
 export function ContextWorkItemDetail({ target, workItemId, onNavigate }: { target: ContextTarget; workItemId: string; onNavigate: Navigate }) {
   const { api } = useConnectionApi(target.connectionId);
   const live = { ...target, inferenceId: null };
-  const progress = useContextProgressQuery(api, live);
   const detail = useQuery({ queryKey: [...queryKeys.contextScope(target.connectionId, target.contextId), "work-item", workItemId], queryFn: ({ signal }) => dashboardContextWorkItem(target.contextId, workItemId, { signal }, requireApiClient(api, "Context WorkItem").fetch), enabled: api !== null });
   const runs = useContextRunsQuery(api, live);
   const results = useContextResultsQuery(api, live);
   if (api === null) return <SourceUnavailable />;
   const runName = (inferenceId: string) => interactionTitle(runs.data?.items.find((run) => run.inference_id === inferenceId)?.name ?? inferenceId);
-  return <ContextQueryView connectionId={target.connectionId} query={progress}>{(document) => <ContextQueryView connectionId={target.connectionId} query={detail}>{(item) => {
+  return <ContextQueryView connectionId={target.connectionId} query={detail}>{(item) => {
     return <Grid as="article" columns="single" gap="0" className="subject-page subject-sections">
-      <PageHead title={item.goal} status={item.phase === "cancelled" && (item.cancellation_outcome === "failed" || item.cancellation_outcome === "abandoned") ? { tone: item.cancellation_outcome === "failed" ? "danger" : "neutral", word: t(`personal.workCancellation.${item.cancellation_outcome}`) } : planItemStatus(item, document.work_items)} meta={item.created_by_inference_id == null ? [] : [t("personal.createdByRun", { name: runName(item.created_by_inference_id) })]} />
+      <PageHead title={item.goal} status={item.phase === "cancelled" && (item.cancellation_outcome === "failed" || item.cancellation_outcome === "abandoned") ? { tone: item.cancellation_outcome === "failed" ? "danger" : "neutral", word: t(`personal.workCancellation.${item.cancellation_outcome}`) } : planItemStatus(item)} meta={item.created_by_inference_id == null ? [] : [t("personal.createdByRun", { name: runName(item.created_by_inference_id) })]} />
       <Grid columns="single" gap="page" className="subject-sections">
         {item.done_when === null ? null : <ProductSection title={t("personal.completionConditions")}><Grid as="ul" columns="single" gap="tight" className="subject-bullets">{item.done_when.map((condition, index) => <li key={index}>{condition}</li>)}</Grid></ProductSection>}
         <ProductSection title={t("personal.views.results")}>{item.result_ids.length === 0 ? <SectionEmptyNote statement={t("personal.planItemNoResults")} /> : <ul className="subject-rows">{item.result_ids.map((submissionId) => <li key={submissionId}><Button variant="link" onClick={() => onNavigate(live, "progress", { kind: "submission", submissionId })}>{results.data?.items.find((submission) => submission.result_id === submissionId)?.title ?? t("personal.openResult")}</Button></li>)}</ul>}</ProductSection>
@@ -52,5 +51,5 @@ export function ContextWorkItemDetail({ target, workItemId, onNavigate }: { targ
         </li>)}</ol>}</ProductSection>
       </Grid>
     </Grid>;
-  }}</ContextQueryView>}</ContextQueryView>;
+  }}</ContextQueryView>;
 }

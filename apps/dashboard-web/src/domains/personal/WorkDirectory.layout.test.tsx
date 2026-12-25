@@ -15,7 +15,7 @@ vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: null 
 describe("work directory card layout", () => {
   const renderPage = useStyledPage();
   it("gives every management-menu action the same normal, hover and disabled treatment", async () => {
-    const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<div className="popover-surface workspace-directory-menu"><div className="personal-work-action-list"><WorkPinButton pinned={false} label="Pin" onToggle={() => {}} /><WorkPinButton pinned label="Unpin" onToggle={() => {}} /><Button variant="row">Archive</Button><Button variant="row" disabled>Unavailable management action</Button></div></div>) });
+    const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<div className="popover-surface workspace-directory-menu"><div className="personal-work-action-list"><WorkPinButton pinned={false} label="Pin" onToggle={() => {}} /><WorkPinButton pinned label="Unpin" onToggle={() => {}} /><Button role="menuitem" variant="row">Archive</Button><Button role="menuitem" variant="row" disabled>Unavailable management action</Button></div></div>) });
     const colors = await page.evaluate(() => {
       const probe = document.createElement("span"); document.body.append(probe);
       const color = (token: string) => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
@@ -23,17 +23,16 @@ describe("work directory card layout", () => {
     });
     for (const label of ["Pin", "Unpin", "Archive"]) {
       await page.mouse.move(1000, 800);
-      const action = page.getByRole("button", { name: label, exact: true });
+      const action = page.getByRole("menuitem", { name: label, exact: true });
       await expect.poll(() => action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.ink);
       await action.hover(); await expect.poll(() => action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.accent);
       await page.mouse.down(); expect(await action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.accent); await page.mouse.up();
     }
-    const disabled = page.getByRole("button", { name: "Unavailable management action", exact: true });
+    const disabled = page.getByRole("menuitem", { name: "Unavailable management action", exact: true });
     expect(await disabled.evaluate((element) => getComputedStyle(element).color)).toBe(colors.muted);
     expect(await disabled.evaluate((element) => parseFloat(getComputedStyle(element).opacity))).toBeLessThan(1);
-    await page.keyboard.press("Tab"); const pin = page.getByRole("button", { name: "Pin", exact: true }); await pin.focus();
+    await page.keyboard.press("Tab"); const pin = page.getByRole("menuitem", { name: "Pin", exact: true }); await pin.focus();
     expect(await pin.evaluate((element) => parseFloat(getComputedStyle(element).outlineWidth))).toBeGreaterThan(0);
-    expect(await page.getByRole("button", { name: "Unpin", exact: true }).getAttribute("aria-pressed")).toBe("true");
   });
   it("keeps explicit work actions accented across interaction states and disabled actions muted", async () => {
     const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<><LayoutCard recordId="work" title="Research" description={null} status="Waiting" onOpen={() => {}} openLabel="Open work" actions={null} statistics={null} /><Button variant="link" disabled>Unavailable action</Button></>) });

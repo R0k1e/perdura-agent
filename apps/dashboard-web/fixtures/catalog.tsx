@@ -23,10 +23,9 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
 import { Button } from "@/primitives/Button";
 import {
-  FeedList, FeedRow, FilterToolbar, LayoutBadge, LayoutCard, LoadingState, PageHeader,
+  FeedList, FeedRow, FilterToolbar, LayoutCard, LoadingState, PageHeader,
   PageTabs, RowList, SectionHeading, StatStrip,
 } from "@/primitives/DashboardLayout";
-import { IdentityChip } from "@/primitives/IdentityChip";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { SearchField } from "@/primitives/SearchField";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
@@ -97,7 +96,7 @@ function RequestExample() {
 function WorkRowExample({ overview = false }: { overview?: boolean }) {
   return <div className="receipt-directory-table">
     <WorkRowLabels name={t(overview ? "personal.receiptDirectory.work" : "personal.homeNow.workspaces")} />
-    <RowList layout="divided"><DenseWorkRow title={overview ? submission.title : title} phrase={overview ? "已交付" : "等你回答 · 确认验收标准"}
+    <RowList><DenseWorkRow title={overview ? submission.title : title} phrase={overview ? "已交付" : "等你回答 · 确认验收标准"}
       tone={overview ? "done" : "attention"} elapsed={740} cost={{ value: "$0.08" }}
       messages={3} excerpt="已核对三家供应商的最新报价和配送范围。"
       results={[{ ...submission, unseen: true }]} connectionId="local" onOpen={act} /></RowList>
@@ -190,14 +189,6 @@ function EmptyExample() {
   </>;
 }
 
-function ChipsExample({ shared }: { shared: boolean }) {
-  return <div className="catalog-inline">
-    {shared ? <LayoutBadge>已归档</LayoutBadge> : <span className="chip chip--soft">已归档</span>}
-    {shared ? <LayoutBadge tone="waiting">待确认</LayoutBadge> : <span className="chip is-wait">待确认</span>}
-    <IdentityChip value="submission-comparison-2026-11-18" />
-  </div>;
-}
-
 function Pair({ title, source, original, shared }: { title: string; source: string; original: ReactNode; shared: ReactNode }) {
   return <section className="catalog-pair">
     <h2>{title}</h2>
@@ -256,7 +247,6 @@ function LayoutCatalog() {
     </Specimen>
     <Pair title="表单布局" source="设置" original={<SettingsExample />} shared={<SettingsExample />} />
     <Pair title="标签页" source="工作区导航" original={<TabsExample shared={false} />} shared={<TabsExample shared />} />
-    <Pair title="徽标与标识" source="胶囊样式与标识控件" original={<ChipsExample shared={false} />} shared={<ChipsExample shared />} />
   </main>;
 }
 

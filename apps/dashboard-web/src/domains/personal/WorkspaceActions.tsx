@@ -25,7 +25,7 @@ type Action = "archive" | "restore" | "delete" | "delete-damaged";
 type Invocation = { action: Action; owner: ContextTarget; api: ApiClient; intent: MutationIntent<{ expected_revision?: number }>; title: string | null; connectionLabel: string | null };
 const intentKey = (owner: ContextTarget, action: Action) => JSON.stringify([owner.connectionId, owner.contextId, action]);
 
-export function WorkspaceActions({ target, lifecycle, title, onAction, presentation = "list", renderActions }: { target: ContextTarget; lifecycle: string; title?: string | null; onAction?: () => void; presentation?: "list" | "menu"; renderActions?: (actions: ReactNode) => ReactNode }) {
+export function WorkspaceActions({ target, lifecycle, title, onAction, renderActions }: { target: ContextTarget; lifecycle: string; title?: string | null; onAction?: () => void; renderActions: (actions: ReactNode) => ReactNode }) {
   const { retainBackupReceipt } = useWorkspaceShellStore();
   const identityClipboard = useCopyToClipboard();
   const closeMenu = () => onAction?.();
@@ -87,24 +87,23 @@ export function WorkspaceActions({ target, lifecycle, title, onAction, presentat
     mutation.mutate({ action, owner: target, api, intent, title: workspaceTitle, connectionLabel: connectionLabel ?? null });
   };
   const identityReview = confirm === "delete-damaged" && workspaceTitle === null ? <><p><strong>{t("personal.damagedWorkspaceTechnicalId")}</strong></p><code className="field field--readonly">{target.contextId}</code><Button onClick={() => identityClipboard.copy(target.contextId)}>{t(identityClipboard.copied ? "personal.workspaceIdCopied" : "personal.copyWorkspaceId")}</Button>{identityClipboard.failed ? <p role="status">{t("personal.workspaceIdCopyFailed")}</p> : null}{connectionLabel ? <p>{t("personal.damagedWorkspaceConnection", { connection: connectionLabel })}</p> : null}</> : null;
-  const actionRole = presentation === "menu" ? "menuitem" : undefined;
   const actions = <Grid columns="implicit" gap="tight" className="personal-work-action-list" aria-busy={pending || undefined}>
     {damaged ? <>
       <p>{t("personal.damagedWorkspaceRecovery")}</p>
-      <Button role={actionRole} variant="row" disabled={api === null || pending} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete-damaged" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteDamagedWorkspace")}</Button>
-    </> : !workspace && currentLifecycle !== "closing" ? <WorkPinControl target={target} onAction={closeMenu} role={actionRole} />
+      <Button role="menuitem" variant="row" disabled={api === null || pending} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete-damaged" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteDamagedWorkspace")}</Button>
+    </> : !workspace && currentLifecycle !== "closing" ? <WorkPinControl target={target} onAction={closeMenu} />
     : currentLifecycle === "closed" ? <>
-      <Button role={actionRole} variant="row" disabled={disabled} onClick={() => invoke("restore")}><ArrowCounterClockwise size={16} aria-hidden="true" />{t("personal.restoreWorkspace")}</Button>
-      <Button role={actionRole} variant="row" disabled={disabled} aria-label={t("personal.deleteWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteWorkspace")}</Button>
+      <Button role="menuitem" variant="row" disabled={disabled} onClick={() => invoke("restore")}><ArrowCounterClockwise size={16} aria-hidden="true" />{t("personal.restoreWorkspace")}</Button>
+      <Button role="menuitem" variant="row" disabled={disabled} aria-label={t("personal.deleteWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteWorkspace")}</Button>
     </> : currentLifecycle === "open" ? <>
-      <WorkPinControl target={target} onAction={closeMenu} role={actionRole} />
-      <Button role={actionRole} variant="row" disabled={disabled} aria-label={t("personal.archiveWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "archive" }); }}><Archive size={16} aria-hidden="true" />{t("personal.archiveWorkspace")}</Button>
-    </> : currentLifecycle === "closing" ? <Button role={actionRole} variant="row" disabled>{t("personal.lifecycle.closing")}</Button>
+      <WorkPinControl target={target} onAction={closeMenu} />
+      <Button role="menuitem" variant="row" disabled={disabled} aria-label={t("personal.archiveWorkspace")} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "archive" }); }}><Archive size={16} aria-hidden="true" />{t("personal.archiveWorkspace")}</Button>
+    </> : currentLifecycle === "closing" ? <Button role="menuitem" variant="row" disabled>{t("personal.lifecycle.closing")}</Button>
       : <span role="status">{t("personal.archivedReadOnly")}</span>}
     {confirm === null ? <FailureNote failure={belongsToTarget ? mutation.error : null} /> : null}
   </Grid>;
   return <>
-    {renderActions === undefined ? actions : renderActions(actions)}
+    {renderActions(actions)}
     <ConfirmDialog review={identityReview} heightTier={confirm === "delete-damaged" ? "document" : "confirm"} open={confirm !== null} working={pending} title={t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceTitle" : confirm === "delete" ? "personal.deleteWorkspaceTitle" : "personal.archiveWorkspaceTitle", { title: workspaceTitle ?? t("personal.workspaceNameUnavailable") })} detail={[t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceDetail" : confirm === "delete" ? "personal.deleteWorkspaceDetail" : "personal.archiveWorkspaceDetail"), (confirm === "delete" || confirm === "delete-damaged") && keptFolder !== null ? t("personal.deleteWorkspaceFolderKept", { path: keptFolder }) : null].filter((part) => part !== null).join(" ")} confirmLabel={t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceConfirm" : confirm === "delete" ? "personal.deleteWorkspaceConfirm" : "personal.archiveWorkspaceConfirm")} onConfirm={() => { if (confirm !== null) invoke(confirm); }} onCancel={() => { if (!pending) setConfirmation(null); }}><FailureNote failure={belongsToTarget ? mutation.error : null} /></ConfirmDialog>
   </>;
 }

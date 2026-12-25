@@ -41,7 +41,7 @@ function HomeBlock({ block, rows, preview = false }: {
   if (rows.length === 0) return null;
   return <Grid as="section" columns="implicit" gap="tight" className="home-block" data-home-block={block} aria-labelledby={id}>
     <SectionHeading title={t(`personal.homeNow.blocks.${block}`)} metadata={rows.length} headingId={id} />
-    <div id={listId}><RowList layout="divided">{preview && !expanded ? rows.slice(0, previewRows) : rows}</RowList></div>
+    <div id={listId}><RowList>{preview && !expanded ? rows.slice(0, previewRows) : rows}</RowList></div>
     {preview && rows.length > previewRows ? <div>
       <Button variant="link" size="sm" aria-controls={listId} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {expanded ? t("personal.homeNow.showLess") : t("personal.homeNow.showAll", { count: rows.length })}
@@ -191,7 +191,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
     </FilterToolbar>
     {resultsMode ? visible.length === 0 ? <SectionEmptyNote statement={t("personal.homeNow.noMatches")} /> : <div className="receipt-directory-table">
       <WorkRowLabels name={t("personal.homeNow.workspaces")} />
-      <RowList layout="divided">{visible.map(({ item, title, activity, phrase, current, results, open }) => <DenseWorkRow
+      <RowList>{visible.map(({ item, title, activity, phrase, current, results, open }) => <DenseWorkRow
         key={item.context_id} title={title} phrase={phrase} tone={presentedStatusTone(activity)}
         messages={item.unread_count ?? 0} excerpt={item.latest_unread_excerpt} elapsed={current?.totals.active_seconds}
         cost={current === undefined ? { value: "—" } : workCost(current.totals)} results={results} connectionId={connectionId} onOpen={open} />)}</RowList>

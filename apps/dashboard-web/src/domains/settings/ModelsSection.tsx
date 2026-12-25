@@ -526,11 +526,9 @@ export function ModelsSection({
                 />
               )}
               duplicateNames={duplicateRegistryIds}
-              emptyDetail=""
               emptyTitle={t("settings.modelsSection.noRegisteredModelsTitle")}
               listFooter={registryEditable ? (
                 <LocalSubscriptionList
-                  catalogPending={false}
                   connectedProviders={new Set(modelsDraft.map((model) => model.protocol))}
                   importingProvider={null}
                   onImport={importSubscription}

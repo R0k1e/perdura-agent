@@ -94,8 +94,7 @@ table { border-collapse: collapse; }
 .subject-rows,
 .trigger-rules,
 .records-feed,
-.chat-starters > ul,
-.briefing-rows {
+.chat-starters > ul {
   list-style: none;
 }
 
@@ -123,7 +122,6 @@ table { border-collapse: collapse; }
 .perdura-notice__bubble,
 .perdura-notice-message,
 .notification-first-ask > p,
-.text-field-inline__text,
 .combobox-option__label,
 .combobox-option__description,
 .access-path,
@@ -331,7 +329,6 @@ table { border-collapse: collapse; }
 .personal-work-goal-text,
 .conversation-run-failure > .run-failure-cause,
 .run-failure-reason,
-.context-unavailable-cause,
-.briefing-rows {
+.context-unavailable-cause {
   margin: 0;
 }

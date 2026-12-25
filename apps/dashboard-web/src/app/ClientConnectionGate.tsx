@@ -72,8 +72,6 @@ export function ClientConnectionGate({ children }: PropsWithChildren) {
   return (
     <RuntimeHealthGate
       opensWhen="healthy"
-      enabled
-      profile="startup"
       queryKey={["mobile-app", "health", activeConnection?.apiBaseUrl ?? ""]}
       renderFailure={({ apiRootUrl, failure, refetch }) => (
         <Grid columns="implicit" className="runtime-boot-screen">

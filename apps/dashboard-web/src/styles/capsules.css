@@ -87,12 +87,6 @@
   background: color-mix(in srgb, var(--status-error) 8%, transparent);
 }
 
-.chip.is-wait {
-  color: var(--status-wait);
-  border-color: color-mix(in srgb, var(--status-wait) 30%, transparent);
-  background: color-mix(in srgb, var(--status-wait) 8%, transparent);
-}
-
 .pl-chip--warn {
   color: var(--status-warn);
   border-color: color-mix(in srgb, var(--status-warn) 30%, transparent);

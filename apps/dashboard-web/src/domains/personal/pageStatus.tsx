@@ -103,7 +103,7 @@ export function codeRunStatus(detail: Pick<DashboardCodeRunDetailViewOutput, "co
 type PlanItem = Pick<DashboardContextWorkItemViewOutput, "work_item_id" | "goal" | "phase" | "result_version">;
 
 /** One state phrase from the recorded phase and latest result version. */
-export function planItemStatus(item: PlanItem, _items: readonly PlanItem[]): PageHeadStatus {
+export function planItemStatus(item: PlanItem): PageHeadStatus {
   const version = item.result_version == null ? "" : ` · v${item.result_version}`;
   if (item.phase === "completed") return { tone: "done", word: t("personal.planState.done") + version };
   if (item.phase === "cancelled") return { tone: "neutral", word: t("personal.planState.cancelled") };

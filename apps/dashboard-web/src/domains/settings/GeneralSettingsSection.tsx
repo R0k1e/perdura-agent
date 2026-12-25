@@ -10,7 +10,6 @@ import type {
   LocalizedSettingsSurface,
 } from "./settingsPresentation";
 import type { ScopedSettingsTarget } from "./scopedSettingsTarget";
-import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { Select } from "@/primitives/Select";
 import type { SelectOption } from "@/primitives/Select";
 import { SettingsGroup, SettingsRow, SettingsSectionFrame } from "@/primitives/settingsDisplay";
@@ -33,8 +32,6 @@ type GeneralGroupRendererProps = {
   document: LocalizedSettingsDocument | null;
   group: LocalizedSettingsGroup;
   onSave: (patch: ScopedSettingsPatch) => Promise<void>;
-  scopedSettingsFailed: boolean;
-  scopedSettingsLoading: boolean;
   target: ScopedSettingsTarget;
 };
 
@@ -56,16 +53,12 @@ export function GeneralSettingsSection({
   backendSectionQuery,
   document,
   onSave,
-  scopedSettingsFailed,
-  scopedSettingsLoading,
   surface,
   target,
 }: {
   backendSectionQuery: BackendSectionQuery;
   document: LocalizedSettingsDocument | null;
   onSave: (patch: ScopedSettingsPatch) => Promise<void>;
-  scopedSettingsFailed: boolean;
-  scopedSettingsLoading: boolean;
   surface: LocalizedSettingsSurface;
   target: ScopedSettingsTarget;
 }) {
@@ -81,8 +74,6 @@ export function GeneralSettingsSection({
             group={group}
             key={group.id}
             onSave={onSave}
-            scopedSettingsFailed={scopedSettingsFailed}
-            scopedSettingsLoading={scopedSettingsLoading}
             target={target}
           />
         );
@@ -163,25 +154,13 @@ function renderSetupGroup({ group }: GeneralGroupRendererProps) {
   );
 }
 
-function renderScopedAvailability({
-  group,
-  scopedSettingsFailed,
-  scopedSettingsLoading,
-}: GeneralGroupRendererProps) {
+function renderScopedAvailability({ group }: GeneralGroupRendererProps) {
   return (
     <SettingsGroup
       anchorId={settingsGroupAnchorId(group.id)}
       title={group.title}
     >
-      {scopedSettingsLoading ? (
-        <LoadingIndicator label={t("settings.routeView.loadingSettings")} />
-      ) : null}
-      {scopedSettingsFailed ? (
-        <p className="status-error">{t("settings.routeView.settingsLoadError")}</p>
-      ) : null}
-      {!scopedSettingsLoading && !scopedSettingsFailed ? (
-        <p className="status-note">{t("settings.routeView.settingsUnavailable")}</p>
-      ) : null}
+      <p className="status-note">{t("settings.routeView.settingsUnavailable")}</p>
     </SettingsGroup>
   );
 }

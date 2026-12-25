@@ -80,7 +80,7 @@ describe("Settings row stacking at the DetailLayer overlay width", () => {
 // switches stay beside their label. Wide rows retain side-by-side controls.
 describe("Settings field rows", () => {
   const renderPage = useStyledPage();
-  const field = (kind: "number" | "boolean" | "timezone" | "readonly") => createElement(SettingField, { label: "Retained diagnostics", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable: true, value: null, onChange: () => undefined }) });
+  const field = (kind: "number" | "boolean" | "timezone", editable = true) => createElement(SettingField, { label: "Retained diagnostics", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable, value: null, onChange: () => undefined }) });
 
   it.each([360, 728, 1000])("keeps explanations readable with reachable controls in a %spx settings shell", async (shellWidthPx) => {
     const page = await renderPage({
@@ -117,7 +117,7 @@ describe("Settings field rows", () => {
   });
 
   it("keeps a compact read-only policy explanation above its value", async () => {
-    const page = await renderPage({ markup: `${renderToStaticMarkup(createElement(Grid, { columns: "single", className: "settings-shell", dangerouslySetInnerHTML: { __html: `${renderToStaticMarkup(field("readonly"))}` } }))}`, harnessStyles: `.settings-shell { width: 360px; }`, viewport: { width: 1200, height: 800 } });
+    const page = await renderPage({ markup: `${renderToStaticMarkup(createElement(Grid, { columns: "single", className: "settings-shell", dangerouslySetInnerHTML: { __html: `${renderToStaticMarkup(field("number", false))}` } }))}`, harnessStyles: `.settings-shell { width: 360px; }`, viewport: { width: 1200, height: 800 } });
     const geometry = await page.evaluate(() => {
       const row = document.querySelector<HTMLElement>(".setting-row--field")!;
       const label = row.querySelector<HTMLElement>(".setting-row-label")!.getBoundingClientRect();

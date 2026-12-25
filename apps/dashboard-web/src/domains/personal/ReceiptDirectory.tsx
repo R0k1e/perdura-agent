@@ -235,7 +235,7 @@ function ReceiptDirectory({ items, connectionId, onNavigate, order }: {
   order: WorkListOrder;
 }) {
   const byRecency = (left: ListEntry, right: ListEntry) => recency(right) - recency(left);
-  const rows = (entries: readonly ListEntry[]) => <RowList layout="divided">{[...entries].sort((left, right) =>
+  const rows = (entries: readonly ListEntry[]) => <RowList>{[...entries].sort((left, right) =>
     (order === "recent" ? 0 : entryOrder(left) - entryOrder(right)) || byRecency(left, right)
   ).map(entry => isConversation(entry)
     ? <ConversationRow key={entryKey(entry)} entry={entry} connectionId={connectionId} onNavigate={onNavigate} />

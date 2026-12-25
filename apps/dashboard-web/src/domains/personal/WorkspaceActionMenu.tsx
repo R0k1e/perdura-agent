@@ -39,7 +39,7 @@ export function WorkspaceActionMenu({ target, lifecycle, title, children, before
     }}
   >
     {children ?? <Button variant="icon" aria-label={t("personal.workActions")} aria-haspopup="menu" aria-expanded={open} onClick={event => { if (open) setOpen(false); else openMenu(event.currentTarget); }}><DotsThree size={18} aria-hidden="true" /></Button>}
-    <WorkspaceActions presentation="menu" target={target} title={title} lifecycle={lifecycle} onAction={closeAfterAction} renderActions={actions =>
+    <WorkspaceActions target={target} title={title} lifecycle={lifecycle} onAction={closeAfterAction} renderActions={actions =>
       <AnchoredPopover matchAnchorWidth={false} placement="bottom-end" className="workspace-directory-menu" open={open} anchorRef={anchor} onDismiss={() => setOpen(false)} role="menu" aria-label={t("personal.workspaceActions")}>
         <div ref={focusMenu} tabIndex={-1} onKeyDown={event => {
           if (event.key === "Escape") {

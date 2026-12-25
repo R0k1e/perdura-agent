@@ -46,7 +46,7 @@ export function CreateWorkDialog({ api, connectionId, onCreated, onClose }: { ap
       <TextField multiline rows={4} label={t("personal.newWorkInstructions")} value={instructions} onChange={setInstructions} disabled={mutation.isPending} />
       <Cluster as="label" wrap="nowrap" gap="normal"><CheckboxControl checked={useFolder} disabled={mutation.isPending} onChange={(event) => setUseFolder(event.target.checked)} /><span>{t("personal.newWorkUseFolder")}</span></Cluster>
       {useFolder ? <Grid columns="single" gap="normal" className="create-work-folder">
-        <BackendDirectoryPicker initialPath={null} open onSelectionChange={setFolder} api={api} connectionId={connectionId} />
+        <BackendDirectoryPicker initialPath={null} onSelectionChange={setFolder} api={api} connectionId={connectionId} />
         <Text as="p" role="supporting" className="create-work-folder-note">{t("personal.newWorkFolderNote")}</Text>
       </Grid> : null}
       <FailureNote failure={mutation.error} />

@@ -108,7 +108,7 @@ export function WorkSubmission({ submission, text, connectionId, onWorkItem, wor
 /** The CodeRuns an Inference submitted, each with the Agent's own summary or the statement that it wrote none. */
 export function RunCodeRunRows({ codeRuns, observedAt, receivedAt, onOpenCodeRun }: { observedAt: number; receivedAt: number; codeRuns: readonly DashboardCodeRunViewOutput[]; onOpenCodeRun: (codeRunId: string) => void }) {
   if (codeRuns.length === 0) return <SectionEmptyNote statement={t("personal.noRunCodeRuns")} />;
-  return <RowList layout="divided">{codeRuns.map((codeRun) => {
+  return <RowList>{codeRuns.map((codeRun) => {
     const duration = codeRunDurationMs(codeRun);
     return <DetailActionRow key={codeRun.code_run_id} onOpen={() => onOpenCodeRun(codeRun.code_run_id)}
       title={<>{t("personal.codeRunNumber", { number: codeRunNumber(codeRun.number) })}{codeRun.status === "succeeded" ? null : <span className={codeRun.status === "failed" ? "records-code-run-failed" : "records-code-run-state"}>{codeRunStatusLabel(codeRun.status)}</span>}</>}

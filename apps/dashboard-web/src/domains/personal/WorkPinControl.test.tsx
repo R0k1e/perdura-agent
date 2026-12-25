@@ -18,12 +18,12 @@ describe("shared work pin controls", () => {
     await act(async () => root.render(<NoticeStoreProvider><header><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", inferenceId: "run" }} /></header><article><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", inferenceId: null }} /></article><Notices /></NoticeStoreProvider>));
     const controls = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     await act(async () => controls[0]?.click());
-    expect(controls.map((control) => control.getAttribute("aria-pressed"))).toEqual(["true", "true"]);
+    expect(controls.map((control) => control.textContent)).toEqual(["Unpin", "Unpin"]);
     expect(onAction).toHaveBeenCalledOnce();
     expect(readWorkDirectoryPreferences(window.localStorage).pins).toEqual([{ connectionId: "local", contextId: "research" }]);
     const failedSave = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
     await act(async () => controls[1]?.click());
-    expect(controls.map((control) => control.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
+    expect(controls.map((control) => control.textContent)).toEqual(["Pin", "Pin"]);
     expect(onAction).toHaveBeenCalledOnce();
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     failedSave.mockRestore();

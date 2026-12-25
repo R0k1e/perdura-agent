@@ -113,7 +113,7 @@ async function mount(onAction?: () => void, workspaceTitle: string | null = "Res
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  const render = async (contextId = "owner", lifecycle = "open", present = true) => { await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>{present ? menu ? <WorkspaceActionMenu target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} /> : <WorkspaceActions target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} onAction={onAction} /> : <p>Another page</p>}<DialogLayer /></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>)); };
+  const render = async (contextId = "owner", lifecycle = "open", present = true) => { await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>{present ? menu ? <WorkspaceActionMenu target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} /> : <WorkspaceActions renderActions={(actions) => actions} target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} onAction={onAction} /> : <p>Another page</p>}<DialogLayer /></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>)); };
   const click = async (label: string) => { await act(async () => { const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.getAttribute("aria-label") === label || node.textContent === label); if (button === undefined) throw new Error(`Missing action ${label}`); button.click(); }); };
   await render();
   return { container, render, click, close: async () => { await act(async () => root.unmount()); container.remove(); client.clear(); } };
@@ -218,7 +218,7 @@ it("keeps the receipt mounted when canonical directory refetch removes the delet
     return Response.json({ detail: { code: "unavailable", detail: { context_id: "owner" }, message: "Context owner unavailable", request_id: "directory-delete" } }, { status: 503 });
   })));
   const api = createApiClient("https://workspace.example");
-  function Directory() { const query = useContextDirectoryQuery(api, "remote"); return <>{query.data?.items.map(item => <section data-owner={item.context_id} key={item.context_id}><WorkspaceActions target={{ ...target, contextId: item.context_id }} title={item.title} lifecycle={item.lifecycle ?? "unavailable"} /></section>)}</>; }
+  function Directory() { const query = useContextDirectoryQuery(api, "remote"); return <>{query.data?.items.map(item => <section data-owner={item.context_id} key={item.context_id}><WorkspaceActions renderActions={(actions) => actions} target={{ ...target, contextId: item.context_id }} title={item.title} lifecycle={item.lifecycle ?? "unavailable"} /></section>)}</>; }
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const click = async (text: string) => { await act(async () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === text)?.click()); };

@@ -158,93 +158,11 @@
   min-width: 0;
 }
 
-.text-field__control-row.has-icon .text-field__control {
-  padding-left: calc(var(--spacing-normal) + var(--spacing-loose));
-}
-
-.text-field__control-row.has-clear .text-field__control {
-  padding-right: calc(var(--spacing-normal) + var(--spacing-page));
-}
-
-.text-field__icon {
-  position: absolute;
-  left: var(--space-5);
-  top: var(--space-5);
-  color: var(--text-tertiary);
-  pointer-events: none;
-}
-
-.text-field__control-row .text-field__clear {
-  position: absolute;
-  right: var(--space-3);
-}
-
 .text-field__counter,
 .observability-rail-state {
   flex: 0 0 auto;
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);
-}
-
-.text-field--monospace .text-field__control {
-  font-family: var(--font-mono);
-}
-
-.text-field__error {
-  display: block;
-  color: var(--status-error);
-  font-size: var(--role-meta-size);
-}
-.field.is-error,
-.field.is-error:focus,
-.field.is-error:focus-visible {
-  border-color: var(--status-error);
-  outline-color: var(--status-error);
-  box-shadow: none;
-}
-.text-field-inline {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-tight);
-  width: 100%;
-  min-height: var(--button-default-height);
-}
-
-.text-field-inline.is-static {
-  color: var(--text-primary);
-}
-
-.text-field-inline.is-empty .text-field-inline__text {
-  color: var(--text-secondary);
-}
-
-.text-field-inline__text {
-  flex: 1 1 auto;
-  text-align: left;
-}
-
-.text-field-inline__edit-icon {
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition: opacity var(--dur-base) var(--ease);
-}
-
-/* Use focus-within because the nested trigger receives keyboard focus. */
-.text-field-inline:hover .text-field-inline__edit-icon,
-.text-field-inline:focus-within .text-field-inline__edit-icon {
-  opacity: 0.72;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .text-field-inline__edit-icon {
-    transition: none;
-  }
-}
-
-/* Size the editor independently of its anchor because a short title can be the trigger. */
-.text-field-inline-editor-popover {
-  width: min(360px, 90vw);
 }
 
 /* One line per option, the name and the provider's id beside it; the list is as

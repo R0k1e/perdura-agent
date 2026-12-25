@@ -4,7 +4,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import { t } from "@/infra/i18n/t";
 import { useAppServices } from "./providers";
 import { checkHealthUiApiV1HealthCheckPost } from "@/generated/ui/client";
-import type { DashboardHealthReportView, HealthProfile } from "@/generated/ui/schemas";
+import type { DashboardHealthReportView } from "@/generated/ui/schemas";
 
 /**
  * When the gate lets its children render. A remote backend is admitted only when
@@ -15,9 +15,7 @@ import type { DashboardHealthReportView, HealthProfile } from "@/generated/ui/sc
 export type RuntimeHealthGateOpensWhen = "healthy" | "answered";
 
 type RuntimeHealthGateProps = PropsWithChildren<{
-  enabled: boolean;
   opensWhen: RuntimeHealthGateOpensWhen;
-  profile?: HealthProfile;
   queryKey: QueryKey;
   /** A count of retries, or `true` to keep retrying until the caller stops rendering the gate. */
   retry: number | true;
@@ -33,9 +31,7 @@ type RuntimeHealthGateProps = PropsWithChildren<{
 
 export function RuntimeHealthGate({
   children,
-  enabled,
   opensWhen,
-  profile = "quick",
   queryKey,
   renderFailure,
   renderLoading,
@@ -45,17 +41,12 @@ export function RuntimeHealthGate({
   const { api } = useAppServices();
 
   const healthQuery = useQuery({
-    enabled,
     queryKey,
     queryFn: () =>
-      checkHealthUiApiV1HealthCheckPost({ profile }, undefined, api.fetch),
+      checkHealthUiApiV1HealthCheckPost({ profile: "startup" }, undefined, api.fetch),
     retry,
     retryDelay,
   });
-
-  if (!enabled) {
-    return <>{children}</>;
-  }
 
   if (healthQuery.isPending) {
     return <>{renderLoading(api.rootUrl())}</>;

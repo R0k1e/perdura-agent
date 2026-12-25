@@ -113,7 +113,6 @@ describe("ModelRegistryEditor", () => {
         <ModelRegistryEditor
           api={createApiClient("https://models.example")}
           duplicateNames={new Set()}
-          emptyDetail="Add a model."
           emptyTitle="No models."
           models={[buildDraft()]}
           onAdd={vi.fn()}
@@ -223,7 +222,6 @@ describe("ModelRegistryEditor", () => {
           api={createApiClient("https://models.example")}
           detailToolbar={<h3 tabIndex={-1}>{models[selected]?.model_id}</h3>}
           duplicateNames={new Set()}
-          emptyDetail=""
           emptyTitle="No models."
           models={models}
           onAdd={() => setAdding(true)}
@@ -505,7 +503,7 @@ describe("ModelRegistryEditor", () => {
       function Harness() {
         const [models, setModels] = useState([buildDraft()]);
         return <ModelRegistryEditor
-          api={createApiClient("https://models.example")} duplicateNames={new Set()} emptyDetail="" emptyTitle=""
+          api={createApiClient("https://models.example")} duplicateNames={new Set()} emptyTitle=""
           models={models} onAdd={vi.fn()} onCommit={onCommit} onSelect={vi.fn()}
           onChange={(index, updater) => setModels((current) => current.map((model, at) => (at === index ? updater(model) : model)))}
           providerDetails={providerDetails} providerOptions={["openai"]} renderListMeta={() => ""} selectedModelIndex={0}

@@ -23,13 +23,12 @@ const SECONDARY_WORK_TABS = ["files", "settings"] as const satisfies readonly Co
 export type WorkTab = (typeof PRIMARY_WORK_TABS)[number] | (typeof SECONDARY_WORK_TABS)[number];
 export type WorkPageLabels = Readonly<Record<WorkTab, string>>;
 
-export function WorkPinButton({ pinned, label, onToggle, role }: {
-  role?: "menuitem";
+export function WorkPinButton({ pinned, label, onToggle }: {
   pinned: boolean;
   label: string;
   onToggle: () => void;
 }) {
-  return <Button role={role} variant="row" aria-label={label} aria-pressed={role === undefined ? pinned : undefined} onClick={onToggle}>{pinned ? <PushPinSlash size={16} aria-hidden="true" /> : <PushPin size={16} aria-hidden="true" />}{label}</Button>;
+  return <Button role="menuitem" variant="row" aria-label={label} onClick={onToggle}>{pinned ? <PushPinSlash size={16} aria-hidden="true" /> : <PushPin size={16} aria-hidden="true" />}{label}</Button>;
 }
 
 /** Workspace destinations keep progress, applications and files closest to hand; the conversation is the chat column. */

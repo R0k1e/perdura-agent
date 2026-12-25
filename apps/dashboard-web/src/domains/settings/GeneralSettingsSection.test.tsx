@@ -99,8 +99,6 @@ async function renderGeneral() {
           backendSectionQuery={IDLE_BACKEND_QUERY}
           document={DOCUMENT}
           onSave={async () => undefined}
-          scopedSettingsFailed={false}
-          scopedSettingsLoading={false}
           surface={PROFILE_SURFACE}
           target={{ scope: "instance" }}
         />

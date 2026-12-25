@@ -30,8 +30,8 @@ export function PageHeader({ title, status, metadata, actions, children, statusI
   </Grid>;
 }
 
-export function FilterToolbar({ label, search, children, className, spacing = "compact" }: {
-  label: string; search?: ReactNode; children: ReactNode; className?: string; spacing?: "compact" | "roomy" | "inset";
+export function FilterToolbar({ label, search, children, className, spacing }: {
+  label: string; search?: ReactNode; children: ReactNode; className?: string; spacing?: "inset";
 }) {
   return <Cluster as="section" className={className === undefined ? "layout-filter-toolbar" : `layout-filter-toolbar ${className}`} data-spacing={spacing} aria-label={label}>{search}{children}</Cluster>;
 }
@@ -47,8 +47,8 @@ export function SectionHeading({ title, metadata, actions, className, headingId,
   </Split>;
 }
 
-export function RowList({ children, layout = "briefing" }: { children: ReactNode; layout?: "briefing" | "divided" }) {
-  return <Grid as="ol" columns="implicit" className={layout === "divided" ? "subject-rows" : "briefing-rows"}>{children}</Grid>;
+export function RowList({ children }: { children: ReactNode }) {
+  return <Grid as="ol" columns="implicit" className="subject-rows">{children}</Grid>;
 }
 
 export function DetailActionRow({ title, detail, meta, onOpen }: {
@@ -108,11 +108,6 @@ export function LoadingState({ title, label }: { title: string; label: string })
   return <Stack as="section" gap="0" className="personal-work-loading" aria-label={title} aria-busy="true">
     <h2>{title}</h2><Cluster wrap="nowrap" justify="center" gap="normal" className="perdura-text-tertiary perdura-text-prose personal-work-loading-state"><LoadingIndicator label={label} /><p>{label}</p></Cluster>
   </Stack>;
-}
-
-export function LayoutBadge({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "waiting" | "solid" }) {
-  const className = { neutral: "chip chip--soft", waiting: "chip is-wait", solid: "badge badge--solid" }[tone];
-  return <span className={className}>{children}</span>;
 }
 
 export function ComposerControls({ children, className, onSubmit }: {

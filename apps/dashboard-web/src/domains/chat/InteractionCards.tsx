@@ -9,7 +9,6 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { dashboardInteractionsRespond, dashboardInteractionsRespondSecret, readContextPermissionsEndpointUiApiV1ContextsContextIdPermissionsGet } from "@/generated/ui/client";
 import { DashboardInteractionReply, type ApprovalResponseOutput, type AuthorizationBlockOutput } from "@/generated/ui/schemas";
 import { MarkdownBlock } from "@/primitives/MarkdownBlock";
-import { LayoutBadge } from "@/primitives/DashboardLayout";
 import { Button } from "@/primitives/Button";
 import { CheckboxControl } from "@/primitives/CheckboxControl";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
@@ -154,7 +153,7 @@ function CardShell({
     >
       <Grid columns="single" className="chat-bubble-interaction">
         {badge === null ? null : <Row align="center" gap="normal" className="agent-ask-kind-row">
-          <LayoutBadge tone="solid">{event.interactionRequest !== null && event.interactionLifecycle?.state === "answered" ? t("chat.interactionCards.resolved") : badge}</LayoutBadge>
+          <span className="badge badge--solid">{event.interactionRequest !== null && event.interactionLifecycle?.state === "answered" ? t("chat.interactionCards.resolved") : badge}</span>
         </Row>}
         {pending ? <>
           {request === null ? null : <RequestHeading request={request} title={heading} />}

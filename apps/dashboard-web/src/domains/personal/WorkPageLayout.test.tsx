@@ -30,7 +30,7 @@ it("keeps page navigation and breadcrumb actions available beside the page head"
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); const openDirectory = vi.fn(); const toggle = vi.fn();
   await act(async () => root.render(<><header><LocationPath crumbs={[{ label: "Work", onOpen: openDirectory }]} /><WorkPinButton pinned={false} label="Pin" onToggle={toggle} /></header><WorkPageLayout destination="progress" labels={labels} navigationLabel="Work pages" onNavigate={vi.fn()} head={<PageHead title="Research" status={{ tone: "neutral", word: "Idle" }} />}><h2>Plan</h2></WorkPageLayout></>));
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-pressed="false"]')?.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
   expect(toggle).toHaveBeenCalledOnce();
   expect(Array.from(container.querySelectorAll("h1")).map((node) => node.textContent)).toEqual(["Work"]);
   const page = container.querySelector(".product-page-canvas");

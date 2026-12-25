@@ -60,12 +60,12 @@ type Entry =
   | Readonly<{ kind: "item"; at: number; key: string; item: Item }>;
 
 /**
- * Browsing order is a presentation choice over the same recorded facts. An
+ * The recorded facts, newest first. An
  * Inference whose code is listed is read from that CodeRun, so it has its own
  * row only when it failed, was cancelled or ran no code, or when every
  * Inference is asked for.
  */
-export function feedEntries(items: readonly Item[], runs: readonly DashboardInferenceSummaryViewOutput[] | null, loadedFrom: number | null, order: "oldest" | "newest" = "oldest", recordKey?: string, everyInference = false): Entry[] {
+export function feedEntries(items: readonly Item[], runs: readonly DashboardInferenceSummaryViewOutput[] | null, loadedFrom: number | null, recordKey?: string, everyInference = false): Entry[] {
   const codeRunIds = new Set(items.flatMap((item) => item.kind === "code_run" ? [item.code_run_id] : []));
   const outcomes = new Map(items.flatMap((item) => item.kind === "code_run_outcome" ? [[item.code_run_id, item.terminal] as const] : []));
   // An Inference listed beside the facts already says how it ended.
@@ -77,7 +77,7 @@ export function feedEntries(items: readonly Item[], runs: readonly DashboardInfe
     if (!everyInference && withCode.has(run.inference_id) && run.phase !== "failed" && run.phase !== "cancelled") continue;
     entries.push({ kind: "inference", at: run.admitted_at, key: `inference:${run.inference_id}`, run });
   }
-  return entries.sort((left, right) => order === "newest" ? right.at - left.at : left.at - right.at);
+  return entries.sort((left, right) => right.at - left.at);
 }
 
 type CodeRunItem = Extract<Item, { kind: "code_run" }>;
@@ -239,8 +239,7 @@ function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, owner
   </FeedRow>;
 }
 
-export function ActivityFeed({ items, runs = null, everyInference = false, observedAt = 0, receivedAt = 0, loadedFrom = null, connectionId, onNavigate, ownerLabels, order = "oldest", recordKey }: {
-  order?: "oldest" | "newest";
+export function ActivityFeed({ items, runs = null, everyInference = false, observedAt = 0, receivedAt = 0, loadedFrom = null, connectionId, onNavigate, ownerLabels, recordKey }: {
   items: readonly Item[];
   runs?: readonly DashboardInferenceSummaryViewOutput[] | null;
   everyInference?: boolean;
@@ -256,7 +255,7 @@ export function ActivityFeed({ items, runs = null, everyInference = false, obser
   const [openReplies, setOpenReplies] = useState<ReadonlySet<string>>(() => new Set());
   const { open, dialog } = useRecordedWorkNote(item => openActivityDetail(item, connectionId, onNavigate));
   let previousDay = "";
-  return <><FeedList showOwners={ownerLabels !== undefined}>{feedRows(feedEntries(items, runs, loadedFrom, order, recordKey, everyInference)).map((row) => {
+  return <><FeedList showOwners={ownerLabels !== undefined}>{feedRows(feedEntries(items, runs, loadedFrom, recordKey, everyInference)).map((row) => {
     const day = dayOf(row.at);
     const header = day === previousDay ? null : <Text as="li" role="metadata" weight="semibold" className="records-day">{day}</Text>;
     previousDay = day;
@@ -377,10 +376,10 @@ function ActivityContent({ query, connectionId, readingKey, observedAt, received
   const since = query.data?.pages[0]?.since ?? null;
   const loaded = query.hasNextPage && items.length > 0 ? Math.min(...items.map((item) => item.recorded_at)) : null;
   const loadedFrom = loaded === null ? since : since === null ? loaded : Math.max(loaded, since);
-  const hasVisibleRecords = groupByOwner ? dailyGroups.length > 0 : feedEntries(items, runs ?? null, loadedFrom, undefined, undefined, everyInference).length > 0;
+  const hasVisibleRecords = groupByOwner ? dailyGroups.length > 0 : feedEntries(items, runs ?? null, loadedFrom, undefined, everyInference).length > 0;
   return <div ref={reading.ref} className="records-reading">
     {query.isError && !query.isFetchNextPageError ? <RetryableFailure connectionId={connectionId} aggregate={ownerLabels !== undefined} failure={query.error} retained onRetry={() => { void query.refetch(); }} /> : null}
-    {!hasVisibleRecords && !query.hasNextPage && !creationUnavailable ? <ActivityEmptyState empty={empty} /> : groupByOwner ? <Grid columns="single" gap="page">{dailyGroups.map(({ contextId, items: summaryItems }) => <section className="personal-daily-change-group" key={contextId}><header><Button variant="row" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "progress")}><strong>{ownerLabels?.get(contextId) ?? t("personal.unknownWorkSource")}</strong></Button><Button variant="link" size="sm" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "records")}>{t("personal.completeRecords")}</Button></header><ActivityFeed order="newest" items={summaryItems} connectionId={connectionId} onNavigate={onNavigate} /></section>)}</Grid> : <ActivityFeed order="newest" items={items} runs={runs} everyInference={everyInference} observedAt={observedAt} receivedAt={receivedAt} loadedFrom={loadedFrom} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} recordKey={recordKey} />}
+    {!hasVisibleRecords && !query.hasNextPage && !creationUnavailable ? <ActivityEmptyState empty={empty} /> : groupByOwner ? <Grid columns="single" gap="page">{dailyGroups.map(({ contextId, items: summaryItems }) => <section className="personal-daily-change-group" key={contextId}><header><Button variant="row" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "progress")}><strong>{ownerLabels?.get(contextId) ?? t("personal.unknownWorkSource")}</strong></Button><Button variant="link" size="sm" onClick={() => onNavigate({ connectionId, contextId, inferenceId: null }, "records")}>{t("personal.completeRecords")}</Button></header><ActivityFeed items={summaryItems} connectionId={connectionId} onNavigate={onNavigate} /></section>)}</Grid> : <ActivityFeed items={items} runs={runs} everyInference={everyInference} observedAt={observedAt} receivedAt={receivedAt} loadedFrom={loadedFrom} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} recordKey={recordKey} />}
     {hasVisibleRecords || query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError || creationUnavailable ? <OlderPages aggregate={ownerLabels !== undefined} query={query} creationUnavailable={creationUnavailable} /> : null}
     {!groupByOwner && reading.away ? <Row justify="center" className="records-latest"><Button variant="secondary" className="records-latest-button" aria-label={t("personal.historyLatest", { count: reading.unseen })} onClick={reading.jump}><ArrowUp aria-hidden="true" size={18} />{reading.unseen === 0 ? null : <span className="records-latest-count">{reading.unseen}</span>}</Button></Row> : null}
   </div>;

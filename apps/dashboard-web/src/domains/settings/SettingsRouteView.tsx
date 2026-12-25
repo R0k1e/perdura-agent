@@ -372,8 +372,6 @@ function SettingsSurfaceContent({
         backendSectionQuery={backendSectionQuery}
         document={document}
         onSave={onSave}
-        scopedSettingsFailed={false}
-        scopedSettingsLoading={false}
         surface={surface}
         target={target}
       />

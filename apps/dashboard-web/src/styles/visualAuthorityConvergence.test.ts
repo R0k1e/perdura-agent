@@ -71,20 +71,17 @@ describe("Dashboard visual authority convergence", () => {
 
   // ── leaf_width_is_independent_from_leaf_composition ───────────────────────
 
-  const LEAF_AS_VALUES = ["a", "button", "article", "div"] as const;
+  const LEAF_AS_VALUES = ["button", "article", "div"] as const;
 
   function genericLeafMarkup(as: (typeof LEAF_AS_VALUES)[number]): string {
     const children = "Leaf content";
-    if (as === "a") {
-      return renderToStaticMarkup(createElement(LeafCard, { as: "a", children, href: "#" }));
-    }
     if (as === "button") {
       return renderToStaticMarkup(createElement(LeafCard, { as: "button", children }));
     }
     if (as === "article") {
       return renderToStaticMarkup(createElement(LeafCard, { as: "article", children }));
     }
-    return renderToStaticMarkup(createElement(LeafCard, { as: "div", children }));
+    return renderToStaticMarkup(createElement(LeafCard, { children }));
   }
 
   it.each(LEAF_AS_VALUES)('keeps a LeafCard as="%s" full-bleed inside its list row', async (as) => {
@@ -188,7 +185,7 @@ describe("Dashboard visual authority convergence", () => {
 
   // ── leaf_band_is_constant_and_selection_only ──────────────────────────────
 
-  const TONES: readonly LeafCardTone[] = ["active", "danger", "done", "neutral", "wait"];
+  const TONES: readonly LeafCardTone[] = ["danger", "done", "neutral", "wait"];
   const SELECTION_STATES = [false, true] as const;
 
   function bandMatrixMarkup(): string {
@@ -196,7 +193,6 @@ describe("Dashboard visual authority convergence", () => {
       SELECTION_STATES.map((selected) => {
         const leaf = renderToStaticMarkup(
           createElement(LeafCard, {
-            as: "div",
             className: "settings-list-item settings-model-list-item",
             selected,
             tone,
@@ -341,7 +337,6 @@ describe("Dashboard visual authority convergence", () => {
     // `--line-soft` background, which is what a correctly-clipped corner shows.
     const accessRow = renderToStaticMarkup(
       createElement(LeafCard, {
-        as: "div",
         band: true,
         children: createElement("span", { className: "access-subject" }, "file: /workspace/**"),
         className: "access-row access-row--default",

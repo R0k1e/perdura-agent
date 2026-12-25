@@ -5,7 +5,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SplitSurface, SplitSurfacePane } from "@/primitives/SplitSurface";
 import { describe, expect, it } from "vitest";
-import { LayoutBadge } from "@/primitives/DashboardLayout";
 import { LeafCard } from "@/primitives/LeafCard";
 import { MarkdownBlock } from "@/primitives/MarkdownBlock";
 import { SettingsRow } from "@/primitives/settingsDisplay";
@@ -15,7 +14,7 @@ describe("Dashboard coherence primitives", () => {
   const renderPage = useStyledPage();
 
   it("keeps approval badge text readable on its accent fill", async () => {
-    const badge = renderToStaticMarkup(createElement(LayoutBadge, { tone: "solid", children: "Approval request" }));
+    const badge = renderToStaticMarkup(createElement("span", { className: "badge badge--solid" }, "Approval request"));
     const page = await renderPage({
       markup: `<div class="chat-bubble--interaction">${renderToStaticMarkup(createElement(Row, { align: "center", gap: "normal", className: "agent-ask-kind-row", dangerouslySetInnerHTML: { __html: `${badge}` } }))}</div>`,
       viewport: { height: 320, width: 800 },

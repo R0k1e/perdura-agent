@@ -23,7 +23,7 @@ it("keeps every keystroke of fast typing without a render loop", async () => {
   // about the trailing directory read are not what this test is about.
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><BackendDirectoryPicker initialPath={null} open onSelectionChange={() => undefined} api={createApiClient("https://host")} connectionId="local" /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><BackendDirectoryPicker initialPath={null} onSelectionChange={() => undefined} api={createApiClient("https://host")} connectionId="local" /></QueryClientProvider>));
     await vi.waitFor(async () => { await act(async () => undefined); expect(container.querySelector<HTMLInputElement>('input[role="combobox"]')?.value).toBe("/private/tmp"); }, untilObserved);
     const input = container.querySelector<HTMLInputElement>('input[role="combobox"]');
     if (input === null) throw new Error("Path field did not render");
