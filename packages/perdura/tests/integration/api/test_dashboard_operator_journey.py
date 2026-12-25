@@ -22,6 +22,7 @@ from helpers.http_sdk_lane_app import open_served_lane_host
 from helpers.queued_inference import (
     ProviderRefusal,
     QueuedInferenceServer,
+    code_tool_turn,
     execute_python_turn,
     return_expression,
     scripted_inference,
@@ -353,16 +354,19 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
 
         # A secret is collected without ever being shown (M17).
         secret = "quince-token-5d1f09"  # pragma: allowlist secret
-        desk.script(
-            """
-            print(await me.dashboard.request_secret(
-                'Ledger token', body='Enter it.', fields=['TOKEN']))
-            """
+        desk.inference.enqueue_response(
+            code_tool_turn(
+                "Asking for it.",
+                "print(await me.dashboard.request_secret("
+                "'Ledger token', body='Enter it.', fields=['TOKEN']))",
+                wait=1,
+            )
         )
+        desk.inference.enqueue_response("The code waits for the token.")
         await desk.send("Quince ledger", "Ask me for the token")
         card = page.get_by_role("article").filter(has_text="Ledger token")
         await card.get_by_label("TOKEN").fill(secret)
-        # Answer once that turn is over, so the answer wakes the Agent.
+        # Answer once that turn is over: the code ends then and wakes the Agent.
         await desk.turn_over("request_secret")
         desk.script("await me.dashboard.send('The ledger token is stored')")
         await card.get_by_role("button", name="Submit", exact=True).click()
