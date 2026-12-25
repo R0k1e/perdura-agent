@@ -35,7 +35,7 @@ def get_module_docs() -> ModuleDocs:
         "A Microsoft mailbox sends through Microsoft's mail interface. "
         "Other mailboxes use a password or app password. "
         "For an unrecognized provider, supply its server settings and username.\n\n"
-        "Once setup reports status='completed', call await comms.email.connect(name=state['name']) "
+        "Once setup reports status='completed', call connect_handle = comms.email.connect(name=state['name']) "
         "with the profile name from the completed setup state. "
         "Await the returned connection handle. "
         "Use account.attach() for incoming mail, account.list() to find messages, and account.send() to send a new message."

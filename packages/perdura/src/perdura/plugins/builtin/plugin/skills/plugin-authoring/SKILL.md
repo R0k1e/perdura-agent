@@ -66,8 +66,8 @@ behaviors that show it works, build it without asking again. Otherwise ask
 rather than guess, starting with one free-form answer:
 
 ```python
-intake_request = await im_handle.request_input(
-    title="What should this Plugin do?",
+intake_request = im_handle.request_input(
+    question="What should this Plugin do?",
     body="Describe the outcome you want from the Plugin.",
     fields=[
         {
@@ -91,10 +91,9 @@ is an observable behavior written for this request, not a generic category; the
 selected behaviors are the acceptance criteria you verify:
 
 ```python
-refinement_request = await im_handle.request_choices(
-    title="What should the first version include?",
-    body="Select the behaviors that belong in this Plugin.",
+refinement_request = im_handle.request_choices(
     question="What should the first version include?",
+    body="Select the behaviors that belong in this Plugin.",
     options=[
         {
             "value": "primary_action",
@@ -245,7 +244,7 @@ For an action whose result arrives asynchronously, wait on the result control:
 ```python
 await plugin_ui.get_by_label("<request-specific input label>").fill("<reviewed test input>")
 await plugin_ui.get_by_role("button", name="<request-specific action label>").click()
-shown = await plugin_ui.get_by_test_id("<request-specific result id>").wait_for()
+shown = plugin_ui.get_by_test_id("<request-specific result id>").wait_for()
 async with asyncio.timeout(30):
     await shown
 ```

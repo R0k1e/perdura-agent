@@ -82,7 +82,7 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     "```python\n"
     'await plugin_ui.get_by_label("<request-specific input label>").fill("<reviewed test input>")\n'
     'await plugin_ui.get_by_role("button", name="<request-specific action label>").click()\n'
-    'shown = await plugin_ui.get_by_test_id("<request-specific result id>").wait_for()\n'
+    'shown = plugin_ui.get_by_test_id("<request-specific result id>").wait_for()\n'
     "async with asyncio.timeout(30):\n"
     "    await shown\n"
     "```\n"

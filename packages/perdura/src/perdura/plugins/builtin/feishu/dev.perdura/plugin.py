@@ -54,7 +54,7 @@ def register(ctx: PluginContext) -> None:
     )
     module_docs = ModuleDocs(
         prompt_summary="Set up Feishu profiles and discover conversations.",
-        info_doc="setup_handle = await comms.feishu.setup.begin(name='main')\nstate = await setup_handle; attach the QR with files=[state['artifacts']['qr_artifact']] when you message the person. If setup only supplies a link in state['artifacts']['qr_content'], include it in the message text. Then call setup_handle.settle() and wait on that Handle to be woken once when the session ends.\nIf setup expires, fails or is cancelled, call comms.feishu.setup.refresh(state['session_id']) for a new challenge. A later transport failure does not require a fresh setup.\nAfter setup, use the configured-profile flow in await man('comms'); activation without chat_id greets the verified setup person, and with chat_id=its session_id greets that discovered conversation.\n"
+        info_doc="setup_handle = comms.feishu.setup.begin(name='main')\nstate = await setup_handle; attach the QR with files=[state['artifacts']['qr_artifact']] when you message the person. If setup only supplies a link in state['artifacts']['qr_content'], include it in the message text. Then call setup_handle.settle() and wait on that Handle to be woken once when the session ends.\nIf setup expires, fails or is cancelled, call comms.feishu.setup.refresh(state['session_id']) for a new challenge. A later transport failure does not require a fresh setup.\nAfter setup, use the configured-profile flow in await man('comms'); activation without chat_id greets the verified setup person, and with chat_id=its session_id greets that discovered conversation.\n"
         + render_im_provider_spec(spec),
     )
     register_builtin_tool_module(

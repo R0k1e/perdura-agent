@@ -28,7 +28,7 @@ from perdura.plugins.tool._module_plugin import register_builtin_tool_module
 
 _MISSING_BOT_PERSON_PRESENT = (
     "When the token is missing, create the request on an IM session handle you "
-    "hold, request = await session.request_secret('Telegram bot token', "
+    "hold, request = session.request_secret('Telegram bot token', "
     "['telegram_bot_token'], body='Provide the Telegram bot token from BotFather.'), preserve the returned handle, "
     "and read await request on the held request Handle after the person answers. Bind ref = (await request)['secret_refs']['telegram_bot_token'], then pass token=ref to comms.telegram.setup.begin(name='main', token=ref)."
 )

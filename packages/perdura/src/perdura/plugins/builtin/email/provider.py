@@ -134,7 +134,7 @@ def build_provider_declaration() -> IMProviderSpec:
             "Other mailboxes use a password or app password. Supply server settings and a username for unrecognized providers.",
         ),
         agent_actions=(
-            "After setup reports completed, bind connect_handle = await comms.email.connect(name='main'), then account = await connect_handle for the EmailHandle, and use methods such as await account.list(), await account.send(...), or await message.reply(...).",
+            "After setup reports completed, bind connect_handle = comms.email.connect(name='main'), then account = await connect_handle for the EmailHandle, and use methods such as await account.list(), await account.send(...), or await message.reply(...).",
         ),
         post_connect_discovery=(
             "After the get method returns the account, list folders or messages before replying to inbound mail."
