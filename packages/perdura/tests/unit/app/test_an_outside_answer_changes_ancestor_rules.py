@@ -309,6 +309,25 @@ async def test_an_answer_to_a_closed_agent_edits_nothing(tmp_path: Path) -> None
     await ingress.aclose()
 
 
+async def test_an_answer_to_a_paused_agent_edits_nothing_until_it_resumes(
+    tmp_path: Path,
+) -> None:
+    ingress = await _asked(tmp_path, _FIRST)
+    store = ingress.contexts[CONTEXT].store
+
+    await store.step(lambda tx: tx.put(tx.context.model_copy(update={"paused": True})))
+    with pytest.raises(InboundEventRefused, match="no longer current"):
+        await _allow(ingress, _FIRST)
+    assert ingress.submitted == []
+    assert await _held(ingress, _FIRST) == (0, PermissionLevel.NONE)
+
+    await store.step(lambda tx: tx.put(tx.context.model_copy(update={"paused": False})))
+    await _allow(ingress, _FIRST)
+    assert _edits(ingress) == [(_FIRST, 0)]
+    assert await _held(ingress, _FIRST) == (1, PermissionLevel.READ)
+    await ingress.aclose()
+
+
 class _Interrupted(StoredIngress):
     """The Host stops before it edits the second ancestor, once."""
 

@@ -320,7 +320,24 @@ def approval_refusal(
     content: InteractionRequestContent,
     card_id: MessageId | None,
 ) -> str | None:
-    """Why a positive answer to this approval is refused, if it is.
+    """Why a positive answer to this approval is refused now, if it is.
+
+    A pause refuses for as long as it lasts, except on the card of a subscription.
+    """
+
+    refusal = _lasting_refusal(rows, context, content, card_id)
+    if refusal is None and context.paused and content.subscription_id is None:
+        return "Approval belongs to a task that is no longer current"
+    return refusal
+
+
+def _lasting_refusal(
+    rows: RowReader,
+    context: ContextMetadata,
+    content: InteractionRequestContent,
+    card_id: MessageId | None,
+) -> str | None:
+    """What refuses a positive answer and no later event undoes.
 
     A card of code belongs to its Context and is current while that is open,
     whether or not the code still waits. One that calls wait on is current
@@ -364,7 +381,7 @@ def approval_still_applies(
         return True
     return (
         request.goal_epoch == context.permission_goal_epoch
-        and approval_refusal(rows, context, content, card_id) is None
+        and _lasting_refusal(rows, context, content, card_id) is None
     )
 
 

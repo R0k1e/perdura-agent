@@ -347,6 +347,31 @@ async def test_an_answer_reaches_its_call_and_allows_it_once(tmp_path) -> None:
     await store.log.close()
 
 
+async def test_a_paused_agent_takes_an_allowing_answer_only_after_it_resumes(
+    tmp_path,
+) -> None:
+    store = await _store(tmp_path)
+    goal = await _goal(store)
+    await _ask(store, "ask", _admit("card", _asked("x", goal_epoch=goal)))
+    card = await store.read(lambda rows: rows.get(MESSAGE, "card"))
+
+    async def pause(paused: bool) -> None:
+        await store.step(
+            lambda tx: tx.put(tx.context.model_copy(update={"paused": paused}))
+        )
+
+    await pause(True)
+    await _refuse_answer(
+        store, _answer("card", ApprovalDecision.APPROVE), "no longer current"
+    )
+    # It stays on the page: the pause ends, the question does not.
+    assert await store.read(unanswered_cards) == (card,)
+    await pause(False)
+    await _resolve(store, _answer("card", ApprovalDecision.APPROVE))
+    assert await store.read(unanswered_cards) == ()
+    await store.log.close()
+
+
 async def test_an_approval_code_asked_for_is_unspent_until_a_call_uses_it(
     tmp_path,
 ) -> None:
