@@ -12,7 +12,6 @@ from helpers.instance_rows import (
     with_views,
 )
 from helpers.instance_state import build_empty_instance_state
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     IMAccountPermissionIdentity,
@@ -114,6 +113,13 @@ class _Accounts:
         )
 
 
+class _NoContexts:
+    """An Instance connection reads no Context."""
+
+    def __getattr__(self, name: str) -> object:
+        raise AssertionError(f"Unexpected use of Context configuration.{name}")
+
+
 def _authenticator(root, *, mode="valid"):
     owner = IMProfileOwner.instance()
     account = MessagingAccountPermissionObject(
@@ -182,7 +188,6 @@ def _authenticator(root, *, mode="valid"):
             ),
         )
     )
-    boundary = NativeRunOperationBoundary(root / "queries")
     authenticator = ConfiguredWebhookIngressAuthenticator(
         config=build_test_config_service(
             root, secret_backend=backend, instance_state=lambda: runtime.state
@@ -190,7 +195,7 @@ def _authenticator(root, *, mode="valid"):
         guard=WebhookIngressGuard(),
         runtime=runtime,
         secret_backend=backend,
-        context_configurations=boundary.template.services.configurations,
+        context_configurations=_NoContexts(),
         im_accounts=_Accounts(account, mode=mode),
     )
     return authenticator, runtime, account
