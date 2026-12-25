@@ -466,9 +466,16 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 for operation in ended.operations.operations
                 if str(operation.request.name) == "shell.invocation"
             ]
-            assert len(commands) == 1, commands
-            assert f"command-started-as-{os.getuid()}" in commands[0]
-            assert written.exists() is (after == "full-access"), commands[0]
+            # A failure states every record in full: the launch of the command says
+            # there why it did not start, which no other place keeps.
+            told = "\n".join(
+                item.model_dump_json()
+                for item in (*ended.operations.operations, *ended.code_runs.settled)
+            )
+            assert len(commands) == 1, told
+            started = f"command-started-as-{os.getuid()}" in commands[0]
+            assert started, told
+            assert written.exists() is (after == "full-access"), told
 
 
 def _counting_server() -> FastMCP:
