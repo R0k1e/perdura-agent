@@ -10,7 +10,6 @@
     "src/domains/plugins/PluginViewportLayout.test.ts": {
       "component-produced": [
         "field",
-        "is-active",
         "plugin-detail-region",
         "plugin-external-import-surface"
       ],

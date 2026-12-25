@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Cluster, Grid, Row, Text } from "@/primitives/StyleUtilities";
+import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -430,8 +430,8 @@ const COMPOSITE_FIXTURE = `
               </li>
             ` } }))}
           </section>
-          <span class="badge" id="tag-badge">Waiting</span>
-          <span class="badge is-wait" id="tag-badge-wait">Waiting</span>
+          ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "badge", id: "tag-badge" }, "Waiting"))}
+          ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "badge is-wait", id: "tag-badge-wait" }, "Waiting"))}
           ${renderToStaticMarkup(createElement(Text, { role: "tag", tone: "tertiary", weight: "regular", className: "code-run-status-state", id: "tag-status" }, "Completed"))}
           ${renderToStaticMarkup(createElement(Text, { role: "tag", weight: "regular", className: "code-run-operation-outcome", id: "tag-operation-outcome" }, "Done"))}
           <span class="chip" id="chip-base">value</span>
@@ -1032,8 +1032,7 @@ describe("Host and Plugin capsule parity", () => {
   it("computes one chip and badge geometry for both public class contracts", async () => {
     const page = await renderPage({
       viewport: { height: 400, width: 800 },
-      // Bare `chip` (like `badge` two lines below, which check:dead-style does not
-      // flag) is applied ad hoc by many domain components — src/domains/plugins,
+      // Bare `chip` is applied ad hoc by many domain components — src/domains/plugins,
       // src/domains/observability, src/domains/workbench all hand-type it directly
       // on a `<span>` — never composed by a primitive's own className logic; Button's
       // `chip` variant renders `btn btn--chip`, never bare `chip`. check:dead-style's
@@ -1044,9 +1043,9 @@ describe("Host and Plugin capsule parity", () => {
       markup: `
         <span class="chip" id="host-chip">value</span>
         <span class="pl-chip" id="plugin-chip">value</span>
-        <span class="badge is-wait" id="host-badge">waiting</span>
+        ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "badge is-wait", id: "host-badge" }, "waiting"))}
         <span class="pl-badge pl-badge--warn" id="plugin-badge">waiting</span>
-        <span class="badge is-done" id="host-badge-done">done</span>
+        ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "badge is-done", id: "host-badge-done" }, "done"))}
         <span class="pl-badge pl-badge--done" id="plugin-badge-done">done</span>
         <span class="chip is-done" id="host-chip-done">done</span>
         <span class="pl-chip pl-chip--done" id="plugin-chip-done">done</span>

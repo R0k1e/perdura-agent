@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Cluster, Grid, Row } from "@/primitives/StyleUtilities";
+import { Cluster, Grid, Inline, Row } from "@/primitives/StyleUtilities";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -78,8 +78,8 @@ const IMPORT_DIALOG_FIXTURE = `
             ${renderToStaticMarkup(createElement(Grid<"button">, { as: "button", type: "button", columns: "implicit", align: "center", gap: "normal", className: "plugin-external-candidate-open", dangerouslySetInnerHTML: { __html: `
             ${renderToStaticMarkup(createElement(Grid, { columns: "single", gap: "tight", as: "span", className: "plugin-external-candidate-copy", dangerouslySetInnerHTML: { __html: `<strong>deliberately-long-plugin-name</strong><span>Description that remains readable without forcing the status into metadata.</span><span>Codex · v1.0.0</span>` } }))}
             ${renderToStaticMarkup(createElement(Grid, { columns: "single", gap: "tight", as: "span", className: "plugin-external-candidate-badges", dangerouslySetInnerHTML: { __html: `
-              <span class="plugin-external-candidate-kind badge">Marketplace</span>
-              <span class="plugin-external-candidate-status badge is-active">Ready</span>
+              ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "plugin-external-candidate-kind badge" }, "Marketplace"))}
+              ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "plugin-external-candidate-status badge is-active" }, "Ready"))}
             ` } }))}
             ` } }))}
           ` } }))}
