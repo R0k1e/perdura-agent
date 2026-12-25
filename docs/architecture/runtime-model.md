@@ -259,17 +259,21 @@ same WorkItem; the Runtime never re-delegates failed work, and delegating
 again is the delegator's decision.
 
 The consecutive no-progress ceiling (`kernel/run/no_progress.py`, default 5)
-counts CodeRuns per source: one chain per subscription, and one chain per
-submitting inference for model-submitted code. A settlement makes progress
+counts model-submitted CodeRuns, one chain per submitting inference. A
+settlement makes progress
 when it consumed new input, changed state (a changed file, a successful
 mutating Operation, or on success a changed namespace) or observed something
 new. A failure is judged by what it did, not by the values it left: the same
 code, failure category and location and the same requests are the same
-failure, and dynamic exception text is no progress. At the ceiling the
-subscription pauses, or the model chain stops being woken by such
-settlements; the person is told the source, the count and the latest error,
-and a confirmation resumes it. Any progress resets the count. A ceiling that
-is hit reports as that limit whatever kept failing.
+failure, and dynamic exception text is no progress. At the ceiling the model
+chain stops being woken by such settlements. Any progress resets the count. A
+ceiling that is hit reports as that limit whatever kept failing.
+
+A subscription is judged by outcomes alone: as many failed firings in a row
+pause it, a successful one resets the count whatever it found, and one whose
+outcome is unknown pauses it at once ([Event system](event-system.md)). The
+person is told the source, the count and the latest error, and a confirmation
+resumes it.
 
 Agent Context controls act on current work inside the owning Actor command
 decision. Operator controls carry revision/conflict protection so a stale

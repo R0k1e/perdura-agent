@@ -15,7 +15,9 @@ now, or removes them where nothing replaces them:
   action and wake the model with the event;
 - a live subscription with a `spawn` or `code` action has no current form. It
   is cancelled with its pending timer, and its action becomes a function that
-  prints the original, from which the running Context tells the Agent once;
+  prints the original, from which the running Context tells the Agent once,
+  with the reason if it was paused;
+- a paused subscription without such an action stays paused for its reason;
 - an inbox frame's payload takes the current shape of its Message. A frame
   about a retired wait is removed with its deliveries, and the settlement of
   an event `spawn` command is no longer a conversation input.
@@ -64,7 +66,6 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
     "active_spawn_fired_at",
     "spawn_failure_streak",
 )
-_KEPT_HOLDS = frozenset({"no_progress"})
 _UPDATE_BATCH = 10_000
 # The length a NeedsDecision reason may have, and the part of a webhook
 # delivery that is printed beside it.
@@ -115,7 +116,6 @@ def _subscription(record: _Payload) -> _Payload | None:
         return record
     action = subscription.get("action")
     kind = action.get("kind") if isinstance(action, dict) else None
-    hold = record.get("spawn_hold")
     cancels = _loses_its_command(record)
     if (
         kind is None
@@ -137,8 +137,8 @@ def _subscription(record: _Payload) -> _Payload | None:
         }
     if cancels:
         rewritten["cancelled"] = True
-    elif hold in _KEPT_HOLDS:
-        rewritten["hold"] = hold
+    elif record.get("spawn_hold") is not None:
+        rewritten["hold"] = record["spawn_hold"]
     return rewritten
 
 
@@ -183,6 +183,11 @@ def _cancelled_command(record: _Payload) -> _Payload:
             "source": subscription["source"],
             "fire_count": record.get("fire_count", 0),
             "action": subscription["action"],
+            **(
+                {}
+                if record.get("spawn_hold") is None
+                else {"paused": record["spawn_hold"]}
+            ),
         },
         ensure_ascii=False,
     )

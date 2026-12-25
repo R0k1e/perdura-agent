@@ -216,7 +216,7 @@ and what they wait for. It shows the newest open WorkItem and the last
 receipt line using the receipt's record formatter. Waiting for you holds the
 WorkItems declared waiting on the person and the unanswered cards. Next lists
 current timer subscriptions by next fire and can include workspaces from
-another block. A subscription the no-progress ceiling paused states the pause
+another block. A subscription paused after failures states the pause
 instead of a next fire and is not listed under Next.
 Next and Idle start with five rows. Search and state filters replace the
 blocks with workspace results, and search can explicitly include archives.

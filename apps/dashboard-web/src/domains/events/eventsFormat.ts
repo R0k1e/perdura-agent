@@ -566,15 +566,19 @@ export function triggerExecutionSummary(
   return readiness == null ? executed : `${executed} · ${readiness}`;
 }
 
-/** Why a paused subscription stopped firing, or nothing when it did not hold itself. */
+/** Why a paused subscription stopped firing and what failed, or nothing when it did not hold itself. */
 const PAUSE_REASON_KEY: Readonly<Record<NonNullable<DashboardContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
-  no_progress: "events.pauseReason.no_progress",
+  consecutive_failures: "events.pauseReason.consecutive_failures",
+  outcome_unknown: "events.pauseReason.outcome_unknown",
 });
 
 export function pauseReasonNote(rule: {
   pause_reason?: DashboardContextEventOutput["pause_reason"];
+  pause_error?: DashboardContextEventOutput["pause_error"];
 }): string | null {
-  return rule.pause_reason == null ? null : t(PAUSE_REASON_KEY[rule.pause_reason]);
+  if (rule.pause_reason == null) return null;
+  const reason = t(PAUSE_REASON_KEY[rule.pause_reason]);
+  return rule.pause_error == null ? reason : t("events.pauseReason.withError", { reason, error: rule.pause_error });
 }
 
 const NOTIFY_KEY: Readonly<Record<DashboardContextEventOutput["notify"], TranslationKey>> = Object.freeze({

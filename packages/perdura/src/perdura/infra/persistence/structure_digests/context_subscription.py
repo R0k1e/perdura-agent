@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_SUBSCRIPTION: PersistedStructure(
-        digest="8a93e712841251493ec775c55d3735e51cd052952a57c695c9c3774aacae6412"  # pragma: allowlist secret
+        digest="ec95833ef1aa9a86013c021a975b2815a7d3b6cf956bff0690cf605c1aa70e39"  # pragma: allowlist secret
     ),
     MessageName("event.fired"): PersistedStructure(
         digest="656d3de959714fd1f0d0314ccfbbd96507b37e9d76953a9fc9b89818089fa82c"
