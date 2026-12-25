@@ -738,7 +738,13 @@ async def test_a_cancel_while_the_driver_returns_its_work_still_stops_the_work()
 
     dispatcher = VFSDispatcher()
     dispatcher.register_kernel_op(
-        kernel_op("tool.long", _never, prepare=prepare), owner=_OWNER
+        kernel_op(
+            "tool.long",
+            _never,
+            prepare=prepare,
+            ceiling=SyscallCeiling.INLINE,
+        ),
+        owner=_OWNER,
     )
     call = asyncio.create_task(
         dispatcher.dispatch(
@@ -791,7 +797,13 @@ async def test_work_that_ends_without_a_word_still_ends_with_a_reason(
 
     dispatcher = VFSDispatcher()
     dispatcher.register_kernel_op(
-        kernel_op("tool.long", _never, prepare=prepare), owner=_OWNER
+        kernel_op(
+            "tool.long",
+            _never,
+            prepare=prepare,
+            ceiling=SyscallCeiling.INLINE,
+        ),
+        owner=_OWNER,
     )
     call = DriverCall(dispatcher, _RecordedContext()).run(
         SyscallRequest(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.context import (
@@ -70,6 +71,7 @@ class ExampleConfigDriver:
                 "example_config.state",
                 cls._state,
                 prepare=KernelPreparationBinding(cls._prepare_state, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 

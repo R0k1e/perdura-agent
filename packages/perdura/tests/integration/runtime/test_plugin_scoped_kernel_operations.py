@@ -22,6 +22,7 @@ from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest, SyscallResult
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import (
@@ -429,6 +430,7 @@ class _VersionRegistrar:
                 provider,
                 prepare=prepare,
                 module=_SCOPED_OPERATION_MODULE,
+                ceiling=SyscallCeiling.INLINE,
             ),
         )
 

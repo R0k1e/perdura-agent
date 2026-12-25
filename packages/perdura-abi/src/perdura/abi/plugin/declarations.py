@@ -41,7 +41,7 @@ class PluginOperationDocument(BaseModel):
     provider: str = ""
     has_admission: bool = False
     module: str | None = None
-    ceiling: SyscallCeiling = SyscallCeiling.INLINE
+    ceiling: SyscallCeiling
     enforcement: SyscallEnforcement = SyscallEnforcement.GUARD
     scope_argument: ScopeArgument | None = None
 

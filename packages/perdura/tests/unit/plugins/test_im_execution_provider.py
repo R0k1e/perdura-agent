@@ -460,7 +460,7 @@ def test_only_im_calls_that_reach_the_provider_keep_a_wall_clock_ceiling() -> No
     }
     assert ceilings == {
         IMOperation.ACTIVATE_FOR_CONTEXT.value: SyscallCeiling.EXTERNAL,
-        IMOperation.DISCONNECT.value: SyscallCeiling.INLINE,
+        IMOperation.DISCONNECT.value: SyscallCeiling.EXTERNAL,
         IMOperation.LIST_CONFIGURED.value: SyscallCeiling.LOCAL,
         IMOperation.LIST_SESSIONS.value: SyscallCeiling.LOCAL,
         IMOperation.ACTIVATION_CANCEL.value: SyscallCeiling.LOCAL,

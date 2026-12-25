@@ -47,6 +47,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     SyscallRequest,
 )
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import (
@@ -689,7 +690,10 @@ async def test_a_typed_revocation_between_permission_check_and_claim_never_enter
         dispatcher = VFSDispatcher()
         dispatcher.register_kernel_op(
             kernel_op(
-                "effect.use_channel", provider, prepare=revoked_after_preparation
+                "effect.use_channel",
+                provider,
+                prepare=revoked_after_preparation,
+                ceiling=SyscallCeiling.INLINE,
             ),
             owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
         )
@@ -729,7 +733,12 @@ async def test_effect_claim_holds_admission_until_the_execution_record_is_append
         calls, claims, prepare, provider = _channel_effect(requirement)
         dispatcher = VFSDispatcher()
         dispatcher.register_kernel_op(
-            kernel_op("effect.use_channel", provider, prepare=prepare),
+            kernel_op(
+                "effect.use_channel",
+                provider,
+                prepare=prepare,
+                ceiling=SyscallCeiling.INLINE,
+            ),
             owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
         )
         request = SyscallRequest(
@@ -810,7 +819,12 @@ async def test_queued_work_leaves_only_under_the_permission_in_force_then(
 
         dispatcher = VFSDispatcher()
         dispatcher.register_kernel_op(
-            kernel_op("effect.use_channel", unused, prepare=prepare),
+            kernel_op(
+                "effect.use_channel",
+                unused,
+                prepare=prepare,
+                ceiling=SyscallCeiling.INLINE,
+            ),
             owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
         )
 

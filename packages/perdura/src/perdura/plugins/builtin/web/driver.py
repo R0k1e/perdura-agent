@@ -917,6 +917,7 @@ class WebRequestDriver:
                 cls.web_request_cancel,
                 module="web",
                 prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 
@@ -1337,6 +1338,7 @@ class WebDownloadDriver(ResourceDriver):
                 cls.web_download_cancel,
                 prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
                 module="web",
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 
@@ -2403,6 +2405,7 @@ class WebSearchDriver:
                 cls.web_search_cancel,
                 module="web",
                 prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 

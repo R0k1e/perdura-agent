@@ -218,6 +218,7 @@ class EmailConnectDriver:
                 cls.email_connect_cancel,
                 prepare=KernelPreparationBinding(cls.prepare_cancel, owner_type=cls),
                 module=EMAIL_TOOL_MODULE,
+                ceiling=SyscallCeiling.EXTERNAL,
             ),
         )
 

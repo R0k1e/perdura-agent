@@ -165,7 +165,7 @@ class IMExecutionProvider:
                     IMOperation.DISCONNECT,
                     cls._disconnect,
                     cls._prepare_disconnect,
-                    SyscallCeiling.INLINE,
+                    SyscallCeiling.EXTERNAL,
                 ),
                 (
                     IMOperation.ACTIVATION_CANCEL,

@@ -22,6 +22,7 @@ from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import (
@@ -126,7 +127,13 @@ def _registered(seen: _Seen) -> VFSDispatcher:
 
     dispatcher = VFSDispatcher()
     dispatcher.register_kernel_op(
-        kernel_op("tool.call", provider, prepare=prepare), owner=_OWNER
+        kernel_op(
+            "tool.call",
+            provider,
+            prepare=prepare,
+            ceiling=SyscallCeiling.INLINE,
+        ),
+        owner=_OWNER,
     )
     return dispatcher
 

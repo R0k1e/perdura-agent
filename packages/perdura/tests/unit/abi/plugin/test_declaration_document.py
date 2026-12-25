@@ -6,6 +6,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.plugin.declaration_document import (
     PLUGIN_DECLARATION_FORMAT_REVISION,
     PluginDeclarationDocument,
@@ -15,6 +16,7 @@ from perdura.abi.plugin.declaration_document import (
 )
 from perdura.abi.plugin.declarations import (
     PluginModuleDocsDeclaration,
+    PluginOperationDocument,
     PluginToolSurfaceDeclaration,
     tool_class_spec,
 )
@@ -22,6 +24,7 @@ from perdura.abi.plugin.hooks import HookPhase
 from perdura.abi.plugin.host_ports import (
     KernelMethodBinding,
     KernelOperationRegistration,
+    kernel_op,
 )
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
@@ -40,6 +43,7 @@ from perdura.plugins.builtin.context.workspace_management import (
 from perdura.plugins.builtin.file.file_ops import ShowTool
 from perdura.plugins.builtin.shell.driver import ShellNewSessionTool
 from perdura.primitive.identities import PluginContentDigest, PluginName
+from pydantic import ValidationError
 
 
 def test_declarations_round_trip_without_loading_the_named_runtime() -> None:
@@ -101,12 +105,27 @@ async def test_selected_kernel_method_binds_the_acquired_owner() -> None:
     operation = KernelOperationRegistration(
         name="example.call",
         provider=KernelMethodBinding(Registrar.call, "method", owner_type=Registrar),
+        ceiling=SyscallCeiling.INLINE,
     )
     first = operation.bind_to(Registrar("first"))
     second = operation.bind_to(Registrar("second"))
 
     assert await first.provider("value") == "first:method:value"
     assert await second.provider("value") == "second:method:value"
+
+
+@pytest.mark.parametrize("declare", [kernel_op, KernelOperationRegistration])
+def test_an_operation_that_states_no_time_class_is_refused(declare) -> None:
+    async def provider(arguments: object, context: object) -> None:
+        del arguments, context
+
+    with pytest.raises(TypeError, match="ceiling"):
+        declare(name="example.call", provider=provider)
+
+
+def test_a_document_that_states_no_time_class_is_refused() -> None:
+    with pytest.raises(ValidationError, match="ceiling"):
+        PluginOperationDocument(name="example.call", has_preparation=True)
 
 
 def test_stored_tool_contract_preserves_its_secret_argument_positions() -> None:

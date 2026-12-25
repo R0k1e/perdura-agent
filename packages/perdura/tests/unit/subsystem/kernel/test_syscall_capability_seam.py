@@ -33,6 +33,7 @@ from perdura.abi.execution.syscall import (
     SandboxSyscallRequest,
     SyscallErrorCategory,
 )
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.host_ports import PreparedEffect, kernel_op
 from perdura.abi.plugin.ownership import OwnerScopeKind
@@ -105,7 +106,12 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
 
     dispatcher = VFSDispatcher()
     dispatcher.register_kernel_op(
-        kernel_op("fixture.effect", unprepared, prepare=prepare),
+        kernel_op(
+            "fixture.effect",
+            unprepared,
+            prepare=prepare,
+            ceiling=SyscallCeiling.INLINE,
+        ),
         owner=(OwnerScopeKind.CONTEXT, str(owner)),
     )
 

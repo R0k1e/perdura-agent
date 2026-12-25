@@ -437,6 +437,10 @@ The loader admits only the range `abi_validation` declares, ending at
 `perdura.abi.__abi__`; a package stating an ABI outside that range
 is refused before any of its code registers.
 
+Every kernel operation a package registers states its time class
+(`kernel_op(ceiling=...)`). The argument has no default, so a registration
+without one raises instead of being held to a limit its author never chose.
+
 Declared hooks bind the `tool.pre_use` and `tool.post_use` phases and name the
 tools they select. The registry answers one selection question per phase and
 returns each hook with the plugin that owns it, ordered by plugin name then hook

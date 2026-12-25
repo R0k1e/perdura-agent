@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from types import MethodType
@@ -159,13 +159,14 @@ class KernelOperationRegistration:
     provider: PluginKernelOpCallable
     module: str | None = None
     # How long this operation may run inside the Step that calls it, and who
-    # stops it. The default holds an undeclared operation to a second. One that
-    # only reads or commits runtime-owned state, spawns a local process and
-    # returns, or returns a Handle declares `LOCAL`, which the Step alone
-    # bounds; an operation that inherently waits declares the class it needs.
+    # stops it. It has no default, because only its author knows what it waits
+    # for. One that only reads or commits runtime-owned state, spawns a local
+    # process and returns, or returns a Handle declares `LOCAL`, which the Step
+    # alone bounds; one that waits for a service or for a process to end
+    # declares the class it needs.
     # `PROVIDER` is for the provider whose work a cancelled awaitable does not
     # stop, which must therefore bound itself.
-    ceiling: SyscallCeiling = SyscallCeiling.INLINE
+    ceiling: SyscallCeiling = field(kw_only=True)
     enforcement: SyscallEnforcement = SyscallEnforcement.GUARD
     admission: KernelOperationAdmission | None = None
     # How the scope this operation's arguments carry is judged at dispatch. An
@@ -220,7 +221,7 @@ def kernel_op(
     provider: PluginKernelOpCallable,
     *,
     module: str | None = None,
-    ceiling: SyscallCeiling = SyscallCeiling.INLINE,
+    ceiling: SyscallCeiling,
     enforcement: SyscallEnforcement = SyscallEnforcement.GUARD,
     admission: KernelOperationAdmission | None = None,
     scope_argument: ScopeArgument | None = None,

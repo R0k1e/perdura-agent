@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.context import (
@@ -136,11 +137,13 @@ class ExampleDriver:
                 "example_tool.status",
                 cls._status,
                 prepare=KernelPreparationBinding(cls._prepare_status, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
             kernel_op(
                 "example_tool.close",
                 cls._close,
                 prepare=KernelPreparationBinding(cls._prepare_close, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 

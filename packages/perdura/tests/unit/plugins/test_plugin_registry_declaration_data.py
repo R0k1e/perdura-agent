@@ -9,6 +9,7 @@ from threading import Barrier, Event, get_ident
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
@@ -265,7 +266,13 @@ async def test_deferred_registrar_preserves_context_and_run_release(
                 calls.append("invoke")
                 return {"status": "done"}
 
-            return (KernelOperationRegistration(name="sample.call", provider=invoke),)
+            return (
+                KernelOperationRegistration(
+                    name="sample.call",
+                    provider=invoke,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
 
         async def open_context(self, context_id: ContextId) -> None:
             calls.append(f"open:{context_id}")
@@ -308,7 +315,9 @@ async def test_deferred_registrar_preserves_context_and_run_release(
                         ),
                         operations=(
                             PluginOperationDocument(
-                                name="sample.call", has_preparation=False
+                                name="sample.call",
+                                has_preparation=False,
+                                ceiling=SyscallCeiling.INLINE,
                             ),
                         ),
                     ),

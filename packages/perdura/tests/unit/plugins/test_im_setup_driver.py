@@ -576,8 +576,8 @@ def test_every_setup_operation_prepares_an_object_authority() -> None:
 def test_a_setup_op_that_returns_a_handle_has_no_wall_clock_ceiling() -> None:
     """Begin, refresh and settle commit runtime state and return a Handle.
 
-    Cancel waits for the provider worker to stop, so it keeps the inline
-    ceiling.
+    Cancel waits for the provider worker to stop, so it has the time of
+    an outside service.
     """
 
     ceilings = {
@@ -588,7 +588,7 @@ def test_a_setup_op_that_returns_a_handle_has_no_wall_clock_ceiling() -> None:
         IMOperation.SETUP_BEGIN.value: SyscallCeiling.LOCAL,
         IMOperation.SETUP_REFRESH.value: SyscallCeiling.LOCAL,
         IMOperation.SETUP_SETTLE.value: SyscallCeiling.LOCAL,
-        IMOperation.SETUP_CANCEL.value: SyscallCeiling.INLINE,
+        IMOperation.SETUP_CANCEL.value: SyscallCeiling.EXTERNAL,
     }
 
 

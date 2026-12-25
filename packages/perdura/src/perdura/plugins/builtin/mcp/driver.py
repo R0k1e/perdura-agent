@@ -1508,6 +1508,7 @@ class MCPDriver(ResourceDriver):
                 cls.mcp_close,
                 prepare=KernelPreparationBinding(cls.prepare_close, owner_type=cls),
                 module=MCP_TOOL_MODULE,
+                ceiling=SyscallCeiling.EXTERNAL,
             ),
             kernel_op(
                 ContextHostOperation.REGISTER_MCP_SERVER.value,

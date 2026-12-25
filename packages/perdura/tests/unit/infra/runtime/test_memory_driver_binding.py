@@ -37,6 +37,7 @@ from perdura.abi.execution.syscall import (
     SyscallName,
     SyscallRequest,
 )
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.notice.message import (
     MessageAuthority,
 )
@@ -388,7 +389,12 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
             )
 
         dispatcher.register_kernel_op(
-            kernel_op("test.observe_runtime", observe, prepare=prepare_observation),
+            kernel_op(
+                "test.observe_runtime",
+                observe,
+                prepare=prepare_observation,
+                ceiling=SyscallCeiling.INLINE,
+            ),
             owner=(OwnerScopeKind.CONTEXT, str(OWNER)),
         )
         provider = InferenceMemoryIndexProvider(bound)

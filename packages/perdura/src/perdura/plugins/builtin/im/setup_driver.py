@@ -262,6 +262,7 @@ class IMSetupDriver:
                 cls.setup_cancel,
                 prepare=KernelPreparationBinding(cls.prepare_cancel, owner_type=cls),
                 module=IM_MODULE_ROOT,
+                ceiling=SyscallCeiling.EXTERNAL,
             ),
         )
 

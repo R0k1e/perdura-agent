@@ -7,6 +7,7 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
@@ -51,6 +52,7 @@ def _below_instance_op(
         name,
         provider,  # type: ignore[arg-type]
         module="package",
+        ceiling=SyscallCeiling.INLINE,
     )
 
 
@@ -77,7 +79,13 @@ class _BrowserDashboardRegistrar:
         self.resolvers: list[object] = []
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
-        return (kernel_op("browser.create", _first_provider),)
+        return (
+            kernel_op(
+                "browser.create",
+                _first_provider,
+                ceiling=SyscallCeiling.INLINE,
+            ),
+        )
 
     async def shutdown(self) -> None:
         return None
@@ -121,6 +129,7 @@ def test_execution_registrar_collision_is_atomic() -> None:
         kernel_op(
             "owned",
             _first_provider,
+            ceiling=SyscallCeiling.INLINE,
         ),
         owner=INSTANCE_CONTRIBUTION_OWNER,
     )
@@ -130,10 +139,12 @@ def test_execution_registrar_collision_is_atomic() -> None:
             kernel_op(
                 "new",
                 _second_provider,
+                ceiling=SyscallCeiling.INLINE,
             ),
             kernel_op(
                 "owned",
                 _second_provider,
+                ceiling=SyscallCeiling.INLINE,
             ),
         )
     )
@@ -154,7 +165,15 @@ def test_an_installation_requires_the_registration_owner() -> None:
 
     with pytest.raises(ValueError, match="owner must be non-empty"):
         registry.install_execution_registrar(
-            _Registrar((kernel_op("named", _first_provider),)),
+            _Registrar(
+                (
+                    kernel_op(
+                        "named",
+                        _first_provider,
+                        ceiling=SyscallCeiling.INLINE,
+                    ),
+                )
+            ),
             owner="   ",
             scope=INSTANCE_CONTRIBUTION_OWNER,
         )
@@ -179,7 +198,15 @@ def test_a_context_contribution_registers_without_an_operation_annotation(
     dispatcher = VFSDispatcher()
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     registry.install_execution_registrar(
-        _Registrar((kernel_op(case_value_1, _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    case_value_1,
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_CONTEXT_OWNER,
         scope=_CONTEXT_SCOPE,
     )
@@ -193,7 +220,15 @@ async def test_registration_without_preparation_cannot_execute_a_memory_effect()
     dispatcher = VFSDispatcher()
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     registry.install_execution_registrar(
-        _Registrar((kernel_op("memory.write_entry", _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    "memory.write_entry",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_CONTEXT_OWNER,
         scope=_CONTEXT_SCOPE,
     )
@@ -223,7 +258,15 @@ def test_instance_scope_keeps_its_deliberately_ungated_operations() -> None:
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
 
     registry.install_execution_registrar(
-        _Registrar((kernel_op("ungated", _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    "ungated",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_INSTANCE_OWNER,
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
@@ -236,7 +279,15 @@ def test_a_second_scope_may_contribute_the_same_operation_name() -> None:
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
 
     registry.install_execution_registrar(
-        _Registrar((kernel_op("shared", _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    "shared",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_INSTANCE_OWNER,
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
@@ -258,10 +309,12 @@ def test_execution_registrar_rejects_duplicate_names_without_partial_install() -
             kernel_op(
                 "duplicate",
                 _first_provider,
+                ceiling=SyscallCeiling.INLINE,
             ),
             kernel_op(
                 "duplicate",
                 _second_provider,
+                ceiling=SyscallCeiling.INLINE,
             ),
         )
     )
@@ -282,6 +335,7 @@ def test_release_owner_removes_only_that_owners_operations() -> None:
         kernel_op(
             "core",
             _first_provider,
+            ceiling=SyscallCeiling.INLINE,
         ),
         owner=INSTANCE_CONTRIBUTION_OWNER,
     )
@@ -289,8 +343,16 @@ def test_release_owner_removes_only_that_owners_operations() -> None:
     registry.install_execution_registrar(
         _Registrar(
             (
-                kernel_op("plugin.first", _first_provider),
-                kernel_op("plugin.second", _second_provider),
+                kernel_op(
+                    "plugin.first",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+                kernel_op(
+                    "plugin.second",
+                    _second_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
             )
         ),
         owner=_INSTANCE_OWNER,
@@ -312,7 +374,15 @@ def test_release_owner_leaves_the_same_operation_name_of_another_scope() -> None
     dispatcher = VFSDispatcher()
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     registry.install_execution_registrar(
-        _Registrar((kernel_op("shared", _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    "shared",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_INSTANCE_OWNER,
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
@@ -350,7 +420,15 @@ def test_release_owner_frees_the_scope_for_the_next_version() -> None:
 def test_require_execution_registrar_resolves_within_one_scope() -> None:
     dispatcher = VFSDispatcher()
     registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
-    instance_registrar = _Registrar((kernel_op("shared", _first_provider),))
+    instance_registrar = _Registrar(
+        (
+            kernel_op(
+                "shared",
+                _first_provider,
+                ceiling=SyscallCeiling.INLINE,
+            ),
+        )
+    )
     context_registrar = _Registrar((_below_instance_op("shared", _second_provider),))
 
     registry.install_execution_registrar(
@@ -419,11 +497,13 @@ def test_a_declaration_scopes_an_operation_that_states_no_module() -> None:
                 kernel_op(
                     "email.send",
                     _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
                 ),
                 kernel_op(
                     "work.create",
                     _second_provider,
                     module="work",
+                    ceiling=SyscallCeiling.INLINE,
                 ),
             )
         ),
@@ -542,7 +622,15 @@ def test_a_registry_says_whose_sessions_its_drivers_hold() -> None:
     owner = ContextId("context-1")
     registry = RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None)
     registry.install_execution_registrar(
-        _Registrar((kernel_op("plain", _first_provider),)),
+        _Registrar(
+            (
+                kernel_op(
+                    "plain",
+                    _first_provider,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
+        ),
         owner=_INSTANCE_OWNER,
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )

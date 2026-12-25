@@ -5,9 +5,17 @@ from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import PluginOperation
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.plugins.builtin.context.execution_provider import ContextExecutionProvider
+from perdura.plugins.builtin.email.connect_driver import EmailConnectDriver
+from perdura.plugins.builtin.im.setup_driver import IMSetupDriver
+from perdura.plugins.builtin.mcp.driver import MCPDriver
 from perdura.plugins.builtin.plugin.execution_provider import PluginExecutionProvider
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
+)
+from perdura.plugins.builtin.web.driver import (
+    WebDownloadDriver,
+    WebRequestDriver,
+    WebSearchDriver,
 )
 
 
@@ -73,6 +81,29 @@ def test_only_a_remote_plugin_source_is_bounded_by_a_clock() -> None:
         PluginOperation.PREPARE_REMOTE_INSTALL.value,
         PluginOperation.INSTALL_REMOTE.value,
     }
+
+
+@pytest.mark.parametrize(
+    ("driver", "ending", "ceiling"),
+    [
+        # Each waits until a mail server, an IM service or an MCP server let go.
+        (EmailConnectDriver, "email.connect_cancel", SyscallCeiling.EXTERNAL),
+        (IMSetupDriver, "im.setup.cancel", SyscallCeiling.EXTERNAL),
+        (MCPDriver, "mcp.close", SyscallCeiling.EXTERNAL),
+        # Each ends a task of the Runtime and records it.
+        (WebRequestDriver, "web.request_cancel", SyscallCeiling.LOCAL),
+        (WebDownloadDriver, "web.download_cancel", SyscallCeiling.LOCAL),
+        (WebSearchDriver, "web.search_cancel", SyscallCeiling.LOCAL),
+    ],
+)
+def test_ending_outside_work_has_the_time_of_what_it_waits_for(
+    driver, ending: str, ceiling: SyscallCeiling
+) -> None:
+    (registration,) = (
+        item for item in driver.operation_declarations() if item.name == ending
+    )
+
+    assert registration.ceiling is ceiling
 
 
 def _management_tool(tool_type, wire):

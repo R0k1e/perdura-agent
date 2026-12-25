@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
@@ -63,7 +64,13 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             async def connect() -> object:
                 return None
 
-            return (KernelOperationRegistration(name="mcp.connect", provider=connect),)
+            return (
+                KernelOperationRegistration(
+                    name="mcp.connect",
+                    provider=connect,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
 
         async def shutdown(self) -> None:
             return None
