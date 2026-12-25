@@ -14,6 +14,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationOutcomeCertainty,
 )
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
 from perdura.app.operation_views import (
@@ -40,6 +41,10 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import MessageId, OccurredAt
 
+# Retired v0.1.4 Step suspension syscall; it paused execution rather than
+# running an Agent tool call.
+RETIRED_ARCHIVED_CONTROL_SYSCALLS = frozenset({"run.suspend"})
+
 
 def archived_code_run(rows: RowReader, code_run_id: str) -> ArchivedCodeRun | None:
     """The archive of one CodeRun, None for one the native runtime ran."""
@@ -47,61 +52,59 @@ def archived_code_run(rows: RowReader, code_run_id: str) -> ArchivedCodeRun | No
     return rows.get(CODE_RUN_ARCHIVE, code_run_id)
 
 
+def is_archived_tool_operation(operation: NativeOperationRecord) -> bool:
+    """Whether an Operation on a released CodeRun is an Agent tool call."""
+
+    return (
+        operation.request.tool_name is not None
+        and operation.request.name not in RETIRED_ARCHIVED_CONTROL_SYSCALLS
+    )
+
+
 def archived_operations(
     rows: RowReader, archived: ArchivedCodeRun, fact: CodeRunFact
 ) -> tuple[DashboardOperationView, ...]:
-    """Its calls, then the Operations no recorded call raised.
-
-    A call whose Operation settled after the CodeRun ended states how that
-    Operation settled.
-    """
+    """Its recorded calls, then any unrecorded tool calls from an interrupted Step."""
 
     recorded = frozenset(call.key for call in archived.tool_calls)
     committed: dict[str, list[MessageId]] = {}
-    settled_later: dict[str, NativeOperationRecord] = {}
     unattributed: list[NativeOperationRecord] = []
     for operation in code_run_operations(rows, fact):
         key = operation.request.invocation_key
-        if key is None or key not in recorded:
-            unattributed.append(operation)
+        if key is not None and key in recorded:
+            if operation.result is not None:
+                committed.setdefault(key, []).extend(
+                    operation.result.committed_message_ids
+                )
             continue
-        if operation.result is not None:
-            committed.setdefault(key, []).extend(operation.result.committed_message_ids)
-        if (
-            operation.request.tool_name is not None
-            and fact.settled_at is not None
-            and (
-                operation.terminal_at is None or operation.terminal_at > fact.settled_at
-            )
-        ):
-            settled_later[key] = operation
+        if is_archived_tool_operation(operation):
+            unattributed.append(operation)
+    raised = {
+        operation.request.invocation_key
+        for operation in unattributed
+        if operation.request.name != TOOL_OUTCOME_SYSCALL
+    }
     return (
         *(
             _call_view(
                 call,
                 (*call.committed_message_ids, *committed.get(call.key, ())),
-                settled_later.get(call.key),
             )
             for call in archived.tool_calls
         ),
-        *map(operation_view, unattributed),
+        *(
+            operation_view(operation)
+            for operation in unattributed
+            if operation.request.name != TOOL_OUTCOME_SYSCALL
+            or operation.request.invocation_key not in raised
+        ),
     )
 
 
 def _call_view(
     call: ArchivedToolCall,
     committed: tuple[MessageId, ...],
-    settled_later: NativeOperationRecord | None,
 ) -> DashboardOperationView:
-    if settled_later is not None:
-        return operation_view(settled_later).model_copy(
-            update={
-                "operation_id": call.key,
-                "parent_operation_id": call.parent_key,
-                "args_excerpt": payload_excerpt(call.arguments),
-                "source_line": call.source_line,
-            }
-        )
     return DashboardOperationView(
         operation_id=call.key,
         parent_operation_id=call.parent_key,
@@ -173,9 +176,11 @@ def archived_text(archived: ArchivedCodeRun) -> str:
 
 
 __all__ = [
+    "RETIRED_ARCHIVED_CONTROL_SYSCALLS",
     "archived_code_run",
     "archived_detail",
     "archived_error",
     "archived_operations",
     "archived_text",
+    "is_archived_tool_operation",
 ]

@@ -133,3 +133,24 @@ async def test_a_released_workspace_names_the_request_it_was_opened_for(
     requests = summary["originating_requests"]
     assert isinstance(requests, list)
     assert [request["text"] for request in requests] == ["Build me a tracker app."]
+
+
+async def test_released_workspace_open_calls_stay_succeeded_on_real_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _opened(tmp_path, monkeypatch, "children_told") as (host, ids):
+        owner = f"/contexts/{ids['personal_id']}"
+        code_runs = await _items(host, f"{owner}/code-runs")
+        observability = await _get(host, f"{owner}/observability")
+    recorded = [
+        (op["name"], op["outcome"])
+        for run in code_runs
+        for op in run["operations"]
+        if is_string_object_dict(op)
+    ]
+    assert recorded == [("workspace.open", "succeeded")] * 3
+    ops_stats = observability["operations"]
+    assert is_string_object_dict(ops_stats)
+    assert ops_stats["call_count"] == 3
+    assert ops_stats["succeeded_count"] == 3
+    assert ops_stats["failed_count"] == 0
