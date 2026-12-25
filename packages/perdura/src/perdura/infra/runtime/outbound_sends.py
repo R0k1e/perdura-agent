@@ -37,9 +37,12 @@ from perdura.kernel.delivery.send_rows import open_sends
 from perdura.kernel.delivery.sends import Send
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.handle_terminal_command import terminal_syscall_payload
 from perdura.kernel.resource.errors import ResourceNotRegistered
-from perdura.kernel.syscall.commands import OperationEnd, OperationPostponed
+from perdura.kernel.syscall.commands import (
+    OperationEnd,
+    OperationPostponed,
+    RecordOperation,
+)
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 
 _INTERRUPTED = DeliveryError(
@@ -266,7 +269,7 @@ class OutboundSends:
                 return
             await self._runtime.submit_if_operation_pending(
                 context_id,
-                terminal_syscall_payload(completion).operation_id,
+                RecordOperation.model_validate(completion.data).operation_id,
                 completion,
                 deadline=self._runtime.new_deadline(),
             )

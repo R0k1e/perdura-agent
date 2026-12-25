@@ -25,8 +25,6 @@ from perdura.abi.plugin.gateway import (
 from perdura.abi.plugin.im_activation_error import im_activation_delivery_error
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
     IMActivationDelivery,
     IMActivationIdentity,
 )
@@ -47,12 +45,15 @@ from perdura.kernel.delivery.send_rows import (
     setup_conversation,
 )
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.handle_identity import handle_public_identity
-from perdura.kernel.operation.handle_terminal_command import (
-    handle_completion_command,
-)
 from perdura.kernel.operation.outbound_rows import AwaitedPerson
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+)
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
@@ -113,7 +114,7 @@ async def im_activation_completion(
                 )
                 first_message = True
             else:
-                return _unconfirmed_setup(greeted, context_id=context_id, now=now)
+                return _unconfirmed_setup(greeted, now=now)
         attached = delivered or first_message
         result = IMActivationResult(
             status=(
@@ -145,20 +146,15 @@ async def im_activation_completion(
             return _ended_in_error(
                 greeted,
                 im_activation_delivery_error(result),
-                context_id=context_id,
                 now=now,
             )
-        return handle_completion_command(
-            HandleCompletionWithResult(
-                operation_id=operation.operation_id,
-                identity=identity,
-                operation=IMOperation.ACTIVATION.value,
+        return _ended(
+            operation,
+            OperationEnd(
+                outcome=OperationOutcome.SUCCEEDED,
                 result=SyscallResult(value=result.model_dump(mode="json")),
             ),
-            context_id=context_id,
-            owner_run_id=operation.run_id,
-            command_id=_command_id(operation),
-            occurred_at=now,
+            now=now,
         )
     return None
 
@@ -200,9 +196,7 @@ def _greeted_activations(rows: ContextRows) -> tuple[_Greeted, ...]:
     return tuple(found)
 
 
-def _unconfirmed_setup(
-    greeted: _Greeted, *, context_id: ContextId, now: OccurredAt
-) -> Command:
+def _unconfirmed_setup(greeted: _Greeted, *, now: OccurredAt) -> Command:
     delivery, identity = greeted.delivery, greeted.identity
     return _ended_in_error(
         greeted,
@@ -222,33 +216,39 @@ def _unconfirmed_setup(
                 **delivery.model_dump(mode="json"),
             },
         ),
-        context_id=context_id,
         now=now,
     )
 
 
 def _ended_in_error(
-    greeted: _Greeted, error: SyscallError, *, context_id: ContextId, now: OccurredAt
+    greeted: _Greeted, error: SyscallError, *, now: OccurredAt
 ) -> Command:
-    return handle_completion_command(
-        HandleCompletionWithError(
-            operation_id=greeted.operation.operation_id,
-            identity=greeted.identity,
-            operation=IMOperation.ACTIVATION.value,
-            status=OperationOutcome.OUTCOME_UNKNOWN
+    return _ended(
+        greeted.operation,
+        OperationEnd(
+            outcome=OperationOutcome.OUTCOME_UNKNOWN
             if greeted.delivery.possibly_delivered
             else OperationOutcome.FAILED,
             error=error,
         ),
-        context_id=context_id,
-        owner_run_id=greeted.operation.run_id,
-        command_id=_command_id(greeted.operation),
-        occurred_at=now,
+        now=now,
     )
 
 
-def _command_id(operation: NativeOperationRecord) -> CommandId:
-    return CommandId(f"handle:{operation.operation_id}:delivery-terminal")
+def _ended(
+    operation: NativeOperationRecord, end: OperationEnd, *, now: OccurredAt
+) -> Command:
+    command_id = CommandId(f"handle:{operation.operation_id}:delivery-terminal")
+    return Command(
+        command_id=command_id,
+        name=RECORD_OPERATION,
+        data=RecordOperation(
+            operation_id=operation.operation_id,
+            occurred_at=now,
+            end=end,
+            end_message_id=derive_message_id(command_id, 0),
+        ),
+    )
 
 
 __all__ = ["im_activation_completion"]

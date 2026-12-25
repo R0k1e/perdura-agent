@@ -29,11 +29,8 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_identity import handle_public_identity
-from perdura.kernel.operation.handle_terminal_command import (
-    handle_completion_ready,
-    terminal_syscall_payload,
-)
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import OperationEnd, RecordOperation
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
 
 
@@ -80,8 +77,12 @@ class ContextCommandAdmission:
         deadline: LocalDeadline,
     ) -> AppendReceipt | None:
         """Settle a Handle only if cancellation has not already won admission."""
-        terminal = terminal_syscall_payload(command)
-        if terminal.operation_id != operation_id:
+        recorded = command.data
+        if (
+            not isinstance(recorded, RecordOperation)
+            or not isinstance(recorded.end, OperationEnd)
+            or recorded.operation_id != operation_id
+        ):
             raise ValueError(
                 "Conditional settlement requires this exact Handle completion"
             )
@@ -92,17 +93,7 @@ class ContextCommandAdmission:
                 )
             if operation.context_id != context_id:
                 raise ValueError("Conditional settlement names another Context")
-            if operation.run_id is None:
-                matches = terminal.visible_name is None and greeted
-            else:
-                ready = handle_completion_ready(command)
-                matches = (
-                    ready.context_id == context_id
-                    and operation.run_id == ready.owner_run_id
-                    and operation.request.name == ready.operation
-                    and handle_public_identity(operation) == ready.identity
-                )
-            if not matches:
+            if not greeted:
                 raise ValueError(
                     "Conditional settlement differs from its recorded Handle owner"
                 )

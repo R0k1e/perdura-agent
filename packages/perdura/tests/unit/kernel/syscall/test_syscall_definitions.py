@@ -31,7 +31,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.handle_ready import handle_ready_message_definition
-from perdura.kernel.operation.handle_terminal_command import terminal_syscall_command
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
@@ -368,51 +367,3 @@ def test_every_non_success_terminal_atomically_emits_matching_handle_ready(
     assert internal.meta.name == internal_name
     assert visible.meta.caused_by == internal.meta.id
     assert visible.data == ready
-
-
-@pytest.mark.parametrize(
-    "status",
-    [
-        outcome
-        for outcome in OperationOutcome
-        if outcome is not OperationOutcome.SUCCEEDED
-    ],
-)
-def test_a_result_paired_with_another_outcome_is_refused(
-    status: OperationOutcome,
-) -> None:
-    with pytest.raises(ValueError):
-        terminal_syscall_command(
-            operation_id=OperationId("operation-1"),
-            status=status,
-            terminal_payload=SyscallResult(value={"exit_code": 2}),
-            ready=None,
-            command_id=CommandId("mixed-terminal"),
-            occurred_at=OccurredAt(2.0),
-        )
-
-
-@pytest.mark.parametrize(
-    ("status", "payload"),
-    [
-        (OperationOutcome.SUCCEEDED, SyscallResult(value={"exit_code": 1})),
-        (OperationOutcome.FAILED, _terminal_error()),
-    ],
-)
-def test_a_readiness_that_states_another_outcome_is_refused(
-    status: OperationOutcome, payload: SyscallResult | SyscallError
-) -> None:
-    other = (
-        OperationOutcome.FAILED
-        if status is OperationOutcome.SUCCEEDED
-        else OperationOutcome.SUCCEEDED
-    )
-    with pytest.raises(ValueError):
-        terminal_syscall_command(
-            operation_id=OperationId("operation-1"),
-            status=status,
-            terminal_payload=payload,
-            ready=_handle_ready(other),
-            command_id=CommandId("disagreeing-ready"),
-            occurred_at=OccurredAt(2.0),
-        )

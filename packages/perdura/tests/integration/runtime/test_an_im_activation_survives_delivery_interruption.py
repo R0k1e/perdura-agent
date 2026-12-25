@@ -69,7 +69,7 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.syscall.commands import RecordOperation
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey

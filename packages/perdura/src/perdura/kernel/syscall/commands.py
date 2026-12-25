@@ -40,7 +40,6 @@ from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.delivery.models import DeliveryError
-from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
@@ -138,21 +137,6 @@ class RecordSyscallRequest(BaseModel):
 
 def handle_command_id(operation_id: OperationId, transition: str) -> CommandId:
     return CommandId(f"handle:{operation_id}:{transition}")
-
-
-def handle_started_command(
-    operation_id: OperationId, occurred_at: OccurredAt
-) -> Command:
-    command_id = handle_command_id(operation_id, "execution-started")
-    return Command(
-        command_id=command_id,
-        name=RECORD_SYSCALL_EXECUTION_STARTED,
-        data=RecordSyscallExecutionStarted(
-            operation_id=operation_id,
-            message_id=derive_message_id(command_id, 0),
-            occurred_at=occurred_at,
-        ),
-    )
 
 
 def record_handle_request(
