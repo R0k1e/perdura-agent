@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar, NamedTuple, Protocol
 
-from perdura.abi.notice.message import Message
+from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT, Message
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.primitive.identities import LogPosition
@@ -113,7 +113,9 @@ class RowKind[RowT: BaseModel]:
         )
 
     def parse(self, body: str) -> RowT:
-        return self.adapter.validate_json(body)
+        # A row is what the Host wrote itself, so rules for a manifest or value
+        # somebody hands in do not refuse it.
+        return self.adapter.validate_json(body, context=INTERNAL_REVALIDATION_CONTEXT)
 
     def decode(self, key: str, body: str) -> RowT:
         """Read one stored body, which must name the key it was stored under."""
