@@ -83,6 +83,32 @@ required_jobs = [
 ]
 aggregate_job = "test-final-coverage"
 
+# Graph-identified Host-assembling modules through which almost every
+# integration test reaches almost every product module (test-tree conftests,
+# Host-launching test harnesses, Host/HTTP/service/runtime/plugin composition
+# roots, and the CLI entrypoint). Member integration reverse reach stops here
+# so unrelated Host tests are not selected; editing any of these modules
+# selects every integration file. Checked against the committed tree and kept
+# small (at most 20 modules).
+[selection]
+host_assembly_modules = [
+  "conftest.py",
+  "packages/perdura/tests/conftest.py",
+  "packages/perdura/tests/integration/conftest.py",
+  "packages/perdura/tests/helpers/http_app.py",
+  "packages/perdura/tests/helpers/http_sdk_lane_app.py",
+  "packages/perdura/tests/helpers/native_external_runs.py",
+  "packages/perdura/src/perdura/bootstrap/application_host.py",
+  "packages/perdura/src/perdura/bootstrap/http_server.py",
+  "packages/perdura/src/perdura/api/http/deps.py",
+  "packages/perdura/src/perdura/api/http/router_catalog.py",
+  "packages/perdura/src/perdura/app/application_services.py",
+  "packages/perdura/src/perdura/infra/plugin/manager.py",
+  "packages/perdura/src/perdura/infra/runtime/context_artifacts.py",
+  "packages/perdura/src/perdura/infra/runtime/context_supervisor.py",
+  "apps/perdura-cli/src/perdura/__main__.py",
+]
+
 [[selection.dynamic_loaders]]
 module = "perdura.infra.plugin.manager"
 paths = ["packages/perdura/src/perdura/plugins/builtin"]
@@ -167,6 +193,10 @@ global_paths = [
   "packages/perdura-abi/pyproject.toml",
   "packages/perdura-sdk/pyproject.toml",
   "apps/perdura-cli/pyproject.toml",
+  "tools/perdura_development/config/test-gates.toml",
+  "tools/perdura_development/scripts/validation/pass_records.py",
+  "tools/perdura_development/scripts/validation/test_dependence.py",
+  "tools/perdura_development/scripts/validation/test_gate.py",
 ]
 source_roots = [
   "packages/perdura/src",

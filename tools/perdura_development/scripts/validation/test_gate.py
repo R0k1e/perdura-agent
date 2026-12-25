@@ -66,8 +66,8 @@ from schedule_weights import (
     static_test_nodes,
 )
 from test_dependence import (
+    MAX_HOST_ASSEMBLY_MODULES,
     DependenceSelection,
-    ImportBoundary,
     select_front_end_files,
     select_test_files_for,
     select_unit_files,
@@ -1629,28 +1629,6 @@ class MemberIntegrationSelection:
     changed_tests: tuple[str, ...]
 
 
-# These modules assemble every surface even for tests exercising one runtime
-# operation. For Dashboard surface changes, follow their readers through the
-# graph without propagating the incidental imports of that shared wiring.
-_DASHBOARD_REACH = ImportBoundary(
-    surface="packages/perdura/src/perdura/contracts/dashboard",
-    readers="packages/perdura/src/perdura/app",
-    stop_at=(
-        "conftest.py",
-        "packages/perdura/src/perdura/api/http/deps.py",
-        "packages/perdura/src/perdura/api/http/router_catalog.py",
-        "packages/perdura/src/perdura/app/application_services.py",
-        "packages/perdura/src/perdura/app/context_use_cases.py",
-        "packages/perdura/src/perdura/bootstrap",
-        "packages/perdura/tests/conftest.py",
-        "packages/perdura/tests/helpers/http_app.py",
-        "packages/perdura/tests/helpers/http_sdk_lane_app.py",
-        "packages/perdura/tests/helpers/native_external_runs.py",
-        "packages/perdura/tests/integration/conftest.py",
-    ),
-)
-
-
 def _drives_front_end(path: str) -> bool:
     """Whether a browser loading the Dashboard can observe a change to this path."""
     if path in _GENERATED_CLIENT_SCHEMAS:
@@ -1672,11 +1650,15 @@ def select_member_integration(
 
     Governed sources, and test helpers, conftest modules and fixtures under the
     test roots, select the integration test files that reach them through the
-    committed import graph. A conftest reaches every test below its directory.
-    A path a browser loads selects the files that exercise the front end. A global
-    input, or a source path the graph cannot place, selects every file.
+    committed import graph. Reverse reach stops at the declared Host-assembling
+    modules so unrelated Host tests are not pulled in through shared wiring; a
+    change to an assembling module, a conftest or the gate itself selects every
+    file. A path a browser loads selects the files that exercise the front end.
+    A global input, or a source path neither a test nor Host assembly reaches,
+    selects every file.
     """
     changed = manifest.changed
+    host_assembly = set(manifest.selection.host_assembly_modules)
     fallbacks: dict[str, tuple[str, ...]] = {}
     changed_tests: list[str] = []
     graph_paths: list[str] = []
@@ -1687,6 +1669,8 @@ def select_member_integration(
             changed_tests.append(path)
         if any(_path_matches(path, source) for source in changed.global_paths):
             fallbacks[path] = ("global_input",)
+        elif path in host_assembly:
+            fallbacks[path] = ("host_assembly_input",)
         elif _drives_front_end(path):
             browser_paths.append(path)
         elif any(_path_matches(path, root) for root in changed.source_roots):
@@ -1723,14 +1707,14 @@ def select_member_integration(
             manifest.test_roots,
             (),
             manifest.selection,
-            boundary=_DASHBOARD_REACH,
+            stop_at=manifest.selection.host_assembly_modules,
         )
         for path, result in zip(graph_paths, results, strict=True):
             if result.fallbacks:
                 fallbacks[path] = result.fallbacks
             elif result.files:
                 reached[path] = result.files
-            elif path not in support_paths:
+            elif path not in support_paths and not result.stopped_at_boundary:
                 fallbacks[path] = ("no_integration_import_reach",)
 
     selected = set(changed_tests)
@@ -1801,8 +1785,41 @@ def _validate_final(
             "final shard ownership is incomplete",
             f"missing={sorted(str(path.relative_to(REPO_ROOT)) for path in missing)}",
         )
+    _require_host_assembly_modules(manifest, inventory)
     _require_shared_worker_budget(manifest, SIGNETUM_MANIFEST)
     return len(unit_files), len(integration_files), len(compatibility_files)
+
+
+def _require_host_assembly_modules(
+    manifest: TestGateManifest, inventory: tuple[str, ...]
+) -> None:
+    """Declared Host-assembly stop modules must be real, unique Python files and small."""
+    modules = manifest.selection.host_assembly_modules
+    if len(modules) > MAX_HOST_ASSEMBLY_MODULES:
+        _fail(
+            GateMode.FINAL,
+            GATE_MANIFEST,
+            "host_assembly_modules exceeds maximum size",
+            f"count={len(modules)} limit={MAX_HOST_ASSEMBLY_MODULES}",
+        )
+    if len(set(modules)) != len(modules):
+        _fail(
+            GateMode.FINAL,
+            GATE_MANIFEST,
+            "host_assembly_modules contains duplicate entries",
+            f"modules={modules}",
+        )
+    committed = set(inventory)
+    invalid = [
+        path for path in modules if not path.endswith(".py") or path not in committed
+    ]
+    if invalid:
+        _fail(
+            GateMode.FINAL,
+            GATE_MANIFEST,
+            "host_assembly_modules must name committed Python modules",
+            f"invalid={invalid}",
+        )
 
 
 def _require_shared_worker_budget(
@@ -4816,6 +4833,17 @@ def _signetum_member_desktop(
     _echo_phases(phase, result)
 
 
+def member_integration_summary(
+    selected: int, total: int, *, validate_only: bool = False
+) -> str:
+    """Format the one-line member integration count and batch coverage notice."""
+    verb = "would run" if validate_only and selected > 0 else "ran"
+    return (
+        f"member {verb} {selected} of {total} integration files; "
+        f"the batch runs all {total}"
+    )
+
+
 def _signetum_member_integration(
     changed_paths: tuple[str, ...], base: str, validate_only: bool
 ) -> None:
@@ -4835,16 +4863,18 @@ def _signetum_member_integration(
     inventory = _repository_inventory(mode)
     spec = _final_shard(manifest, FinalShard.INTEGRATION)
     paths, excludes = _validated_shard_paths(spec, mode, test_roots)
+    all_integration_files = tuple(
+        sorted(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in _test_files(paths, excludes, inventory)
+        )
+    )
+    total_integration = len(all_integration_files)
     selection = select_member_integration(
         REPO_ROOT,
         manifest,
         changed_paths,
-        tuple(
-            sorted(
-                path.relative_to(REPO_ROOT).as_posix()
-                for path in _test_files(paths, excludes, inventory)
-            )
-        ),
+        all_integration_files,
     )
     typer.echo(
         f"mode={phase} changed_paths={len(changed_paths)} "
@@ -4863,11 +4893,17 @@ def _signetum_member_integration(
     if not selection.files:
         if base and not validate_only:
             record_pass(REPO_ROOT, _MEMBER_INTEGRATION_RECORD, base)
+        typer.echo(member_integration_summary(0, total_integration))
         typer.echo(f"mode={phase} result=nothing-to-judge pytest_started=false")
         return
     if validate_only:
         for path in selection.files:
             typer.echo(f"selected_integration={path}")
+        typer.echo(
+            member_integration_summary(
+                len(selection.files), total_integration, validate_only=True
+            )
+        )
         typer.echo(f"mode={phase} pytest_started=false")
         return
     with _temporary_root(mode) as temporary_root:
@@ -4885,6 +4921,7 @@ def _signetum_member_integration(
     _check_first_failures(result)
     if base:
         record_pass(REPO_ROOT, _MEMBER_INTEGRATION_RECORD, base)
+    typer.echo(member_integration_summary(len(selection.files), total_integration))
     _echo_phases(phase, result)
 
 

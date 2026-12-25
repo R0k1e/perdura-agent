@@ -17,6 +17,9 @@ from repository_inventory import (
 
 # The library tests drive a real browser with.
 _BROWSER_DRIVER = "playwright"
+# Upper bound keeping the Host-assembly stop list confined to the few
+# composition roots rather than growing into a feature registry.
+MAX_HOST_ASSEMBLY_MODULES = 20
 
 
 class _PytestOptions(BaseModel):
@@ -62,6 +65,7 @@ class DependenceSelection(BaseModel):
 
     dynamic_loaders: tuple[DynamicLoader, ...] = ()
     import_roots: tuple[str, ...] = ()
+    host_assembly_modules: tuple[str, ...] = ()
 
 
 class DependenceResult(BaseModel):
@@ -69,15 +73,20 @@ class DependenceResult(BaseModel):
 
     files: tuple[str, ...]
     fallbacks: tuple[str, ...] = ()
+    stopped_at_boundary: bool = False
 
 
-@dataclass(frozen=True)
-class ImportBoundary:
-    """Limit propagation for a surface and its direct application readers."""
-
-    surface: str
-    readers: str
-    stop_at: tuple[str, ...]
+def _validate_stop_at(stop_at: tuple[str, ...], sources: dict[str, bytes]) -> None:
+    if len(stop_at) > MAX_HOST_ASSEMBLY_MODULES:
+        raise ValueError(
+            f"too many host assembly modules: {len(stop_at)} > "
+            f"{MAX_HOST_ASSEMBLY_MODULES}"
+        )
+    if len(set(stop_at)) != len(stop_at):
+        raise ValueError("duplicate host assembly module")
+    for path in stop_at:
+        if not path.endswith(".py") or path not in sources:
+            raise ValueError(f"unknown host assembly module: {path}")
 
 
 def _within(path: str, root: str) -> bool:
@@ -319,7 +328,7 @@ def select_test_files_for(
     global_paths: tuple[str, ...],
     selection: DependenceSelection,
     *,
-    boundary: ImportBoundary | None = None,
+    stop_at: tuple[str, ...] = (),
 ) -> tuple[DependenceResult, ...]:
     """Select for several changed-path sets over one graph of the judged tree."""
     complete = tuple(sorted(test_files))
@@ -348,7 +357,7 @@ def select_test_files_for(
                     source_roots,
                     test_roots,
                     selection,
-                    boundary,
+                    stop_at,
                 )
             )
         except Exception as error:
@@ -451,7 +460,12 @@ def _build_graph(
             parts = name.split(".")
             for count in range(1, len(parts) + 1):
                 edges[path].update(modules.get(".".join(parts[:count]), ()))
-        if any(_within(path, root) for root in test_roots):
+        name = PurePosixPath(path).name
+        if any(_within(path, root) for root in test_roots) and (
+            name == "conftest.py"
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+        ):
             for parent in PurePosixPath(path).parents:
                 conftest = (parent / "conftest.py").as_posix()
                 if conftest in sources and conftest != path:
@@ -486,7 +500,7 @@ def _select(
     source_roots: tuple[str, ...],
     test_roots: tuple[str, ...],
     selection: DependenceSelection,
-    boundary: ImportBoundary | None,
+    stop_at: tuple[str, ...],
 ) -> tuple[DependenceResult, ...]:
     changed_paths = {path for paths in path_sets for path in paths}
     graph = _build_graph(repository, changed_paths, source_roots, test_roots, selection)
@@ -496,6 +510,9 @@ def _select(
         )
         return tuple(failure for _ in path_sets)
     sources = graph.sources
+    if stop_at:
+        _validate_stop_at(stop_at, sources)
+    barriers = set(stop_at)
     edges = graph.edges
     literals = graph.literals
     roots = graph.roots
@@ -583,29 +600,20 @@ def _select(
             return DependenceResult(
                 files=tuple(sorted(test_files)), fallbacks=tuple(sorted(fallbacks))
             )
-        barriers = ()
-        if boundary is not None and all(
-            _within(path, boundary.surface)
-            or (
-                _within(path, boundary.readers)
-                and not any(_within(path, stop) for stop in boundary.stop_at)
-                and any(
-                    _within(dependency, boundary.surface)
-                    for dependency in edges.get(path, ())
-                )
-            )
-            for path in paths
-        ):
-            barriers = boundary.stop_at
+        stopped = False
         queue = deque(changed)
         while queue:
             dependency = queue.popleft()
-            if barriers and any(_within(dependency, barrier) for barrier in barriers):
+            if dependency in barriers:
+                stopped = True
                 continue
             for importer in reverse.get(dependency, ()):
                 if importer not in changed:
                     changed.add(importer)
                     queue.append(importer)
-        return DependenceResult(files=tuple(sorted(changed.intersection(test_files))))
+        return DependenceResult(
+            files=tuple(sorted(changed.intersection(test_files))),
+            stopped_at_boundary=stopped,
+        )
 
     return tuple(reach(paths) for paths in path_sets)
