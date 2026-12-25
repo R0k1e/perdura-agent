@@ -13,13 +13,16 @@ import anyio
 import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_im_run import NativeIMRuntime, native_im_run
-from helpers.native_run_operation_boundary import NativeProviderContext
+from helpers.context_view import view_context
+from helpers.native_im_run import (
+    NativeCallPorts,
+    NativeIMRuntime,
+    native_im_run,
+)
 from helpers.outbound_sends import OnePolicy, no_secrets
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -74,11 +77,11 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.card_lifecycle import card_lifecycle
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_delivery_use_cases import IMDeliveryUseCases
 from perdura.app.interaction_rendering import render_interaction_request
-from perdura.app.interaction_use_cases import interaction_request_lifecycle
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.app.provider_request import ContextDeliveryResourceReader, SendAttempt
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
@@ -100,10 +103,9 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.security_commands import ChangeContextPermissions
-from perdura.kernel.delivery.sends import sends
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.feishu import adapter as feishu_adapter
@@ -132,11 +134,18 @@ _CHAT = "chat-9"
 _DELIVERY_POLICY = DeliveryPolicy(timeout_seconds=5, max_attempts=1, backoff_seconds=())
 
 
-@dataclass
-class _CardContext(NativeProviderContext):
-    platform: str
-    runtime_config: ProjectedRuntimeConfigService
-    account: MessagingAccountPermissionObject
+class _CardContext(NativeCallPorts):
+    def __init__(
+        self,
+        executor,
+        platform: str,
+        runtime_config: ProjectedRuntimeConfigService,
+        account: MessagingAccountPermissionObject,
+    ) -> None:
+        super().__init__(executor)
+        self.platform = platform
+        self.runtime_config = runtime_config
+        self.account = account
 
     @property
     def im_operations(self):
@@ -223,7 +232,7 @@ async def _card_effect(runtime, executor, operation, arguments, *, interaction):
     try:
         # These cases exercise delivery and replies. Operator grants name only
         # the exact prepared account/Channel/counterpart, through the real writer.
-        state = runtime.context
+        state = await runtime.view()
         command_id = CommandId(
             f"card-authority:{runtime.claim.claim_id}:{executor.operation_id}"
         )
@@ -462,7 +471,7 @@ async def _feishu_card_for(
     )
     assert isinstance(posted, dict)
     request_message_id = MessageId(str(posted["request_message_id"]))
-    content = runtime.context.communication.posted_message(request_message_id).content
+    content = (await runtime.view()).message(request_message_id).content
     assert isinstance(content, InteractionRequestContent)
     interaction = render_interaction_request(content.request)
     builder = (
@@ -552,9 +561,7 @@ async def test_an_option_click_on_a_feishu_card_answers_the_request(tmp_path) ->
         failures, status, committed = await _click(
             runtime, (_card_action(chosen, event_id="event-click-1"),)
         )
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert committed == 1
@@ -564,7 +571,7 @@ async def test_an_option_click_on_a_feishu_card_answers_the_request(tmp_path) ->
             intent=InteractionIntent.CHOOSE_ONE, selected_value="coffee"
         )
         assert (
-            _request_lifecycle(runtime, request_message_id)
+            await _request_lifecycle(runtime, request_message_id)
             is InteractionRequestLifecycleState.ANSWERED
         )
 
@@ -584,9 +591,7 @@ async def test_a_confirmation_click_on_a_feishu_card_answers_the_request(
         failures, status, committed = await _click(
             runtime, (_card_action(buttons[0], event_id="event-confirm-1"),)
         )
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert committed == 1
@@ -611,7 +616,7 @@ async def test_a_redelivered_card_action_answers_once(tmp_path) -> None:
         assert status is GatewayProfileRuntimeStatus.READY
         assert committed == 1
         assert (
-            _request_lifecycle(runtime, request_message_id)
+            await _request_lifecycle(runtime, request_message_id)
             is InteractionRequestLifecycleState.ANSWERED
         )
 
@@ -637,10 +642,7 @@ async def test_an_answer_in_another_intent_does_not_fail_its_profile(tmp_path) -
         assert status is GatewayProfileRuntimeStatus.READY
         assert committed == 0
         assert refusals == [InboundEventRefusalKind.MALFORMED_RESPONSE]
-        assert (
-            interaction_response_for(runtime.context.communication, request_message_id)
-            is None
-        )
+        assert (await runtime.view()).answer_to(request_message_id) is None
 
 
 @pytest.mark.anyio
@@ -670,9 +672,7 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
                     _card_action(buttons[0], event_id="event-second-answer"),
                 ),
             )
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert committed == 1
@@ -687,7 +687,7 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             InboundEventRefusalKind.CONTEXT_REFUSED,
         ]
 
-        owner_after_answer = runtime.context
+        owner_after_answer = await runtime.view()
         sibling = await runtime.opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "sibling-after-refusal"},
@@ -718,13 +718,13 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             ),
             deadline=actor_test_deadline(),
         )
-        sibling_after = await runtime.opened.contexts.snapshot(sibling_id)
-        assert sibling_after.communication.posted_message(
+        sibling_after = await view_context(runtime.opened.contexts, sibling_id)
+        assert sibling_after.message(
             MessageId("sibling-alive")
         ).content == TextMessageContent(
             kind=MessageContentKind.TEXT, text="still writable"
         )
-        assert runtime.context == owner_after_answer
+        assert (await runtime.view()).position == owner_after_answer.position
 
 
 @pytest.mark.anyio
@@ -941,14 +941,14 @@ async def _telegram_request(
     return MessageId(str(posted["request_message_id"]))
 
 
-def _request_delivery_phases(
+async def _request_delivery_phases(
     runtime: NativeIMRuntime, request_message_id: MessageId
 ) -> tuple[str, ...]:
     """The request's deliveries to the Telegram session, in record order."""
     session_endpoint = im_session_endpoint_id(_PLATFORM, "main", _CHAT)
     return tuple(
         record.progress
-        for record in sends(runtime.context.operations).values()
+        for record in (await runtime.view()).sends
         if record.message_id == request_message_id
         and record.delivery.endpoint_id == session_endpoint
     )
@@ -965,12 +965,12 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
         )
         target = next(
             record
-            for record in sends(runtime.context.operations).values()
+            for record in (await runtime.view()).sends
             if record.message_id == request_id
             and record.delivery.endpoint_id
             == im_session_endpoint_id(_PLATFORM, "main", _CHAT)
         )
-        channel_id = runtime.context.communication.posted_message(request_id).channel_id
+        channel_id = (await runtime.view()).message(request_id).channel_id
         owner = runtime.context_id
         registration = runtime.context_resource_service(owner)
 
@@ -1022,7 +1022,7 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
             await _settle_deliveries(runtime, connection.gateway)
             outcome = next(
                 record
-                for record in sends(runtime.context.operations).values()
+                for record in (await runtime.view()).sends
                 if record.message_id == message_id
                 and record.delivery.endpoint_id == target.delivery.endpoint_id
             )
@@ -1049,7 +1049,7 @@ async def test_a_telegram_choice_card_is_sent_and_answered_for_a_real_request(
         ) as connection:
             await _settle_deliveries(runtime, connection.gateway)
             buttons = api.callback_data()
-            assert _request_delivery_phases(runtime, request_message_id) == (
+            assert await _request_delivery_phases(runtime, request_message_id) == (
                 "succeeded",
             )
             assert len(buttons) == 2
@@ -1059,9 +1059,7 @@ async def test_a_telegram_choice_card_is_sent_and_answered_for_a_real_request(
             )
             api.press(buttons[1], callback_id="press-1")
             status = await connection.handled()
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
@@ -1071,7 +1069,7 @@ async def test_a_telegram_choice_card_is_sent_and_answered_for_a_real_request(
             intent=InteractionIntent.CHOOSE_ONE, selected_value="coffee"
         )
         assert (
-            _request_lifecycle(runtime, request_message_id)
+            await _request_lifecycle(runtime, request_message_id)
             is InteractionRequestLifecycleState.ANSWERED
         )
 
@@ -1097,9 +1095,7 @@ async def test_a_telegram_press_after_a_restart_answers_its_request(
         ) as restarted:
             api.press(buttons[0], callback_id="press-after-restart")
             status = await restarted.handled()
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert restarted.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert answer is not None
@@ -1127,7 +1123,7 @@ async def test_a_telegram_confirmation_card_answers_as_a_confirmation(
         ) as connection:
             await _settle_deliveries(runtime, connection.gateway)
             buttons = api.callback_data()
-            assert _request_delivery_phases(runtime, request_message_id) == (
+            assert await _request_delivery_phases(runtime, request_message_id) == (
                 "succeeded",
             )
             assert all(
@@ -1136,9 +1132,7 @@ async def test_a_telegram_confirmation_card_answers_as_a_confirmation(
             )
             api.press(buttons[0], callback_id="press-confirm")
             status = await connection.handled()
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
@@ -1173,9 +1167,7 @@ async def test_a_press_on_a_card_no_delivery_recorded_is_refused_alone(
                 )
                 api.press(buttons[1], callback_id="press-known-card")
                 status = await connection.handled()
-        answer = interaction_response_for(
-            runtime.context.communication, request_message_id
-        )
+        answer = (await runtime.view()).answer_to(request_message_id)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert refusals == [InboundEventRefusalKind.UNKNOWN_REQUEST]
@@ -1186,16 +1178,14 @@ async def test_a_press_on_a_card_no_delivery_recorded_is_refused_alone(
         )
 
 
-def _request_lifecycle(
+async def _request_lifecycle(
     runtime: NativeIMRuntime, request_message_id: MessageId
 ) -> InteractionRequestLifecycleState:
-    state = runtime.context
-    return interaction_request_lifecycle(
-        communication=state.communication,
-        operations=state.operations,
-        request_message_id=request_message_id,
-        owning_run_phase=RunPhase.WAITING,
-    ).state
+    def shown(rows):
+        content = rows.get(MESSAGE, str(request_message_id)).content
+        return card_lifecycle(rows, content, request_message_id).state
+
+    return await runtime.read(runtime.context_id, shown)
 
 
 class _UnusedEmail:
