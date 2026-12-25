@@ -8,6 +8,7 @@ would tell the same thing.
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
@@ -18,6 +19,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
@@ -27,7 +30,10 @@ from perdura.primitive.identities import ContextId, MessageId
 
 pytestmark = pytest.mark.anyio
 
-_RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
+_RUNS_ON = """import asyncio
+import uuid
+(me.agentdir / f"{uuid.uuid4()}.begun").touch()
+await asyncio.Event().wait()"""
 
 
 def _settlements(state: ContextView) -> tuple[MessageId, ...]:
@@ -82,6 +88,10 @@ async def test_two_interrupted_code_runs_wake_one_inference(
                 and state.active_inference is None,
                 what="both jobs to run after the inference ended",
             )
+            agentdir = context_shared_root(root, ContextId(context))
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(tuple(agentdir.glob("*.begun"))) < 2:
+                    await anyio.sleep(0.05)
     async with scripted_inference(
         root, monkeypatch, ("Both jobs stopped with the Host.", "Nothing more.")
     ) as inference:
