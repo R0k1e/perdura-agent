@@ -12,7 +12,6 @@ import anyio
 import pytest
 from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.native_work import INFERENCE
 from helpers.plugin_classes import resolve_tool_class
 from helpers.work_rows import queued_inference
 from perdura.abi.execution.context import ExecutionSettings
@@ -77,6 +76,7 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     MessageId,
+    OperationId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -86,6 +86,7 @@ from perdura.primitive.identities import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
+INFERENCE = OperationId("inference")
 
 _DASHBOARD_URL = "http://127.0.0.1:8471/dashboard/ui"
 
