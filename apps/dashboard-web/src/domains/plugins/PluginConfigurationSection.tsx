@@ -5,6 +5,7 @@ import type { ContextTarget } from "@/app/contextTarget";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { dashboardContextPluginConfig, dashboardPatchContextPluginConfig, writePluginConfigUiApiV1PluginsNameVersionConfigPost } from "@/generated/ui/client";
 import type { ContextPluginConfigPatchRequest, DashboardContextPluginConfigViewOutput, JsonObjectOutput, SecretDecisionRequest } from "@/generated/ui/schemas";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { localizedText, t } from "@/infra/i18n";
@@ -86,16 +87,14 @@ function ContextPluginConfiguration({ name, routeApi, target }: ConfigurationPro
   return <ConfigurationContent key={document?.revision ?? "loading"} name={name} scopeLabel={document === null ? target.contextId : `${target.contextId} @ ${document.revision}`} routeApi={routeApi} view={document?.config} readOnly={target.inferenceId !== null || document?.config.read_only === true} loading={query.isPending} loadError={query.error} onReload={async () => { const result = await query.refetch(); if (result.data !== undefined) { pending.current = null; setDocument(result.data); } }} onSave={save} />;
 }
 function ConfigurationContent({ name, scopeLabel, routeApi, view, readOnly, loading, loadError, onReload, onSave }: { name: string; scopeLabel: string; routeApi: ApiClient; view: PluginConfigViewOutput | undefined; readOnly: boolean; loading: boolean; loadError: unknown; onReload: () => Promise<void>; onSave: PluginConfigSaveHandler }) {
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<unknown>(null);
+  const { busy: saving, failure: saveError, run, setFailure: setSaveError } = useAction();
   const [saveSlot, setSaveSlot] = useState<HTMLElement | null>(null);
-  async function save(draft: PluginConfigDraft, secretInputs?: readonly PluginConfigSecretInput[]) { setSaving(true); setSaveError(null); try { await onSave(draft, secretInputs); } catch (error) { setSaveError(error); } finally { setSaving(false); } }
   return <PluginDetailSection action={<Inline className="plugin-config-save-slot" ref={setSaveSlot} />} headingId="plugin-owner-settings-heading" title={t("plugins.detail.pluginConfiguration")}>
     {loading ? <LoadingIndicator label={t("plugins.detail.configurationLoading")} /> : null}
     <FailureNote failure={loadError} /><FailureNote context={t("plugins.detail.configurationSaveFailed", { name, scope: scopeLabel })} failure={saveError} />
     {loadError !== null || saveError !== null ? <Button size="sm" onClick={() => { setSaveError(null); void onReload(); }}>{t("personal.reloadConfiguration")}</Button> : null}
     {view?.refused_configuration == null ? null : <RefusedConfiguration refused={view.refused_configuration} />}
-    <PluginConfigSaveSlotContext.Provider value={saveSlot}>{view === undefined ? null : readOnly ? <ReadOnlyConfigSummary view={view} /> : <PluginConfigEditor busy={saving} key={`${name}:${view.version}:${view.editor_kind}`} onSave={save} routeApi={routeApi} view={view} />}</PluginConfigSaveSlotContext.Provider>
+    <PluginConfigSaveSlotContext.Provider value={saveSlot}>{view === undefined ? null : readOnly ? <ReadOnlyConfigSummary view={view} /> : <PluginConfigEditor busy={saving} key={`${name}:${view.version}:${view.editor_kind}`} onSave={(draft, secretInputs) => run(() => onSave(draft, secretInputs))} routeApi={routeApi} view={view} />}</PluginConfigSaveSlotContext.Provider>
   </PluginDetailSection>;
 }
 /** What was saved and why this version does not use it, until it is configured again. */

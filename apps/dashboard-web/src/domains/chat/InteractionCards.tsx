@@ -9,6 +9,7 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { dashboardInteractionsRespond, dashboardInteractionsRespondSecret, readContextPermissionsEndpointUiApiV1ContextsContextIdPermissionsGet } from "@/generated/ui/client";
 import { DashboardInteractionReply, type ApprovalResponseOutput, type AuthorizationBlockOutput } from "@/generated/ui/schemas";
 import { MarkdownBlock } from "@/primitives/MarkdownBlock";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { CheckboxControl } from "@/primitives/CheckboxControl";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
@@ -40,8 +41,7 @@ function useInteractionAnswer({ context: { api, contextId }, event }: RequestCar
   const draftKey = responseDraftKey(contextId, event.channel, event.messageId);
   const [draft, setDraft] = useInteractionResponseDraft(api, draftKey, { comment: "", values, selectedValues: [], customText: "" }, retain);
   const queryClient = useContext(QueryClientContext);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const { busy, failure: error, run: act } = useAction();
   const [submitted, setSubmitted] = useState(false);
 
   function send(response: InteractionResponseView, target: ChannelChatEventViewModel = event): Promise<unknown> {
@@ -54,21 +54,15 @@ function useInteractionAnswer({ context: { api, contextId }, event }: RequestCar
     if (busy || submitted) {
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
+    await act(async () => {
       if (preflight !== undefined && !await preflight()) return;
       await action();
       clearInteractionResponseDraft(api, draftKey);
       setSubmitted(true);
-    } catch (submitError) {
-      setError(submitError);
-    } finally {
-      // Accepted or refused, the request's own Context now states what became of
-      // it; every view of it reads that instead of waiting for the next change.
-      void queryClient?.invalidateQueries({ predicate: (query) => queryIsAnsweredBy(query.queryKey, contextId) });
-      setBusy(false);
-    }
+    });
+    // Accepted or refused, the request's own Context now states what became of
+    // it; every view of it reads that instead of waiting for the next change.
+    void queryClient?.invalidateQueries({ predicate: (query) => queryIsAnsweredBy(query.queryKey, contextId) });
   }
 
   return { busy, change: (next: (current: InteractionResponseDraft) => Partial<InteractionResponseDraft>) => setDraft(current => ({ ...current, ...next(current) })), closed: busy || submitted, draft, error, run, send, submitted };

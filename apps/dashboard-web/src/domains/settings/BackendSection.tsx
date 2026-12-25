@@ -24,6 +24,7 @@ import {
 } from "@/primitives/settingsDisplay";
 import { HealthItemList } from "@/primitives/HealthItemList";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { TextField } from "@/primitives/TextField";
@@ -326,25 +327,24 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const { connectionBook } = useClientConnectionState();
   const sectionKey = queryKeys.backendSection(connectionBook.activeId ?? "inactive", runtime.mode);
   const queryClient = useQueryClient();
-  const [localError, setLocalError] = useState<unknown>(null);
+  const { busy, failure: localError, run, setFailure: setLocalError } = useAction();
   // Choosing anywhere access before the Host can open it is a choice this surface
   // holds, so the next step shows only once a person asks for it.
   const [choosingRemote, setChoosingRemote] = useState(false);
   const [chosenEarly, setChosenEarly] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const pairings = usePendingPairings();
 
   /** Shows the access a change answered with, then reads the section again. */
   async function settle(change: Promise<BackendAccessView>) {
+    const access = await change;
+    queryClient.setQueryData<BackendSectionView | undefined>(sectionKey, (current) => (current ? { ...current, access } : current));
+    await queryClient.invalidateQueries({ queryKey: sectionKey });
+  }
+
+  function changeDevice(change: Promise<BackendAccessView>) {
     setLocalError(null);
-    try {
-      const access = await change;
-      queryClient.setQueryData<BackendSectionView | undefined>(sectionKey, (current) => (current ? { ...current, access } : current));
-      await queryClient.invalidateQueries({ queryKey: sectionKey });
-    } catch (error) {
-      setLocalError(error);
-    }
+    void settle(change).catch(setLocalError);
   }
 
   async function runAction(action: DashboardRemoteAccessAction) {
@@ -354,9 +354,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
       enable: enableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessEnablePost,
       disable: disableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessDisablePost,
     }[action];
-    setBusy(true);
-    await settle(send(mutationRequestOptions(createMutationIntent({ action })), api.fetch));
-    setBusy(false);
+    await run(() => settle(send(mutationRequestOptions(createMutationIntent({ action })), api.fetch)));
   }
 
   const liveAccess = sectionQuery.data?.access ?? null;
@@ -505,8 +503,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
         access={liveAccess}
         error={sectionQuery.error}
         loading={sectionQuery.isLoading}
-        onRename={(id, label) => { void settle(renameBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRenamePost(id, { label }, mutationRequestOptions(createMutationIntent({ action: "rename", id })), api.fetch)); }}
-        onRevoke={(id) => { void settle(revokeBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRevokePost(id, mutationRequestOptions(createMutationIntent({ action: "revoke", id })), api.fetch)); }}
+        onRename={(id, label) => { changeDevice(renameBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRenamePost(id, { label }, mutationRequestOptions(createMutationIntent({ action: "rename", id })), api.fetch)); }}
+        onRevoke={(id) => { changeDevice(revokeBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRevokePost(id, mutationRequestOptions(createMutationIntent({ action: "revoke", id })), api.fetch)); }}
       />
     </Grid>
     </>

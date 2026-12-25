@@ -14,6 +14,7 @@ import type {
 import { t } from "@/infra/i18n";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { LeafCard } from "@/primitives/LeafCard";
 import { FailureNote } from "@/infra/platform/failurePresentation";
@@ -32,8 +33,7 @@ export function PluginMcpAuthorizationCard({
   const [metadataDocument, setMetadataDocument] = useState("");
   const [scopes, setScopes] = useState("");
   const [stepUpScopes, setStepUpScopes] = useState("");
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const { busy: working, failure: error, run, setFailure: setError } = useAction();
 
   useEffect(() => {
     let active = true;
@@ -62,9 +62,7 @@ export function PluginMcpAuthorizationCard({
       setError(new Error(t("plugins.detail.mcpClientIdRequired")));
       return;
     }
-    setWorking(true);
-    setError(null);
-    try {
+    await run(async () => {
       const nextAuthorization = await beginMcpOauthUiApiV1McpOauthConnectIdBeginPost(
         server.connect_id,
         {
@@ -76,34 +74,22 @@ export function PluginMcpAuthorizationCard({
         routeApi.fetch,
       );
       setAuthorization(nextAuthorization);
-    } catch (nextError) {
-      setError(nextError);
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   async function refresh(): Promise<void> {
-    setWorking(true);
-    setError(null);
-    try {
+    await run(async () => {
       const nextStatus = await refreshMcpOauthUiApiV1McpOauthConnectIdRefreshPost(
         server.connect_id,
         mutationRequestOptions(createMutationIntent({ connectId: server.connect_id })),
         routeApi.fetch,
       );
       setStatus(nextStatus);
-    } catch (nextError) {
-      setError(nextError);
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   async function stepUp(): Promise<void> {
-    setWorking(true);
-    setError(null);
-    try {
+    await run(async () => {
       const nextAuthorization = await stepUpMcpOauthUiApiV1McpOauthConnectIdStepUpPost(
         server.connect_id,
         { scopes: splitScopes(stepUpScopes) },
@@ -111,11 +97,7 @@ export function PluginMcpAuthorizationCard({
         routeApi.fetch,
       );
       setAuthorization(nextAuthorization);
-    } catch (nextError) {
-      setError(nextError);
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   const remote = server.transport === "streamable-http" || server.transport === "sse";

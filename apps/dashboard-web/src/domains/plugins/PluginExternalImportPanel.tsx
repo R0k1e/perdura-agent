@@ -27,6 +27,7 @@ import {
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { LeafCard } from "@/primitives/LeafCard";
 import { SearchField } from "@/primitives/SearchField";
@@ -68,8 +69,7 @@ export function PluginExternalImportPanel({
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [resultItems, setResultItems] = useState<readonly PluginExternalImportItem[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<unknown | null>(null);
+  const { busy: working, failure: error, run, setFailure: setError } = useAction();
   const [detail, setDetail] = useState<PluginExternalCandidateView | null>(null);
   const [contents, setContents] = useState<ContentsState>({ phase: "idle" });
   const latestContentsRef = useRef(0);
@@ -247,65 +247,34 @@ export function PluginExternalImportPanel({
     setSelectedIds(nextSelectedIds);
   }
 
-  async function importSelected(): Promise<void> {
-    if (selectedIds.size === 0) {
-      return;
-    }
-    setWorking(true);
-    setError(null);
+  function admit(send: () => Promise<readonly PluginExternalImportItem[]>): Promise<void> {
     onError(null);
-    try {
-      const importResponse = await importExternalPluginsUiApiV1PluginsImportSelectedPost(
-        { candidate_ids: [...selectedIds] },
-        mutationRequestOptions(createMutationIntent({ candidateIds: [...selectedIds] })),
-        routeApi.fetch,
-      );
-      setResultItems(importResponse.results);
+    return run(async () => {
+      setResultItems(await send());
       setSelectedIds(new Set());
-      try {
-        await onCatalogChanged();
-      } catch (refreshError) {
-        onError(refreshError);
-      }
-    } catch (nextError) {
-      setError(nextError);
-    } finally {
-      setWorking(false);
-    }
+      await onCatalogChanged().catch(onError);
+    });
   }
 
-  async function importZip(): Promise<void> {
-    if (zipFile === null) {
-      return;
-    }
-    setWorking(true);
-    setError(null);
-    onError(null);
-    try {
-      const receipt = await admitPluginPackageUiApiV1PluginsPackagePost(
-        { file: zipFile },
-        mutationRequestOptions(createMutationIntent({ fileName: zipFile.name })),
-        routeApi.fetch,
-      );
-      setResultItems([{ candidate_id: zipFile.name, receipt }]);
-      try {
-        await onCatalogChanged();
-      } catch (refreshError) {
-        onError(refreshError);
-      }
-    } catch (nextError) {
-      setError(nextError);
-    } finally {
-      setWorking(false);
-    }
+  async function importSelected(): Promise<readonly PluginExternalImportItem[]> {
+    const response = await importExternalPluginsUiApiV1PluginsImportSelectedPost(
+      { candidate_ids: [...selectedIds] },
+      mutationRequestOptions(createMutationIntent({ candidateIds: [...selectedIds] })),
+      routeApi.fetch,
+    );
+    return response.results;
   }
 
-  function closeSelection(): void {
-    setResultItems(null);
-    onClose();
+  async function importZip(file: File): Promise<readonly PluginExternalImportItem[]> {
+    const receipt = await admitPluginPackageUiApiV1PluginsPackagePost(
+      { file },
+      mutationRequestOptions(createMutationIntent({ fileName: file.name })),
+      routeApi.fetch,
+    );
+    return [{ candidate_id: file.name, receipt }];
   }
 
-  function closeResults(): void {
+  function close(): void {
     setResultItems(null);
     onClose();
   }
@@ -315,11 +284,11 @@ export function PluginExternalImportPanel({
     <AppDialog
       actions={
         <>
-          <Button onClick={closeSelection} size="sm" variant="ghost">{t("plugins.externalImport.close")}</Button>
+          <Button onClick={close} size="sm" variant="ghost">{t("plugins.externalImport.close")}</Button>
           {mode === "search" ? (
             <Button
               disabled={working || selectedIds.size === 0}
-              onClick={() => void importSelected()}
+              onClick={() => void admit(importSelected)}
               size="sm"
               variant="primary"
             >
@@ -330,7 +299,7 @@ export function PluginExternalImportPanel({
           ) : (
             <Button
               disabled={working || zipFile === null}
-              onClick={() => void importZip()}
+              onClick={() => { if (zipFile !== null) void admit(() => importZip(zipFile)); }}
               size="sm"
               variant="primary"
             >
@@ -342,7 +311,7 @@ export function PluginExternalImportPanel({
       bodyClassName="plugin-external-import-dialog"
       className={`plugin-external-import-surface${detail === null ? "" : " has-detail"}`}
       heightTier="document"
-      onClose={closeSelection}
+      onClose={close}
       open={open && resultItems === null}
       showHeaderClose={false}
       title={t("plugins.externalImport.importTitle")}
@@ -529,11 +498,11 @@ export function PluginExternalImportPanel({
       )}
     </AppDialog>
     <AppDialog
-      actions={<Button onClick={closeResults} size="sm" variant="primary">{t("plugins.externalImport.done")}</Button>}
+      actions={<Button onClick={close} size="sm" variant="primary">{t("plugins.externalImport.done")}</Button>}
       bodyClassName="plugin-external-results-dialog"
       className="plugin-external-import-results"
       heightTier="form"
-      onClose={closeResults}
+      onClose={close}
       open={open && resultItems !== null}
       showHeaderClose={false}
       title={t("plugins.externalImport.importResultsTitle")}

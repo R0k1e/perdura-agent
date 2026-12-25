@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback } from "react";
+import { useAction } from "./useAction";
 
 const ATTACHMENT_FILENAME = /filename="([^"]+)"/;
 
@@ -44,34 +45,12 @@ export function useDownloadFile(): {
   downloading: boolean;
   error: unknown;
 } {
-  const [downloading, setDownloading] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const download = useCallback(async (request: DownloadRequest, resourceFilename?: string) => {
-    setDownloading(true);
-    setError(null);
-    try {
-      const response = await request();
-      const filename = resourceFilename ?? attachmentFilename(response);
-      saveBlob(await response.blob(), filename);
-    } catch (cause) {
-      if (mounted.current) {
-        setError(cause);
-      }
-    } finally {
-      if (mounted.current) {
-        setDownloading(false);
-      }
-    }
-  }, []);
+  const { busy: downloading, failure: error, run } = useAction();
+  const download = useCallback((request: DownloadRequest, resourceFilename?: string) => run(async () => {
+    const response = await request();
+    const filename = resourceFilename ?? attachmentFilename(response);
+    saveBlob(await response.blob(), filename);
+  }), [run]);
 
   return { download, downloading, error };
 }

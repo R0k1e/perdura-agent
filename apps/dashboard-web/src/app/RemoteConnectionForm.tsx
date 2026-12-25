@@ -1,22 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { t } from "@/infra/i18n/t";
+import { useAction } from "@/primitives/useAction";
 import { useClientConnectionState } from "./clientConnectionState";
 
 /** The address of a Host a person adds, and the one attempt to connect to it. */
 export function useRemoteConnectionForm() {
   const { addRemoteConnection } = useClientConnectionState();
   const [origin, setOrigin] = useState("");
-  const [failure, setFailure] = useState<unknown>(null);
-  const [connecting, setConnecting] = useState(false);
+  const { busy: connecting, failure, run } = useAction();
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    setFailure(null);
-    setConnecting(true);
-    void addRemoteConnection(origin)
-      .then(() => setOrigin(""))
-      .catch(setFailure)
-      .finally(() => setConnecting(false));
+    void run(() => addRemoteConnection(origin).then(() => setOrigin("")));
   }
 
   return { blocked: connecting || origin.trim().length === 0, connecting, failure, origin, setOrigin, submit };

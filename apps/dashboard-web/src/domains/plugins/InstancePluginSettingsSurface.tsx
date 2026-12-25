@@ -16,6 +16,7 @@ import type { PluginBindingsViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { PluginSettingsBrowser } from "./PluginSettingsBrowser";
@@ -56,8 +57,9 @@ export function InstancePluginSettingsSurface() {
   const [searchQuery, setSearchQuery] = useState("");
   const compactDetailOpen = selectedPluginTarget !== null;
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [actionError, setActionError] = useState<unknown>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const { busy, failure: actionError, run, setFailure: setActionError } = useAction();
+  const [actionKey, setActionKey] = useState<string | null>(null);
+  const busyKey = busy ? actionKey : null;
   const catalog = query.data;
   const packages = catalog?.packages ?? [];
   const bindings = catalog?.bindings ?? EMPTY_BINDINGS;
@@ -98,16 +100,11 @@ export function InstancePluginSettingsSurface() {
   }
 
   async function runAction(key: string, action: () => Promise<unknown>) {
-    setBusyKey(key);
-    setActionError(null);
-    try {
+    setActionKey(key);
+    await run(async () => {
       await action();
       await refreshCatalog();
-    } catch (error) {
-      setActionError(error);
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   function selectFamily(name: string): void {

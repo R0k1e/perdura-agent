@@ -11,6 +11,7 @@ import { approvalReason, interactionTitle, permissionsObject } from "@/infra/i18
 import { t } from "@/infra/i18n/t";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { CheckboxControl } from "@/primitives/CheckboxControl";
 import { blockKey, durationSentence, ownerName, refreshedBlock, sameBlockAuthority, replacementLevel, uncoveredRequirements, workspaceName, type ApprovalChoice } from "./approvalAuthorization";
@@ -78,8 +79,7 @@ function reviewChange(request: ApprovalRequestOutput, block: AuthorizationBlockO
 export function RefusalReview({ request, review, termination }: { request: ApprovalRequestOutput; review: RefusalReviewTarget; termination: ApprovalResponseOutput["termination"] }) {
   const [open, setOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState<Readonly<Record<string, boolean>>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const { busy, failure: error, run } = useAction();
   const [savedKeys, setSavedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [revisions, setRevisions] = useState<Readonly<Record<string, number>>>({});
   const [conflicts, setConflicts] = useState<ReadonlySet<string>>(() => new Set());
@@ -147,22 +147,12 @@ export function RefusalReview({ request, review, termination }: { request: Appro
 
   async function recheck(block: AuthorizationBlockOutput) {
     if (busy || savedKeys.has(blockKey(block))) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await currentBlockRevision(block);
-    } catch (reviewError) {
-      setError(reviewError);
-    } finally {
-      setBusy(false);
-    }
+    await run(() => currentBlockRevision(block));
   }
 
   async function submitBlock(block: AuthorizationBlockOutput, decision: Exclude<ApprovalChoice, "deny">) {
     if (busy || savedKeys.has(blockKey(block)) || conflicts.has(blockKey(block)) || (block.broader && !acknowledged[blockKey(block)])) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const revision = await currentBlockRevision(block);
       if (revision === null) return;
       const intent = createMutationIntent({ contextId: review.context.contextId, messageId: review.requestMessageId, ruleId: blockKey(block), decision });
@@ -170,21 +160,14 @@ export function RefusalReview({ request, review, termination }: { request: Appro
         channel_id: review.channelId,
         request_message_id: review.requestMessageId,
         change: reviewChange(request, block, decision, acknowledged[blockKey(block)] === true, revision),
-      }, mutationRequestOptions(intent), review.context.api.fetch);
+      }, mutationRequestOptions(intent), review.context.api.fetch).finally(refreshFacts);
       remember(blockKey(block));
-    } catch (reviewError) {
-      setError(reviewError);
-    } finally {
-      setBusy(false);
-    }
-    await refreshFacts();
+    });
   }
 
   async function submitGrant(requirement: PermissionRequirementOutput, key: string, decision: Exclude<ApprovalChoice, "deny">) {
     if (busy || savedKeys.has(key) || requirement.level === "none") return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const view = await readContextPermissionsEndpointUiApiV1ContextsContextIdPermissionsGet(review.context.contextId, undefined, review.context.api.fetch);
       const intent = createMutationIntent({ contextId: review.context.contextId, messageId: review.requestMessageId, ruleId: key, decision });
       await dashboardInteractionsReviewBlock(review.context.contextId, {
@@ -198,11 +181,7 @@ export function RefusalReview({ request, review, termination }: { request: Appro
         },
       }, mutationRequestOptions(intent), review.context.api.fetch);
       remember(key);
-    } catch (reviewError) {
-      setError(reviewError);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   if (!reviewable) return null;

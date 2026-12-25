@@ -28,6 +28,7 @@ import {
   openManagedEventSource,
 } from "@/infra/eventSourceLifecycle";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { CheckboxControl } from "@/primitives/CheckboxControl";
 import { PluginConfigForm } from "./PluginConfigForm";
@@ -78,8 +79,7 @@ export function PluginIMConfigurationEditor({
   const [sessionProfileName, setSessionProfileName] = useState<string | null>(null);
   const [sessionSubscriptionRevision, setSessionSubscriptionRevision] = useState(0);
   const [qrImage, setQrImage] = useState("");
-  const [sessionBusy, setSessionBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const { busy: sessionBusy, failure: error, run, setFailure: setError } = useAction();
   const [presence, setPresence] = useState<readonly DashboardIMPresenceViewOutput[]>([]);
 
   useEffect(() => {
@@ -220,9 +220,7 @@ export function PluginIMConfigurationEditor({
     if (contract === null) {
       return;
     }
-    setSessionBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const nextSession = await startPluginImSessionUiApiV1PluginsNameImSessionsPost(
         view.name,
         {
@@ -241,20 +239,14 @@ export function PluginIMConfigurationEditor({
       setSessionProfileName(profile.name);
       setSession(nextSession);
       setSessionSubscriptionRevision((current) => current + 1);
-    } catch (reason) {
-      setError(reason);
-    } finally {
-      setSessionBusy(false);
-    }
+    });
   }
 
   async function refreshSession(): Promise<void> {
     if (session?.session_id === undefined || session.session_id === "") {
       return;
     }
-    setSessionBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const refreshedSession = await refreshPluginImSessionUiApiV1PluginsNameImSessionsSessionIdRefreshPost(
         view.name,
         session.session_id,
@@ -266,11 +258,7 @@ export function PluginIMConfigurationEditor({
       );
       setSession(refreshedSession);
       setSessionSubscriptionRevision((current) => current + 1);
-    } catch (reason) {
-      setError(reason);
-    } finally {
-      setSessionBusy(false);
-    }
+    });
   }
 
   function updateProfileField(index: number, key: string, value: string): void {
