@@ -3,18 +3,12 @@ import type { ReactNode } from "react";
 import { CopySimple } from "@phosphor-icons/react";
 import type { LocalizedSettingsDocument, LocalizedSettingsField } from "./settingsPresentation";
 import { SettingField } from "@/primitives/settingsDisplay";
-import { SetupEntryBlock } from "@/domains/setup/SetupEntryBlock";
 import { t } from "@/infra/i18n/t";
 import { Button } from "@/primitives/Button";
 import { HealthItemExtrasContext } from "@/primitives/HealthItemList";
 import { useCopyToClipboard } from "@/primitives/useCopyToClipboard";
 import { settingsFieldAnchorId } from "./settingsSearch";
 import { whenTruncated } from "@/primitives/tooltip";
-
-type SettingsGroupIdentity = {
-  anchorId: string;
-  title: string;
-};
 
 /**
  * The health check each system path is evidence for. A path is read beside the
@@ -62,10 +56,6 @@ function SystemPathValue({ value }: { value: string }) {
     <code {...whenTruncated()}>{value}</code>
     <Button aria-label={t("primitives.settingsDisplay.copyValueButton", { label: value })} onClick={() => copy(value)} variant="secondary"><CopySimple aria-hidden="true" size={15} />{t(copied ? "settings.backendSection.access.copied" : "settings.backendSection.access.copy")}</Button>
   </Row>;
-}
-
-export function SystemSetupGroup({ anchorId }: SettingsGroupIdentity) {
-  return <SetupEntryBlock anchorId={anchorId} />;
 }
 
 function systemPathFields(

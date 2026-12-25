@@ -23,7 +23,7 @@ vi.mock("@/app/workspaceShellStore", () => ({ useWorkspaceShellStore: () => ({ s
 function ReadSurface() {
   const section = useBackendSectionQuery();
   const update = useProductUpdateSummary();
-  return <><output>{section.data?.access.host_login_name} {update.data?.current_backend_version}</output><PersonalSpaceCard /><ConnectionsGroup anchorId="connections" sectionQuery={section} title="Connections" /></>;
+  return <><output>{section.data?.access.host_login_name} {update.data?.current_backend_version}</output><PersonalSpaceCard /><ConnectionsGroup anchorId="connections" sectionQuery={section} /></>;
 }
 
 it("uses the same selected owner for backend reads, access actions and footer, and reconnects its actual hook caches", async () => {
@@ -74,7 +74,7 @@ it("keeps an access acknowledgment with its dispatched connection after selectio
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   function AccessSurface() {
     const section = useBackendSectionQuery();
-    return <ConnectionsGroup anchorId="connections" sectionQuery={section} title="Connections" />;
+    return <ConnectionsGroup anchorId="connections" sectionQuery={section} />;
   }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);

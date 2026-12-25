@@ -359,7 +359,7 @@ function SettingsSurfaceContent({
   if (surface.id === "connection") {
     return (
       <SettingsSectionFrame>
-        {surface.groups.map((group) => <ConnectionsGroup anchorId={settingsGroupAnchorId(group.id)} key={group.id} sectionQuery={backendSectionQuery} title={group.title} />)}
+        {surface.groups.map((group) => <ConnectionsGroup anchorId={settingsGroupAnchorId(group.id)} key={group.id} sectionQuery={backendSectionQuery} />)}
       </SettingsSectionFrame>
     );
   }

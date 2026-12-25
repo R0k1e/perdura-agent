@@ -661,7 +661,7 @@ describe("BackendSection remote access phases", () => {
     document.body.appendChild(updateContainer);
     const updateRoot = createRoot(updateContainer);
     await act(async () => {
-      updateRoot.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      updateRoot.render(<ProductUpdatesGroup anchorId="update" />);
     });
     const updateRecheck = buttonWithText(
       updateContainer,
@@ -1055,7 +1055,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const rowLabels = Array.from(
@@ -1091,7 +1091,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     expect(container.textContent).toContain("0.0.2");
@@ -1115,7 +1115,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const summary = container.querySelector(".settings-update-summary");
@@ -1145,7 +1145,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const summary = container.querySelector(".settings-update-summary");
@@ -1168,7 +1168,7 @@ describe("BackendSection backend connections", () => {
     setLocale(Locale.ZH_CN);
     productUpdateSummary = { ...productUpdateSummary, status, latest_product_version: "0.0.2", detail: "Backend release diagnostic text." };
     const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
-    await act(async () => root.render(<ProductUpdatesGroup anchorId="update" title="Update" />));
+    await act(async () => root.render(<ProductUpdatesGroup anchorId="update" />));
     expect(container.querySelector(".settings-update-summary .settings-update-line > span")?.textContent).toBe(t(key, { version }));
     await unmountRoot(root);
   });
@@ -1189,7 +1189,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     expect(container.querySelectorAll(".failure-note")).toHaveLength(1);
@@ -1207,7 +1207,6 @@ function ConnectionsGroupHarness() {
     <ConnectionsGroup
       anchorId="settings-group-connections"
       sectionQuery={sectionQuery}
-      title="Connections"
     />
   );
 }

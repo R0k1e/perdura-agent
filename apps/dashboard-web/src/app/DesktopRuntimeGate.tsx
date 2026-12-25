@@ -1,13 +1,14 @@
 import { Grid, Row } from "@/primitives/StyleUtilities";
-import { ArrowClockwise, WarningDiamond } from "@phosphor-icons/react";
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { ArrowClockwise } from "@phosphor-icons/react";
+import { useState, type PropsWithChildren } from "react";
 import { z } from "zod";
 import { useClientConnectionState } from "./clientConnectionState";
+import { RemoteOriginField, useRemoteConnectionForm } from "./RemoteConnectionForm";
+import { BootAlert, BootCard, BootProgress } from "./RuntimeBootCard";
 import { RuntimeHealthGate } from "./RuntimeHealthGate";
 import { RemoteBackendPrerequisiteGuide } from "./RemoteBackendPrerequisiteGuide";
 import { useAppServices } from "./providers";
 import { HealthItemList } from "@/primitives/HealthItemList";
-import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { Button } from "@/primitives/Button";
 import { t } from "@/infra/i18n/t";
 import { FailureDetails, failureDiagnosticText, FailureNote } from "@/infra/platform/failurePresentation";
@@ -44,65 +45,17 @@ function RuntimeOutput({ status }: { status: DesktopRuntimeStatus }) {
 }
 
 function RemoteConnectionForm() {
-  const { addRemoteConnection } = useClientConnectionState();
-  const [remoteOrigin, setRemoteOrigin] = useState("");
-  const [remoteError, setRemoteError] = useState<unknown>(null);
-  const [connectingRemote, setConnectingRemote] = useState(false);
+  const form = useRemoteConnectionForm();
   return (
     <RemoteBackendPrerequisiteGuide className="runtime-boot-guide">
-      <Grid as="form" columns="implicit" gap="tight"
-        className="runtime-boot-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setRemoteError(null);
-          setConnectingRemote(true);
-          void addRemoteConnection(remoteOrigin)
-            .catch((error: unknown) => {
-              setRemoteError(error);
-            })
-            .finally(() => setConnectingRemote(false));
-        }}
-      >
-        <label htmlFor="desktop-remote-backend">
-          {t("app.desktopRuntimeGate.remoteUrlLabel")}
-        </label>
-        <input
-          id="desktop-remote-backend"
-          autoComplete="url"
-          inputMode="url"
-          placeholder={t("app.remoteBackendGuide.urlPlaceholder")}
-          value={remoteOrigin}
-          onChange={(event) => setRemoteOrigin(event.target.value)}
-        />
-        <Button
-          disabled={connectingRemote || remoteOrigin.trim().length === 0}
-          type="submit"
-          variant="secondary"
-        >
-          {connectingRemote
-            ? t("app.desktopRuntimeGate.validatingRemote")
-            : t("app.desktopRuntimeGate.connectRemote")}
+      <Grid as="form" columns="implicit" gap="tight" className="runtime-boot-form" onSubmit={form.submit}>
+        <RemoteOriginField form={form} id="desktop-remote-backend" label={t("app.desktopRuntimeGate.remoteUrlLabel")} />
+        <Button disabled={form.blocked} type="submit" variant="secondary">
+          {form.connecting ? t("app.desktopRuntimeGate.validatingRemote") : t("app.desktopRuntimeGate.connectRemote")}
         </Button>
       </Grid>
-      <FailureNote failure={remoteError} />
+      <FailureNote failure={form.failure} />
     </RemoteBackendPrerequisiteGuide>
-  );
-}
-
-function BootCard({ children }: { children: ReactNode }) {
-  return (
-    <Grid columns="implicit" className="runtime-boot-screen">
-      <Grid as="article" columns="implicit" gap="tight" className="pane-frame pane-body runtime-boot-card">{children}</Grid>
-    </Grid>
-  );
-}
-
-function BootAlert({ title }: { title: string }) {
-  return (
-    <Row align="center" gap="normal" className="runtime-boot-alert">
-      <WarningDiamond size={18} weight="bold" />
-      <strong>{title}</strong>
-    </Row>
   );
 }
 
@@ -192,47 +145,8 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
     );
   }
 
-  if (status.attachedOrigin) {
-    return (
-      <RuntimeHealthGate
-        opensWhen="answered"
-        queryKey={["desktop-runtime", "health", status.attachedOrigin]}
-        renderFailure={({ apiRootUrl, failure, refetch, report }) => (
-          <BootCard>
-            <BootAlert title={t("app.desktopRuntimeGate.failureTitle")} />
-            <p>{t("app.desktopRuntimeGate.failureBody")}</p>
-            <code>{apiRootUrl}</code>
-            <FailureNote failure={failure} />
-            <HealthItemList items={report?.items ?? []} />
-            <Row align="center" gap="normal" className="runtime-boot-actions">
-              <Button onClick={refetch} variant="primary">
-                <ArrowClockwise size={15} />
-                {t("app.desktopRuntimeGate.retryButton")}
-              </Button>
-            </Row>
-          </BootCard>
-        )}
-        renderLoading={(apiRootUrl) => (
-          <BootCard>
-            <LoadingIndicator
-              label={t("app.desktopRuntimeGate.startingTitle")}
-              size="lg"
-            />
-            <span className="kicker">{t("app.desktopRuntimeGate.modeKicker")}</span>
-            <h1>{t("app.desktopRuntimeGate.startingTitle")}</h1>
-            <p>{t("app.desktopRuntimeGate.startingBody")}</p>
-            <code>{apiRootUrl}</code>
-          </BootCard>
-        )}
-        retry
-        retryDelay={1000}
-      >
-        {children}
-      </RuntimeHealthGate>
-    );
-  }
-
-  if (status.exit !== null) {
+  const owned = !status.attachedOrigin;
+  if (owned && status.exit !== null) {
     return (
       <BootCard>
         <BootAlert title={t("app.desktopRuntimeGate.exitedTitle")} />
@@ -248,7 +162,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
   return (
     <RuntimeHealthGate
       opensWhen="answered"
-      queryKey={["desktop-runtime", "health"]}
+      queryKey={owned ? ["desktop-runtime", "health"] : ["desktop-runtime", "health", status.attachedOrigin]}
       renderFailure={({ apiRootUrl, failure, refetch, report }) => (
         <BootCard>
           <BootAlert title={t("app.desktopRuntimeGate.failureTitle")} />
@@ -256,27 +170,23 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
           <code>{apiRootUrl}</code>
           <FailureNote failure={failure} />
           <HealthItemList items={report?.items ?? []} />
-          <RuntimeOutput status={status} />
+          {owned ? <RuntimeOutput status={status} /> : null}
           <Row align="center" gap="normal" className="runtime-boot-actions">
             <Button onClick={refetch} variant="primary">
               <ArrowClockwise size={15} />
               {t("app.desktopRuntimeGate.retryButton")}
             </Button>
           </Row>
-          <RemoteConnectionForm />
+          {owned ? <RemoteConnectionForm /> : null}
         </BootCard>
       )}
       renderLoading={(apiRootUrl) => (
-        <BootCard>
-          <LoadingIndicator
-            label={t("app.desktopRuntimeGate.startingTitle")}
-            size="lg"
-          />
-          <span className="kicker">{t("app.desktopRuntimeGate.modeKicker")}</span>
-          <h1>{t("app.desktopRuntimeGate.startingTitle")}</h1>
-          <p>{t("app.desktopRuntimeGate.startingBody")}</p>
-          <code>{apiRootUrl}</code>
-        </BootCard>
+        <BootProgress
+          apiRootUrl={apiRootUrl}
+          body={t("app.desktopRuntimeGate.startingBody")}
+          kicker={t("app.desktopRuntimeGate.modeKicker")}
+          title={t("app.desktopRuntimeGate.startingTitle")}
+        />
       )}
       retry
       retryDelay={1000}

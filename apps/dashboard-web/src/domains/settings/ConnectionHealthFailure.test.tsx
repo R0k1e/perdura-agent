@@ -105,7 +105,6 @@ function ConnectionsGroupHarness() {
     <ConnectionsGroup
       anchorId="settings-group-connections"
       sectionQuery={sectionQuery}
-      title="Connections"
     />
   );
 }

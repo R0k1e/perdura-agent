@@ -1,10 +1,8 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { CheckCircle, CopySimple, Plus, Trash } from "@phosphor-icons/react";
 import { useState } from "react";
-import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
-  useMutation,
   useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -12,6 +10,7 @@ import { useClientConnectionState } from "@/app/clientConnectionState";
 import { usePendingPairings } from "@/app/usePendingPairings";
 import { IdentityValue, PurposeQrCode } from "@/app/RemoteBackendPrerequisiteGuide";
 import { useAppServices } from "@/app/providers";
+import { RemoteOriginField, useRemoteConnectionForm } from "@/app/RemoteConnectionForm";
 import { resolveProductUpdateDisplay } from "@/app/productUpdateDisplay";
 import { useProductUpdateSummary } from "@/app/useProductUpdateSummary";
 import { useWorkspaceShellStore } from "@/app/workspaceShellStore";
@@ -43,7 +42,6 @@ import { queryKeys } from "@/infra/query/keys";
 import {
   createMutationIntent,
   mutationRequestOptions,
-  type MutationIntent,
 } from "@/infra/platform/mutationIntent";
 import type {
   DashboardRemoteAccessAction,
@@ -55,29 +53,16 @@ import type {
   HealthStatus,
   RemoteAccessReasonKind,
 } from "@/generated/ui/schemas";
-import type { ProductUpdateSummary } from "@/generated/ui/schemas";
 import { ClientConnectionKind, connectionLabel } from "@/infra/platform/connectionBook";
 import { hint, whenTruncated } from "@/primitives/tooltip";
 
 export type BackendSectionQuery = UseQueryResult<BackendSectionView, Error>;
-
-type SettingsGroupIdentity = {
-  anchorId: string;
-  title: string;
-};
 
 type ConnectionStatusDisplay = {
   failingChecks: readonly DashboardHealthItemView[];
   failure: unknown;
   label: string;
   tone: HealthStatus;
-};
-
-type GuidedProductUpdatesDisplay = {
-  detail: string;
-  diagnostic: string | null;
-  emphasizeGuide: boolean;
-  statusIsFailure: boolean;
 };
 
 /**
@@ -89,11 +74,6 @@ type AccessStatusDisplay = {
   failure: unknown;
   isFailure: boolean;
   sentence: string;
-};
-
-type AccessActionButton = {
-  label: string;
-  run: () => void;
 };
 
 // Every projected action reaches exactly one control. Enable and disable are the
@@ -145,25 +125,6 @@ const ACCESS_PHASE_IS_FAILURE = {
 } as const satisfies Record<DashboardRemoteAccessPhase, boolean>;
 
 /**
- * The button this surface renders for a projected action, or null when the host
- * projects nothing or projects a scope command, which the scope switch already
- * expresses through the option it makes selectable.
- */
-function resolveAccessActionButton(
-  action: DashboardRemoteAccessAction | null,
-  run: (action: DashboardRemoteAccessAction) => void,
-): AccessActionButton | null {
-  if (action === null) {
-    return null;
-  }
-  const labelKey = ACCESS_ACTION_BUTTON_LABEL_KEYS[action];
-  if (labelKey === null) {
-    return null;
-  }
-  return { label: t(labelKey), run: () => run(action) };
-}
-
-/**
  * Turns the host's structured reason into what this surface shows. The kind is
  * an enumerable conclusion and resolves through the catalog, while the detail is
  * an external process's own output and is carried through untranslated, because
@@ -200,30 +161,13 @@ function resolveAccessStatusDisplay({
 export function ConnectionsGroup({
   anchorId,
   sectionQuery,
-}: SettingsGroupIdentity & { sectionQuery: BackendSectionQuery }) {
+}: { anchorId: string; sectionQuery: BackendSectionQuery }) {
   return (
     <Grid as="section" columns="implicit" gap="tight" className="settings-connection-surface" id={anchorId} tabIndex={-1}>
       <ConnectionsBlock />
-      <DashboardAccessGroup
-        anchorId="settings-connections-dashboard-access"
-        sectionQuery={sectionQuery}
-        title={t("settings.backendSection.access.groupTitle")}
-      />
+      <DashboardAccessGroup sectionQuery={sectionQuery} />
     </Grid>
   );
-}
-
-function resolveGuidedProductUpdatesDisplay(
-  summary: ProductUpdateSummary | null,
-  versions: ReturnType<typeof resolveProductUpdateDisplay>,
-): GuidedProductUpdatesDisplay {
-  const tone = versions?.tone ?? "unknown";
-  return {
-    detail: versions?.statusText ?? t("settings.backendSection.guidedUpdates.unavailableDetail"),
-    diagnostic: tone === "unknown" ? summary?.detail ?? null : null,
-    emphasizeGuide: tone === "available",
-    statusIsFailure: tone === "unknown",
-  };
 }
 
 const HEALTH_STATUS_LABEL_KEYS = {
@@ -290,15 +234,8 @@ function resolveConnectionStatusDisplay({
 function ConnectionsBlock() {
   const app = useAppServices();
   const { clientFor, runtime } = app;
-  const {
-    addRemoteConnection,
-    connectionBook,
-    removeConnection,
-    setActiveConnection,
-  } = useClientConnectionState();
-  const [candidateOrigin, setCandidateOrigin] = useState("");
-  const [connectionError, setConnectionError] = useState<unknown>(null);
-  const [savingConnection, setSavingConnection] = useState(false);
+  const { connectionBook, removeConnection, setActiveConnection } = useClientConnectionState();
+  const form = useRemoteConnectionForm();
   const canEditConnections = runtime.mode !== "web-browser";
 
   const healthResults = useQueries({
@@ -369,135 +306,57 @@ function ConnectionsBlock() {
         );
       })}
       {canEditConnections ? (
-        <Grid as="form" columns="implicit" gap="tight"
-          className="settings-connection-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setConnectionError(null);
-            setSavingConnection(true);
-            void addRemoteConnection(candidateOrigin)
-              .then(() => setCandidateOrigin(""))
-              .catch((error: unknown) => {
-                setConnectionError(error);
-              })
-              .finally(() => setSavingConnection(false));
-          }}
-        >
-          <label htmlFor="settings-add-backend">
-            {t("settings.backendSection.connections.addBackendLabel")}
-          </label>
-          <input
-            id="settings-add-backend"
-            autoComplete="url"
-            inputMode="url"
-            placeholder={t("app.remoteBackendGuide.urlPlaceholder")}
-            value={candidateOrigin}
-            onChange={(event) => setCandidateOrigin(event.target.value)}
-          />
-          <Button
-            disabled={savingConnection || candidateOrigin.trim().length === 0}
-            type="submit"
-            variant="primary"
-          >
+        <Grid as="form" columns="implicit" gap="tight" className="settings-connection-form" onSubmit={form.submit}>
+          <RemoteOriginField form={form} id="settings-add-backend" label={t("settings.backendSection.connections.addBackendLabel")} />
+          <Button disabled={form.blocked} type="submit" variant="primary">
             <Plus size={15} />
-            {savingConnection
+            {form.connecting
               ? t("settings.backendSection.connections.validating")
               : t("settings.backendSection.connections.addBackend")}
           </Button>
-          <FailureNote failure={connectionError} />
+          <FailureNote failure={form.failure} />
         </Grid>
       ) : null}
     </Grid>
   );
 }
 
-function DashboardAccessGroup({
-  anchorId,
-  sectionQuery,
-  title,
-}: SettingsGroupIdentity & { sectionQuery: BackendSectionQuery }) {
-  const app = useAppServices();
-  const { runtime } = app;
+function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQuery }) {
+  const { api, runtime } = useAppServices();
   const { connectionBook } = useClientConnectionState();
-  const connectionId = connectionBook.activeId ?? "inactive";
-  const hostApi = app.api;
+  const sectionKey = queryKeys.backendSection(connectionBook.activeId ?? "inactive", runtime.mode);
   const queryClient = useQueryClient();
   const [localError, setLocalError] = useState<unknown>(null);
   // Choosing anywhere access before the Host can open it is a choice this surface
   // holds, so the next step shows only once a person asks for it.
   const [choosingRemote, setChoosingRemote] = useState(false);
   const [chosenEarly, setChosenEarly] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const pairings = usePendingPairings();
-  const accessMutation = useMutation({
-    mutationFn: async (
-      intent: MutationIntent<{ action: DashboardRemoteAccessAction }>,
-    ) => {
-      const action = intent.action;
-      if (action === "setup") {
-        return setupBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessSetupPost(
-          mutationRequestOptions(intent),
-          hostApi.fetch,
-        );
-      }
-      if (action === "login") {
-        return loginBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessLoginPost(
-          mutationRequestOptions(intent),
-          hostApi.fetch,
-        );
-      }
-      if (action === "enable") {
-        return enableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessEnablePost(
-          mutationRequestOptions(intent),
-          hostApi.fetch,
-        );
-      }
-      return disableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessDisablePost(
-        mutationRequestOptions(intent),
-        hostApi.fetch,
-      );
-    },
-    onSuccess: async (accessView) => {
-      queryClient.setQueryData<BackendSectionView | undefined>(
-        queryKeys.backendSection(connectionId, runtime.mode),
-        (current) => (current ? { ...current, access: accessView } : current),
-      );
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.backendSection(connectionId, runtime.mode),
-      });
-    },
-  });
 
-  async function runAction(action: DashboardRemoteAccessAction) {
+  /** Shows the access a change answered with, then reads the section again. */
+  async function settle(change: Promise<BackendAccessView>) {
     setLocalError(null);
     try {
-      await accessMutation.mutateAsync(createMutationIntent({ action }));
+      const access = await change;
+      queryClient.setQueryData<BackendSectionView | undefined>(sectionKey, (current) => (current ? { ...current, access } : current));
+      await queryClient.invalidateQueries({ queryKey: sectionKey });
     } catch (error) {
       setLocalError(error);
     }
   }
 
-  async function runPairing(
-    action: "revoke" | "rename",
-    id: string,
-    label = "",
-  ) {
-    setLocalError(null);
-    const intent = createMutationIntent({ action, id });
-    try {
-      const accessView = action === "rename"
-        ? await renameBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRenamePost(id, { label }, mutationRequestOptions(intent), hostApi.fetch)
-        : await revokeBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRevokePost(id, mutationRequestOptions(intent), hostApi.fetch);
-      queryClient.setQueryData<BackendSectionView | undefined>(
-        queryKeys.backendSection(connectionId, runtime.mode),
-        (current) => (current ? { ...current, access: accessView } : current),
-      );
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.backendSection(connectionId, runtime.mode),
-      });
-    } catch (error) {
-      setLocalError(error);
-    }
+  async function runAction(action: DashboardRemoteAccessAction) {
+    const send = {
+      setup: setupBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessSetupPost,
+      login: loginBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessLoginPost,
+      enable: enableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessEnablePost,
+      disable: disableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessDisablePost,
+    }[action];
+    setBusy(true);
+    await settle(send(mutationRequestOptions(createMutationIntent({ action })), api.fetch));
+    setBusy(false);
   }
 
   const liveAccess = sectionQuery.data?.access ?? null;
@@ -520,8 +379,6 @@ function DashboardAccessGroup({
     setChoosingRemote(false);
     setChosenEarly(false);
   }
-  const pairingUrl = liveAccess?.pairing?.dashboard_url ?? null;
-  const hostLoginName = liveAccess?.host_login_name ?? null;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;
   const status = resolveAccessStatusDisplay({
     access: liveAccess,
@@ -540,122 +397,21 @@ function DashboardAccessGroup({
       ? guideCommand
       : null;
   const loading = sectionQuery.isLoading;
-  const busy = accessMutation.isPending;
+  const remoteChosen = remoteEnabled || remoteOpening || choosingRemote;
+  // A projected scope command is expressed by the option it makes selectable.
+  const actionLabelKey = projectedAction === null ? null : ACCESS_ACTION_BUTTON_LABEL_KEYS[projectedAction];
+  const heading = <div className="connection-row-label" id="settings-connections-dashboard-access" tabIndex={-1}>{t("settings.backendSection.access.groupTitle")}</div>;
 
   return (
     <>
     {liveAccess?.paired_device != null ? (
       <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-        <div className="connection-row-label" id={anchorId} tabIndex={-1}>{title}</div>
+        {heading}
         <p role="status" className="perdura-text-secondary perdura-text-prose settings-inline-note">{t("settings.backendSection.access.pairedDevice")}</p>
       </Grid>
-    ) : <DashboardAccessBlock
-      anchorId={anchorId}
-      accessMutable={scopeCommand !== null}
-      actionButton={showsNextStep ? resolveAccessActionButton(projectedAction, (action) => {
-        void runAction(action);
-      }) : null}
-      actionError={localError}
-      busy={busy}
-      hostLoginName={hostLoginName}
-      loading={loading}
-      loginUrl={showsNextStep ? loginLink : null}
-      pendingDevices={pairings}
-      rechecking={rechecking}
-      remoteUrl={remoteEnabled ? liveAccess?.remote_url ?? null : null}
-      showsNextStep={showsNextStep}
-      onRecheck={() => {
-        setRechecking(true);
-        void queryClient
-          .invalidateQueries({
-            queryKey: queryKeys.backendSection(connectionId, runtime.mode),
-          })
-          .finally(() => setRechecking(false));
-      }}
-      onSelectLocal={() => {
-        setChoosingRemote(false);
-        setChosenEarly(false);
-        setLocalError(null);
-        void runAction("disable");
-      }}
-      onSelectRemote={() => {
-        setChoosingRemote(true);
-        setChosenEarly(scopeCommand !== "enable");
-        if (scopeCommand === "enable") void runAction("enable");
-      }}
-      qrUrl={pairingUrl}
-      showRecheck={!remoteEnabled}
-      accessEnabled={remoteEnabled}
-      remoteChosen={remoteEnabled || remoteOpening || choosingRemote}
-      setupCommand={setupCommand}
-      status={status}
-      title={title}
-    />}
-    <Grid as="section" columns="single" gap="tight" className="settings-connection-section">
-      <h2 id="settings-connections-authorized-devices" tabIndex={-1}>{t("settings.backendSection.access.devicesTitle")}</h2>
-      <AuthorizedDevices
-        access={liveAccess}
-        error={sectionQuery.error}
-        loading={sectionQuery.isLoading}
-        onRename={(deviceId, label) => { void runPairing("rename", deviceId, label); }}
-        onRevoke={(deviceId) => { void runPairing("revoke", deviceId); }}
-      />
-    </Grid>
-    </>
-  );
-}
-
-function DashboardAccessBlock({
-  anchorId,
-  accessEnabled,
-  accessMutable,
-  actionButton,
-  actionError,
-  busy,
-  hostLoginName,
-  loading,
-  loginUrl,
-  onRecheck,
-  onSelectLocal,
-  onSelectRemote,
-  pendingDevices,
-  qrUrl,
-  rechecking,
-  remoteChosen,
-  remoteUrl,
-  setupCommand,
-  showRecheck,
-  showsNextStep,
-  status,
-  title,
-}: {
-  anchorId: string;
-  accessEnabled: boolean;
-  accessMutable: boolean;
-  actionButton: AccessActionButton | null;
-  actionError: unknown;
-  busy: boolean;
-  hostLoginName: string | null;
-  loading: boolean;
-  loginUrl?: string | null;
-  onRecheck: () => void;
-  onSelectLocal: () => void;
-  onSelectRemote: () => void;
-  pendingDevices: ReturnType<typeof usePendingPairings>;
-  qrUrl: string | null;
-  rechecking: boolean;
-  remoteChosen: boolean;
-  remoteUrl: string | null;
-  setupCommand: string | null;
-  showRecheck: boolean;
-  showsNextStep: boolean;
-  status: AccessStatusDisplay;
-  title: string;
-}) {
-  return (
-    <>
+    ) : <>
       <Grid align="center" columns="implicit" gap="normal" className="connection-row">
-        <div className="connection-row-label" id={anchorId} tabIndex={-1}>{title}</div>
+        {heading}
         <Grid columns="implicit" gap="tight" className="connection-row-identity">
           {loading ? <LoadingIndicator label={t("settings.backendSection.access.loadingLabel")} size="sm" /> : null}
         </Grid>
@@ -663,8 +419,14 @@ function DashboardAccessBlock({
           <Button
             aria-pressed={!remoteChosen}
             className={`settings-scope-option${!remoteChosen ? " is-active" : ""}`}
-            disabled={accessEnabled && !accessMutable}
-            onClick={() => { if (remoteChosen) onSelectLocal(); }}
+            disabled={remoteEnabled && scopeCommand === null}
+            onClick={() => {
+              if (!remoteChosen) return;
+              setChoosingRemote(false);
+              setChosenEarly(false);
+              setLocalError(null);
+              void runAction("disable");
+            }}
             {...hint(t("settings.backendSection.access.localOnlyDetail"))}
             variant="row"
           >
@@ -675,8 +437,10 @@ function DashboardAccessBlock({
             className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
             disabled={busy}
             onClick={() => {
-              if (!remoteChosen || (status.isFailure && accessMutable && !accessEnabled)) {
-                onSelectRemote();
+              if (!remoteChosen || (status.isFailure && scopeCommand !== null && !remoteEnabled)) {
+                setChoosingRemote(true);
+                setChosenEarly(scopeCommand !== "enable");
+                if (scopeCommand === "enable") void runAction("enable");
               }
             }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}
@@ -698,34 +462,53 @@ function DashboardAccessBlock({
               <Text as="p" role="prose" tone="secondary" className="settings-inline-note">{status.sentence}</Text>
             )}
             {setupCommand !== null ? <Text as="p" role="prose" tone="secondary" className="settings-inline-note">{t("settings.backendSection.access.runCommand")} <code className="settings-setup-command">{setupCommand}</code></Text> : null}
-            {loginUrl ? <a className="settings-setup-link" href={loginUrl} rel="noopener noreferrer" target="_blank">{loginUrl}</a> : null}
+            {loginLink ? <a className="settings-setup-link" href={loginLink} rel="noopener noreferrer" target="_blank">{loginLink}</a> : null}
             {status.detail !== null ? <ReadonlyPanel label={t("settings.backendSection.access.hostOutputLabel")} value={status.detail} /> : null}
-            <FailureNote failure={actionError} />
+            <FailureNote failure={localError} />
           </Grid>
           <Row align="center" gap="loose" className="connection-row-controls">
-            {showRecheck ? (
-              <Button className="settings-access-action" disabled={busy || loading || rechecking} onClick={onRecheck} variant="secondary">
+            {!remoteEnabled ? (
+              <Button
+                className="settings-access-action"
+                disabled={busy || loading || rechecking}
+                onClick={() => {
+                  setRechecking(true);
+                  void queryClient.invalidateQueries({ queryKey: sectionKey }).finally(() => setRechecking(false));
+                }}
+                variant="secondary"
+              >
                 {rechecking ? t("settings.backendSection.access.checking") : t("settings.backendSection.access.recheck")}
               </Button>
             ) : null}
-            {actionButton !== null ? (
-              <Button className="settings-access-action" disabled={busy || loading} onClick={actionButton.run} variant="primary">
+            {projectedAction !== null && actionLabelKey !== null ? (
+              <Button className="settings-access-action" disabled={busy || loading} onClick={() => { void runAction(projectedAction); }} variant="primary">
                 <CheckCircle size={16} />
-                {busy ? t("settings.backendSection.access.working") : actionButton.label}
+                {busy ? t("settings.backendSection.access.working") : t(actionLabelKey)}
               </Button>
             ) : null}
           </Row>
         </Grid>
       ) : null}
-      {hostLoginName !== null && remoteChosen ? (
+      {liveAccess?.host_login_name != null && remoteChosen ? (
         <Grid align="center" columns="implicit" gap="normal" className="connection-row">
           <div className="connection-row-label">{t("settings.backendSection.access.signedInAsLabel")}</div>
-          <Grid columns="implicit" gap="tight" className="connection-row-identity"><IdentityValue>{hostLoginName}</IdentityValue></Grid>
+          <Grid columns="implicit" gap="tight" className="connection-row-identity"><IdentityValue>{liveAccess.host_login_name}</IdentityValue></Grid>
         </Grid>
       ) : null}
-      {remoteUrl === null ? null : <PublicUrlRow url={remoteUrl} />}
-      {accessEnabled ? <RemoteConnectionGuide dashboardUrl={qrUrl} /> : null}
-      <PendingDevices pairings={pendingDevices} />
+      {remoteEnabled && liveAccess.remote_url != null ? <PublicUrlRow url={liveAccess.remote_url} /> : null}
+      {remoteEnabled ? <RemoteConnectionGuide dashboardUrl={liveAccess.pairing?.dashboard_url ?? null} /> : null}
+      <PendingDevices pairings={pairings} />
+    </>}
+    <Grid as="section" columns="single" gap="tight" className="settings-connection-section">
+      <h2 id="settings-connections-authorized-devices" tabIndex={-1}>{t("settings.backendSection.access.devicesTitle")}</h2>
+      <AuthorizedDevices
+        access={liveAccess}
+        error={sectionQuery.error}
+        loading={sectionQuery.isLoading}
+        onRename={(id, label) => { void settle(renameBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRenamePost(id, { label }, mutationRequestOptions(createMutationIntent({ action: "rename", id })), api.fetch)); }}
+        onRevoke={(id) => { void settle(revokeBackendDeviceEndpointUiApiV1BackendDevicesDeviceIdRevokePost(id, mutationRequestOptions(createMutationIntent({ action: "revoke", id })), api.fetch)); }}
+      />
+    </Grid>
     </>
   );
 }
@@ -833,28 +616,15 @@ function DeviceRename({ device, onRename }: {
 }
 
 /** One row: the installed version, what is known about the latest, and the actions. */
-function UpdateRow({
-  actions,
-  anchorId,
-  checking,
-  failure,
-  onRecheck,
-  statusDetail,
-  statusDiagnostic,
-  statusIsFailure,
-  versions,
-}: {
-  actions: ReactNode;
-  anchorId: string;
-  checking: boolean;
-  failure: unknown;
-  onRecheck: () => void;
-  statusDetail: string;
-  statusDiagnostic: string | null;
-  statusIsFailure: boolean;
-  versions: ReturnType<typeof resolveProductUpdateDisplay>;
-}) {
-  const hasFailure = failure !== null && failure !== undefined;
+export function ProductUpdatesGroup({ anchorId }: { anchorId: string }) {
+  const shell = useWorkspaceShellStore();
+  const { data, error, isLoading, refetch } = useProductUpdateSummary();
+  const [rechecking, setRechecking] = useState(false);
+  const checking = Boolean(isLoading) || rechecking;
+  const versions = resolveProductUpdateDisplay(data);
+  const tone = versions?.tone ?? "unknown";
+  const detail = versions?.statusText ?? t("settings.backendSection.guidedUpdates.unavailableDetail");
+  const diagnostic = tone === "unknown" ? data?.detail ?? null : null;
   return (
     <SettingsRow anchorId={anchorId} className="setting-row setting-row--flat" label={t("settings.backendSection.updates.versionLabel")}>
       <Row align="center" gap="normal" className="settings-update-summary">
@@ -862,57 +632,27 @@ function UpdateRow({
           {versions !== null ? <strong>{versions.currentVersion}</strong> : null}
           {checking ? (
             <LoadingIndicator label={t("settings.backendSection.updates.loadingLabel")} size="sm" />
-          ) : statusIsFailure && !hasFailure ? (
-            <FailureNote failure={statusDetail} />
-          ) : !hasFailure ? (
-            <span>{statusDetail}</span>
-          ) : null}
+          ) : error !== null ? null : tone === "unknown" ? <FailureNote failure={detail} /> : <span>{detail}</span>}
           {versions?.showBackendVersion ? <Text as="small" role="prose" tone="secondary" className="settings-inline-note">{t("settings.backendSection.updates.backendVersion", { version: versions.backendVersionLabel })}</Text> : null}
         </Cluster>
         <Row align="center" gap="normal" className="settings-actions">
-          <Button disabled={checking} onClick={onRecheck} variant="secondary">
+          <Button
+            disabled={checking}
+            onClick={() => {
+              setRechecking(true);
+              void Promise.resolve(refetch()).finally(() => setRechecking(false));
+            }}
+            variant="secondary"
+          >
             {checking ? t("settings.backendSection.updates.checking") : t("settings.backendSection.updates.recheck")}
           </Button>
-          {actions}
+          <Button onClick={() => shell.setUpdateDialogOpen(true)} variant={tone === "available" ? "primary" : "secondary"}>
+            {t("settings.backendSection.guidedUpdates.openGuide")}
+          </Button>
         </Row>
       </Row>
-      {!checking && !hasFailure && statusDiagnostic !== null ? <DisclosurePanel className="failure-note__details" summary={t("app.productUpdate.diagnosticDetails")}><code className="failure-note__origin-text">{statusDiagnostic}</code></DisclosurePanel> : null}
-      {hasFailure ? <FailureNote failure={failure} /> : null}
+      {!checking && error === null && diagnostic !== null ? <DisclosurePanel className="failure-note__details" summary={t("app.productUpdate.diagnosticDetails")}><code className="failure-note__origin-text">{diagnostic}</code></DisclosurePanel> : null}
+      <FailureNote failure={error} />
     </SettingsRow>
-  );
-}
-
-export function ProductUpdatesGroup({
-  anchorId,
-}: SettingsGroupIdentity) {
-  const shell = useWorkspaceShellStore();
-  const summaryQuery = useProductUpdateSummary();
-  const [rechecking, setRechecking] = useState(false);
-  const versions = resolveProductUpdateDisplay(summaryQuery.data);
-  const display = resolveGuidedProductUpdatesDisplay(summaryQuery.data ?? null, versions);
-  return (
-    <UpdateRow
-      actions={
-        <Button
-          onClick={() => shell.setUpdateDialogOpen(true)}
-          variant={display.emphasizeGuide ? "primary" : "secondary"}
-        >
-          {t("settings.backendSection.guidedUpdates.openGuide")}
-        </Button>
-      }
-      anchorId={anchorId}
-      checking={Boolean(summaryQuery.isLoading) || rechecking}
-      failure={summaryQuery.error}
-      onRecheck={() => {
-        setRechecking(true);
-        void Promise.resolve(summaryQuery.refetch()).finally(() =>
-          setRechecking(false),
-        );
-      }}
-      statusDetail={display.detail}
-      statusDiagnostic={display.diagnostic}
-      statusIsFailure={display.statusIsFailure}
-      versions={versions}
-    />
   );
 }

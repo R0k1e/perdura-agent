@@ -19,7 +19,7 @@ import { languageName } from "@/infra/i18n/languageName";
 import { LOCALES } from "@/infra/i18n/locale";
 import { ProductUpdatesGroup, type BackendSectionQuery } from "./BackendSection";
 import { ScopedSettingsSection } from "./ScopedSettingsSection";
-import { SystemSetupGroup } from "./SystemSection";
+import { SetupEntryBlock } from "@/domains/setup/SetupEntryBlock";
 import { settingsGroupAnchorId } from "./settingsSearch";
 
 // The catalog group that carries the operator's presentation settings: the
@@ -138,19 +138,13 @@ function renderScopedFieldsGroup(props: GeneralGroupRendererProps) {
 
 function renderProductUpdatesGroup({ group }: GeneralGroupRendererProps) {
   return (
-    <ProductUpdatesGroup
-      anchorId={settingsGroupAnchorId(group.id)}
-      title={group.title}
-    />
+    <ProductUpdatesGroup anchorId={settingsGroupAnchorId(group.id)} />
   );
 }
 
 function renderSetupGroup({ group }: GeneralGroupRendererProps) {
   return (
-    <SystemSetupGroup
-      anchorId={settingsGroupAnchorId(group.id)}
-      title={group.title}
-    />
+    <SetupEntryBlock anchorId={settingsGroupAnchorId(group.id)} />
   );
 }
 
