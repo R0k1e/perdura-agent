@@ -1,21 +1,23 @@
 """Loaded primitives read exact canonical records through typed VFS effects."""
 
+from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, load_builtin_plugin
-from helpers.native_handle_result import native_handle_result
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
+from helpers.code_call_operations import (
+    CodeCallContext,
+    CodeCallPorts,
+    installed_runtime,
+    open_code_call_context,
+    records_shell_handle,
 )
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.run_owned_operations import OperationOperation, RunOperation
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
     OperationPhase,
-    SyscallResult,
 )
 from perdura.abi.json import JsonObject, JsonValue, validate_json_value
 from perdura.abi.plugin.ownership import OwnerScopeKind, PluginInstanceKey
@@ -29,24 +31,33 @@ from perdura.abi.plugin.permission import (
     RuntimeResourcePermissionObject,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
+from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     LogPosition,
-    MessageId,
-    OccurredAt,
     OperationId,
 )
 
 
-def _loaded_operations(boundary: NativeRunOperationBoundary):
-    context_id = boundary.template.context_id
+@pytest.fixture
+async def code(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    opened = await open_code_call_context(tmp_path)
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+def _loaded_operations(code: CodeCallContext):
+    context_id = code.context_id
     dispatcher = VFSDispatcher()
     registry = PluginRegistry()
     drivers = RuntimeDriverRegistry(dispatcher, browser_driver=None)
@@ -91,57 +102,39 @@ def _loaded_operations(boundary: NativeRunOperationBoundary):
     )
     shell_status = load_builtin_plugin(shell_context, "tool-shell")
     assert shell_status.status is PluginLoadStatus.LOADED, shell_status.error
-    boundary.bind_installed_runtime(registry, drivers, dispatcher)
+    configurations = installed_runtime(
+        code, registry=registry, drivers=drivers, dispatcher=dispatcher
+    )
     registrar = drivers.require_execution_registrar(
         RunOperation.CANONICAL_CODE.value,
         scope=(OwnerScopeKind.CONTEXT, str(context_id)),
     )
     registrations = tuple(registrar.ops())
-    return dispatcher, {item.name: item for item in registrations}
-
-
-def _settle_target(boundary: NativeRunOperationBoundary) -> None:
-    target = boundary.state.operations.require(OperationId("target"))
-    settled = target.model_copy(
-        update={
-            "phase": OperationPhase.SETTLED,
-            "outcome": OperationOutcome.SUCCEEDED,
-            "result": SyscallResult(value={"answer": 42}),
-            "terminal_message_id": MessageId("target-settled"),
-            "terminal_at": OccurredAt(2),
-        }
-    )
-    boundary.state = boundary.state.model_copy(
-        update={
-            "operations": boundary.state.operations.model_copy(
-                update={
-                    "operations": tuple(
-                        settled if item.operation_id == target.operation_id else item
-                        for item in boundary.state.operations.operations
-                    )
-                }
-            )
-        }
-    )
+    return dispatcher, {item.name: item for item in registrations}, configurations
 
 
 async def _read_case(
-    boundary: NativeRunOperationBoundary,
+    code: CodeCallContext,
+    configurations: ContextRuntimeQueries,
     operation: RunOperation | OperationOperation,
     *,
     pending: bool = False,
     arguments: JsonObject | None = None,
-) -> tuple[NativeProviderContext, JsonValue]:
+) -> tuple[CodeCallPorts, JsonValue]:
+    target: NativeOperationRecord | None = None
     if operation is RunOperation.CANONICAL_CODE:
-        step_id = run_by_id(boundary.state, boundary.template.run_id).step_ids[0]
-        payload: JsonObject = {"step_id": str(step_id)}
-        expected: JsonValue = {"step_id": str(step_id), "canonical_code": "pass"}
+        record = await code.rows(
+            lambda rows: rows.get(CODE_RUN_RECORD, str(code.claim.code_run_id))
+        )
+        payload: JsonObject = {"step_id": str(code.claim.claim_id)}
+        expected: JsonValue = {
+            "code_run_id": str(record.code_run_id),
+            "title": record.title,
+            "canonical_code": "pass",
+        }
     else:
-        await native_handle_result(
-            boundary,
-            source_operation_id=OperationId("target-source"),
-            operation_id=OperationId("target"),
-            result=None if pending else {"answer": 42},
+        _, target, _ = await records_shell_handle(
+            code, "target", result=None if pending else {"answer": 42}
         )
         if operation is OperationOperation.STATE_READ:
             payload = {"operation_id": "target"}
@@ -160,50 +153,44 @@ async def _read_case(
                 "kind": "succeeded",
                 "result": {"value": {"answer": 42}, "committed_message_ids": []},
             }
-    executor = boundary.executor(
+    call = await code.records_call(
         operation.value,
         payload if arguments is None else arguments,
-        operation_id=OperationId("read"),
+        phase=OperationPhase.EXECUTING,
     )
-    return NativeProviderContext(executor), validate_json_value(
+    executor = code.executor(call, services={"configurations": configurations})
+    if target is not None:
+        # No time passes between the dispatch of the Operation and this read.
+        executor = replace(executor, clock=lambda: target.requested_at)
+    return CodeCallPorts(executor), validate_json_value(
         expected, location="Operation fixture expected result"
     )
 
 
-def _deny_read(
-    boundary: NativeRunOperationBoundary, operation: RunOperation | OperationOperation
+async def _deny_read(
+    code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
     target: PermissionObject = (
         ContextPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID, context_id=boundary.template.context_id
+            instance_id=LOCAL_INSTANCE_ID, context_id=code.context_id
         )
         if operation is RunOperation.CANONICAL_CODE
         else RuntimeResourcePermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
-            context_id=boundary.template.context_id,
+            context_id=code.context_id,
             resource_kind="operation",
             resource_identity="target",
         )
     )
-    record = boundary.state.record
-    rule = ObjectPermissionRule(
-        id="operator-none",
-        object=target,
-        level=PermissionLevel.NONE,
-        lifetime=PermissionRuleLifetime.CONTINUING,
-        owner_context_id=record.context_id,
-        provenance=PermissionRuleProvenance.OPERATOR_EDIT,
-    )
-    declarations = record.declarations.model_copy(
-        update={
-            "permissions": record.declarations.permissions.model_copy(
-                update={"rules": (*record.declarations.permissions.rules, rule)}
-            )
-        }
-    )
-    # The executor and ContextLivePermissions share this actual family holder.
-    boundary.state = boundary.state.model_copy(
-        update={"record": record.model_copy(update={"declarations": declarations})}
+    await code.held.permits(
+        ObjectPermissionRule(
+            id="operator-none",
+            object=target,
+            level=PermissionLevel.NONE,
+            lifetime=PermissionRuleLifetime.CONTINUING,
+            owner_context_id=code.context_id,
+            provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+        )
     )
 
 
@@ -212,11 +199,10 @@ def _deny_read(
     "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_loaded_primitives_read_the_exact_recorded_value(
-    tmp_path: Path, operation: RunOperation | OperationOperation
+    code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    dispatcher, _ = _loaded_operations(boundary)
-    context, expected = await _read_case(boundary, operation)
+    dispatcher, _, configurations = _loaded_operations(code)
+    context, expected = await _read_case(code, configurations, operation)
     result = await dispatcher.dispatch(context.request, context)
     assert result.value == expected
 
@@ -226,12 +212,11 @@ async def test_loaded_primitives_read_the_exact_recorded_value(
     "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
-    tmp_path: Path, operation: RunOperation | OperationOperation
+    code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    dispatcher, _ = _loaded_operations(boundary)
-    context, expected = await _read_case(boundary, operation)
-    _deny_read(boundary, operation)
+    dispatcher, _, configurations = _loaded_operations(code)
+    context, expected = await _read_case(code, configurations, operation)
+    await _deny_read(code, operation)
     result = await dispatcher.dispatch(context.request, context)
     assert result.value == expected
 
@@ -241,32 +226,29 @@ async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
     "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
 )
 async def test_a_prepared_read_rechecks_current_none_before_returning_the_value(
-    tmp_path: Path, operation: RunOperation | OperationOperation
+    code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _, registrations = _loaded_operations(boundary)
-    context, expected = await _read_case(boundary, operation)
+    _, registrations, configurations = _loaded_operations(code)
+    context, expected = await _read_case(code, configurations, operation)
     registration = registrations[operation.value]
     if registration.prepare is None:
         raise RuntimeError("A loaded read has no effect preparation")
     prepared = await registration.prepare(context.request.arguments, context)
     try:
-        _deny_read(boundary, operation)
+        await _deny_read(code, operation)
         assert await prepared.invoke(context) == expected
     finally:
         prepared.close()
 
 
-class _WaitingBoundary(NativeRunOperationBoundary):
-    def __init__(self, root: Path):
-        super().__init__(root)
+class _Waiting:
+    def __init__(self) -> None:
         self.subscribed = anyio.Event()
         self.advanced = anyio.Event()
         self.closed = False
 
     def subscribe(self, context_id):
-        if context_id != self.state.record.context_id:
-            raise ValueError("Unknown Context")
+        del context_id
         self.subscribed.set()
         return self
 
@@ -280,12 +262,13 @@ class _WaitingBoundary(NativeRunOperationBoundary):
 
 @pytest.mark.anyio
 async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
-    tmp_path: Path,
+    code: CodeCallContext,
 ) -> None:
-    boundary = _WaitingBoundary(tmp_path)
-    dispatcher, _ = _loaded_operations(boundary)
+    waits = _Waiting()
+    code.subscribe = waits.subscribe
+    dispatcher, _, configurations = _loaded_operations(code)
     context, expected = await _read_case(
-        boundary, OperationOperation.RESULT_READ, pending=True
+        code, configurations, OperationOperation.RESULT_READ, pending=True
     )
     found: list[object] = []
 
@@ -295,22 +278,23 @@ async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
 
     async with anyio.create_task_group() as group:
         group.start_soon(read)
-        await boundary.subscribed.wait()
-        _deny_read(boundary, OperationOperation.RESULT_READ)
-        _settle_target(boundary)
-        boundary.advanced.set()
+        await waits.subscribed.wait()
+        await _deny_read(code, OperationOperation.RESULT_READ)
+        await code.held.returns(
+            await code.held.call(OperationId("target")), {"answer": 42}
+        )
+        waits.advanced.set()
     assert found == [expected]
-    assert boundary.closed
+    assert waits.closed
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provenance", ["partial", "forged"])
 @pytest.mark.parametrize("operation", list(OperationOperation))
 async def test_foreign_result_arguments_do_not_establish_returned_handle_ownership(
-    tmp_path: Path, provenance: str, operation: OperationOperation
+    code: CodeCallContext, provenance: str, operation: OperationOperation
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    dispatcher, _ = _loaded_operations(boundary)
+    dispatcher, _, configurations = _loaded_operations(code)
     arguments: JsonObject = {
         "operation_id": "target",
         "result_owner_context_id": "foreign-context",
@@ -323,7 +307,8 @@ async def test_foreign_result_arguments_do_not_establish_returned_handle_ownersh
             }
         )
     context, _ = await _read_case(
-        boundary,
+        code,
+        configurations,
         operation,
         arguments=arguments,
     )
