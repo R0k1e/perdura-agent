@@ -219,6 +219,26 @@ class _Watchers:
         return Observed(roots)
 
 
+if _KERNEL_NOTIFICATIONS:
+
+    class _QuietKernelQueue:
+        """A kernel queue that takes every watch and reports none."""
+
+        def __init__(self) -> None:
+            self._idle = _new_kernel_queue()
+
+        def fileno(self) -> int:
+            return self._idle.fileno()
+
+        def control(self, *_asked: object) -> list[object]:
+            return []
+
+        def close(self) -> None:
+            self._idle.close()
+
+    _new_kernel_queue = select.kqueue
+
+
 async def _measure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -235,6 +255,10 @@ async def _measure(
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
     )
+    if _KERNEL_NOTIFICATIONS:
+        # The change below is one notification. A kernel that reports it too is
+        # a second reader, and the cost of both depends on which comes first.
+        monkeypatch.setattr(select, "kqueue", _QuietKernelQueue)
     bindings = _watch_bindings(runtime=runtime)
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)

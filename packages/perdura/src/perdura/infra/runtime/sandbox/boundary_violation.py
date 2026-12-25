@@ -35,8 +35,8 @@ the path that installs system software. No file permission lifts it.
 A protected key or credential path is a fifth. A command in the sandbox never
 opens one, whatever is allowed, so the refusal names the file and
 ``shell.external`` as ``ShellRefusalKind.PROTECTED_PATH``. Some tools do not say
-which file they missed: git asks for a user name, codex and claude say that
-nobody is logged in. When the tool's own credential file is there and protected,
+which file they missed: one asks for a user name, another says that nobody is
+logged in. ``PROTECTED_HOME_FILES`` states what each says. When the tool's own credential file is there and protected,
 the result names it as the likely cause.
 """
 
@@ -50,6 +50,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
+from perdura.abi.execution.sandbox_policy import PROTECTED_HOME_FILES
 from perdura.abi.plugin.shell_denial import ShellRefusalKind, ShellRefusalRoute
 from perdura.infra.runtime.sandbox.syscall_refusal import (
     explain_syscall_refusal,
@@ -92,15 +93,6 @@ _REFUSED_SOCKET_OPERATION = re.compile(
 # returns for a refused socket and what the syscall filter's default action
 # returns for a syscall it does not admit.
 _EPERM_MARKER = "Operation not permitted"
-
-# What a tool says when it could not open its credential file, without a path.
-_MISSED_CREDENTIAL: dict[str, re.Pattern[str]] = {
-    ".git-credentials": re.compile(r"could not read (?:Username|Password) for "),
-    ".codex/auth.json": re.compile(
-        r"Error checking login status: |Not logged in\. Run `codex login`"
-    ),
-    ".claude/.credentials.json": re.compile(r"Not logged in . Please run /login"),
-}
 
 
 def _first_marker_line(stderr: str) -> tuple[str, str, bool] | None:
@@ -257,11 +249,11 @@ def _protected_guidance(denied_path: str, *, named: bool) -> str:
 def _missed_credential(output: str, credential_files: tuple[str, ...]) -> str | None:
     """The protected file a tool most likely missed, when it is there."""
 
-    for name, said in _MISSED_CREDENTIAL.items():
-        if said.search(output) is None:
+    for file in PROTECTED_HOME_FILES:
+        if file.missed is None or file.missed.search(output) is None:
             continue
         for path in credential_files:
-            if path.endswith("/" + name) and os.path.lexists(path):
+            if path.endswith("/" + file.path) and os.path.lexists(path):
                 return path
     return None
 

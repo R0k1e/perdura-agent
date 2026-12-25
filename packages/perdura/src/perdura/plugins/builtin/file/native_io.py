@@ -299,7 +299,7 @@ def _reads_no_credential(
     home = Path.home()
     return any(
         wanted in {one_spelling(str(path)), one_spelling(os.path.realpath(path))}
-        for path in (home / name for name in PROTECTED_HOME_FILES)
+        for path in (home / file.path for file in PROTECTED_HOME_FILES)
     )
 
 

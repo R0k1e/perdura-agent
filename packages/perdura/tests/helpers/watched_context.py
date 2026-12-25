@@ -19,6 +19,7 @@ from perdura.abi.plugin.events import (
     RegisterEventSubscription,
     SubscriptionId,
 )
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.rows import SUBSCRIPTION
@@ -175,11 +176,11 @@ async def open_watched_context(
 ) -> WatchedContext:
     """An open Context below `root`, which watches nothing yet."""
 
-    store = root / "store"
-    store.mkdir(parents=True, exist_ok=True)
-    context = WatchedContext(
-        await open_context_store(store / "domain.db", context_id=context_id)
-    )
+    # Where a Host keeps it: the folder of a Context exists before any watcher
+    # does, and what a watcher may read is derived from the folders that exist.
+    store = context_store_path(root, context_id)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    context = WatchedContext(await open_context_store(store, context_id=context_id))
     context.root = root
     context.workspace = workspace or root / "workspace"
     return context

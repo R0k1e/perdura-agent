@@ -94,6 +94,7 @@ from perdura.abi.execution.sandbox import (
     task_upper_entry,
 )
 from perdura.abi.execution.sandbox_policy import (
+    PROTECTED_LOGIN_TOOLS,
     command_runs_any_code,
     inline_program,
     path_is_protected,
@@ -1450,9 +1451,9 @@ class ShellExternalTool(_OneShotShellTool):
             "Run one exact argv outside the sandbox, as the Host's own "
             "account, after Permission approval; justification is required. "
             "Only for a command that cannot run inside it, such as one that "
-            "builds its own sandbox, a system-level operation, or git, docker, "
-            "codex or claude with the login of this computer: name the "
-            "credential file it reads in justification. Otherwise as shell.sudo."
+            "builds its own sandbox, a system-level operation, or "
+            f"{', '.join(PROTECTED_LOGIN_TOOLS[:-1])} or {PROTECTED_LOGIN_TOOLS[-1]} "
+            "with the login of this computer: name the credential file it reads in justification. Otherwise as shell.sudo."
         ),
         signature=(
             "shell.external(command: list[str], justification: str, "
