@@ -550,6 +550,8 @@ class CodeRunSettlement(BaseModel):
     progress: StepProgress | None = None
     # False for a CodeRun that ended before any of its code could run.
     started: bool = Field(default=True, exclude_if=lambda value: value)
+    # The Host ended this CodeRun and its calls itself, in an orderly stop.
+    stopped_by_host: bool = Field(default=False, exclude_if=lambda value: not value)
     # Whether this settlement reached the consecutive limit, or paused its
     # subscription because its outcome is unknown.
     progress_limited: bool = False

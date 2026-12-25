@@ -1441,18 +1441,23 @@ def _judged_request(
 def _effect_unknown(
     settlement: CodeRunSettlement, operations: tuple[OperationRecord, ...]
 ) -> bool:
-    """Whether interrupted code left a call that may have changed something.
+    """Whether lost code left a call that may have changed something.
 
-    A call that only observes or waits can run again without harm, and one with
-    a recorded end is known.
+    An orderly stop of the Host ended the code and its calls itself. A call that
+    only observes or waits can run again without harm, and one with a recorded
+    end is known.
     """
 
-    return settlement.outcome is CodeRunOutcome.INTERRUPTED and any(
-        operation_outcome_certainty(operation.phase, operation.outcome)
-        is OperationOutcomeCertainty.MAY_HAVE_RUN
-        and operation.request.tool_effect is not ToolEffect.OBSERVE
-        and operation.request.name not in WAIT_ONLY_SYSCALLS
-        for operation in operations
+    return (
+        settlement.outcome is CodeRunOutcome.INTERRUPTED
+        and not settlement.stopped_by_host
+        and any(
+            operation_outcome_certainty(operation.phase, operation.outcome)
+            is OperationOutcomeCertainty.MAY_HAVE_RUN
+            and operation.request.tool_effect is not ToolEffect.OBSERVE
+            and operation.request.name not in WAIT_ONLY_SYSCALLS
+            for operation in operations
+        )
     )
 
 
@@ -1497,6 +1502,7 @@ def _settled_progress(
         submission is None
         or chain is None
         or settlement.outcome is CodeRunOutcome.CANCELLED
+        or (submission.subscription_id is not None and settlement.stopped_by_host)
     ):
         return chain, None
     succeeded = settlement.outcome in {

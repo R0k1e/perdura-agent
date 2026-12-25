@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_CODE_RUN: PersistedStructure(
-        digest="ca1d8dd2658c5ca6f8338a837f2b0257fa703e55d79432cbdac6d9c47fa3a0bb"  # pragma: allowlist secret
+        digest="4a18b38788e8fd8e2a6e4aa9d5d58b54efb9a5f4a96ba5f2eb233deb43e031de"  # pragma: allowlist secret
     ),
     MessageName("code_run.submitted"): PersistedStructure(
         digest="88908117c8ef9b60fdbf74e3cd89c2a9c7d6ff9782ff617ed8dab3f5da0c63cd"  # pragma: allowlist secret
@@ -26,6 +26,6 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="d08bba06c4bc36bb51e86d4c6d02caab5f2a7ca585434ffcf9f4cc7ef3722ebf"  # pragma: allowlist secret
     ),
     MessageName("code_run.settled"): PersistedStructure(
-        digest="6005ee342cef5ee21f79b71b2baa73d317a2a960ad92c1b8e1db69700795dd2d"  # pragma: allowlist secret
+        digest="c16ec3e7d9436ddb3750810d4ff5b905c495d9989b262ff1639f0d85169f54de"  # pragma: allowlist secret
     ),
 }

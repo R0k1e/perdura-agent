@@ -1551,6 +1551,8 @@ class ContextLanes:
                         "detail": active.cancellation_detail,
                     }
                 )
+            elif interrupted and provider_stop_marked():
+                settlement = settlement.model_copy(update={"stopped_by_host": True})
             if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.

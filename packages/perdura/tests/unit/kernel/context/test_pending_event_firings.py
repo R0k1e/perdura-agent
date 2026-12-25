@@ -188,6 +188,7 @@ async def _settle(
     outcome: CodeRunOutcome = CodeRunOutcome.FAILED,
     *,
     started: bool = True,
+    by_host: bool = False,
     limit: int = 2,
 ) -> None:
     identity = MessageId(f"settle-{claim.code_run_id}")
@@ -203,6 +204,7 @@ async def _settle(
                 outcome=outcome,
                 exception_type="ValueError",
                 started=started,
+                stopped_by_host=by_host,
             ),
             progress_limit=limit,
         ),
@@ -275,13 +277,19 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
         rounds = iter(range(100))
 
         async def ends(
-            outcome: CodeRunOutcome, call: _Call | None = None, *, started: bool = True
+            outcome: CodeRunOutcome,
+            call: _Call | None = None,
+            *,
+            started: bool = True,
+            by_host: bool = False,
         ) -> object:
             firing = await _fire(context, "watch", f"round-{next(rounds)}")
             claim = await _claim(context, await _submit(context, firing))
             if call is not None:
                 await _record(context, claim, call)
-            await _settle(context, claim, outcome, started=started, limit=3)
+            await _settle(
+                context, claim, outcome, started=started, by_host=by_host, limit=3
+            )
             return context.state.events.require(subscription).hold
 
         async def resume() -> None:
@@ -320,6 +328,12 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
         assert await ends(stopped, _Call(mutate, ends=True)) is None
         assert await ends(failed) is None
         assert await ends(stopped) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        await resume()
+
+        # An orderly stop ended the firing and its call: no failure, no reset.
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        assert await ends(stopped, _Call(mutate), by_host=True) is None
+        assert await ends(failed) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
         await resume()
 
         # A started call without a known end pauses at once, declared or not.
