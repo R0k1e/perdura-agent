@@ -540,8 +540,8 @@ def _python_value_bodies_member(
         for value in legacy_values(context_root)
         if value.entry.kind is ValueKind.LONG_TEXT
     }
-    for value in rows.where(VALUE, "kind", ValueKind.LONG_TEXT.value):
-        if not isinstance(value, StoredValue):
+    for value in rows.all(VALUE):
+        if not isinstance(value, StoredValue) or value.kind is not ValueKind.LONG_TEXT:
             continue
         reference = value.ref
         try:
