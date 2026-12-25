@@ -56,7 +56,7 @@ def code_run_context_binding(
         userdir=userdir,
         settings=StepSettingsBinding(user_timezone=user_timezone),
         dashboard_channel_id=dashboard,
-        parent=_parent_channel(rows, context),
+        parent=parent_channel_binding(rows, context),
         grounded_write_grants=grants_for_known_versions(
             rows.all(GROUNDED_WRITE_VERSION), threshold_bytes=threshold_bytes
         ),
@@ -64,7 +64,7 @@ def code_run_context_binding(
     )
 
 
-def _parent_channel(
+def parent_channel_binding(
     rows: RowReader, context: ContextMetadata
 ) -> StepParentBinding | None:
     """The canonical Channel with the parent, when it exists and holds only the two."""
@@ -89,4 +89,4 @@ def _is_open(rows: RowReader, channel_id: ChannelId) -> bool:
     return channel is not None and channel.is_open
 
 
-__all__ = ["code_run_context_binding"]
+__all__ = ["code_run_context_binding", "parent_channel_binding"]

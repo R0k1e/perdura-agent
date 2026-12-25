@@ -36,6 +36,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import render_capability_catalog
+from perdura.kernel.context.code_run_binding_rows import parent_channel_binding
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -98,6 +99,7 @@ from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     render_data_plane_sections,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
+from perdura.kernel.execution.agent_prompt_sections import me_binding
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceReading,
@@ -293,7 +295,18 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
         text += _HELPER_PROTOCOL
     parts = [text]
     if facts.plane is not None:
-        parts.append("[Me]\n" + "\n".join(me_binding_lines(facts.plane)))
+        me_lines = list(me_binding_lines(facts.plane))
+        if (
+            record.parent_context_id is not None
+            and parent_channel_binding(rows, record) is not None
+        ):
+            me_lines.append(
+                me_binding(
+                    "me.parent",
+                    f"<ChannelHandle to parent Context {record.parent_context_id}>",
+                )
+            )
+        parts.append("[Me]\n" + "\n".join(me_lines))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
     if facts.inactive_skills and "skill.activate" in calls:

@@ -28,6 +28,7 @@ def section_notation(section: AgentDataPlaneSection) -> str:
 
 _ME_BINDINGS = {
     "me.instructions": "who you are and what you are responsible for",
+    "me.parent": "canonical ChannelHandle to your parent Context",
     "me.workspace": "shared workspace and cwd",
     "me.agentdir": "your own scratch directory",
     "me.userdir": "the user's Personal directory",
