@@ -39,6 +39,7 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_capabilities,
     code_run_tool_docs,
 )
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
@@ -208,6 +209,7 @@ class ContextInferenceFacts:
                 current.record.context_id, delivery=version_delivery
             )
         registry = runtime.configurations.runtime_for(authority.configuration).registry
+        packages = registry.list_plugin_packages()
         tool_docs = code_run_tool_docs(registry, authority.configuration)
         mcp_config = project_context_runtime_config(
             PluginName("tool-mcp"),
@@ -253,6 +255,7 @@ class ContextInferenceFacts:
                     )
                 ),
                 guides=self.guides,
+                packages=packages,
             ),
         )
         initial_workspace: WorkdirListing | None = None
@@ -301,7 +304,7 @@ class ContextInferenceFacts:
             guides=()
             if maintenance
             else await self.guides.for_inference(
-                registry.list_plugin_packages(),
+                packages,
                 held.guides,
                 context=current.record,
                 tool_docs=tool_docs,
@@ -458,6 +461,7 @@ def _held_facts(
     inference_id: OperationId,
     guide_inputs: tuple[MessageId | None, ...],
     guides: PluginMessageGuides,
+    packages: tuple[PluginPackage, ...],
 ) -> _HeldFacts:
     messages = _input_messages(rows, input_message_id, anchor)
     return _HeldFacts(
@@ -472,9 +476,7 @@ def _held_facts(
         text=_input_text(rows, input_message_id, messages),
         connected_ahead=mcp_connected_ahead_lines(rows, servers, mcp_descriptions),
         first_inference=is_first_inference(rows, inference_id),
-        guides=guides.read_inputs(rows, guide_inputs)
-        if guide_inputs
-        else GuideInputs(),
+        guides=guides.read_inputs(rows, guide_inputs, packages),
     )
 
 

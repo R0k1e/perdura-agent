@@ -120,6 +120,18 @@ def _endpoint_authorities(rows: RowReader) -> tuple[EndpointAuthorityBinding, ..
     )
 
 
+def _declared_guides(
+    packages: Iterable[PluginPackage],
+) -> tuple[tuple[PluginModulePackage, PluginMessageGuideDocument], ...]:
+    return tuple(
+        (package.module, guide)
+        for package in packages
+        if package.declarations is not None
+        for surface in package.declarations.message_guides
+        for guide in surface.contributions
+    )
+
+
 class PluginMessageGuides:
     """The guides of every Context of one Host."""
 
@@ -141,14 +153,25 @@ class PluginMessageGuides:
         self,
         rows: RowReader,
         inputs: tuple[MessageId | None, ...],
+        packages: Iterable[PluginPackage],
     ) -> GuideInputs:
-        """Read the Messages and endpoint authorities for one inference's inputs."""
+        """The inputs of one inference that a guide of these packages is about.
 
+        The packages are asked first: without a guide nothing is read, and
+        without one for these inputs no endpoint is.
+        """
+
+        targets = frozenset(
+            guide.target for _package, guide in _declared_guides(packages)
+        )
+        if not targets:
+            return GuideInputs()
         messages = tuple(
             message
             for input_id in dict.fromkeys(inputs)
             if input_id is not None
             and (message := _input_fact(rows, input_id, self._definitions)) is not None
+            and message.meta.name in targets
         )
         return GuideInputs(
             messages=messages,
@@ -192,13 +215,11 @@ class PluginMessageGuides:
     ) -> tuple[str, ...]:
         """What the guides of these packages say, each line once, in order."""
 
+        guides = _declared_guides(packages)
         asked = [
-            (package.module, guide, message)
+            (package, guide, message)
             for message in messages
-            for package in packages
-            if package.declarations is not None
-            for surface in package.declarations.message_guides
-            for guide in surface.contributions
+            for package, guide in guides
             if guide.target == message.meta.name
         ]
         answers: list[tuple[str, ...]] = [()] * len(asked)
