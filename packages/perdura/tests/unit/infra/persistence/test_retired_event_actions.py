@@ -8,6 +8,7 @@ import io
 import json
 import sqlite3
 from hashlib import sha256
+from pathlib import Path
 from types import FunctionType
 
 import anyio
@@ -93,7 +94,7 @@ def _upgraded(
                 sha256(text.encode("utf-8")).hexdigest(),
             ),
         )
-        retire_waits_and_event_actions(connection)
+        retire_waits_and_event_actions(connection, Path(":memory:"))
         ((payload,),) = connection.execute(
             "SELECT payload_json FROM actor_state_record"
         ).fetchall()

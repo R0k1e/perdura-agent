@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -489,6 +490,9 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
         root, interrupted.context_id
     ) / canonical_resource_locator(reference.blob.sha256)
     assert body.exists() == (cut != "before-publish")
+    if body.exists():
+        # The next Host starts more than a day later.
+        os.utime(body, (1.0, 1.0))
     reopened = create_test_http_app(root)
     async with reopened.router.lifespan_context(reopened):
         state = await wait_for_context_state(
