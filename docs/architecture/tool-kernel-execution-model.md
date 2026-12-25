@@ -358,11 +358,13 @@ request in its session and waits for the answer as the work of its own call;
 the queue has no wall clock and the remote call has its own completion timeout.
 A timeout bounds the provider's own work: while a provider waits for runtime
 Command admission or an Actor's reply (a Handle driver recording its Handle
-operation, a local state commit), that wait is excluded and its time is added
-back afterwards. A wait for a person's approval is excluded the same way and
+operation, a local state commit), or for the runtime to read the rows of a
+Context, that wait is excluded and its time is added back afterwards. A wait for a person's approval is excluded the same way and
 bounds nothing while it lasts, so a call approved after its limit still has
-its whole limit. The shared admission coordinator, Actor ask mechanism and
-approval wait exclude their waits, so no provider states the exclusion.
+its whole limit. The shared admission coordinator, Actor ask mechanism, row
+reads and approval wait exclude their waits, so no provider states the
+exclusion. The error of a stopped call records how long it took
+(`elapsed_seconds`) and how much of that was excluded (`runtime_seconds`).
 `syscall_budget.operation_limit_seconds` is the one function that chooses
 the limit from `timeout=`, `operation_timeout` and the tool's default; it
 raises a stated limit to one second and lowers none.

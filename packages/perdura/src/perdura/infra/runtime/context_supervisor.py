@@ -13,6 +13,7 @@ import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
+from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -636,9 +637,12 @@ class ContextSupervisor:
         answer = partial(self._answer_here, entry, question)
         context_id = entry.intent.context_id
         try:
-            if reads_are_abandonable():
-                return await self._abandoned_reads.run(context_id, answer)
-            return await to_thread.run_sync(answer)
+            # Every read of rows passes here. It waits for the runtime's own
+            # threads and store, so a call that causes it has its limit whole.
+            with outside_the_syscall_ceiling():
+                if reads_are_abandonable():
+                    return await self._abandoned_reads.run(context_id, answer)
+                return await to_thread.run_sync(answer)
         except ContextRuntimeUnavailableError as error:
             if (
                 error.failure is not None

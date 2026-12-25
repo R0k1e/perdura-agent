@@ -564,6 +564,9 @@ async def test_a_slow_syscall_is_stopped_at_its_class_ceiling() -> None:
     assert expiry.entered is True
     assert expiry.outcome is OperationOutcome.OUTCOME_UNKNOWN
     assert expiry.budget.ceiling is SyscallCeiling.INLINE
+    # The record tells the time of the provider from that of the runtime.
+    assert expiry.details["elapsed_seconds"] >= expiry.budget.allowed_seconds
+    assert expiry.details["runtime_seconds"] == 0
 
 
 async def test_a_declared_class_is_what_bounds_the_call() -> None:

@@ -11,8 +11,8 @@ before it starts.
 Nothing else states a reserve, a minimum, a ceiling or a refusal. The kernel
 dispatch guard reads this, and so does the one provider that must bound itself
 because cancelling a Python awaitable does not stop it. It also states what a
-ceiling does not count: runtime Command admission and a runtime Actor recording
-a Command the provider submitted.
+ceiling does not count: runtime Command admission, a runtime Actor recording a
+Command the provider submitted, and the runtime reading a Context's rows.
 """
 
 from __future__ import annotations
@@ -214,8 +214,8 @@ class SyscallBudget:
 class SyscallCeilingScope:
     """The guard's scope for one provider call, and what it does not count.
 
-    A class ceiling bounds the provider's own work. Command admission and an
-    Actor committing a Command are runtime work, and on a loaded Host either
+    A class ceiling bounds the provider's own work. Command admission, an
+    Actor committing a Command and a read of a Context's rows are runtime work, and on a loaded Host either
     alone can outlive a one-second ceiling. While such a wait is
     in flight the scope is bounded by what the Step has available instead, and
     when the last overlapping wait ends the ceiling resumes with the time the
@@ -234,6 +234,8 @@ class SyscallCeilingScope:
         self._ceiling_deadline = scope.deadline
         self._available_deadline = available_deadline
         self._waits = 0
+        self.excluded_seconds = 0.0
+        """The time taken out so far; overlapping waits count once."""
         self._wait_started_at = 0.0
         self._person_waits = 0
         self._person_started_at = 0.0
@@ -278,6 +280,7 @@ class SyscallCeilingScope:
                 if self._person_waits == 0:
                     self._available_deadline += now - self._person_started_at
             if self._waits == 0:
+                self.excluded_seconds += now - self._wait_started_at
                 self._ceiling_deadline += now - self._wait_started_at
             if self._open:
                 self._arm()

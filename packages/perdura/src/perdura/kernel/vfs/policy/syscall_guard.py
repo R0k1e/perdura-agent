@@ -33,11 +33,15 @@ class KernelOperationTimeoutError(TimeoutError):
         tool: str | None,
         budget: SyscallBudget,
         entered: bool,
+        elapsed_seconds: float = 0.0,
+        runtime_seconds: float = 0.0,
     ) -> None:
         self.operation = operation
         self.tool = tool or operation
         self.budget = budget
         self.entered = entered
+        self.elapsed_seconds = elapsed_seconds
+        self.runtime_seconds = runtime_seconds
         super().__init__(self.summary)
 
     @property
@@ -106,6 +110,9 @@ class KernelOperationTimeoutError(TimeoutError):
             "allowed_seconds": _finite(self.budget.allowed_seconds),
             "available_seconds": _finite(self.budget.available_seconds),
             "remaining_seconds": _finite(self.budget.remaining_seconds),
+            "elapsed_seconds": self.elapsed_seconds,
+            # Of these, what the runtime took for itself or a person to decide.
+            "runtime_seconds": self.runtime_seconds,
         }
 
 

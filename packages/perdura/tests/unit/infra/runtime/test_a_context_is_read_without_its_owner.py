@@ -12,7 +12,14 @@ import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.held_loop_clock import HeldLoopClock, held_loop_clock
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.syscall_budget import (
+    RESERVE_SECONDS,
+    SyscallBudget,
+    SyscallCeiling,
+    syscall_ceiling,
+)
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
@@ -53,6 +60,8 @@ from perdura.primitive.identities import (
 )
 
 _PROVISIONED = MessageId("provisioned")
+_CALL_SECONDS = 1.0
+_CODE_SECONDS = 100.0
 
 
 def _no_owner(_rows: RowReader) -> None:
@@ -145,6 +154,80 @@ async def test_a_read_sees_each_commit_and_needs_no_open_owner(tmp_path) -> None
 
     await store.log.close()
     assert await contexts.now(CONTEXT) == now
+
+
+@contextmanager
+def _call_of_a_plugin(clock: HeldLoopClock) -> Iterator[anyio.CancelScope]:
+    """A call with one second of its own, inside code that has a hundred."""
+
+    budget = SyscallBudget(
+        ceiling=SyscallCeiling.INLINE,
+        remaining_seconds=_CODE_SECONDS + RESERVE_SECONDS,
+        available_seconds=_CODE_SECONDS,
+        allowed_seconds=_CALL_SECONDS,
+    )
+    with (
+        anyio.move_on_after(_CALL_SECONDS) as scope,
+        syscall_ceiling(scope, budget, entered_at=clock()),
+    ):
+        yield scope
+
+
+async def test_reading_rows_takes_nothing_from_the_time_of_a_call(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    with held_loop_clock() as clock:
+
+        def slowly(rows: ContextRows) -> str | None:
+            clock.advance(3 * _CALL_SECONDS)
+            return _title(rows)
+
+        left = 0.0
+        with _call_of_a_plugin(clock) as scope:
+            for _ in range(2):
+                await contexts.read(CONTEXT, slowly)
+                await anyio.sleep(0)
+            left = scope.deadline - clock()
+            # What the call waits for outside the runtime counts as before.
+            clock.advance(1.1 * _CALL_SECONDS)
+            await anyio.sleep_forever()
+        assert left == pytest.approx(_CALL_SECONDS)
+        assert scope.cancelled_caught
+    await store.log.close()
+
+
+async def test_rows_read_at_the_same_time_are_left_out_once(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    with held_loop_clock() as clock:
+        both_read = threading.Barrier(
+            2, action=lambda: clock.advance(3 * _CALL_SECONDS)
+        )
+
+        def together(rows: ContextRows) -> str | None:
+            both_read.wait(timeout=30)
+            return _title(rows)
+
+        with _call_of_a_plugin(clock) as scope:
+            async with anyio.create_task_group() as reads:
+                reads.start_soon(contexts.read, CONTEXT, together)
+                reads.start_soon(contexts.read, CONTEXT, together)
+            assert scope.deadline == pytest.approx(clock() + _CALL_SECONDS)
+        assert not scope.cancelled_caught
+    await store.log.close()
+
+
+async def test_a_call_stuck_in_a_read_ends_with_the_time_of_its_code(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    with held_loop_clock() as clock:
+
+        def stuck(rows: ContextRows) -> str | None:
+            clock.advance(1.1 * _CODE_SECONDS)
+            return _title(rows)
+
+        with _call_of_a_plugin(clock) as scope:
+            await contexts.read(CONTEXT, stuck)
+            await anyio.sleep_forever()
+        assert scope.cancelled_caught
+    await store.log.close()
 
 
 async def test_a_refusal_of_the_question_is_the_answer(tmp_path) -> None:

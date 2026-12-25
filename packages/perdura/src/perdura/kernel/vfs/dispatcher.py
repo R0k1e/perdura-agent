@@ -345,11 +345,16 @@ class VFSDispatcher:
             # own error. Only this scope's expiry is the ceiling firing.
             with (
                 anyio.move_on_after(allowed.allowed_seconds) as scope,
-                syscall_ceiling(scope, allowed, entered_at=entered_at),
+                syscall_ceiling(scope, allowed, entered_at=entered_at) as ceiling,
             ):
                 return await step()
             raise KernelOperationTimeoutError(
-                operation, tool=request.tool_name, budget=allowed, entered=started
+                operation,
+                tool=request.tool_name,
+                budget=allowed,
+                entered=started,
+                elapsed_seconds=anyio.current_time() - entered_at,
+                runtime_seconds=ceiling.excluded_seconds,
             )
 
         admission = partial(admit, claim)
