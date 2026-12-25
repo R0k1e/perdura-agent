@@ -47,7 +47,13 @@ def _mcp_fixture() -> FastMCP:
     return mcp
 
 
-async def _configure(host: LaneHost, context: str, *, url: str, eager: bool) -> None:
+async def _configure_servers(
+    host: LaneHost,
+    context: str,
+    *,
+    servers: list[dict[str, object]],
+    eager: bool,
+) -> None:
     path = f"/ui-api/v1/contexts/{context}/plugins/tool-mcp/config"
     current = await host.http.get(path)
     assert current.status_code == 200, current.text
@@ -56,9 +62,7 @@ async def _configure(host: LaneHost, context: str, *, url: str, eager: bool) -> 
         json={
             "expected_revision": current.json()["revision"],
             "values": {
-                "servers": [
-                    {"name": _SERVER, "transport": "streamable-http", "url": url}
-                ],
+                "servers": servers,
                 "mcp_eager_activation": eager,
             },
             "removals": [],
@@ -66,6 +70,15 @@ async def _configure(host: LaneHost, context: str, *, url: str, eager: bool) -> 
         headers=headers("declare-server", "declare-server"),
     )
     assert response.status_code == 200, response.text
+
+
+async def _configure(host: LaneHost, context: str, *, url: str, eager: bool) -> None:
+    await _configure_servers(
+        host,
+        context,
+        servers=[{"name": _SERVER, "transport": "streamable-http", "url": url}],
+        eager=eager,
+    )
 
 
 async def _run_code(host: LaneHost, context: str, text: str) -> ContextView:
@@ -198,6 +211,71 @@ async def test_a_configured_lazy_server_is_not_connected_ahead(
             assert "[MCP servers connected ahead]" not in _request_text(
                 inference.received_payloads[-1]
             )
+
+
+@pytest.mark.anyio
+async def test_one_unreachable_server_does_not_block_a_reachable_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead_port = reserve_local_port()
+    code = """
+rows = await mcp_release.list()
+('mcp_broken' in globals(), [row['name'] for row in rows])
+"""
+    async with running_mcp_fixture(_mcp_fixture()) as url:
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (code_tool_turn("Use both servers.", code), "Done.", "Nothing more."),
+        ) as inference:
+            async with open_lane_host(tmp_path) as host:
+                context = await permitted_workspace_context(host)
+                await _configure_servers(
+                    host,
+                    context,
+                    servers=[
+                        {
+                            "name": "broken",
+                            "transport": "streamable-http",
+                            "url": f"http://127.0.0.1:{dead_port}/mcp",
+                        },
+                        {
+                            "name": _SERVER,
+                            "transport": "streamable-http",
+                            "url": url,
+                        },
+                    ],
+                    eager=True,
+                )
+                state = await _run_code(host, context, "Check servers.")
+                assert _value(state) == (False, [_TOOL])
+                assert "did not connect ahead" in state.code_run_ends[-1].stdout_tail
+                await converse(host, context, "Report status.")
+                prompt = _request_text(inference.received_payloads[-1])
+                assert "mcp_release: MCP server 'release', connected" in prompt
+                assert "mcp_broken: MCP server 'broken', did not connect" in prompt
+
+
+@pytest.mark.anyio
+async def test_connect_id_not_resolving_to_one_server_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = """
+try:
+    await mcp.connect('unknown')
+    result = 'unexpected'
+except Exception as err:
+    result = str(err)
+result
+"""
+    async with running_mcp_fixture(_mcp_fixture()) as url:
+        async with _configured_context(
+            tmp_path, monkeypatch, url=url, eager=False, code=code
+        ) as (host, context, _):
+            state = await _run_code(host, context, "Connect unknown server.")
+    message = _value(state)
+    assert isinstance(message, str)
+    assert "MCP connection requires one exact configured server" in message
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
