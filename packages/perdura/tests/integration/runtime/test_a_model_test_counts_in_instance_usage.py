@@ -137,7 +137,12 @@ async def test_model_tests_are_counted_once_and_apart_from_the_contexts(
             assert "unsaved-model" in json.dumps(diagnostics)
             of_context = await _read(host, "observability/usage", context_id=context_id)
             assert of_context["outside_contexts"] is None
-            assert of_context["total"] == before["workspaces"][0]["usage"]
+            # The list also names Personal, in the order of the Context ids.
+            rows = before["workspaces"]
+            assert isinstance(rows, list)
+            [workspace] = [row for row in rows if row["context_id"] == context_id]
+            assert _number(workspace["usage"], "model_call_count") == 1
+            assert of_context["total"] == workspace["usage"]
             assert _receipt_figures(
                 await _read(host, f"contexts/{context_id}/receipts")
             ) == _receipt_figures(receipts)
