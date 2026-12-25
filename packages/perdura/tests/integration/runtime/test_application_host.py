@@ -873,7 +873,9 @@ async def test_release_evidence_is_written_before_the_bounded_stop_begins(
     The process shutdown is the first bounded release step: what is on disk
     when it is entered is what an immediate process exit there leaves behind.
     A spent budget must not keep the evidence from being there, and a
-    confirmed stop clears it.
+    confirmed stop clears it. A spent budget ends the processes without
+    waiting to see them exit, so that stop may restate them; once they have
+    exited, the next start clears the record.
     """
     owned: list[ProcessIdentity] = []
     evidence_at_stop: list[tuple[ProcessIdentity, ...]] = []
@@ -915,6 +917,18 @@ async def test_release_evidence_is_written_before_the_bounded_stop_begins(
         [(process.pid, process.create_time) for process in recorded]
         for recorded in evidence_at_stop
     ] == [[(process.pid, process.create_time) for process in owned]]
+    if not budget_left:
+        if path.exists():
+            kept = shutdown_debt.ShutdownDebtRecord.model_validate_json(
+                path.read_text(encoding="utf-8")
+            )
+            assert {
+                (process.pid, process.create_time) for process in kept.processes
+            } <= {(process.pid, process.create_time) for process in owned}
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while any(process_identity_still_alive(process) for process in owned):
+                await anyio.sleep(0.05)
+        await shutdown_debt.reclaim_shutdown_debt(tmp_path)
     assert not path.exists()
 
 

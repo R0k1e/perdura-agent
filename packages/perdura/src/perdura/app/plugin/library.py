@@ -593,6 +593,67 @@ async def agent_install_captured(
     }
 
 
+async def admission_refusal(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    package: PortablePluginPackage,
+    *,
+    operation: str,
+    workspace_authored: bool = False,
+    run_package_code: bool = True,
+) -> BoundaryError | None:
+    """Why the Catalog would refuse this package, for its import and its preview.
+
+    A preview passes `run_package_code=False`: only admission runs the code of
+    a package, so a failing `register()` is still first seen there.
+    """
+
+    name = package.manifest.name
+    version = package.manifest.version
+    # Identity is decided before content: a Built-in name can never be
+    # admitted, so what the package contains cannot change the answer.
+    builtin = self._registry.plugin_package(str(name), str(version))
+    if builtin is not None:
+        return ConflictBoundaryError(
+            problem=BoundaryProblem(
+                message=(
+                    f"{operation} cannot shadow a Built-in Catalog package; "
+                    f"name={name!r} version={version!r}"
+                ),
+                detail={"name": str(name), "version": str(version)},
+            )
+        )
+    invalid_source = await _invalid_plugin_source_refusal(
+        self,
+        package,
+        self.catalog_packages(runtime),
+        operation=operation,
+        workspace_authored=workspace_authored,
+        run_package_code=run_package_code,
+    )
+    if invalid_source is not None:
+        return invalid_source
+    existing = runtime.state.plugins.package(name, version)
+    if existing is not None and existing.content_digest != package.content_digest:
+        return ConflictBoundaryError(
+            problem=BoundaryProblem(
+                message=(
+                    f"{operation} immutable version conflict; "
+                    f"name={name!r} version={version!r} "
+                    f"existing_digest={existing.content_digest!r} "
+                    f"received_digest={package.content_digest!r}"
+                ),
+                detail={
+                    "name": str(name),
+                    "version": str(version),
+                    "existing_digest": str(existing.content_digest),
+                    "received_digest": str(package.content_digest),
+                },
+            )
+        )
+    return None
+
+
 async def _admit_canonical_package(
     self: PluginUseCases,
     runtime: PluginCatalogRuntime,
@@ -612,50 +673,16 @@ async def _admit_canonical_package(
     """
     name = package.manifest.name
     version = package.manifest.version
-    # Identity is decided before content: a Built-in name can never be
-    # admitted, so what the package contains cannot change the answer.
-    builtin = self._registry.plugin_package(str(name), str(version))
-    if builtin is not None:
-        return Failure(
-            ConflictBoundaryError(
-                problem=BoundaryProblem(
-                    message=(
-                        f"{operation} cannot shadow a Built-in Catalog package; "
-                        f"name={name!r} version={version!r}"
-                    ),
-                    detail={"name": str(name), "version": str(version)},
-                )
-            )
-        )
-    invalid_source = await _invalid_plugin_source_refusal(
+    refusal = await admission_refusal(
         self,
+        runtime,
         package,
-        self.catalog_packages(runtime),
         operation=operation,
         workspace_authored=workspace_authored,
     )
-    if invalid_source is not None:
-        return Failure(invalid_source)
+    if refusal is not None:
+        return Failure(refusal)
     existing = runtime.state.plugins.package(name, version)
-    if existing is not None and existing.content_digest != package.content_digest:
-        return Failure(
-            ConflictBoundaryError(
-                problem=BoundaryProblem(
-                    message=(
-                        f"{operation} immutable version conflict; "
-                        f"name={name!r} version={version!r} "
-                        f"existing_digest={existing.content_digest!r} "
-                        f"received_digest={package.content_digest!r}"
-                    ),
-                    detail={
-                        "name": str(name),
-                        "version": str(version),
-                        "existing_digest": str(existing.content_digest),
-                        "received_digest": str(package.content_digest),
-                    },
-                )
-            )
-        )
     if existing is not None:
         return Success(
             PluginAdmissionReceipt(
@@ -1035,6 +1062,7 @@ async def _invalid_plugin_source_refusal(
     *,
     operation: str,
     workspace_authored: bool,
+    run_package_code: bool,
 ) -> BoundaryError | None:
     """Full admission gate for one brand-new, not-yet-catalogued package.
 
@@ -1055,6 +1083,7 @@ async def _invalid_plugin_source_refusal(
             portable,
             available_plugins=available,
             workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
         )
     )
     blocking = tuple(

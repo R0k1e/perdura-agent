@@ -100,6 +100,7 @@ async def run_and_record(
     task: str,
     settings: tuple[str, ...] = (),
     permissions: PermissionRulesDraft | None = None,
+    consume_script: bool = False,
 ) -> RecordedRun:
     """Execute one Run against these scripted turns and record its native family.
 
@@ -110,6 +111,10 @@ async def run_and_record(
 
     `settings` are `perdura settings set` arguments applied to a fresh
     instance before its Host starts; a lane Host's settings are the lane's.
+
+    `consume_script` reads the outcome only after every turn has been served. A
+    script that kills its sandbox needs it: the Context is idle for a moment
+    between the killed CodeRun settling and the inference its settlement wakes.
     """
 
     if isinstance(host, LaneHost):
@@ -124,6 +129,7 @@ async def run_and_record(
             script.load(responses),
             task=task,
             permissions=permissions,
+            consume_script=consume_script,
         )
     if not isinstance(script, pytest.MonkeyPatch):
         raise TypeError(
@@ -139,6 +145,7 @@ async def run_and_record(
                 inference,
                 task=task,
                 permissions=permissions,
+                consume_script=consume_script,
             )
 
 
@@ -148,6 +155,7 @@ async def _record(
     *,
     task: str,
     permissions: PermissionRulesDraft | None,
+    consume_script: bool,
 ) -> RecordedRun:
     """Run on a live Host and read its committed facts before it is released."""
 
@@ -173,6 +181,8 @@ async def _record(
             idempotency_key=f"permissions:{task}",
         )
     context_id = ContextId(created_context.context_id)
+    if consume_script:
+        await inference.await_script_consumed()
     result = await wait_for_outcome(
         lambda: host.read(read_test_context_state, context_id)
     )

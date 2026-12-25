@@ -14,7 +14,12 @@ from perdura.abi.plugin.declarations import (
     PluginToolSurfaceDeclaration,
     kernel_registrar_document,
 )
-from perdura.abi.plugin.host_ports import KernelOperationRegistration, kernel_op
+from perdura.abi.plugin.host_ports import (
+    KernelOperationRegistration,
+    KernelPreparationBinding,
+    PreparedEffect,
+    kernel_op,
+)
 from perdura.abi.plugin.module_reference import PluginCallableReference
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, tool_contract
@@ -31,7 +36,7 @@ from perdura.abi.tool.specification import (
     ToolTier,
     handle_method_contract,
 )
-from pydantic import Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 
 class ExampleTool(Tool):
@@ -93,7 +98,7 @@ class ExampleConnectTool(Tool):
     contract = tool_contract(
         name="example_connect",
         description="Return a reusable example session handle.",
-        signature="example_connect(connection_name: str = 'main') -> ExampleSessionHandle",
+        signature="await example_connect(connection_name: str = 'main') -> ExampleSessionHandle",
         call_kind=ToolCallKind.LOCAL,
         return_kind=ToolReturnKind.HANDLE,
         gist=ToolGist.VALUE,
@@ -102,8 +107,22 @@ class ExampleConnectTool(Tool):
         result_authority=MessageAuthority.RUNTIME,
     )
 
-    def __call__(self, connection_name: str = "main") -> ExampleSessionHandle:
+    async def __call__(self, connection_name: str = "main") -> ExampleSessionHandle:
         return ExampleSessionHandle(connection_name=connection_name)
+
+
+class StatusRequest(BaseModel):
+    """The checked arguments of example_status(): it takes none."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class CloseRequest(BaseModel):
+    """The session that close() releases."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    connection_name: str
 
 
 class ExampleDriver:
@@ -113,8 +132,16 @@ class ExampleDriver:
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
         return (
-            kernel_op("example_tool.status", cls._status),
-            kernel_op("example_tool.close", cls._close),
+            kernel_op(
+                "example_tool.status",
+                cls._status,
+                prepare=KernelPreparationBinding(cls._prepare_status, owner_type=cls),
+            ),
+            kernel_op(
+                "example_tool.close",
+                cls._close,
+                prepare=KernelPreparationBinding(cls._prepare_close, owner_type=cls),
+            ),
         )
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
@@ -125,13 +152,33 @@ class ExampleDriver:
     async def shutdown(self) -> None:
         return None
 
-    async def _status(self, arguments: JsonObject, context: object) -> JsonObject:
-        del arguments, context
+    async def _prepare_status(
+        self, arguments: JsonObject, context: object
+    ) -> PreparedEffect[StatusRequest]:
+        """Check the arguments and name the permissions the call needs: none."""
+
+        del context
+        return PreparedEffect(
+            StatusRequest.model_validate(arguments), self._status, requirements=()
+        )
+
+    async def _status(self, request: StatusRequest, context: object) -> JsonObject:
+        del request, context
         return {"configured": self._secrets.configured("EXAMPLE_API_KEY")}
 
-    async def _close(self, arguments: JsonObject, context: object) -> None:
+    async def _prepare_close(
+        self, arguments: JsonObject, context: object
+    ) -> PreparedEffect[CloseRequest]:
+        """Check the arguments and name the permissions the call needs: none."""
+
+        del context
+        return PreparedEffect(
+            CloseRequest.model_validate(arguments), self._close, requirements=()
+        )
+
+    async def _close(self, request: CloseRequest, context: object) -> None:
         # This example has no external connection or lease to release.
-        del arguments, context
+        del request, context
 
 
 def build_example_driver(ctx: PluginRuntimeContext) -> ExampleDriver:

@@ -690,6 +690,7 @@ class CanonicalPluginArchiveAdapter:
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         workspace_authored: bool = False,
+        run_package_code: bool = True,
     ) -> tuple[Violation, ...]:
         validator = self._validate_declarations
         if validator is None:
@@ -702,6 +703,7 @@ class CanonicalPluginArchiveAdapter:
             scratch=self._scratch,
             validate_declarations=validator,
             workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
         )
 
     def read_dashboard_asset(
@@ -1046,6 +1048,7 @@ def validate_plugin_source(
     scratch: ProcessScratch,
     validate_declarations: PluginDeclarationValidator,
     workspace_authored: bool = False,
+    run_package_code: bool = True,
 ) -> tuple[Violation, ...]:
     """Combine digest-owned declaration shape with current dependency checks.
 
@@ -1054,7 +1057,8 @@ def validate_plugin_source(
     after any death) so the validator can locate its manifest and entrypoint
     module on disk. The declaration producer uses the admission child when a
     document is missing. Dependency availability is evaluated on every request,
-    including a request that reuses the stored declaration document.
+    including a request that reuses the stored declaration document. Without
+    `run_package_code` no child starts and only the manifest is checked.
     """
     canonical = _canonical_package(package)
     contents = read_plugin_package_contents(
@@ -1072,6 +1076,8 @@ def validate_plugin_source(
         *check_python_dependencies(manifest),
         *check_plugin_dependencies(manifest, available_plugins),
     )
+    if not run_package_code:
+        return (*canonical.admission_warnings, *dependency_violations)
     with scratch.temporary_directory("plugin-validate-") as plugin_dir:
         for relative, content in contents.entries:
             target = plugin_dir.joinpath(*relative.split("/"))

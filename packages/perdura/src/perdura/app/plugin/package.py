@@ -143,6 +143,7 @@ class PluginPackageArchive(Protocol):
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         workspace_authored: bool = False,
+        run_package_code: bool = True,
     ) -> tuple[Violation, ...]: ...
 
     def read_dashboard_asset(

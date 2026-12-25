@@ -43,6 +43,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
+from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_environment_root,
@@ -131,8 +132,13 @@ _RETURN_ROWS = execute_python_turn(
     'report = {"rows": len(df)}\nreport  # perdura-test: report returned',
 )
 _FAIL = execute_python_turn("Failing after binding.", 'raise ValueError("stop here")')
-_SLEEP = execute_python_turn(
-    "Waiting for a long time.", "import asyncio\nawait asyncio.sleep(3600)"
+_SLEEP_CODE = "import asyncio\nawait asyncio.sleep(3600)"
+# The call waits as long as the code tool allows, so the model is not asked
+# again while this code sleeps and the script holds no turn for it.
+_SLEEP = ExecutePythonTurn(
+    "Waiting for a long time.",
+    _SLEEP_CODE,
+    raw_arguments=json.dumps({"code": _SLEEP_CODE, "wait": MAX_CODE_WAIT_SECONDS}),
 )
 
 
@@ -274,7 +280,8 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
     first_turns: tuple[ScriptedTurn, ...] = {
         "returned": (install_pandas, _BIND_FRAME, _RETURN_ROWS),
         "failed": (install_pandas, _BIND_FRAME, _FAIL, "The code failed."),
-        "cancelled": (install_pandas, _BIND_FRAME, _SLEEP, "Still waiting."),
+        # The cancelled code's settlement wakes the model once more.
+        "cancelled": (install_pandas, _BIND_FRAME, _SLEEP, "Stopped."),
     }[first_outcome]
     read_total = execute_python_turn(
         "Reading the total from the frame an earlier execution bound.",
@@ -308,6 +315,17 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
                     idempotency_key=IdempotencyKey("context:bind-then-wait-cancel"),
                 )
                 assert isinstance(cancelled, Success), cancelled
+                # A message posted before the woken inference ends could be
+                # taken for its input.
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda snapshot: (
+                        [fact.phase for fact in snapshot.inference_facts]
+                        == [RunPhase.CANCELLED, RunPhase.SUCCEEDED]
+                    ),
+                    what="the inference that the cancelled code's end woke",
+                )
             else:
                 await _outcome(host, context_id)
             await wait_for_context_state(

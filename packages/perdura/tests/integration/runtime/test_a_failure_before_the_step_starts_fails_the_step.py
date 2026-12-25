@@ -57,7 +57,8 @@ for value in dispatch_command.__globals__.values():
 print("sabotaged")
 """
 
-_WIRE = """import json, sys
+_WIRE = """import json
+from perdura.infra.runtime.sandbox.sandbox_channel import read_message
 class Wire:
     def __getattr__(self, name):
         return getattr(json, name)
@@ -65,10 +66,7 @@ class Wire:
         if b'"type": "code_run_start"' in raw:
             raise FAILURE
         return json.loads(raw, *args, **kwargs)
-for module in list(sys.modules.values()):
-    scope = vars(module)
-    if "dispatch_command" in scope and "main" in scope and "json" in scope:
-        scope["json"] = Wire()
+read_message.__globals__["json"] = Wire()
 print("sabotaged")
 """
 

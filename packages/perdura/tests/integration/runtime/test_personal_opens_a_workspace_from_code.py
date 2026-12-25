@@ -1,8 +1,8 @@
 """Personal opens a workspace in a CodeRun and delegates its first task there.
 
 A real Host runs both Agents on the CodeRun path; the model's turns are
-scripted. Creation starts no work: the workspace first acts on the delegated
-task.
+scripted. Creation carries no work, but it starts the workspace's opening
+inference, which may be asked before the delegated task arrives.
 """
 
 from pathlib import Path
@@ -33,6 +33,9 @@ async def test_personal_opens_a_workspace_and_takes_its_result(
             "item = await ledger.delegate('sum-' + 'the-entry')\n"
             "await item",
         ),
+        # Plain replies, taken in request order: the workspace's opening
+        # inference, its inference after the task, and Personal's.
+        "Ready.",
         "The ledger holds 42.",
         "Nothing more.",
         tasks={"sum-the-entry": "await item.complete(result=42)"},

@@ -163,6 +163,11 @@ def _build_granted_and_denied_program() -> ExecutePythonTurn:
         "Reading the workspace, the decoy home files and the environment.",
         _SHELL_HELPER
         + f"""
+import asyncio
+
+# A later Step's code starts while this one still runs: it waits on these.
+probes_done = asyncio.Event()
+tools_done = asyncio.Event()
 report = {{"python_env": dict(os.environ)}}
 own = me.workspace / "own.txt"
 own.write_text("workspace-marker")
@@ -174,6 +179,7 @@ for name in {sorted(_SHELL_DECOY_FILES)!r}:
     report["shell_decoys"][name] = await run(["cat", str(home / name)])
 report["shell_git_name"] = await run(["git", "config", "--global", "user.name"])
 report["shell_uv"] = await run(["uv", "--version"])
+probes_done.set()
 """,
     )
 
@@ -188,15 +194,29 @@ def _home_tools_program() -> ExecutePythonTurn:
         _SHELL_HELPER
         + f"""
 # The probes before may still run, and they share this Context's names.
+await probes_done.wait()
 report["shell_tools"] = {{}}
 for tool in {sorted(_TOOLS)!r}:
     report["shell_tools"][tool] = await run([tool])
+tools_done.set()
 """
         + written_report_return(),
     )
 
 
 _GRANTED_AND_DENIED_PROGRAM = _build_granted_and_denied_program()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Waits for the two fixed probe programs, then writes their report; no command is launched.",
+)
+def _recorded_tools_turn() -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Recording the report once both reads ended.",
+        "await tools_done.wait()\n" + written_report_return(),
+    )
+
 
 # A normal Step takes a bare `return` and ends the Context. The Python Step
 # only records its report; the next Step opens a shell after the grant.
@@ -394,7 +414,7 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_GRANTED_AND_DENIED_PROGRAM, _home_tools_program(), written_report_turn()),
+        (_GRANTED_AND_DENIED_PROGRAM, _home_tools_program(), _recorded_tools_turn()),
     ):
         async with open_lane_host(store_root) as host:
             context_id = await _create(

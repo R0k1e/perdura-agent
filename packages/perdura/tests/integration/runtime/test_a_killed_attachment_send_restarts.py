@@ -1,6 +1,7 @@
 """A committed Message and its attachment survive the loss of a Host."""
 
 import asyncio
+import json
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -109,3 +110,6 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
             ] == ["1"]
             await inference.await_script_consumed()
             assert inference.request_count == 2
+            assert "The Host stopped while this CodeRun ran" in json.dumps(
+                inference.received_payloads[1]
+            )

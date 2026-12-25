@@ -120,6 +120,7 @@ sorted(name for name, passed in checks.items() if not passed)  # perdura-test: r
             ),
         ),
         task="bind a value larger than the file-size limit",
+        consume_script=True,
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
@@ -220,6 +221,7 @@ sorted(name for name, passed in checks.items() if not passed)  # perdura-test: r
         ),
         task="restore frames handed over one by one",
         permissions=owned_context_permissions(),
+        consume_script=True,
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
@@ -291,6 +293,7 @@ sorted(name for name, passed in checks.items() if not passed)  # perdura-test: r
         ),
         task="omit only the names that reach an oversized buffer",
         permissions=owned_context_permissions(),
+        consume_script=True,
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
@@ -324,6 +327,7 @@ sorted(name for name, passed in checks.items() if not passed)  # perdura-test: r
         ),
         task="omit only the name of a value that cannot be pickled",
         permissions=owned_context_permissions(),
+        consume_script=True,
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error

@@ -302,7 +302,8 @@ def _missing_config_sentence(
     return (
         f"Plugin {plugin_name!r} is missing required configuration {fields} {joined}. "
         "No call sets it before the Plugin is enabled: the person stores a secret of "
-        "exactly this name under Settings > Secrets in the Dashboard. "
+        "exactly this name under Settings > Secrets in the Dashboard. A secret stored "
+        "for one workspace, as workspace.secrets.store does, is not read for this. "
         "Enable the Plugin again after that."
     )
 
