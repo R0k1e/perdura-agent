@@ -220,7 +220,7 @@ class Ports:
         self.events.append(("owner-release", context_id))
         return context_id not in self.with_command
 
-    async def configuration_for(self, state: ContextState) -> ResolvedContext:
+    async def read_configuration(self, state: ContextState) -> ResolvedContext:
         if state.record.context_id == self.stale_configuration:
             self.stale_configuration = None
             self.states[state.record.context_id] = self.states[
@@ -728,7 +728,8 @@ async def test_explicit_reopen_reacquires_residency_and_close_releases_it_again(
 
 
 def _visited(ports: Ports) -> set[ContextId | None]:
-    return {owner for event, owner in ports.events if event == "now"}
+    # One visit reads the state of a Context more than once, and prepares it once.
+    return {owner for event, owner in ports.events if event == "prepare"}
 
 
 async def test_a_closed_context_is_judged_without_opening_its_owner() -> None:
@@ -893,11 +894,11 @@ async def test_a_wake_during_a_pass_is_reconciled_after_it(
             await checkpoint()
             ports.owner_joined.set()
             due = names or frozenset(ports.states)
-            while any(ports.events.count(("now", owner)) < 2 for owner in due):
+            while any(ports.events.count(("prepare", owner)) < 2 for owner in due):
                 await checkpoint()
             ports.closed.set()
     for owner in ports.states:
-        assert ports.events.count(("now", owner)) == (2 if owner in due else 1)
+        assert ports.events.count(("prepare", owner)) == (2 if owner in due else 1)
 
 
 class _ControlledMonotonic:

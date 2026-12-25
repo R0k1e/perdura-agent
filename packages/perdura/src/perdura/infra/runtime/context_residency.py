@@ -94,7 +94,7 @@ class MaterializedView(Protocol):
 
 class ContextResidencyConfigurations(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
-    async def configuration_for(self, state: ContextNow) -> ResolvedContext: ...
+    async def read_configuration(self, state: ContextNow) -> ResolvedContext: ...
     async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
     def runtime_for(self, configuration: ResolvedContext) -> ContextResidencyView: ...
     def materialized_runtimes(
@@ -414,7 +414,11 @@ class ContextResidencyCoordinator:
                 return state, None
             try:
                 await self._configurations.require_context_access(context_id)
-                return state, await self._configurations.configuration_for(state)
+                configuration = await self._configurations.read_configuration(state)
+                # Building a view can take long, and admits nothing: every other
+                # change of a Context goes on meanwhile.
+                await self._configurations.prepare_configuration(configuration)
+                return state, configuration
             except ContextAccessDenied:
                 current = await self._contexts.now(context_id)
                 if current.record.lifecycle is ContextLifecycle.CLOSING:
