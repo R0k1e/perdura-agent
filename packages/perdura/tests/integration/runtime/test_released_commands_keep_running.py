@@ -7,7 +7,7 @@ runs at each firing, once; a used-up or cancelled one never runs; a paused one
 stays paused until it is resumed; a firing v0.1.4 selected while its Context
 was paused runs once when the Context is resumed. Its Event pages still say
 how each earlier firing's command ended, which firings ran none, and why a
-paused one stopped.
+paused one stopped. An end v0.1.4 had given to no Run yet is answered once.
 """
 
 from __future__ import annotations
@@ -31,17 +31,20 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.code_run_state import CodeRunRecord, InferencePhase
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.rows import INPUT
-from perdura.kernel.syscall.messages import SyscallSucceeded
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallSucceeded
 
 pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_commands_1"
+_WITHOUT_A_RUN = _RELEASED.parent / "released_command_ends_1"
 
 
-def _released(tmp_path: Path, scenario: str) -> tuple[Path, str]:
+def _released(
+    tmp_path: Path, scenario: str, stores: Path = _RELEASED
+) -> tuple[Path, str]:
     root = tmp_path / "instance"
-    shutil.copytree(_RELEASED / scenario / "instance", root)
-    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    shutil.copytree(stores / scenario / "instance", root)
+    identities = json.loads((stores / scenario / "identities.json").read_text())
     return root, str(identities["context_id"])
 
 
@@ -278,6 +281,80 @@ async def test_the_agent_answers_the_command_ends_it_was_given_once(
     ]
     assert [end["exit_code"] for end in ends if isinstance(end, dict)] == exit_codes
     assert len(again.inferences) == len(opened.inferences)
+
+
+def _answered(view: ContextView) -> list[object]:
+    """The message id of each command end an Inference that succeeded was given."""
+
+    return [
+        input_id
+        for inference in view.inferences
+        if inference.lifecycle is not None
+        and inference.lifecycle.phase is InferencePhase.SUCCEEDED
+        for input_id in (
+            inference.origin.input_message_id,
+            *inference.additional_input_ids,
+        )
+        if (entry := view.ask(lambda rows, key=str(input_id): rows.get(INPUT, key)))
+        is not None
+        and entry.name in CALL_END_MESSAGE_NAMES
+    ]
+
+
+@pytest.mark.parametrize("scenario", ["ended_before_its_run", "ended_for_a_failed_run"])
+async def test_the_agent_answers_a_command_end_no_run_had_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    root, context_id = _released(tmp_path, scenario, _WITHOUT_A_RUN)
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host,
+                context_id,
+                lambda view: parked(view) and bool(_answered(view)),
+                "the Agent to answer the command's end",
+            )
+        assert inference.request_count == 1
+        async with open_lane_host(root) as host:
+            again = await _reached(
+                host, context_id, parked, "the Context to open again and idle"
+            )
+        assert inference.request_count == 1
+    assert len(_answered(opened)) == 1
+    assert _answered(again) == _answered(opened)
+
+
+async def test_a_command_end_waits_until_its_paused_context_is_resumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context_id = _released(tmp_path, "ended_while_paused", _WITHOUT_A_RUN)
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, lambda view: view.record.paused, "the pause to hold"
+            )
+            assert not _answered(opened)
+            assert inference.request_count == 0
+            resumed = await host.http.post(
+                f"/ui-api/v1/contexts/{context_id}:resume",
+                json={"expected_revision": opened.record.control_revision},
+                headers=headers("resume-context", "resume-context"),
+            )
+            assert resumed.status_code == 200, resumed.text
+            told = await _reached(
+                host,
+                context_id,
+                lambda view: parked(view) and bool(_answered(view)),
+                "the Agent to answer the command's end",
+            )
+        assert inference.request_count == 1
+        async with open_lane_host(root) as host:
+            again = await _reached(
+                host, context_id, parked, "the Context to open again and idle"
+            )
+        assert inference.request_count == 1
+    assert len(_answered(told)) == 1
+    assert _answered(again) == _answered(told)
 
 
 async def test_a_paused_command_stays_paused_until_it_is_resumed(

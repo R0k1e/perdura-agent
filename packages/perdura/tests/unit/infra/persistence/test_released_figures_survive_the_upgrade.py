@@ -56,6 +56,8 @@ ENDED_AS = {
 STEP_ENDED_AS = {None: "interrupted", "completed": "succeeded"}
 # Its one queued Run was built by hand, names no admission and did no work.
 NOT_ADMITTED = "message_log_generation_1/instance"
+# v0.1.4 called its one Step failed and recorded that a restart interrupted it.
+FAILED_BY_A_RESTART = "released_command_ends_1/ended_for_a_failed_run/instance"
 
 
 def _tokens(calls) -> list[int | None]:
@@ -134,7 +136,10 @@ async def test_the_figures_of_released_work_survive_the_upgrade(
             start, end, outcome, model, asked_ms, ran_ms, *tokens, cost = was
             assert now[0] == start
             assert end is None or now[1] == end
-            assert now[2] == STEP_ENDED_AS.get(outcome, outcome)
+            if store == FAILED_BY_A_RESTART:
+                assert (outcome, now[2]) == ("failed", "interrupted")
+            else:
+                assert now[2] == STEP_ENDED_AS.get(outcome, outcome)
             assert now[3:6] == (model, asked_ms, ran_ms)
             assert now[6:8] == (tokens, cost)
             # A receipt counts what was measured, and nothing for the rest.

@@ -8,6 +8,54 @@
       "spend": [null, null, null, null, null]
     }
   ],
+  "released_command_ends_1/ended_before_its_run/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798222059.777049, 1798222063.7155468, "completed", "fake-model", 56, 155, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798222059.777049, 1798222063.7155468, 211, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_command_ends_1/ended_for_a_failed_run/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798222071.208759, 1798222077.487125, "failed", "fake-model", 57, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["failed", 1798222071.208759, 1798222077.487125, 57, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_command_ends_1/ended_while_paused/instance": [
+    {
+      "steps": [
+        [1798222049.2473228, 1798222052.709535, "completed", "fake-model", 53, 125, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798222049.2473228, 1798222052.709535, 178, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
   "released_commands_1/cancelled_command/instance": [
     {
       "steps": [

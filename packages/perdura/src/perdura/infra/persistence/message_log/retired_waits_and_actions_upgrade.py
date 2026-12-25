@@ -28,7 +28,8 @@ now, or removes them where nothing replaces them:
 - an inbox frame's payload takes the current shape of its Message. A frame
   about a retired wait is removed with its deliveries. The end of an event
   `spawn` command is claimed by the Run it was assigned to, which answers it;
-  one assigned to no Run is no input.
+  one assigned to no Run stays unclaimed, for the next turn to answer, as the
+  next Run of v0.1.4 answered it.
 
 Record payloads are read unpacked and written back packed as the current format
 stores them, with the digest of the unpacked canonical text. The log is
@@ -512,7 +513,7 @@ def _conversation_input(
         return record
     run_id = record.get("assigned_run_id")
     if run_id is None:
-        return None
+        return record
     return {
         **record,
         "claimed_by": {"kind": InputClaimKind.RUN.value, "consumer_id": run_id},
