@@ -60,6 +60,18 @@ await events.subscribe(events.source.timer.every(1.0, max_fires=3), tally)
 await events.subscribe(events.source.timer.every(3600.0), tally)
 """
 
+_ASK_FOR_ONE_COMMAND_AFTER_ANOTHER = """
+outcomes = []
+for crate in ('first', 'second'):
+    try:
+        outcomes.append(await shell.external(
+            ['/bin/echo', crate + '-crate'], f'Count the {crate} crate'))
+    except Exception as refused:
+        outcomes.append(refused)
+print(outcomes)
+await me.dashboard.send('The crate count is finished', alert=True)
+"""
+
 _ASK_FOR_TWO_COMMANDS = """
 import asyncio
 outcomes = await asyncio.gather(
@@ -357,7 +369,7 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
         await desk.turn_over("ledger token is stored")
         # Refusing with a direction, allowing for good, and being told by the
         # system that something waits (M12, P5, D32).
-        desk.script(_ASK_FOR_TWO_COMMANDS)
+        desk.script(_ASK_FOR_ONE_COMMAND_AFTER_ANOTHER)
         await desk.send("Quince ledger", "Count the crates")
         first = page.get_by_role("article").filter(has_text="Count the first crate")
         second = page.get_by_role("article").filter(has_text="Count the second crate")
@@ -456,14 +468,6 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
                 await anyio.sleep(0.2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "Approvals one code run asks for together carry no inference id on their "
-        "messages, so the Dashboard never forms their checklist"
-    ),
-)
 async def test_approvals_of_one_call_are_decided_as_one_checklist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -474,10 +478,13 @@ async def test_approvals_of_one_call_are_decided_as_one_checklist(
         await desk.consumed()
         await desk.open_home()
         await desk.open_workspace("Crate counter")
+        await expect(page.get_by_role("checkbox")).to_have_count(2)
+        await page.get_by_role(
+            "button", name=re.compile(r"^Allow the [12] ticked request")
+        ).click()
         await expect(
-            page.get_by_role("article").filter(has_text="Count the second crate")
+            page.get_by_role("article").filter(has_text="crate count is finished")
         ).to_be_visible()
-        assert await page.get_by_role("checkbox").count() == 2
 
 
 @pytest.mark.xfail(

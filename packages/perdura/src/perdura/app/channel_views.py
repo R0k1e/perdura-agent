@@ -343,11 +343,16 @@ def _data(rows: ContextRows, message: PostedCommunicationMessage) -> ChannelMess
         )
     if isinstance(content, InteractionRequestContent):
         # The one who asked is named even when it is another Context.
+        # A request from code names no Run; its Message names the CodeRun, whose
+        # inference is what one call's requests have in common.
+        asked = _origin(rows, message)
         return ChannelInteractionRequestData(
             context_id=content.context_id,
-            inference_id=None
-            if content.run_id is None
-            else InferenceAddress(str(content.run_id)),
+            inference_id=InferenceAddress(str(content.run_id))
+            if content.run_id is not None
+            else None
+            if asked is None
+            else asked.inference_id,
             subscription_id=content.subscription_id,
             request=content.request,
             lifecycle=card_lifecycle(rows, content, message.message_id),
