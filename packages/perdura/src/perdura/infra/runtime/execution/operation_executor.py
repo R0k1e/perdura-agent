@@ -1735,6 +1735,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             snapshot=lambda: self.contexts.snapshot(self.context_id),
             validate_source=self._approval_source_validator(),
             standing=self._standing_grants,
+            code_end=bound_code_end(self.operation_id),
             note=self._note_pre_effect_authorization,
             attempt=attempt_or_wait,
         )
@@ -1750,7 +1751,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ended waits for nothing and is evaluated.
         """
 
-        if bound_code_end() is None:
+        if bound_code_end(self.operation_id) is None:
             return
         state = await self.contexts.snapshot(self.context_id)
         operation = self._source(state)

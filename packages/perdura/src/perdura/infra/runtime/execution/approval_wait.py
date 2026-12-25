@@ -8,7 +8,6 @@ from perdura.abi.execution.effect_deadline import step_stop_remaining_seconds
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, boundary_refusal
 from perdura.abi.execution.syscall_budget import RESERVE_SECONDS
-from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -53,10 +52,11 @@ from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import MessageId
 
 
-async def _receive_or_stop(subscription: ContextLogAdvanceSubscription) -> None:
+async def _receive_or_stop(
+    subscription: ContextLogAdvanceSubscription, code_end: anyio.Event | None
+) -> None:
     """Wait for the next commit, a Host stop or the end of the code that asks."""
 
-    code_end = bound_code_end()
     if not provider_stop_bound() and code_end is None:
         await subscription.receive()
         return
@@ -89,11 +89,6 @@ async def _receive_or_stop(subscription: ContextLogAdvanceSubscription) -> None:
         raise failure
 
 
-def _code_has_ended() -> bool:
-    event = bound_code_end()
-    return event is not None and event.is_set()
-
-
 def _suspended_with_its_code() -> AuthorizationWaitSuspended:
     return AuthorizationWaitSuspended(
         "the code that waited for this authorization ended before a decision"
@@ -110,6 +105,7 @@ async def finish_posted_approvals(
     requirements: tuple[PermissionRequirement, ...],
     disclosure: PermissionDisclosureContext,
     standing: Callable[[], tuple[AlwaysAllowEntry, ...]] = tuple,
+    code_end: anyio.Event | None = None,
 ) -> None:
     """Wait outside admission until the pending call may continue.
 
@@ -120,7 +116,8 @@ async def finish_posted_approvals(
     a card that another answer covers. Deny raises a final refusal that names
     the boundary and carries what the person told the Agent.
 
-    A Host stop, or the end of the code that asks, suspends only this wait:
+    A Host stop, or the end of the code that asks (``code_end``, for a call
+    that code waits for), suspends only this wait:
     the call and its card stay open, and a later decision continues the call.
     """
 
@@ -202,9 +199,9 @@ async def finish_posted_approvals(
             if pending:
                 # Read last: a Context that closed or works under another goal
                 # ends the call, and an answer already given is taken.
-                if _code_has_ended():
+                if code_end is not None and code_end.is_set():
                     raise _suspended_with_its_code()
-                await _receive_or_stop(subscription)
+                await _receive_or_stop(subscription, code_end)
     if bound.cancelled_caught:
         raise PermissionWaitDeferredError(
             requirements,
