@@ -336,7 +336,9 @@ question, because libraries look for `~/.netrc` before each request, and reading
 an absent one fails as absent, in a shell command too. A Linux view of the home
 fixes that when it is built: a file the Host has cannot be opened there, and one
 it lacks stays absent for that view, also when the person creates it later. A
-Task may then write a private file of that name, which the Host never sees.
+Task may then write a private file of that name, which the Host never sees. A
+home that is itself on an overlay is the exception in
+[code-act execution](code-act-execution.md).
 
 An approval performs Host I/O and never opens the path to a native process. A
 shell command stopped at a protected path settles as a refusal of kind
