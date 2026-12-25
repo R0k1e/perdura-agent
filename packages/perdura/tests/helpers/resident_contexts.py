@@ -25,11 +25,6 @@ from helpers.http_sdk_lane_app import LaneHost
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 
-def resident(host: LaneHost, context_id: ContextId) -> bool:
-    contexts = host_server_state(host.app).services.runtime.contexts
-    return contexts.open_position(context_id) is not None
-
-
 async def until(
     host: LaneHost,
     context_id: ContextId,
@@ -100,10 +95,12 @@ class ObservedResidency:
         # Asked whether it can rest, and left open for what it does or holds.
         self.kept: Counter[ContextId] = Counter()
         self.closed: Counter[ContextId] = Counter()
+        self._served: set[ContextId] = set()
         self._started = False
         self._passed = anyio.Event()
         reconcile = ContextResidencyCoordinator.reconcile
         start = ContextScheduler.start
+        stop = ContextScheduler.stop
         release = ContextSupervisor.release
         rests = RestingContexts.__call__
         holds_sessions = RuntimeDriverRegistry.holds_sessions
@@ -119,6 +116,12 @@ class ObservedResidency:
         async def starts(scheduler: ContextScheduler, context_id: ContextId) -> None:
             await start(scheduler, context_id)
             self.opened[context_id] += 1
+            self._served.add(context_id)
+            self._notify()
+
+        async def stops(scheduler: ContextScheduler, context_id: ContextId) -> None:
+            await stop(scheduler, context_id)
+            self._served.discard(context_id)
             self._notify()
 
         async def releases(contexts: ContextSupervisor, context_id: ContextId) -> bool:
@@ -141,6 +144,7 @@ class ObservedResidency:
 
         monkeypatch.setattr(ContextResidencyCoordinator, "reconcile", reconciles)
         monkeypatch.setattr(ContextScheduler, "start", starts)
+        monkeypatch.setattr(ContextScheduler, "stop", stops)
         monkeypatch.setattr(ContextSupervisor, "release", releases)
         monkeypatch.setattr(RestingContexts, "__call__", judges)
         monkeypatch.setattr(RuntimeDriverRegistry, "holds_sessions", holds)
@@ -153,8 +157,20 @@ class ObservedResidency:
         """Forget the last Host, before another starts on its store."""
 
         self._started = False
+        self._served.clear()
         for counts in (self.opened, self.kept, self.closed):
             counts.clear()
+
+    def resident(self, host: LaneHost, context_id: ContextId) -> bool:
+        """Whether its work is served or its owner is open.
+
+        The first Command opens the owner, so a timer may be served without one.
+        """
+
+        contexts = host_server_state(host.app).services.runtime.contexts
+        return (
+            context_id in self._served or contexts.open_position(context_id) is not None
+        )
 
     async def started(self) -> None:
         """Wait until the Host has looked at every Context once."""
@@ -170,7 +186,7 @@ class ObservedResidency:
         """Wait until it has no owner, however often it closed before."""
 
         await self._until(
-            lambda: not resident(host, context_id), f"{context_id} did not rest"
+            lambda: not self.resident(host, context_id), f"{context_id} did not rest"
         )
 
     async def keeps(self, context_id: ContextId) -> None:
@@ -195,7 +211,6 @@ __all__ = [
     "ObservedResidency",
     "answer",
     "inferences",
-    "resident",
     "rest_after",
     "returned",
     "until",

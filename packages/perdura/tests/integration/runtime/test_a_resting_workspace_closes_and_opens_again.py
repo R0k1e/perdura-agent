@@ -23,7 +23,6 @@ from helpers.resident_contexts import (
     ObservedResidency,
     answer,
     inferences,
-    resident,
     rest_after,
     returned,
     until,
@@ -100,14 +99,14 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
 
             await until(host, told, returned, "the end of its opening")
             await residency.closes(told, 1)
-            assert not resident(host, told)
+            assert not residency.resident(host, told)
             opened = await inferences(host, told)
             await answer(host, told, "Hello")
             assert await inferences(host, told) == opened + 1
             await residency.closes(told, 2)
 
             await residency.keeps(timed)
-            assert resident(host, timed)
+            assert residency.resident(host, timed)
             assert residency.closed[timed] == 0
             subscribed = await inferences(host, timed)
             clock.move_to(await _next_firing(host, timed))
@@ -118,10 +117,10 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
 
             await until(host, timed, timer_is_over, "the last firing")
             await residency.closes(timed, 1)
-            assert not resident(host, timed)
+            assert not residency.resident(host, timed)
 
             # Personal is the person's way in and never closes.
-            assert resident(host, personal)
+            assert residency.resident(host, personal)
             assert residency.closed[personal] == 0
 
 
@@ -142,13 +141,13 @@ async def test_a_chat_message_reaches_a_workspace_at_rest(
                 workspace = ContextId(chat.context_id)
                 # The account is the Instance's: its connection needs no owner here.
                 await residency.closes(workspace, 1)
-                assert not resident(host, workspace)
+                assert not residency.resident(host, workspace)
                 before = await inferences(host, workspace)
                 await transport.message("wake-the-ledger", "Is the ledger there?")
                 await _answered_once_more(host, workspace, before, "the chat message")
                 assert "Is the ledger there?" in str(inference.received_payloads[-1])
                 await residency.closes(workspace, 2)
-                assert not resident(host, workspace)
+                assert not residency.resident(host, workspace)
             finally:
                 inference.release_first_response()
                 transport.close()

@@ -16,7 +16,7 @@ import pytest
 from helpers.conversation_runs import permitted_personal_context
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.resident_contexts import ObservedResidency, answer, resident, rest_after
+from helpers.resident_contexts import ObservedResidency, answer, rest_after
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.primitive.identities import ContextId
 
@@ -287,7 +287,7 @@ async def test_only_a_plugin_that_may_hold_something_keeps_its_workspace_open(
             assert told("listing-keeper") == ["started", "closed"]
 
             await residency.keeps(silent)
-            assert resident(host, silent)
+            assert residency.resident(host, silent)
             assert told("silent-keeper") == ["started"]
             inference.answer_when(
                 "look-again",

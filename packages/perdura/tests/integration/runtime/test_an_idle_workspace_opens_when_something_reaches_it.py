@@ -24,7 +24,6 @@ from helpers.queued_inference import configure_local_provider, execute_python_tu
 from helpers.resident_contexts import (
     ObservedResidency,
     answer,
-    resident,
     returned,
     until,
 )
@@ -104,7 +103,7 @@ async def test_each_source_reaches_a_workspace_a_host_start_left_closed(
             server = host_server_state(host.app)
 
             def closed() -> set[str]:
-                return {name for name in ids if not resident(host, ids[name])}
+                return {name for name in ids if not residency.resident(host, ids[name])}
 
             await residency.started()
             assert closed() == set(_IDLE)
