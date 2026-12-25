@@ -696,6 +696,18 @@ def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None
     return page[0][1] if page else None
 
 
+def last_ended_turn(rows: RowReader) -> InferenceAdmission | None:
+    """The Agent's latest own turn that has ended; Maintenance is not one.
+
+    One Inference is active at a time, so the latest admitted ended latest.
+    """
+
+    page = rows.page(
+        INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
+    )
+    return page[0][1] if page else None
+
+
 class ContextTransaction(Transaction):
     """One Command on one Context: its rows, and the facts that say why."""
 

@@ -91,6 +91,7 @@ _DELEGATION_RESULTS = frozenset(
     {
         "work.delegation_settled",
         "work.delegation_owner_lost",
+        "work.delegation_owner_stopped",
         "handle.ready",
         "context.result_delivered",
     }

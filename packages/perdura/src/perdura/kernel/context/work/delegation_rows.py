@@ -19,15 +19,16 @@ from perdura.kernel.context.change import (
     WorkChangeTransition,
     context_changed_messages,
 )
-from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
+    DELEGATION_OWNER_STOPPED,
     DELEGATION_SETTLED,
     RECEIVE_DELEGATION,
     RECORD_DELEGATION,
     REMIND_IDLE_WORK,
     REPORT_OWNER_LOST,
+    REPORT_OWNER_STOPPED,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
     WORK_CANCEL_REQUESTED,
@@ -37,6 +38,7 @@ from perdura.kernel.context.delegation import (
     RecordDelegation,
     RemindIdleWork,
     ReportOwnerLost,
+    ReportOwnerStopped,
     RequestWorkCancel,
     SettleDelegation,
     delegation_channel,
@@ -44,12 +46,12 @@ from perdura.kernel.context.delegation import (
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.rows import (
     DELEGATION,
-    INFERENCE,
     INPUT,
     MEMBERSHIP,
     WORK_ITEM,
     ContextTransaction,
-    latest,
+    active_inference,
+    last_ended_turn,
 )
 from perdura.kernel.context.work.item_rows import commit_fact, new_item
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
@@ -237,6 +239,30 @@ def report_owner_lost(tx: ContextTransaction, data: ReportOwnerLost) -> None:
     receive_own_fact(tx)
 
 
+def report_owner_stopped(tx: ContextTransaction, data: ReportOwnerStopped) -> None:
+    """Tell the delegator that the owner stopped and left the work open."""
+
+    stopped = data.stopped
+    record = tx.get(DELEGATION, str(stopped.delegation_id))
+    if (
+        tx.context.lifecycle is not ContextLifecycle.OPEN
+        or record is None
+        or record.receiver_context_id != stopped.receiver_context_id
+        or record.work_item_id != stopped.work_item_id
+    ):
+        raise ContextCommandRefused("This Agent holds no such delegation now")
+    if tx.get(INPUT, str(data.message_id)) is not None:
+        raise ContextCommandRefused("This stop is already reported")
+    tx.fact(
+        data.message_id,
+        DELEGATION_OWNER_STOPPED,
+        stopped,
+        at=data.occurred_at,
+        source=data.source,
+    )
+    receive_own_fact(tx)
+
+
 def request_cancel(tx: ContextTransaction, data: RequestWorkCancel) -> None:
     """Ask the owner to stop delegated work; the owner decides and ends it."""
 
@@ -262,14 +288,13 @@ def remind_idle(tx: ContextTransaction, data: RemindIdleWork) -> None:
     """Remind an Agent that went idle of the work it still owns."""
 
     reminder, context = data.reminder, tx.context
-    last = latest(tx, INFERENCE)
+    last = last_ended_turn(tx)
     if (
         reminder.context_id != context.context_id
         or context.lifecycle is not ContextLifecycle.OPEN
         or last is None
         or last.origin.operation_id != reminder.after_inference_id
-        or last.lifecycle is None
-        or last.lifecycle.phase is InferencePhase.QUEUED
+        or active_inference(tx) is not None
     ):
         raise ContextCommandRefused("The idle reminder belongs to another moment")
     for work_item_id in reminder.open_work_item_ids:
@@ -291,6 +316,7 @@ DELEGATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     RECEIVE_DELEGATION: row_command(ReceiveDelegation, receive_delegation),
     SETTLE_DELEGATION: row_command(SettleDelegation, settle_delegation),
     REPORT_OWNER_LOST: row_command(ReportOwnerLost, report_owner_lost),
+    REPORT_OWNER_STOPPED: row_command(ReportOwnerStopped, report_owner_stopped),
     REQUEST_WORK_CANCEL: row_command(RequestWorkCancel, request_cancel),
     REMIND_IDLE_WORK: row_command(RemindIdleWork, remind_idle),
 }

@@ -23,21 +23,28 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
+    InferenceAdmission,
+    InferenceNote,
     InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
-from perdura.kernel.context.idle_rows import control_waits, has_not_begun
+from perdura.kernel.context.idle_rows import (
+    awaits_nothing,
+    control_waits,
+    has_not_begun,
+)
 from perdura.kernel.context.maintenance_rows import work_waits, work_waits_for
 from perdura.kernel.context.rows import (
     CODE_RUN,
     INFERENCE,
     INPUT,
     MESSAGE,
+    NOTE,
     WORK_ITEM,
     active_inference,
     context_of,
-    latest,
+    last_ended_turn,
 )
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_rows import entry_wakes
@@ -45,7 +52,7 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +64,15 @@ class NextInference:
     wake: MessageId | None
     occurred_at: OccurredAt
     claimed: tuple[MessageId, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StoppedAgent:
+    """An Agent that stopped with work open: its last Inference and last words."""
+
+    after_inference_id: OperationId
+    at: OccurredAt
+    reply: InferenceNote | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,11 +148,13 @@ def forgotten_work(
     """The open WorkItems an Agent went idle with, to remind it of them once.
 
     Idle means its last Inference ended, no code runs or waits, and nothing
-    starts another one. The time is when that Inference ended. An item that waits for something is not forgotten. The
-    Inference that a reminder starts is never followed by another reminder.
+    starts another one. Maintenance between them changes nothing. The time is
+    when that Inference ended. An item that waits for something is not
+    forgotten. The Inference that a reminder starts is never followed by
+    another reminder.
     """
 
-    last = latest(rows, INFERENCE)
+    last = last_ended_turn(rows)
     if (
         last is None
         or last.lifecycle is None
@@ -147,8 +165,7 @@ def forgotten_work(
         or _waiting(rows, definitions).said
     ):
         return None
-    woken_by = rows.get(INPUT, str(last.request_message_id))
-    if woken_by is not None and woken_by.name == WORK_IDLE_REMINDED:
+    if _was_reminded(rows, last):
         return None
     forgotten = tuple(
         item.work_item_id
@@ -163,6 +180,50 @@ def forgotten_work(
         open_work_item_ids=forgotten,
     )
     return reminder, last.lifecycle.settled_at
+
+
+def stopped_agent(
+    rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
+) -> StoppedAgent | None:
+    """Whether an Agent did all it will do by itself about its open work.
+
+    It was reminded, the Inference of that reminder ended, nothing asks for
+    another one, and nothing it started can still bring it anything. A new
+    input ends the stop, and the next one is another.
+    """
+
+    last = last_ended_turn(rows)
+    if (
+        last is None
+        or last.lifecycle is None
+        or last.lifecycle.settled_at is None
+        or not _was_reminded(rows, last)
+        or not may_start_inference(rows)
+        or not awaits_nothing(rows)
+        or work_waits(rows)
+        or next_inference(rows, definitions) is not None
+    ):
+        return None
+    return StoppedAgent(
+        after_inference_id=last.origin.operation_id,
+        at=last.lifecycle.settled_at,
+        reply=_last_reply(rows),
+    )
+
+
+def _was_reminded(rows: RowReader, turn: InferenceAdmission) -> bool:
+    woken_by = rows.get(INPUT, str(turn.request_message_id))
+    return woken_by is not None and woken_by.name == WORK_IDLE_REMINDED
+
+
+def _last_reply(rows: RowReader) -> InferenceNote | None:
+    """The newest closing text of an Inference that was no Maintenance."""
+
+    for note in reversed(rows.all(NOTE)):
+        said_by = rows.get(INFERENCE, str(note.inference_id))
+        if said_by is not None and not said_by.maintenance:
+            return note
+    return None
 
 
 def _waiting(

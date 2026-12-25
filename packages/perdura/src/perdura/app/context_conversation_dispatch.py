@@ -272,6 +272,7 @@ class ContextConversationDispatcher:
             configurations=configurations,
             deadline=deadline,
             resources=resources,
+            definitions=definitions,
         )
 
     def hold_admission(self, context_id: ContextId) -> None:

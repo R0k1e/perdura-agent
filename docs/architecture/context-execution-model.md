@@ -138,6 +138,15 @@ When an Agent is idle -- no running code, no pending input, no declared
 wait -- while its own WorkItems are open, the Runtime reminds it once and
 lists them.
 
+When the Inference of that reminder has ended, a delegated WorkItem is still
+open and its owner has nothing left to wait for -- no code, call, timer,
+trigger, card or open work it delegated itself -- the Runtime tells the Agent
+that delegated it: the WorkItem is open, its owner stopped, and this is what
+the owner said last. The WorkItem stays open, and the delegating Agent decides
+what follows; a later end is told as any other. This travels as the end of a
+delegation does and is told once per stop: a restart repeats nothing, and only
+a new input to the owner leads to another stop.
+
 ## Scheduling
 
 Each Context has two lanes, each under a global limit:

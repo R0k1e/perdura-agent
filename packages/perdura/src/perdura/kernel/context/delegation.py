@@ -56,6 +56,7 @@ from perdura.kernel.context.work.records import (
     DelegatedObject,
     WorkDelegation,
     WorkParentRef,
+    WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.inbox.entries import inbox_entry
@@ -84,11 +85,13 @@ RECEIVE_DELEGATION = CommandName("work.receive_delegation")
 SETTLE_DELEGATION = CommandName("work.settle_delegation")
 REQUEST_WORK_CANCEL = CommandName("work.request_cancel")
 REPORT_OWNER_LOST = CommandName("work.report_owner_lost")
+REPORT_OWNER_STOPPED = CommandName("work.report_owner_stopped")
 
 WORK_DELEGATED = parse_message_name("work.delegated")
 DELEGATION_SETTLED = parse_message_name("work.delegation_settled")
 WORK_CANCEL_REQUESTED = parse_message_name("work.cancel_requested")
 DELEGATION_OWNER_LOST = parse_message_name("work.delegation_owner_lost")
+DELEGATION_OWNER_STOPPED = parse_message_name("work.delegation_owner_stopped")
 REMIND_IDLE_WORK = CommandName("work.remind_idle")
 WORK_IDLE_REMINDED = parse_message_name("work.idle_reminded")
 # The CodeRun syscall that awaits one WorkItem's end.
@@ -165,6 +168,26 @@ class DelegationOwnerLost(BaseModel):
     reason: str = Field(min_length=1)
     # Absent when the owner's state cannot be read.
     last_progress: str | None = None
+
+
+class DelegationOwnerStopped(BaseModel):
+    """The owner of one open delegated WorkItem stopped working without ending it.
+
+    It is an input to the delegator, which decides what follows. The owner was
+    reminded of the item, and nothing it runs or waits for is left. The
+    WorkItem keeps its phase.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    delegation_id: MessageId
+    receiver_context_id: ContextId
+    work_item_id: WorkItemId
+    phase: WorkPhase
+    # The owner's last Inference, which names this stop.
+    after_inference_id: OperationId
+    # What the owner said last since it got the work; absent when it said nothing.
+    last_reply: str | None = None
 
 
 class WorkCancelRequested(BaseModel):
@@ -266,6 +289,15 @@ class ReportOwnerLost(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     lost: DelegationOwnerLost
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+class ReportOwnerStopped(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stopped: DelegationOwnerStopped
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
@@ -688,6 +720,13 @@ def delegation_message_definitions() -> tuple[MessageDefinition, ...]:
             reducer=_retained,
         ),
         MessageDefinition(
+            name=DELEGATION_OWNER_STOPPED,
+            scope=MessageScope.CONTEXT,
+            payload=DelegationOwnerStopped,
+            schema_version=SchemaVersion(1),
+            reducer=_retained,
+        ),
+        MessageDefinition(
             name=WORK_CANCEL_REQUESTED,
             scope=MessageScope.CONTEXT,
             payload=WorkCancelRequested,
@@ -771,11 +810,13 @@ def delegation_command_definitions() -> tuple[CommandDefinition, ...]:
 __all__ = [
     "AWAIT_WORK_COMPLETION",
     "DELEGATION_OWNER_LOST",
+    "DELEGATION_OWNER_STOPPED",
     "DELEGATION_SETTLED",
     "RECEIVE_DELEGATION",
     "RECORD_DELEGATION",
     "REMIND_IDLE_WORK",
     "REPORT_OWNER_LOST",
+    "REPORT_OWNER_STOPPED",
     "REQUEST_WORK_CANCEL",
     "SETTLE_DELEGATION",
     "WORK_CANCEL_REQUESTED",
@@ -783,6 +824,7 @@ __all__ = [
     "WORK_IDLE_REMINDED",
     "DelegationOutcome",
     "DelegationOwnerLost",
+    "DelegationOwnerStopped",
     "DelegationRecord",
     "DelegationSent",
     "DelegationSettled",
@@ -790,6 +832,7 @@ __all__ = [
     "RecordDelegation",
     "RemindIdleWork",
     "ReportOwnerLost",
+    "ReportOwnerStopped",
     "RequestWorkCancel",
     "SettleDelegation",
     "WorkCancelRequested",

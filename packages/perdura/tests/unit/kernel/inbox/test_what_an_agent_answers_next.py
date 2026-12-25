@@ -19,6 +19,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
     InferenceLifecycle,
+    InferenceNote,
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import (
@@ -26,21 +27,26 @@ from perdura.kernel.context.context_sections import (
     MaintenanceRequest,
 )
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
     NextInference,
+    StoppedAgent,
     forgotten_work,
     next_inference,
+    stopped_agent,
 )
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
+    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
+    WorkItemId,
 )
 from pydantic import BaseModel
 
@@ -275,4 +281,79 @@ async def test_a_reminder_is_never_followed_by_another(tmp_path: Path) -> None:
         reminded,
     )
     assert await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS)) is None
+    await store.log.close()
+
+
+def _reminded() -> InboxEntry:
+    return inbox_entry(
+        MessageId("reminded"), source_context_id=CONTEXT, name=WORK_IDLE_REMINDED
+    ).model_copy(update={"ended": True})
+
+
+async def _stops(store: ContextStore) -> StoppedAgent | None:
+    return await store.read(lambda rows: stopped_agent(rows, _DEFINITIONS))
+
+
+async def test_an_agent_stopped_once_the_turn_of_its_reminder_ended(
+    tmp_path: Path,
+) -> None:
+    said = InferenceNote(
+        inference_id=OperationId("first"), text="Half done.", at=OccurredAt(5.0)
+    )
+    store = await _agent(tmp_path, _ended("first"), work_item("task"), said)
+    # It is reminded first.
+    assert await _stops(store) is None
+    await store.step(
+        lambda tx: tx.put(
+            _reminded(), _ended("second", request_message_id=MessageId("reminded"))
+        )
+    )
+    stop = StoppedAgent(
+        after_inference_id=OperationId("second"), at=OccurredAt(5.0), reply=said
+    )
+    assert await _stops(store) == stop
+    # Maintenance after it is no turn: it neither reminds nor stops again.
+    upkeep = _ended("upkeep", maintenance=True)
+    await store.step(
+        lambda tx: tx.put(
+            upkeep,
+            said.model_copy(
+                update={"inference_id": OperationId("upkeep"), "text": "Tidied."}
+            ),
+        )
+    )
+    assert await _stops(store) == stop
+    assert await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS)) is None
+    await _says(store, "one")
+    assert await _stops(store) is None
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    "awaited",
+    [
+        DelegationRecord(
+            delegation_id=MessageId("handed"),
+            receiver_context_id=ContextId("child"),
+            work_item_id=WorkItemId("part"),
+            request_message_id=MessageId("asked"),
+            task="A part",
+            sent_at=OccurredAt(1.0),
+        ),
+        queued_inference("next"),
+    ],
+    ids=["delegated work", "inference"],
+)
+async def test_an_agent_that_awaits_something_has_not_stopped(
+    tmp_path: Path, awaited: BaseModel
+) -> None:
+    store = await _agent(
+        tmp_path,
+        _ended("first", request_message_id=MessageId("reminded")),
+        work_item("task"),
+        _reminded(),
+    )
+    assert await _stops(store) is not None
+    await store.step(lambda tx: tx.put(awaited))
+    assert await _stops(store) is None
     await store.log.close()

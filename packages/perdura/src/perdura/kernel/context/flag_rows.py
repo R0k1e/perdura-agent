@@ -37,10 +37,12 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
+    DELEGATION_OWNER_STOPPED,
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
     DelegationOwnerLost,
+    DelegationOwnerStopped,
     DelegationSettled,
     WorkCancelRequested,
     WorkIdleReminded,
@@ -502,6 +504,9 @@ INPUT_FLAGS = {
     ),
     DELEGATION_OWNER_LOST: lambda rows, entry: _delegated(
         rows, DelegationOwnerLost.model_validate(entry.body).delegation_id
+    ),
+    DELEGATION_OWNER_STOPPED: lambda rows, entry: _delegated(
+        rows, DelegationOwnerStopped.model_validate(entry.body).delegation_id
     ),
     EVENT_FIRED: lambda rows, entry: _subscription(
         rows, EventFired.model_validate(entry.body).subscription_id

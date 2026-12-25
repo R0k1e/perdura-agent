@@ -36,16 +36,19 @@ from perdura.kernel.context.delegation import (
     RECORD_DELEGATION,
     REMIND_IDLE_WORK,
     REPORT_OWNER_LOST,
+    REPORT_OWNER_STOPPED,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
     DelegationOutcome,
     DelegationOwnerLost,
+    DelegationOwnerStopped,
     DelegationSent,
     DelegationSettled,
     ReceiveDelegation,
     RecordDelegation,
     RemindIdleWork,
     ReportOwnerLost,
+    ReportOwnerStopped,
     RequestWorkCancel,
     SettleDelegation,
     WorkCancelRequested,
@@ -461,6 +464,52 @@ async def test_a_lost_owner_is_reported_once_and_ends_nothing(tmp_path: Path) ->
             store,
             DELEGATION_COMMANDS,
             REPORT_OWNER_LOST,
+            data,
+            error=ContextCommandRefused,
+            match=match,
+        )
+    await store.log.close()
+
+
+async def test_a_stopped_owner_is_reported_once_and_ends_nothing(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    await store.run(
+        DELEGATION_COMMANDS, RECORD_DELEGATION, _sent(), command_id="record"
+    )
+
+    def stopped(delegation: str = "delegation") -> ReportOwnerStopped:
+        return ReportOwnerStopped(
+            stopped=DelegationOwnerStopped(
+                delegation_id=MessageId(delegation),
+                receiver_context_id=_OTHER,
+                work_item_id=WorkItemId("theirs"),
+                phase=WorkPhase.ACTIVE,
+                after_inference_id=OperationId("reminded-turn"),
+                last_reply="Half done.",
+            ),
+            message_id=MessageId("stopped"),
+            occurred_at=OccurredAt(3.0),
+            source=SOURCE,
+        )
+
+    await commit(
+        store, DELEGATION_COMMANDS, REPORT_OWNER_STOPPED, stopped(), command_id="stop"
+    )
+
+    (entry,) = await _inputs(store)
+    assert entry.message_id == "stopped" and not entry.claimed
+    record = await store.read(lambda rows: rows.get(DELEGATION, "delegation"))
+    assert record is not None and record.outcome is None
+    for data, match in (
+        (stopped(), "This stop is already reported"),
+        (stopped("other"), "holds no such delegation now"),
+    ):
+        await refuse(
+            store,
+            DELEGATION_COMMANDS,
+            REPORT_OWNER_STOPPED,
             data,
             error=ContextCommandRefused,
             match=match,

@@ -25,6 +25,7 @@ from perdura.kernel.communication.pending_requests import (
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.rows import (
     CHANNEL,
+    CODE_RUN,
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -44,6 +45,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     NOTE,
     OPERATION,
+    PENDING_FIRING,
     PERMISSION_RULE,
     PLUGIN_BINDING,
     PLUGIN_CONFIGURATION,
@@ -164,6 +166,24 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if control_waits(rows):
         return "control"
     return None
+
+
+def awaits_nothing(rows: RowReader) -> bool:
+    """Whether nothing an Agent started can still bring it anything.
+
+    No code, call, timer or trigger of its own is open, no work it delegated,
+    and no card of it waits for the person.
+    """
+
+    return not (
+        rows.page(CODE_RUN, RowPage(limit=1))
+        or rows.page(PENDING_FIRING, RowPage(limit=1))
+        or any(
+            rows.page(kind, RowPage(lookup=_UNFINISHED[kind.name], limit=1))
+            for kind in (OPERATION, SCHEDULE, SUBSCRIPTION, DELEGATION)
+        )
+        or unanswered_requests(rows)
+    )
 
 
 def person_waits(rows: RowReader) -> bool:

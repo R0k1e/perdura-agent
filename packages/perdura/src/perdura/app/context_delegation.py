@@ -78,15 +78,18 @@ from perdura.kernel.context.delegation import (
     RECORD_DELEGATION,
     REMIND_IDLE_WORK,
     REPORT_OWNER_LOST,
+    REPORT_OWNER_STOPPED,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
     DelegationOwnerLost,
+    DelegationOwnerStopped,
     DelegationSent,
     DelegationSettled,
     ReceiveDelegation,
     RecordDelegation,
     RemindIdleWork,
     ReportOwnerLost,
+    ReportOwnerStopped,
     RequestWorkCancel,
     SettleDelegation,
     WorkCancelRequested,
@@ -133,8 +136,12 @@ from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.next_inference import StoppedAgent, stopped_agent
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
@@ -276,14 +283,25 @@ class _Owner:
     context: ContextMetadata
     position: LogPosition
     items: dict[WorkItemId, WorkItemRecord]
+    # Set when it stopped and left at least one of these items open.
+    stopped: StoppedAgent | None
 
 
-def _owner(rows: ContextRows, *, item_ids: frozenset[WorkItemId]) -> _Owner:
+def _owner(
+    rows: ContextRows,
+    *,
+    item_ids: frozenset[WorkItemId],
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> _Owner:
     held = (rows.get(WORK_ITEM, str(item_id)) for item_id in item_ids)
+    items = {item.work_item_id: item for item in held if item is not None}
     return _Owner(
         context=rows.context,
         position=rows.position,
-        items={item.work_item_id: item for item in held if item is not None},
+        items=items,
+        stopped=None
+        if all(item.phase.is_terminal for item in items.values())
+        else stopped_agent(rows, definitions),
     )
 
 
@@ -436,8 +454,10 @@ class ContextDelegations:
         configurations: ContextRuntimeQueries,
         deadline: Callable[[], LocalDeadline],
         resources: Callable[[ContextId], ResourceApplicationService],
+        definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
     ) -> None:
         self._contexts = contexts
+        self._definitions = definitions
         self._commands = commands
         self._configurations = configurations
         self._deadline = deadline
@@ -634,6 +654,7 @@ class ContextDelegations:
     async def reconcile_held(self, context_id: ContextId) -> None:
         """Bring every delegation this Context takes part in up to date."""
 
+        definitions = self._definitions(context_id)
         sent, received = await self._contexts.read(
             context_id,
             lambda rows: (
@@ -646,6 +667,7 @@ class ContextDelegations:
                         if item.delegation is not None
                         and item.delegation.delegator_context_id is not None
                     ),
+                    definitions=definitions,
                 ),
             ),
         )
@@ -687,7 +709,8 @@ class ContextDelegations:
             if record is None or _knows_the_end(record, item):
                 continue
             try:
-                await self._settle(delegator_id, record, owner, item)
+                if not await self._settle(delegator_id, record, owner, item):
+                    await self._report_owner_stopped(delegator_id, record, owner, item)
             except _COUNTERPART_UNAVAILABLE as error:
                 logger.debug(
                     "Delegation {} result is not delivered now: {}",
@@ -708,7 +731,12 @@ class ContextDelegations:
         failure: Exception | None = None
         try:
             owner = await self._contexts.read(
-                owner_id, partial(_owner, item_ids=item_ids)
+                owner_id,
+                partial(
+                    _owner,
+                    item_ids=item_ids,
+                    definitions=self._definitions(owner_id),
+                ),
             )
             if any(record.outcome is None for record in records):
                 # An owner that failed never ends the item; its rows would not
@@ -775,6 +803,8 @@ class ContextDelegations:
                 last_progress=item.progress,
             )
             return
+        if not ended:
+            await self._report_owner_stopped(delegator_id, record, owner, item)
         parent = record.parent
         if parent is None or item.phase.is_terminal:
             return
@@ -890,6 +920,63 @@ class ContextDelegations:
             deadline=self._deadline(),
         )
         return True
+
+    async def _report_owner_stopped(
+        self,
+        delegator_id: ContextId,
+        record: DelegationRecord,
+        owner: _Owner,
+        item: WorkItemRecord,
+    ) -> None:
+        """Tell the delegator, once per stop, that its work is open and at rest.
+
+        An item that waits for something its owner declared is not at rest.
+        """
+
+        stop = owner.stopped
+        if stop is None or item.phase.is_terminal or item.waiting_for is not None:
+            return
+        command_id = CommandId(
+            derive_intent_digest(
+                "work.report_owner_stopped",
+                str(record.delegation_id),
+                str(stop.after_inference_id),
+            )
+        )
+        message_id = derive_message_id(command_id, 0)
+        if await self._contexts.read(
+            delegator_id,
+            lambda rows: (
+                rows.context.lifecycle is not ContextLifecycle.OPEN
+                or rows.get(INPUT, str(message_id)) is not None
+            ),
+        ):
+            return
+        reply = stop.reply
+        await self._commands.submit_held(
+            delegator_id,
+            Command(
+                command_id=command_id,
+                name=REPORT_OWNER_STOPPED,
+                data=ReportOwnerStopped(
+                    stopped=DelegationOwnerStopped(
+                        delegation_id=record.delegation_id,
+                        receiver_context_id=record.receiver_context_id,
+                        work_item_id=record.work_item_id,
+                        phase=item.phase,
+                        after_inference_id=stop.after_inference_id,
+                        # What it said before it got this work is about other work.
+                        last_reply=None
+                        if reply is None or reply.at < record.sent_at
+                        else reply.text,
+                    ),
+                    message_id=message_id,
+                    occurred_at=stop.at,
+                    source=_SOURCE,
+                ),
+            ),
+            deadline=self._deadline(),
+        )
 
     async def _report_unreadable_owner(
         self, delegator_id: ContextId, record: DelegationRecord, error: Exception
