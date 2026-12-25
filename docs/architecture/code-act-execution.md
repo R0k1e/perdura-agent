@@ -90,7 +90,7 @@ delivered with `item.complete(...)`, and messages are sent by code.
 | --- | --- |
 | One external operation exceeds its timeout | A standard `TimeoutError` is raised in the awaiting code and can be caught. The timeout comes from the tool's `timeout=`, `asyncio.timeout`, or the Agent's `operation_timeout` setting. An unknown result raises `OperationOutcomeUnknown`. Uncaught, the CodeRun fails with its traceback |
 | A CodeRun runs long | There is no absolute deadline. A CodeRun with no progress for an interval (no Operation settled, no output, no await completed) sends the model a long-running reminder with its recent activity. The interval starts at 10 minutes and doubles |
-| A person or Agent cancels a CodeRun | `CancelledError` is raised in its tasks, so cleanup can run. Only past the grace period is it treated as a resource breach |
+| A person or Agent cancels a CodeRun | `CancelledError` is raised in its tasks, so cleanup can run. Code not yet sent to the process is never sent, and code being sent is cancelled once the process has it. Only past the grace period is it treated as a resource breach |
 | A resource breach (memory, or an event loop blocked past cancellation) | The whole process is killed. Every running CodeRun of the Agent settles `interrupted` with the reason, and the namespace returns to the latest commit |
 
 An Operation that already executes does not belong to the code that started it.

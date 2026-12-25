@@ -52,8 +52,10 @@ from perdura.infra.runtime.execution.python_runtime_source import (
 from perdura.infra.runtime.sandbox import isolated_bootstrap
 from perdura.infra.runtime.sandbox import process as sandbox_process
 from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_CANCEL,
     CODE_RUN_RESULT,
     CODE_RUN_START,
+    CodeRunExit,
 )
 from perdura.infra.runtime.sandbox.process import (
     SandboxLaunchConfig,
@@ -771,3 +773,82 @@ async def test_a_command_waiting_for_a_stopped_sandbox_is_not_waited_for_forever
             await sandbox.observe_data_plane_namespace(value_limit=10)
     finally:
         await sandbox.aclose()
+
+
+class _SlowStartChannel(_LifecycleChannel):
+    """Holds the start of a CodeRun until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__(connected=True, responder=self._answer)
+        self.start_waits = anyio.Event()
+        self.release_start = anyio.Event()
+
+    async def send(self, msg: SandboxMessage) -> None:
+        if msg["type"] == CODE_RUN_START:
+            self.start_waits.set()
+            await self.release_start.wait()
+        await super().send(msg)
+
+    @staticmethod
+    def _answer(msg: SandboxMessage) -> SandboxMessage | None:
+        if msg["type"] != CODE_RUN_CANCEL:
+            return None
+        return {
+            "type": CODE_RUN_RESULT,
+            "submission_token": msg["submission_token"],
+            "exit": "cancelled",
+        }
+
+
+async def test_a_cancel_follows_the_start_of_code_that_is_being_sent(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = _SlowStartChannel()
+    sandbox = _sandbox(tmp_path, channel, process_registry, monkeypatch)
+    ended: list[CodeRunExit] = []
+    answered: list[bool] = []
+
+    async def run() -> None:
+        result = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("cancelled"),
+                ordinal=0,
+            ),
+            canonical_code="pass",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=CodeRunContextBinding(
+                context_id=_CONTEXT_ID,
+                instructions="",
+                workspace=tmp_path,
+                agentdir=tmp_path,
+                userdir=tmp_path,
+                dashboard_channel_id=operator_channel_id(_CONTEXT_ID),
+            ),
+        )
+        ended.append(result.exit)
+
+    async def cancel() -> None:
+        answered.append(await sandbox.cancel_code("cancelled"))
+
+    await sandbox.start()
+    try:
+        assert not await sandbox.cancel_code("cancelled")
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(run)
+                await channel.start_waits.wait()
+                tasks.start_soon(cancel)
+                await anyio.wait_all_tasks_blocked()
+                assert channel.sent == []
+                channel.release_start.set()
+        # Ended code was sent, so a late cancel does not call it unsent.
+        assert await sandbox.cancel_code("cancelled")
+    finally:
+        await sandbox.aclose()
+
+    assert [msg["type"] for msg in channel.sent] == [CODE_RUN_START, CODE_RUN_CANCEL]
+    assert ended == [CodeRunExit.CANCELLED]
+    assert answered == [True]
