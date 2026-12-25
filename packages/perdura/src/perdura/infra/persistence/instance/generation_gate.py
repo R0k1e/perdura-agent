@@ -16,7 +16,6 @@ from pathlib import Path
 
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import (
     context_runtime_content_roots,
     is_context_store_directory,
@@ -29,9 +28,6 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_plugin_python_root,
     instance_superseded_root,
     instance_task_environments_root,
-)
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_on,
 )
 from perdura.infra.persistence.message_log.generation_materialization import (
     MessageLogGenerationMaterializationRejected,
@@ -50,16 +46,13 @@ from perdura.infra.telemetry.runtime_diagnostics import (
     LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME,
     LEGACY_TRACE_DATABASE_NAME,
 )
-from perdura.kernel.context.current_state import (
-    admit_context_metadata,
-    metadata_only_partitions,
-)
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     StoredRowInvalid,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
@@ -677,23 +670,13 @@ def _validate_domain_database(
             sqlite3.connect(readonly_uri(database_path), uri=True)
         ) as connection:
             connection.execute("BEGIN")
+            rows = SQLiteRows(connection, LogPosition(0))
             if relative_path == _INSTANCE_LOG_RELATIVE_PATH:
-                _ = InstanceRows.read(
-                    SQLiteRows(connection, LogPosition(0)),
-                    LogPosition(0),
-                    host_timezone=None,
-                )
-                return
-            # A Context store is admitted by its sealed root and its metadata;
-            # its other partitions are decoded when its owner opens.
-            admit_context_metadata(
-                read_current_state_on(
-                    connection,
-                    path=database_path,
-                    scope=MessageScope.CONTEXT,
-                    omitted_partitions=metadata_only_partitions(),
-                )
-            )
+                _ = InstanceRows.read(rows, LogPosition(0), host_timezone=None)
+            else:
+                # Host start reads this one row of every Context. The others
+                # are checked when a Command or a question reads them.
+                _ = context_of(RowReader(rows))
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,
@@ -716,7 +699,7 @@ def _validate_domain_database(
             _invalid_message_log(relative_path, str(error))
         )
     except (
-        ActorStateUpgradeFailed,
+        LookupError,
         StoredRowInvalid,
         ValueError,
         sqlite3.DatabaseError,

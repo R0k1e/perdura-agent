@@ -28,10 +28,6 @@ from perdura.infra.persistence.instance.store_layout import (
     upgrade_snapshot_store,
 )
 from perdura.infra.persistence.instance.upgrade_snapshot import read_upgrade_snapshot
-from perdura.infra.persistence.message_log.current_state_record import (
-    CURRENT_STATE_RECORD_QUERY,
-    stored_record,
-)
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
@@ -42,19 +38,12 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.rows import CONTEXT
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateRecordKey,
-    ActorStateStoredRecord,
-    StoredPayloadDamaged,
-)
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     StoredRowInvalid,
 )
 from perdura.kernel.messaging.rows import RowReader, row_key
 from perdura.primitive.identities import ContextId, LogPosition
-from pydantic import ValidationError
 
 _PRIMARY_RESULT_CODE = 0xFF
 # Where a released version kept the Context directory.
@@ -117,6 +106,17 @@ def _damaged_anywhere(store: Path) -> bool:
     return False
 
 
+def _is_released(connection: sqlite3.Connection) -> bool:
+    """Whether a released version wrote this store, which kept no rows."""
+
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'actor_state_record'"
+        ).fetchone()
+        is not None
+    )
+
+
 def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
     """Whether the Instance before the switch had this Context, with a store.
 
@@ -131,10 +131,7 @@ def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
     key = row_key(str(context_id))
     try:
         with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
-            released = connection.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name = 'actor_state_record'"
-            ).fetchone()
-            if released is None:
+            if not _is_released(connection):
                 rows = RowReader(SQLiteRows(connection, LogPosition(0)))
                 entry = rows.get(CONTEXT, str(context_id))
             else:
@@ -156,31 +153,16 @@ def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
     )
 
 
-def _record(
-    store: Path, partition: ActorStatePartition, key: ActorStateRecordKey
-) -> ActorStateStoredRecord | None:
-    with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
-        row = connection.execute(
-            CURRENT_STATE_RECORD_QUERY, (partition.value, str(key))
-        ).fetchone()
-    return None if row is None else stored_record(tuple(row))
-
-
 def _damages(
     error: BaseException,
-) -> Iterator[StoredPayloadDamaged | sqlite3.DatabaseError]:
+) -> Iterator[StoredRowInvalid | sqlite3.DatabaseError]:
     """The damage to stored bytes that a refusal states as its cause."""
 
-    if isinstance(error, StoredPayloadDamaged):
+    if isinstance(error, StoredRowInvalid):
         yield error
     elif isinstance(error, sqlite3.DatabaseError):
         if _is_corruption(error):
             yield error
-    elif isinstance(error, ValidationError):
-        for item in error.errors():
-            stated = item.get("ctx", {}).get("error")
-            if isinstance(stated, StoredPayloadDamaged):
-                yield stated
     elif isinstance(error, BaseExceptionGroup):
         for member in error.exceptions:
             yield from _damages(member)
@@ -196,17 +178,23 @@ def _is_corruption(error: sqlite3.DatabaseError) -> bool:
     }
 
 
-def _holds(store: Path, damage: StoredPayloadDamaged | sqlite3.DatabaseError) -> bool:
-    """Whether the store of the snapshot has this damage too."""
+def _holds(store: Path, damage: StoredRowInvalid | sqlite3.DatabaseError) -> bool:
+    """Whether the store of the snapshot has this damage too.
+
+    The upgrade of a released store checks each record it reads, so a damaged
+    row of an upgraded store was damaged afterwards.
+    """
 
     try:
-        if isinstance(damage, StoredPayloadDamaged):
-            _record(store, damage.partition, damage.record_key)
-            return False
         with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
-            checked = connection.execute("PRAGMA quick_check(1)").fetchone()
-        return checked != ("ok",)
-    except (ValueError, sqlite3.DatabaseError) as error:
+            if not isinstance(damage, StoredRowInvalid):
+                checked = connection.execute("PRAGMA quick_check(1)").fetchone()
+                return checked != ("ok",)
+            if _is_released(connection):
+                return False
+            SQLiteRows(connection, LogPosition(0)).get(damage.kind, damage.key)
+            return False
+    except (ValueError, StoredRowInvalid, sqlite3.DatabaseError) as error:
         return any(True for _ in _damages(error))
 
 
