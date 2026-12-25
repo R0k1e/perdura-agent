@@ -47,7 +47,7 @@ from perdura.kernel.communication.pending_requests import dashboard_endpoints
 from perdura.kernel.context.code_run_state import InferencePhase, inference_public_id
 from perdura.kernel.context.events.projections import next_agent_timer_fire_at
 from perdura.kernel.context.failed_inference import failed_inference
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
@@ -219,7 +219,7 @@ class HomeFacts(NamedTuple):
 class HomeChildFacts(NamedTuple):
     """What Home asks of a child Context: live work only when it is open."""
 
-    record: ContextRecord
+    record: ContextMetadata
     home: HomeFacts
     latest_activity_at: OccurredAt | None
     work: WorkNow | None

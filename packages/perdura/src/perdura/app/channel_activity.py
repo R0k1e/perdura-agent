@@ -260,10 +260,10 @@ def _subscription_channel(
     if subscription_id in cache:
         return cache[subscription_id]
     subscription = rows.get(SUBSCRIPTION, str(subscription_id))
+    source = None if subscription is None else subscription.subscription.source
     result = (
-        ChannelId(subscription.subscription.source.channel)
-        if subscription is not None
-        and isinstance(subscription.subscription.source, MessageEventSource)
+        ChannelId(source.channel)
+        if isinstance(source, MessageEventSource) and source.channel is not None
         else None
     )
     cache[subscription_id] = result

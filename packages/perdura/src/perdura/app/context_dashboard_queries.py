@@ -135,7 +135,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import addressed_inference
@@ -705,7 +705,7 @@ class ContextDashboardQueries:
                 context_id=workspace.item.context_id,
                 created_at=workspace.item.created_at,
                 latest_activity_at=workspace.item.latest_activity_at,
-                paused=workspace.item.paused,
+                paused=workspace.item.paused is True,
                 work=facts.work,
                 home=home,
                 pending_requests=workspace.pending_requests,
@@ -1374,7 +1374,7 @@ class ContextDashboardQueries:
     async def _created_at(
         self,
         call: BoundaryCallContext,
-        record: ContextRecord,
+        record: ContextMetadata,
     ) -> OccurredAt | None:
         opened_id = record.opened_message_id
         if opened_id is None:
