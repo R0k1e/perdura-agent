@@ -30,8 +30,9 @@ class _HeldClock:
         self._changed = anyio.Event()
         clock = self
 
-        async def wait_until(_clock: SystemScheduleClock, _due_at: OccurredAt) -> None:
-            await clock._changed.wait()
+        async def wait_until(_clock: SystemScheduleClock, due_at: OccurredAt) -> None:
+            while clock.now < due_at:
+                await clock._changed.wait()
 
         monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
         monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _: clock.now)
