@@ -331,8 +331,7 @@ class BrowserNetworkProxy:
     def __init__(self, egress: NetworkEgressPort, *, browser_id: str) -> None:
         self._held: HeldEndpoints = _nothing_held
         self._given = egress
-        self._egress = egress
-        self._background = self._resource_route(egress)
+        self._bind(egress)
         self._actions = 0
         self._browser_id = browser_id
         self._server: asyncio.Server | None = None
@@ -343,20 +342,23 @@ class BrowserNetworkProxy:
         self._given = egress
         if isinstance(egress, HeldEndpointEgressPort):
             egress = egress.holding(self._held)
-        self._egress = egress
-        self._background = self._resource_route(egress)
+        self._bind(egress)
 
-    def _resource_route(self, egress: NetworkEgressPort) -> NetworkEgressPort | None:
-        """The route the page's own requests take while no action is running.
+    def _bind(self, egress: NetworkEgressPort) -> None:
+        """Set the routes of requests made during an action and of the page's own.
 
         The page belongs to this session, not to the Step whose call last
         reached it: while the proxy is open its requests are admitted under the
-        Context's current permissions and never ask a person.
+        Context's current permissions and never ask a person. A request made
+        during an action asks through its call. That call may end before the
+        request is admitted; the request is then the page's own.
         """
 
+        self._egress = egress
+        self._background: NetworkEgressPort | None = None
         if isinstance(egress, ResourceNetworkEgressPort):
-            return egress.resource_background(self._is_open)
-        return None
+            self._egress = egress.live_or_resource_background(self._is_open)
+            self._background = egress.resource_background(self._is_open)
 
     def _is_open(self) -> bool:
         return self._server is not None

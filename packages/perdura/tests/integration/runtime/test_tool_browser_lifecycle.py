@@ -15,10 +15,12 @@ Playwright's default timeout).
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -84,9 +86,12 @@ from perdura.abi.plugin.permission_refusal import DeniedPermissionRefusal
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.api.http.deps import HostServerState
 from perdura.infra.config.paths import instance_config_path
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.syscall.messages import SYSCALL_EXECUTION_STARTED
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
 from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
 from perdura.primitive.identities import ContextId, OperationId
@@ -988,8 +993,13 @@ async def _delivered_waits_facet(
             "outcome": None if operation.outcome is None else operation.outcome.value,
             "deadline": None
             if operation.deadline_at is None
-            # The limit counts from the start, a moment after the request.
-            else round(float(operation.deadline_at) - float(operation.requested_at)),
+            # The limit counts from the start, which may follow the request late.
+            else round(
+                float(operation.deadline_at)
+                - _started_at(
+                    store_root, ContextId(run.context_id), str(operation.operation_id)
+                )
+            ),
         }
     return {
         "report": report,
@@ -1079,6 +1089,24 @@ async def _browser_waits_observation(
                         return observed
                     finally:
                         test_operator_http.reset(marker)
+
+
+def _started_at(store_root: Path, context_id: ContextId, operation_id: str) -> float:
+    """When the Host recorded that this call's work had started."""
+
+    with closing(
+        sqlite3.connect(str(context_store_path(store_root, context_id)))
+    ) as connection:
+        rows = connection.execute(
+            "SELECT occurred_at, data_json FROM message_log WHERE name = ?",
+            (str(SYSCALL_EXECUTION_STARTED),),
+        ).fetchall()
+    (started,) = (
+        float(at)
+        for at, data in rows
+        if json.loads(decode_payload_bytes(data))["operation_id"] == operation_id
+    )
+    return started
 
 
 async def _observed_browser_waits(

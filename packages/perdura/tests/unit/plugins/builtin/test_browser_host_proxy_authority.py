@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 import pytest
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.permission import (
@@ -20,12 +21,20 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.infra.runtime.context_live_permissions import ContextOwnedPermissions
+from perdura.infra.runtime.execution.context_network_admission import (
+    CallNetworkAdmission,
+    ContextNetworkAdmission,
+)
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.plugins.builtin.browser.driver import BrowserNetworkProxy
-from perdura.primitive.identities import ContextId, InstanceId, MessageId
+from perdura.primitive.identities import ContextId, InstanceId, MessageId, OperationId
 
 INSTANCE = InstanceId("browser-host-proxy")
 OWNER = ContextId("browser-owner")
@@ -210,3 +219,76 @@ async def test_a_stored_task_rule_does_not_authorize_browser_host_transport():
                 assert proxy.take_denial() is not None
         finally:
             await proxy.close()
+
+
+class _EndedCall:
+    """The call whose action still runs in the browser, recorded as ended."""
+
+    def __init__(self):
+        self.asked = 0
+
+    async def require_permissions(self, requirements, *, reason, ownership=()):
+        self.asked += 1
+        raise ContextAccessDenied("Context call operation is not live")
+
+
+class _Lineage(HeldContexts):
+    def __init__(self, authority):
+        self.record = ContextRecord(
+            context_id=OWNER,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Browser proxy",
+            instructions="",
+        )
+        super().__init__((HeldContext(self.record),))
+        self.authority = authority
+
+    async def lineage(self, context_id):
+        return await self.authority.lineage(context_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("network", [True, False])
+async def test_a_request_whose_call_ends_before_its_admission_is_the_pages_own(
+    network,
+):
+    """It is admitted by what the Context may do now, and is not dropped."""
+
+    authority = Authority()
+    authority.network = network
+    authority.approval = ApprovalPolicy.NEVER
+    call = _EndedCall()
+    contexts = _Lineage(authority)
+    proxy = BrowserNetworkProxy(
+        TaskEgressAuthority(
+            admission=CallNetworkAdmission(
+                call=call,
+                operation_id=OperationId("evaluate"),
+                context=ContextNetworkAdmission(
+                    context_id=OWNER,
+                    approval_grants=HostApprovalGrants(),
+                    contexts=contexts,
+                    live_permissions=ContextOwnedPermissions(
+                        ContextLivePermissions(OWNER, contexts),
+                        ContextAdmissionCoordinator(),
+                    ),
+                    resource_is_open=lambda: False,
+                ),
+            ),
+            instance_id=INSTANCE,
+        ),
+        browser_id="host-proxy",
+    )
+    async with origin() as (port, requests):
+        await proxy.open()
+        try:
+            async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                with proxy.action():
+                    answer = await request(proxy, port, "http")
+        finally:
+            await proxy.close()
+    assert call.asked == 1
+    assert answer.endswith(b"host") is network
+    assert len(requests) == network
+    assert (proxy.take_denial() is None) is network
