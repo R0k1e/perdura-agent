@@ -55,6 +55,21 @@ class RecordMissedEventTimer(BaseModel):
     missed_message_id: MessageId
 
 
+def _first_after(due: float, seconds: float, at: float) -> tuple[int, float]:
+    """How many times of an interval, from `due` on, have passed, and the next one.
+
+    It is counted, not walked: a short interval has millions of times in a year.
+    """
+
+    passed = max(0, int((at - due) // seconds) + 1)
+    # The division rounds, so it can be one off at a time that is just now.
+    while passed and due + (passed - 1) * seconds > at:
+        passed -= 1
+    while due + passed * seconds <= at:
+        passed += 1
+    return passed, due + passed * seconds
+
+
 def _missed_occurrences(
     source: TimerEventSource,
     first_due: OccurredAt,
@@ -72,11 +87,9 @@ def _missed_occurrences(
         return 1, first_due, None
     remaining = None if source.max_fires is None else source.max_fires - fire_count
     if isinstance(source, TimerEverySource):
-        passed = int((float(observed_at) - float(first_due)) // source.seconds) + 1
-        next_due = float(first_due) + passed * source.seconds
-        while next_due <= float(observed_at):
-            passed += 1
-            next_due = float(first_due) + passed * source.seconds
+        passed, next_due = _first_after(
+            float(first_due), source.seconds, float(observed_at)
+        )
         count = passed if remaining is None else min(passed, remaining)
         last = float(first_due) + (count - 1) * source.seconds
         return count, OccurredAt(last), OccurredAt(next_due)
@@ -128,9 +141,7 @@ def resumed_timer_due(
     if isinstance(source, TimerCronSource):
         return next_recurring_due(source, at)
     due = float(at if record.due_at is None else record.due_at)
-    while due <= float(at):
-        due += source.seconds
-    return OccurredAt(due)
+    return OccurredAt(_first_after(due, source.seconds, float(at))[1])
 
 
 def cancel_subscription_command(
