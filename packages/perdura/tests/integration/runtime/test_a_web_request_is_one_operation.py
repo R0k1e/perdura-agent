@@ -21,15 +21,11 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
-from helpers.tool_sandbox_lane_support import network_endpoint_rule
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
-from perdura.abi.plugin.permission import PermissionRulesDraft
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.sdk._generated.models import NetworkNamespace
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
 
@@ -75,19 +71,6 @@ class _Origin:
             self._server.shutdown()
             self._server.server_close()
             thread.join()
-
-
-def _allowed(port: int) -> PermissionRulesDraft:
-    return PermissionRulesDraft(
-        rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_HOST,
-                port=port,
-            )
-        ]
-    )
 
 
 def _recorded_ends(run: RecordedRun) -> list[str]:
@@ -149,7 +132,6 @@ True  # perdura-test: report returned
             monkeypatch,
             (execute_python_turn("Stop requests in every way.", code),),
             task="stop web requests",
-            permissions=_allowed(origin.port),
         )
     requests = [
         operation
@@ -217,7 +199,6 @@ def _killed_around_a_commit(root: Path, connection: Connection, cut: str) -> Non
                     ),
                 ),
                 task="send one request",
-                permissions=_allowed(port),
             )
         raise AssertionError(f"The request missed its cut: {cut}")
 

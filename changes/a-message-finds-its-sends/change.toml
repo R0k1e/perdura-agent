@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-message-finds-its-sends"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member lets a card read how it fared at its provider from the Operation that sends it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation; this record narrows its scope to one read of outbound sends and adds none."
+
+[change.contract]
+version = 1
+approved_base = "59bbfc198e1efb5ac4a4e3eb66d6ced27b9ebd62" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A person sees on a card whether it is on its way, arrived, failed and why, or has an unknown outcome."
+acceptance = ["One question answers for a list of Messages from the Operation rows.", "No second record of a delivery exists."]
+
+[change.contract.autonomy]
+allowed = ["Add a lookup to the Operation row and its reader"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find the sends of a Message on the Operation row and state how the Message fared."

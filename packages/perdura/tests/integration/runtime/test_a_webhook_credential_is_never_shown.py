@@ -29,7 +29,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
-    network_endpoint_rule,
     patch_context_permission_rules,
     read_written_json_object,
 )
@@ -48,7 +47,6 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client, ContextCreated
 from perdura.sdk._generated.models import (
-    NetworkNamespace,
     OwnerScopeKind,
     PermissionLevel,
 )
@@ -99,12 +97,6 @@ def _configure_webhook_endpoint(
                     ),
                     level=PermissionLevel.READ_WRITE,
                     lifetime=PermissionRuleLifetime.TASK,
-                ),
-                network_endpoint_rule(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    namespace=NetworkNamespace.HOST,
-                    host="hooks.example.com",
-                    port=443,
                 ),
             ]
         )

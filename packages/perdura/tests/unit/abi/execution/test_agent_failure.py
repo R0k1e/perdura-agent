@@ -12,6 +12,7 @@ from perdura.abi.execution.agent_failure import (
     FailureClause,
     argument_refusal_sentence,
     binding_issues,
+    exception_text,
     failure_clause,
     generic_failure_sentence,
     is_developer_text,
@@ -113,4 +114,13 @@ def test_developer_text_is_told_apart_from_an_agent_sentence() -> None:
     )
     assert not is_developer_text(
         "locator.click: did not finish within its 5000 ms in-Step budget."
+    )
+
+
+def test_an_exception_without_words_is_stated_by_its_kind() -> None:
+    assert exception_text(TimeoutError()) == "it did not finish in time (TimeoutError)"
+    assert exception_text(OSError(), named=True) == "it did not complete (OSError)"
+    assert exception_text(OSError("disk is full")) == "disk is full"
+    assert exception_text(OSError("disk is full"), named=True) == (
+        "OSError: disk is full"
     )

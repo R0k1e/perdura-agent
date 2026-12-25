@@ -11,7 +11,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import (
     TOOL_ARGUMENT_INVALID,
@@ -23,16 +22,13 @@ from perdura.abi.execution.agent_failure import (
 from perdura.abi.execution.syscall import SyscallError, SyscallErrorCategory
 from perdura.abi.plugin.memory_path import admit_memory_path
 from perdura.abi.temporal import admit_duration_seconds
+from perdura.abi.tool.shell_arguments import ShellSpawnArguments
 from perdura.infra.runtime.effects.outcomes import (
     FailingTool,
     normalize_vfs_error,
 )
 from perdura.infra.runtime.execution.operation_executor import (
     WebSearchNotConfigured,
-)
-from perdura.infra.runtime.sandbox.shell_runtime_ports import (
-    detect_boundary_violation,
-    open_persistent_shell_session,
 )
 from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefusalReason,
@@ -42,8 +38,6 @@ from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.plugins.builtin.events.events import RemoveWebhookEndpointTool
 from perdura.plugins.builtin.llm_wiki.frontmatter import load_frontmatter
 from perdura.plugins.builtin.shell.driver import (
-    PreparedShellSpawn,
-    ShellDriver,
     ShellRateLimitExceeded,
 )
 from perdura.primitive.identities import ContextId, OperationId
@@ -66,18 +60,14 @@ def _stated(error: Exception, tool: FailingTool | None = _SPAWN) -> SyscallError
 
 def _validation_error(raw: dict[str, object]) -> Exception:
     try:
-        PreparedShellSpawn.model_validate(raw)
+        ShellSpawnArguments.model_validate(raw)
     except Exception as error:
         return error
     raise AssertionError("the spawn model accepted a refused argument")
 
 
 def test_a_refused_provider_argument_names_the_tool_and_parameter() -> None:
-    error = _stated(
-        _validation_error(
-            {"session_id": "s", "command": "curl -s x", "invocation_id": "i"}
-        )
-    )
+    error = _stated(_validation_error({"command": "curl -s x"}))
 
     assert error.expected is True
     assert error.category is SyscallErrorCategory.VALIDATION
@@ -127,26 +117,6 @@ def test_a_search_without_a_service_is_a_configuration_problem() -> None:
 
     assert error.expected is True
     assert error.category is not SyscallErrorCategory.POLICY
-
-
-def _shell_driver(blocklist: list[str]) -> ShellDriver:
-    return ShellDriver(
-        blocklist,
-        execution_environment=default_shell_runtime_services().execution_environment,
-        open_shell_session=open_persistent_shell_session,
-        boundary_violation_detector=detect_boundary_violation,
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_blocked_command_names_the_rule_it_matched() -> None:
-    with pytest.raises(Exception) as blocked:
-        await _shell_driver(["rm -rf"]).write(
-            MagicMock(), {"command": ["rm", "-rf", "/tmp/x"]}, MagicMock()
-        )
-
-    error = _stated(blocked.value)
-    assert error.expected is True
 
 
 def test_a_rate_limited_command_says_when_to_retry() -> None:

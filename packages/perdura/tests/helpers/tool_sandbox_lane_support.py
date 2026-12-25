@@ -21,11 +21,6 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
     PermissionRulesDraft,
 )
 from perdura.contracts.public.context_creation import (
@@ -69,28 +64,6 @@ _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 def owned_context_permissions() -> PermissionRulesDraft:
     """Add no rules; the sole resolver must prove every owned default."""
     return PermissionRulesDraft()
-
-
-def network_endpoint_rule(
-    *,
-    instance_id: str,
-    namespace: NetworkNamespace,
-    host: str,
-    port: int,
-    level: PermissionLevel = PermissionLevel.READ_WRITE,
-    lifetime: PermissionRuleLifetime = PermissionRuleLifetime.TASK,
-) -> ObjectPermissionRuleDraft:
-    """Name the actual allocated endpoint, without selector or Tool authority."""
-    return ObjectPermissionRuleDraft(
-        object=NetworkEndpointPermissionObject(
-            instance_id=instance_id,
-            namespace=namespace,
-            host=host,
-            port=port,
-        ),
-        level=level,
-        lifetime=lifetime,
-    )
 
 
 async def patch_context_permission_rules(
@@ -371,7 +344,6 @@ __all__ = [
     "execute_agent_program",
     "json_field",
     "json_object",
-    "network_endpoint_rule",
     "observed_once",
     "owned_context_permissions",
     "patch_context_permission_rules",

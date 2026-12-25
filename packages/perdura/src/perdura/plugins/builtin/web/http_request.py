@@ -127,6 +127,12 @@ class WebTimeout:
     connect_seconds: float
     read_seconds: float
 
+    def stated(self) -> str:
+        return (
+            f"{self.total_seconds:g} seconds in all, {self.connect_seconds:g} to "
+            f"connect and {self.read_seconds:g} to wait for data"
+        )
+
     def client_timeout(self, remaining_seconds: float) -> httpx.Timeout:
         connect = min(self.connect_seconds, remaining_seconds)
         read = min(self.read_seconds, remaining_seconds)

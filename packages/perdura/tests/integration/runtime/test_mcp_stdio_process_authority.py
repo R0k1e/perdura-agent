@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from helpers.builtin_plugins import builtin_implementations, builtin_plugin_module
+from helpers.handle_work import HandleWorkHost
 from helpers.mcp_component_authority import bind_component_authority
 from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -28,7 +29,6 @@ from perdura.abi.plugin.mcp_endpoint import prepare_mcp_stdio_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import McpServerPermissionObject
 from perdura.abi.plugin.runtime_settings import MCPServerConfig
-from perdura.abi.tool.handle_ready import HandleCompletion, HandleCompletionWithResult
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.process.host_cli import HostCliExecutableUnavailable, HostCliExecutor
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
@@ -78,22 +78,6 @@ for line in sys.stdin:
         continue
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
-
-
-class _Operations:
-    def __init__(self) -> None:
-        self.completed = asyncio.Event()
-        self.completions: list[HandleCompletion] = []
-
-    async def submit_handle_operation(self, submission: object) -> None:
-        del submission
-
-    async def record_handle_operation_started(self, operation_id: object) -> None:
-        del operation_id
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        self.completed.set()
 
 
 class _ObservedExecutor(HostCliExecutor):
@@ -195,7 +179,7 @@ def _driver_context(
         private_root=tmp_path / "private",
         resolve_runtime_config=AsyncMock(return_value=config),
         resolve_package_mcp_servers=AsyncMock(return_value=()),
-        run_owned_operations=_Operations(),
+        run_owned_operations=HandleWorkHost(),
     )
     declaration = MCPServerConfig.model_validate(config.payload["servers"][0])
     bind_component_authority(
@@ -238,19 +222,15 @@ async def test_stdio_connect_call_and_close_share_the_frozen_host_authority(
         assert isinstance(listed, list)
         assert [tool["name"] for tool in listed] == ["probe"]
         assert process_registry.live_count == 1
-        await _invoke_mcp(
+        call = await _invoke_mcp(
             driver,
             "mcp.call",
             {**identity, "tool": "probe", "arguments": {"size": 131_072}},
             context,
         )
-        await asyncio.wait_for(
-            context.run_owned_operations.completed.wait(),
-            RUNTIME_OBSERVATION_BUDGET_SECONDS,
-        )
-        completion = context.run_owned_operations.completions[0]
-        assert isinstance(completion, HandleCompletionWithResult)
-        text = completion.result.value["content"][0]["text"]
+        ended = await context.run_owned_operations.ended(call["operation_id"])
+        assert ended.result is not None
+        text = ended.result.value["content"][0]["text"]
         observed = json.loads(text.removeprefix("probe:"))
         assert process_registry.live_identities() == (observed["pid"],)
         assert observed["cwd"] == str(tmp_path.resolve())

@@ -10,7 +10,9 @@ only on a store whose scope it concerns. The first transforms bring the
 retired Run and Step records to the shapes the later ones read; the next three
 read partitions that later transforms merge, so they run before the merge. The
 Inbox settles after them: its rule reads the whole Context, which only the
-merged store reads as one state. The Instance's objects become rows last.
+merged store reads as one state. The grants of released Contexts become
+always-allow entries of the Instance, and their rules leave each Context, before
+the merge. The Instance's objects become rows last.
 """
 
 from __future__ import annotations
@@ -32,6 +34,10 @@ from .message_index import index_context_messages
 from .object_merge import merge_context_objects
 from .object_tables import create_object_tables
 from .pending_event_firings import materialize_pending_event_firings
+from .permission_entries import (
+    add_released_grants_to_always_allow,
+    drop_rules_that_decide_nothing,
+)
 from .results import move_results
 from .retired_work import convert_retired_work
 from .seal import seal_released_upgrade
@@ -54,9 +60,11 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     activate_created_work_items,
     convert_retired_work,
     convert_deliveries,
+    drop_rules_that_decide_nothing,
     merge_context_objects,
     settle_inbox,
     create_object_tables,
+    add_released_grants_to_always_allow,
     write_instance_rows,
     seal_released_upgrade,
 )

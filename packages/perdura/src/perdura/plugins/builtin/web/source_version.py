@@ -8,6 +8,7 @@ conditional request whose body is never read.
 from __future__ import annotations
 
 import httpx
+from perdura.abi.execution.agent_failure import exception_text
 from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.source_version import (
     SourceRead,
@@ -79,7 +80,9 @@ async def current_page_version(
                 raise PageVersionUnavailable("the page no longer states a version")
             return current
     except (httpx.HTTPError, httpx.InvalidURL) as error:
-        raise PageVersionUnavailable(f"the page did not answer: {error}") from error
+        raise PageVersionUnavailable(
+            f"the page did not answer: {exception_text(error)}"
+        ) from error
 
 
 __all__ = ["PageVersionUnavailable", "current_page_version", "response_version"]

@@ -512,10 +512,7 @@ async def test_a_configuration_the_context_does_not_give_is_refused(tmp_path, fo
     await store.log.close()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="A Skill a creation names twice is pinned and taught twice."
-)
-async def test_a_skill_the_creation_names_twice_is_held_once(tmp_path):
+async def test_a_skill_a_released_creation_named_twice_is_held_once(tmp_path):
     store = await _store(tmp_path, "first")
     kept = InitialRunSkill(plugin_name=PluginName("tools"), name="kept")
     await store.step(

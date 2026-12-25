@@ -66,9 +66,9 @@ retains its actual source and aliases; authorization precedes reading its bytes
 or opening a mail connection. TLS consumes the captured certificate data, never
 reopens the configured path and never changes the Host trust store. Connection
 acquisition retains the certificate selection, not its PEM bytes. Reconnection
-and delivery check the current File policy independently of account ownership;
-an explicit File denial still refuses them. A later read of the same authorized
-file may capture rotated content without changing its object identity.
+and delivery check the current File policy independently of account ownership:
+the sandbox mode and always-allow decide whether the file may be read. A later
+read of the same authorized file may capture rotated content without changing its object identity.
 
 Reader attention — unread Messages and unanswered interaction requests — is
 derived from the canonical per-Channel read cursor, never stored. One scan

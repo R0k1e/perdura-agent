@@ -120,7 +120,14 @@ def upgrade_message_log_generations(
     start upgrades it once it reads.
     """
 
-    databases = tuple(dict.fromkeys(database_paths))
+    # The Instance store goes first: it takes the always-allow entries of the
+    # grants each Context store drops when it is published.
+    databases = tuple(
+        sorted(
+            dict.fromkeys(database_paths),
+            key=lambda path: is_context_store_directory(instance_root, path.parent),
+        )
+    )
     upgrade_targets: list[tuple[Path, int, UpgradePlan]] = []
     rejections: list[InstanceStoreViolation] = []
     superseded: list[SupersededStore] = []
