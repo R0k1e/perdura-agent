@@ -1,0 +1,65 @@
+[change]
+schema_version = 2
+id = "one-code-run-is-stored-once"
+
+[change.source]
+kind = "human_direction"
+summary = "A commit writes the code of a CodeRun, its settlement, and the arguments and results of its calls in a row and again in the log, and logs the whole namespace after every CodeRun. Eleven places put a settlement together, and runtime paths read the code from the log."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Directed on 2026-12-25 that one fact has one definition and one stored form, beginning with messages. The coordinating Agent accepted the design of this part under that direction."
+
+[change.contract]
+version = 1
+approved_base = "314fff1153a1607ec3a071732954b70e1e4c4922" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The code of a CodeRun, its settlement and the request and result of a call are each stored in their row alone; log entries, inputs and the unedited entry of the code name the row."
+acceptance = ["The bytes a long code adds to a Context store are those of one row and of the request sent to the model.", "The Agent, the pages, the activity list, the trajectory export and a retry show and do what they did before.", "Raw history shows the named row beside the entry, and names one that is missing or damaged.", "A store of the released generation opens after its one upgrade step and its log rows are unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The log entry of the namespace states what a CodeRun changed."
+acceptance = ["An entry grows with the names a CodeRun changed, not with the names the namespace holds.", "The held values of an earlier CodeRun show on the page what they showed before."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Two functions build every settlement of a CodeRun, and one function finds the open CodeRuns."
+acceptance = ["Each place that settles a CodeRun states only what is particular to it.", "No start, listing or search for open work reads more rows as the number of settled CodeRuns grows."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Fields, entries and identity forms that no release wrote and nothing uses are gone."
+acceptance = ["No reader of a form that only a development build wrote remains for CodeRuns.", "Stores and receipts of released builds read as before."]
+
+[change.contract.autonomy]
+allowed = ["Choose names, modules and the stored form of the references", "Change in place the stored form of what no release wrote", "Adapt tests that name removed types without changing what they promise"]
+requires_confirmation = ["Any change of user-visible behaviour", "Any change of the public API or the Plugin interface", "Any change to the released store generation number"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-004"]
+action = "Remove unused Command fields, the entry of a released CodeRun, the historical wait flag and the long identity forms of CodeRuns."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-003"]
+action = "State the value of a Tool's report once and build settlements in two functions."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Log what a CodeRun changed in the namespace."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-001"]
+action = "Let the entries and inputs of calls and settlements name their rows."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-001", "REQ-003"]
+action = "Move every reader of open code to one function, then keep the code in its row and let the entries name it."
