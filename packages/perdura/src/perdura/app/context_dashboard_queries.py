@@ -705,7 +705,7 @@ class ContextDashboardQueries:
                 context_id=workspace.item.context_id,
                 created_at=workspace.item.created_at,
                 latest_activity_at=workspace.item.latest_activity_at,
-                paused=workspace.item.paused is True,
+                paused=facts.now.record.paused,
                 work=facts.work,
                 home=home,
                 pending_requests=workspace.pending_requests,
