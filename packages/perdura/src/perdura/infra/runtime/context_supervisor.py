@@ -40,6 +40,7 @@ from perdura.app.context_builtin_upgrade import (
     ContextBuiltinSnapshot,
     builtin_snapshot,
 )
+from perdura.app.context_row_reads import reads_are_abandonable
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_resources_root,
@@ -51,6 +52,7 @@ from perdura.infra.persistence.message_log.sqlite import (
     SQLiteMessageLog,
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.abandoned_reads import AbandonedReads
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
 from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.stop_budget import unwind_seconds
@@ -263,6 +265,7 @@ class ContextSupervisor:
         self._unavailable: dict[ContextId, BaseException] = {}
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
+        self._abandoned_reads = AbandonedReads()
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -560,7 +563,10 @@ class ContextSupervisor:
     async def _answer[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
-        return await to_thread.run_sync(partial(self._answer_here, entry, question))
+        answer = partial(self._answer_here, entry, question)
+        if reads_are_abandonable():
+            return await self._abandoned_reads.run(entry.intent.context_id, answer)
+        return await to_thread.run_sync(answer)
 
     def _answer_here[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]

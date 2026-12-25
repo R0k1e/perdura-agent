@@ -22,7 +22,11 @@ from perdura.app.application_boundary import (
     MutationCallContext,
     authorize_operator_call,
 )
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextNotFoundError,
+    ContextRuntimeUnavailableError,
+)
+from perdura.app.context_row_reads import abandonable_reads
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.models import ContextMetadata
@@ -34,6 +38,7 @@ from perdura.kernel.context.workspace_grants import (
     RevokeWorkspaceGrant,
 )
 from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningPhase,
@@ -173,7 +178,9 @@ async def read_task_permissions(
     opening a Context owner, starting an execution process, or waking an idle
     or asleep Agent. Ready Contexts are read concurrently up to
     ``max_concurrency`` with an independent ``read_timeout_seconds`` budget per
-    Context so one non-answering Context cannot hold back the others.
+    Context so one non-answering Context cannot hold back the others: a read
+    past its budget is left to its thread. A Context deleted meanwhile has no
+    permissions to list.
     """
 
     authorize_operator_call(call)
@@ -195,14 +202,19 @@ async def read_task_permissions(
         context_id = entry.intent.context_id
         async with limiter:
             try:
-                with anyio.fail_after(read_timeout_seconds):
+                with abandonable_reads(), anyio.fail_after(read_timeout_seconds):
                     row = await runtime.read(call, context_id, _read_grant_row)
             except ContextRuntimeUnavailableError as error:
                 cause, failure, plugins = error.seen_from(context_id)
                 title = entry.intent.title
                 try:
-                    with anyio.fail_after(read_timeout_seconds):
+                    with (
+                        abandonable_reads(),
+                        anyio.fail_after(read_timeout_seconds),
+                    ):
                         found_title = await runtime.stored_title(call, context_id)
+                except (ContextDeletedError, ContextNotFoundError):
+                    return
                 except (ContextRuntimeUnavailableError, TimeoutError, OSError):
                     found_title = None
                 if found_title:
@@ -216,6 +228,8 @@ async def read_task_permissions(
                     failure=failure,
                     plugins=plugins,
                 )
+                return
+            except (ContextDeletedError, ContextNotFoundError):
                 return
             except (TimeoutError, OSError):
                 results[index] = UnreadableTaskPermissionContext(

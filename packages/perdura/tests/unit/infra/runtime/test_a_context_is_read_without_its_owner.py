@@ -1,8 +1,13 @@
 """A Context's rows answer whether its owner is open, closed or failed."""
 
 import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
 
+import anyio
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
@@ -10,9 +15,17 @@ from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundarySourcePlane,
+    BoundaryTraceContext,
+)
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_row_reads import abandonable_reads
+from perdura.app.task_permissions import TaskPermissionsRuntime, read_task_permissions
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.runtime.abandoned_reads import AbandonedReads
 from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
@@ -30,7 +43,14 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    PrincipalId,
+    RequestId,
+)
 
 _PROVISIONED = MessageId("provisioned")
 
@@ -156,4 +176,118 @@ async def test_an_unreadable_store_fails_its_reader_alone(tmp_path) -> None:
 
     # What does not touch the damaged row still reads.
     assert await contexts.read(CONTEXT, _title) is None
+    await store.log.close()
+
+
+class _SlowStore:
+    """A question that ends only once its store answers."""
+
+    def __init__(self) -> None:
+        self.answers = threading.Event()
+        self.ended = threading.Event()
+
+    @contextmanager
+    def held(self) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            self.answers.set()
+
+    def __call__(self, rows: ContextRows) -> str | None:
+        try:
+            # Bounded, so a caller that waits for this thread fails its test.
+            self.answers.wait(10)
+            return rows.context.title
+        finally:
+            self.ended.set()
+
+
+async def test_a_reader_with_a_time_limit_leaves_a_slow_store_behind(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    slow = _SlowStore()
+    with slow.held():
+        with pytest.raises(TimeoutError), abandonable_reads(), anyio.fail_after(0.1):
+            await contexts.read(CONTEXT, slow)
+        assert not slow.ended.is_set()
+
+        # No second thread waits on the store that has not answered the first.
+        with pytest.raises(TimeoutError, match="has not ended"), abandonable_reads():
+            await contexts.read(CONTEXT, _title)
+        # Another Context's store is asked as before.
+        with pytest.raises(ContextRuntimeUnavailableError), abandonable_reads():
+            await contexts.read(ContextId("lost"), _title)
+        # So is this one, by a reader who waits for its answer.
+        assert await contexts.read(CONTEXT, _title) is None
+
+        slow.answers.set()
+        await anyio.to_thread.run_sync(slow.ended.wait)
+        while True:
+            try:
+                with abandonable_reads():
+                    assert await contexts.read(CONTEXT, _title) is None
+                break
+            except TimeoutError:
+                # Its thread has answered and is about to say so.
+                await anyio.sleep(0)
+    await store.log.close()
+
+
+async def test_only_so_many_reads_are_left_behind() -> None:
+    reads = AbandonedReads(limit=2)
+    answers = threading.Event()
+    asked: list[str] = []
+
+    def answer() -> None:
+        asked.append("asked")
+        answers.wait(10)
+
+    try:
+        for name in ("one", "two"):
+            with pytest.raises(TimeoutError), anyio.fail_after(0.1):
+                await reads.run(ContextId(name), answer)
+        with pytest.raises(TimeoutError, match="has not ended"):
+            await reads.run(ContextId("three"), answer)
+        assert len(asked) == 2
+    finally:
+        answers.set()
+
+
+async def test_the_permission_listing_waits_for_no_slow_store(tmp_path) -> None:
+    store, contexts = await _context(tmp_path)
+    slow = _SlowStore()
+
+    class _Runtime:
+        async def snapshot_directory(
+            self, call_context: BoundaryCallContext
+        ) -> ContextDirectory:
+            return ContextDirectory(
+                personal_context_id=CONTEXT, entries=(_entry(CONTEXT),)
+            )
+
+        async def read[AnswerT](
+            self,
+            call: BoundaryCallContext,
+            context_id: ContextId,
+            question: Callable[[ContextRows], AnswerT],
+        ) -> AnswerT:
+            def slowly(rows: ContextRows) -> AnswerT:
+                slow(rows)
+                return question(rows)
+
+            return await contexts.read(context_id, slowly)
+
+    with slow.held():
+        listed = await read_task_permissions(
+            cast("TaskPermissionsRuntime", _Runtime()),
+            BoundaryCallContext(
+                request_id=RequestId("slow-listing"),
+                principal_id=PrincipalId("local:operator"),
+                capabilities=frozenset(),
+                source_plane=BoundarySourcePlane.PUBLIC,
+                trace_context=BoundaryTraceContext(),
+            ),
+            read_timeout_seconds=0.1,
+        )
+        assert not slow.ended.is_set()
+    assert [item.context_id for item in listed.unavailable] == [CONTEXT]
     await store.log.close()

@@ -34,7 +34,10 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextNotFoundError,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_settings_use_cases import (
     ContextSettingsRuntime,
     ContextSettingsUseCases,
@@ -51,6 +54,7 @@ from perdura.kernel.context.rows import (
     ContextTransaction,
 )
 from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
     ContextDirectory,
     ContextDirectoryEntry,
 )
@@ -658,3 +662,47 @@ async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -
         f"workspace-{index:03d}" for index in range(1, 200)
     ]
     assert [str(item.context_id) for item in listing.unavailable] == [str(hung_id)]
+
+
+@pytest.mark.parametrize("gone", [ContextDeletedError, ContextNotFoundError])
+@pytest.mark.parametrize("while_naming", [False, True], ids=["read", "title"])
+async def test_a_context_deleted_during_the_listing_is_left_out(
+    gone: type[ContextDeletedError | ContextNotFoundError], while_naming: bool
+) -> None:
+    class _Deleting(_TaskPermissionRuntime):
+        async def read[AnswerT](
+            self,
+            call: BoundaryCallContext,
+            context_id: ContextId,
+            question: Callable[[ContextRows], AnswerT],
+        ) -> AnswerT:
+            if context_id == _HELPER:
+                raise (
+                    ContextRuntimeUnavailableError(_HELPER)
+                    if while_naming
+                    else gone(_HELPER)
+                )
+            return await super().read(call, context_id, question)
+
+        async def stored_title(
+            self, call: BoundaryCallContext, context_id: ContextId
+        ) -> str | None:
+            raise gone(context_id)
+
+    workspace = held_context(_WORKSPACE, parent_context_id=_PERSONAL)
+    workspace.write(lambda tx: tx.put(ContextWorkspaceGrants(entries=(_HOST,))))
+    app = _app(
+        _Deleting(
+            held_context(_PERSONAL),
+            workspace,
+            held_context(_HELPER, parent_context_id=_WORKSPACE),
+        )
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        listed = await client.get("/api/v1/task-permissions")
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert [group["context_id"] for group in body["contexts"]] == [str(_WORKSPACE)]
+    assert body["unavailable"] == []
