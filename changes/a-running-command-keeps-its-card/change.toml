@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-running-command-keeps-its-card"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a running command lost its connection when the code that started it ended before the answer to its card."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "8952e02839ea62467fb2bc937983622b2321cd9d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A connection of a running command waits for the answer to its card for as long as the command runs, whatever became of the code that started the command."
+acceptance = ["The code ends while the command's connection waits, and the later approval opens that same connection.", "The same holds while that code is being cancelled.", "A call that its own code waits for still stops waiting when that code ends."]
+
+[change.contract.autonomy]
+allowed = ["Choose names", "Extend shared test doubles"]
+requires_confirmation = ["Letting a call outlive its code in a way that is not already decided"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Bind the end of code to the one call it is about, and prove each order through a real egress server on an executor's own admission."
