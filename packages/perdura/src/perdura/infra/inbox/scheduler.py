@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from types import TracebackType
 from typing import Protocol
@@ -36,7 +37,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     event_task_argument,
 )
@@ -65,7 +65,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ObserverRestartPolicy,
 )
-from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -79,11 +78,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
-from perdura.kernel.context.carried_steps import (
-    CARRY_STEPS,
-    CarrySteps,
-    steps_to_carry,
-)
 from perdura.kernel.context.code_run_definitions import (
     CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
@@ -115,33 +109,45 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.pending_firings import (
-    EventFiringDispatchRefused,
-    dispatchable_firings,
-)
+from perdura.kernel.context.events.pending_firings import EventFiringDispatchRefused
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.flag_rows import (
+    limit_beside_running_code,
+    submitted_flags,
+)
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     TerminateInference,
 )
-from perdura.kernel.context.inference_reading import controlled_inference
+from perdura.kernel.context.lane_rows import (
+    LaneWork,
+    controlled_inference,
+    firings_to_start,
+    interrupted_maintenance,
+    lane_work,
+    open_calls,
+)
+from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.operation_source import (
-    calls_left_by_code,
-    outlived_its_code,
-)
-from perdura.kernel.context.python_value_retention import (
-    code_run_result_refs,
-    discardable_value_digests,
-    retained_python_value_refs,
-)
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.execution.namespace_generation import dump_namespace
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    OPERATION,
+    SUBSCRIPTION,
+    active_inference,
+)
+from perdura.kernel.context.value_rows import discardable_digests
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceLineageEntry,
+    dump_namespace,
+)
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
@@ -152,6 +158,7 @@ from perdura.kernel.execution.sandbox_errors import (
     WorkspaceFolderMissing,
     error_category,
 )
+from perdura.kernel.inbox.claims import goal_revision
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -160,21 +167,12 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
-    CommandCommitReceipt,
-    MessageLogPage,
-    PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import InferenceRequestFailed, RunFailure
-from perdura.kernel.run.generation_recovery import (
-    namespace_lineage,
-    retained_generation_references,
-)
 from perdura.kernel.run.runtime_projection import (
-    code_run_security,
     instance_flags,
-    limit_beside_running_code,
     narrower_sandbox,
     with_run_security,
 )
@@ -182,10 +180,10 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
     settle_interrupted_operation,
 )
+from perdura.kernel.syscall.operation_rows import calls_left_by_code, outlived_its_code
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -228,27 +226,11 @@ def _root_cause(error: BaseException) -> str:
     return f"{type(cause).__name__}: {text}" if text else type(cause).__name__
 
 
-class ExecutionContexts(Protocol):
-    async def get_message(
-        self, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None: ...
-    async def read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage: ...
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-    async def current(self, context_id: ContextId) -> ContextState: ...
+class ExecutionContexts(ContextReads, Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
     async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
     def subscribe_changes(self) -> ContextChangeSubscription: ...
-    def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts: ...
-    async def read_command_receipt(
-        self, context_id: ContextId, command_id: CommandId
-    ) -> CommandCommitReceipt | None: ...
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...
@@ -257,16 +239,16 @@ class ExecutionContexts(Protocol):
 class ExecutionConfigurations(Protocol):
     async def runtime_file_authority(
         self, context_id: ContextId
-    ) -> tuple[ContextState, CurrentFilePolicy]: ...
+    ) -> tuple[ContextNow, CurrentFilePolicy]: ...
 
-    async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy: ...
+    async def runtime_file_policy(self, state: ContextNow) -> CurrentFilePolicy: ...
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
 
     async def inference_execution(
-        self, state: ContextState, inference_id: OperationId
+        self, context_id: ContextId, inference_id: OperationId
     ) -> InferenceExecution: ...
 
 
@@ -361,7 +343,7 @@ class ContinueCodeCalls(Protocol):
 
 class ExecuteContextInference(Protocol):
     async def __call__(
-        self, state: ContextState, execution: InferenceExecution
+        self, context_id: ContextId, execution: InferenceExecution
     ) -> None: ...
 
 
@@ -378,7 +360,7 @@ class AdmissionHold(Protocol):
 class ReleasedResults(Protocol):
     """Tell a creator what a released build's child delivered before it stopped."""
 
-    async def __call__(self, child: ContextState) -> None: ...
+    async def __call__(self, child_id: ContextId) -> None: ...
 
 
 @dataclass
@@ -457,8 +439,10 @@ class ContextLanes:
         self._reconcile_scope: anyio.CancelScope | None = None
         # Admission is not a Step. Stop cancels only this wait.
         self._done = anyio.Event()
-        # Values are pruned once after the lanes start.
+        # Once after the lanes start: values nothing names are deleted, and the
+        # Agent hears which subscriptions an update cancelled.
         self._values_unpruned = True
+        self._cancelled_unnamed = True
         self.resource_release = _ExecutionResourceRelease()
         self._group: TaskGroup | None = None
 
@@ -468,28 +452,27 @@ class ContextLanes:
         except anyio.WouldBlock:
             pass
 
-    async def _snapshot(self) -> ContextState:
-        state = await self._contexts.snapshot(self.context_id)
-        if state.record.context_id != self.context_id:
-            raise ValueError("Context state belongs to another Context")
-        return state
+    async def _read[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self._contexts.read(self.context_id, question)
 
-    async def _supervised_state(self) -> ContextState:
-        """What supervision reads: current state while nothing runs.
+    async def _work(self) -> LaneWork:
+        return await self._read(lane_work)
 
-        A Context with an admitted inference loads its history; one without
-        is supervised from current state, and the maintenance that needs
-        history waits until the history is loaded.
-        """
-        state = await self._contexts.current(self.context_id)
-        if state.record.context_id != self.context_id:
-            raise ValueError("Context state belongs to another Context")
-        if (
-            not state.holds_whole_history
-            and state.code_runs.active_inference() is not None
-        ):
-            return await self._snapshot()
-        return state
+    async def _is_active(self, admission: InferenceAdmission) -> bool:
+        active = await self._read(active_inference)
+        return (
+            active is not None
+            and active.origin.operation_id == admission.origin.operation_id
+        )
+
+    async def _settle_call(self, operation: NativeOperationRecord) -> None:
+        """Record how a call ended that nothing runs any more."""
+
+        decision = self._operation_recovery(operation, occurred_at=self._clock())
+        if decision.command is not None:
+            await self._submit_retry(decision.command)
 
     async def _submit(self, command: Command) -> AppendReceipt:
         return await self._contexts.submit(
@@ -549,12 +532,7 @@ class ContextLanes:
     async def _fail_inference(
         self, admission: InferenceAdmission, error: Exception
     ) -> None:
-        current = await self._contexts.current(self.context_id)
-        active = current.code_runs.active_inference()
-        if (
-            active is None
-            or active.origin.operation_id != admission.origin.operation_id
-        ):
+        if not await self._is_active(admission):
             return
         request = error if isinstance(error, InferenceRequestFailed) else None
         failure = RunFailure(
@@ -585,15 +563,8 @@ class ContextLanes:
         simply starts over.
         """
 
-        state = await self._contexts.current(self.context_id)
-        active = state.code_runs.active_inference()
-        if (
-            active is not None
-            and active.maintenance
-            and state.context_sections.staged_edits_of(
-                active.origin.run_id, inference_id=active.origin.operation_id
-            )
-        ):
+        active = await self._read(interrupted_maintenance)
+        if active is not None:
             await self._fail_inference(
                 active,
                 RuntimeError(
@@ -601,57 +572,19 @@ class ContextLanes:
                 ),
             )
 
-    async def _with_carried_steps(self, state: ContextState) -> ContextState:
-        """The state whose context holds the work its Agent did in Steps.
-
-        One Command carries it, so a stop leaves it undone or done.
-        """
-
-        through = steps_to_carry(state)
-        if through is None:
-            return state
-        command_id = CommandId(
-            derive_intent_digest(str(CARRY_STEPS), str(self.context_id), str(through))
-        )
-        await self._submit_retry(
-            Command(
-                command_id=command_id,
-                name=CARRY_STEPS,
-                data=CarrySteps(
-                    through=through,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=self._clock(),
-                    source=_SOURCE,
-                ),
-            )
-        )
-        return await self._supervised_state()
-
     async def _dispatch_context_inference(
         self,
-        execute: ExecuteContextInference,
-        state: ContextState,
         execution: InferenceExecution,
     ) -> None:
         admission = execution.admission
         try:
             with anyio.CancelScope() as scope:
                 self._inference_dispatch = (admission.origin.operation_id, scope)
-                current = await self._contexts.current(self.context_id)
-                active = current.code_runs.active_inference()
-                if (
-                    active is None
-                    or active.origin.operation_id != admission.origin.operation_id
-                ):
+                if not await self._is_active(admission):
                     return
                 try:
-                    await execute(await self._with_carried_steps(state), execution)
-                    current = await self._contexts.current(self.context_id)
-                    active = current.code_runs.active_inference()
-                    if (
-                        active is not None
-                        and active.origin.operation_id == admission.origin.operation_id
-                    ):
+                    await self._execute_inference(self.context_id, execution)
+                    if await self._is_active(admission):
                         raise ValueError(
                             "Inference returned without settling its admitted execution"
                         )
@@ -671,10 +604,10 @@ class ContextLanes:
             self._code_windows.inference_stopped(self.context_id)
             self._wake()
 
-    async def _request_controlled(self, state: ContextState) -> bool:
+    async def _request_controlled(self, now: ContextNow) -> bool:
         """Pause or cancel the inference an operator controlled, if still due."""
 
-        record = state.record
+        record = now.record
         if (
             (
                 record.control_execution_id is not None
@@ -683,7 +616,7 @@ class ContextLanes:
             and record.control_message_id is not None
             and record.control_occurred_at is not None
         ):
-            admission = controlled_inference(state)
+            admission = await self._read(controlled_inference)
             if admission is not None and admission.lifecycle is not None:
                 if (
                     admission.lifecycle.phase is InferencePhase.QUEUED
@@ -704,16 +637,14 @@ class ContextLanes:
                     return True
         return False
 
-    async def _reconcile(self, state: ContextState) -> None:
-        active = state.code_runs.active_inference()
+    async def _reconcile(self) -> None:
+        work = await self._work()
+        active = work.inference
         if self._inference_dispatch is not None:
             dispatched, scope = self._inference_dispatch
             if active is None or active.origin.operation_id != dispatched:
                 scope.cancel()
-        if (
-            active is not None
-            and active.goal_revision != state.code_runs.goal_revision.value
-        ):
+        if active is not None and active.goal_revision != work.goal_revision:
             # Retained metadata changes before atomic native control can leave a
             # queued admission tied to the previous goal.
             await self._terminate_inference(
@@ -723,39 +654,23 @@ class ContextLanes:
                 occurred_at=self._clock(),
             )
             return
-        if await self._request_controlled(state):
+        if await self._request_controlled(work.now):
             return
         # A publishing executor may have written its generation before committing
         # the terminal fact. Reclaim only between dispatches.
-        # Generation retention and value pruning read history: a settled
-        # Context supervised from current state does them once its history
-        # is loaded for another reason.
-        if self._dispatching is None and not isinstance(state, CurrentContextState):
+        if self._dispatching is None:
             async with self._code_value_lock:
-                current = await self._contexts.current(self.context_id)
-                if (
-                    self._dispatching is None
-                    and not isinstance(current, CurrentContextState)
-                    and not current.code_runs.running
-                ):
-                    keep = self._residency.namespace_generation_keep
-                    self._generations.retain_lineage(
-                        self.context_id, namespace_lineage(current, keep)
-                    )
-                    self._generations.remove_orphans(
-                        self.context_id, retained_generation_references(current, keep)
-                    )
-            await self._prune_values(state)
-        state = await self._supervised_state()
+                await self._release_generations()
+                await self._prune_values()
+        work = await self._work()
         if self._dispatching is not None or self._stopping:
             return
-        active = state.code_runs.active_inference()
-        if active is None or state.record.lifecycle is not ContextLifecycle.OPEN:
+        active = work.inference
+        if active is None or work.now.record.lifecycle is not ContextLifecycle.OPEN:
             return
-        execute = self._execute_inference
         try:
             execution = await self._configurations.inference_execution(
-                state.record.context_id, active.origin.operation_id
+                self.context_id, active.origin.operation_id
             )
         except (LookupError, ValueError) as error:
             await self._fail_inference(active, error)
@@ -765,56 +680,56 @@ class ContextLanes:
             raise RuntimeError("Context inference has no lifetime")
         if self._stopping or provider_stop_marked():
             return
-        current = await self._supervised_state()
-        selected = current.code_runs.active_inference()
         if (
-            selected is None
-            or selected.origin.operation_id != active.origin.operation_id
+            not await self._is_active(active)
             or self._stopping
             or provider_stop_marked()
         ):
             return
         self._dispatching = active.admission_message_id
-        group.start_soon(self._dispatch_context_inference, execute, current, execution)
+        group.start_soon(self._dispatch_context_inference, execution)
 
-    async def _prune_values(self, state: ContextState) -> None:
-        """Delete values no committed record references, once after the lanes start.
+    async def _release_generations(self) -> None:
+        """Delete the saved namespaces that the newest ones have replaced.
 
-        Only the Context's CodeRuns and unsettled Operations write a value before committing the record that references it, and an
-        unactivated creation still reads its prepared input. While none of
-        them can be in flight no live writer owns an unreferenced value.
+        The caller holds the lock that a claim takes, so no code begins and
+        saves another one meanwhile.
         """
 
-        if (
-            not self._values_unpruned
-            or (
-                state.record.creation_requires_activation
-                and state.record.creation_message_id is None
-            )
-            or any(
-                operation.phase is not OperationPhase.SETTLED
-                for operation in state.operations.operations
-            )
-        ):
+        keep = self._residency.namespace_generation_keep
+
+        def kept(rows: ContextRows) -> tuple[NamespaceLineageEntry, ...] | None:
+            running = rows.all(CODE_RUN_CLAIM)
+            return None if running else namespace_lineage(rows, keep)
+
+        lineage = await self._read(kept)
+        if self._dispatching is not None or lineage is None:
+            return
+        self._generations.retain_lineage(self.context_id, lineage)
+        self._generations.remove_orphans(
+            self.context_id, tuple(entry.generation for entry in lineage)
+        )
+
+    async def _prune_values(self) -> None:
+        """Delete the Python values nothing names, once after the lanes start.
+
+        The caller holds the lock that a claim takes: code writes a value
+        before the fact that names it.
+        """
+
+        if not self._values_unpruned:
+            return
+        digests = await self._read(discardable_digests)
+        if digests is None:
             return
         repository = FilesystemPythonValueRepository(
             context_store_root(self._instance_root, self.context_id)
         )
         self._values_unpruned = False
         try:
-            async with self._code_value_lock:
-                current = await self._contexts.current(self.context_id)
-                if current.code_runs.running:
-                    self._values_unpruned = True
-                    return
-                retained = retained_python_value_refs(state) | code_run_result_refs(
-                    current
-                )
-                removed = await to_thread.run_sync(
-                    repository.discard, discardable_value_digests(state, retained)
-                )
+            removed = await to_thread.run_sync(repository.discard, digests)
         except (OSError, PythonValueCorrupt) as error:
-            # The store is left as found; the next settlement retries.
+            # The store is left as found; the next start of the lanes retries.
             logger.warning(
                 "[context-execution] value prune failed context_id={} error={}: {}",
                 self.context_id,
@@ -831,7 +746,6 @@ class ContextLanes:
 
     async def _reconcile_code_effects(
         self,
-        state: ContextState,
         claim: CodeRunClaim,
         *,
         process_lives: bool,
@@ -846,40 +760,37 @@ class ContextLanes:
         stays open for its answer.
         """
 
-        for operation in state.current_operations.operations:
-            origin = operation.origin
+        calls = await self._read(
+            lambda rows: rows.where(OPERATION, "claim", str(claim.claim_id))
+        )
+        for operation in calls:
             if (
-                isinstance(origin, CodeRunOperationOrigin)
-                and origin.claim_message_id == claim.claim_id
+                operation.outcome is None
                 and not (
                     self._code_work is not None
                     and self._code_work.owns(self.context_id, operation.operation_id)
                 )
                 and not (
                     process_lives
-                    and isinstance(operation, NativeOperationRecord)
                     and operation.host_handle_source_operation_id is not None
                 )
                 and not (host_lives and is_code_setup_call(operation))
             ):
-                decision = self._operation_recovery(
-                    operation, occurred_at=self._clock()
-                )
-                if decision.command is not None:
-                    await self._submit_retry(decision.command)
+                await self._settle_call(operation)
 
-    async def _settle_lost_code_calls(self, state: ContextState) -> None:
+    async def _settle_lost_code_calls(self) -> None:
         """End the calls of ended code that the last Host lost while they ran."""
 
-        for operation in state.current_operations.operations:
-            if operation.phase is OperationPhase.EXECUTING and outlived_its_code(
-                state, operation
-            ):
-                decision = self._operation_recovery(
-                    operation, occurred_at=self._clock()
-                )
-                if decision.command is not None:
-                    await self._submit_retry(decision.command)
+        def lost(rows: ContextRows) -> tuple[NativeOperationRecord, ...]:
+            return tuple(
+                operation
+                for operation in open_calls(rows)
+                if operation.phase is OperationPhase.EXECUTING
+                and outlived_its_code(rows, operation)
+            )
+
+        for operation in await self._read(lost):
+            await self._settle_call(operation)
 
     async def _continue_calls(self, continue_calls: ContinueCodeCalls) -> None:
         """Go on with the approved calls whose code has ended, as answers arrive."""
@@ -887,10 +798,12 @@ class ContextLanes:
         subscription = self._contexts.subscribe(self.context_id)
         try:
             while not self._stopping:
-                state = await self._contexts.current(self.context_id)
-                if state.record.lifecycle is not ContextLifecycle.OPEN:
+                lifecycle, left = await self._read(
+                    lambda rows: (rows.context.lifecycle, calls_left_by_code(rows))
+                )
+                if lifecycle is not ContextLifecycle.OPEN:
                     return
-                if calls_left_by_code(state):
+                if left:
                     try:
                         await continue_calls(self.context_id)
                     except Exception:
@@ -911,33 +824,32 @@ class ContextLanes:
             return
         await self._code_work.release_context(self.context_id)
         try:
-            state = await self._contexts.current(self.context_id)
-            context_open = state.record.lifecycle is ContextLifecycle.OPEN
-            for operation in state.current_operations.operations:
-                if (
-                    isinstance(operation, NativeOperationRecord)
-                    and isinstance(operation.origin, CodeRunOperationOrigin)
-                    and (
-                        operation.outlives_its_code
-                        or (
-                            operation.phase is OperationPhase.EXECUTING
-                            and outlived_its_code(state, operation)
-                        )
-                    )
-                    # A setup outlives this Host while its Context stays open;
-                    # the next start of the Context ends it.
-                    and not (context_open and is_code_setup_call(operation))
-                ):
-                    decision = self._operation_recovery(
-                        operation, occurred_at=self._clock()
-                    )
-                    if decision.command is not None:
-                        await self._submit_retry(decision.command)
+            for operation in await self._read(self._left_running):
+                await self._settle_call(operation)
         except (ContextCommandRefused, ContextRuntimeUnavailableError):
             # The next start of this Context settles what it could not record.
             logger.warning(
                 "Released Handles stay unsettled; context_id={}", self.context_id
             )
+
+    @staticmethod
+    def _left_running(rows: ContextRows) -> tuple[NativeOperationRecord, ...]:
+        context_open = rows.context.lifecycle is ContextLifecycle.OPEN
+        return tuple(
+            operation
+            for operation in open_calls(rows)
+            if isinstance(operation.origin, CodeRunOperationOrigin)
+            and (
+                operation.outlives_its_code
+                or (
+                    operation.phase is OperationPhase.EXECUTING
+                    and outlived_its_code(rows, operation)
+                )
+            )
+            # A setup outlives this Host while its Context stays open; the
+            # next start of the Context ends it.
+            and not (context_open and is_code_setup_call(operation))
+        )
 
     async def _settle_code_run(
         self,
@@ -945,8 +857,9 @@ class ContextLanes:
         *,
         namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
-        state = await self._contexts.current(self.context_id)
-        submission = state.code_runs.submission(settlement.claim.code_run_id)
+        submission = await self._read(
+            lambda rows: rows.get(CODE_RUN, str(settlement.claim.code_run_id))
+        )
         if settlement.outcome is CodeRunOutcome.INTERRUPTED:
             if (
                 submission is not None
@@ -1024,16 +937,16 @@ class ContextLanes:
         )
         return claim
 
-    async def _current_instance_flags(self, state: ContextState) -> RequestFlags | None:
+    async def _current_instance_flags(self, now: ContextNow) -> RequestFlags | None:
         """The Instance's flags, None while the Context may not be read."""
 
         try:
-            return instance_flags(await self._configurations.runtime_file_policy(state))
+            return instance_flags(await self._configurations.runtime_file_policy(now))
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             return None
 
     async def _authority_changed_since(
-        self, before: ContextState, policy: CurrentFilePolicy | None
+        self, before: ContextNow, policy: CurrentFilePolicy | None
     ) -> bool:
         """Whether what a start read of its Context's authority is out of date.
 
@@ -1041,7 +954,7 @@ class ContextLanes:
         """
 
         try:
-            now = await self._contexts.current(self.context_id)
+            now = await self._contexts.now(self.context_id)
             if now.record.declarations != before.record.declarations:
                 return True
             return (
@@ -1052,10 +965,12 @@ class ContextLanes:
             return False
 
     async def _cancel_obsolete_code_claim(self, claim: CodeRunClaim) -> bool:
-        current = await self._contexts.current(self.context_id)
+        lifecycle, goal = await self._read(
+            lambda rows: (rows.context.lifecycle, goal_revision(rows))
+        )
         if (
-            current.record.lifecycle is ContextLifecycle.OPEN
-            and claim.goal_revision == current.code_runs.goal_revision.value
+            lifecycle is ContextLifecycle.OPEN
+            and claim.goal_revision == goal
             and not self._stopping
         ):
             return False
@@ -1068,11 +983,16 @@ class ContextLanes:
         )
         return True
 
-    async def _name_cancelled_commands(self, state: ContextState) -> None:
+    async def _name_cancelled_commands(self) -> None:
         """Tell the Agent once which subscriptions a storage upgrade cancelled."""
 
-        cancelled = cancelled_commands_program(state.events)
+        if not self._cancelled_unnamed:
+            return
+        cancelled = await self._read(
+            lambda rows: cancelled_commands_program(rows.all(SUBSCRIPTION))
+        )
         if cancelled is None:
+            self._cancelled_unnamed = False
             return
         subscription_ids, program = cancelled
         command_id = CommandId(
@@ -1083,10 +1003,14 @@ class ContextLanes:
             )
         )
         code_run_id, _ = code_run_id_forms(command_id)
-        if (
-            state.code_runs.submission(code_run_id) is not None
-            or state.code_runs.settlement(code_run_id) is not None
-        ):
+        goal, submitted = await self._read(
+            lambda rows: (
+                goal_revision(rows),
+                rows.get(CODE_RUN_RECORD, str(code_run_id)),
+            )
+        )
+        if submitted is not None:
+            self._cancelled_unnamed = False
             return
         message_id = derive_message_id(CommandId(str(code_run_id)), 0)
         await self._submit_retry(
@@ -1104,7 +1028,7 @@ class ContextLanes:
                         inputs=CodeRuntimePreparation(
                             args=PythonValueGraph(payload=dump_namespace({}))
                         ),
-                        goal_revision=state.code_runs.goal_revision.value,
+                        goal_revision=goal,
                         title="Name the event subscriptions an update cancelled",
                     ),
                 ),
@@ -1112,13 +1036,15 @@ class ContextLanes:
             required_message_id=message_id,
         )
 
-    async def enqueue_event_code(self, state: ContextState) -> bool:
-        if state.record.paused:
+    async def enqueue_event_code(self) -> bool:
+        if (await self._contexts.now(self.context_id)).record.paused:
             return False
-        await self._name_cancelled_commands(state)
-        firings = dispatchable_firings(state)[:64]
-        for fire in firings:
-            subscription = state.events.require(fire.subscription_id).subscription
+        await self._name_cancelled_commands()
+        goal, firings = await self._read(
+            lambda rows: (goal_revision(rows), firings_to_start(rows, limit=64))
+        )
+        for fire, record in firings:
+            subscription = record.subscription
             command_id = event_code_command_id(fire.message_id)
             code_run_id, _ = fire.code_run_ids
             program = action_program(fire.action)
@@ -1143,7 +1069,7 @@ class ContextLanes:
                             inputs=CodeRuntimePreparation(
                                 args=PythonValueGraph(payload=dump_namespace(arguments))
                             ),
-                            goal_revision=state.code_runs.goal_revision.value,
+                            goal_revision=goal,
                             notify=subscription.notify,
                             title=subscription.name,
                             subscription_id=subscription.subscription_id,
@@ -1178,10 +1104,11 @@ class ContextLanes:
             async with AsyncExitStack() as residency, anyio.create_task_group() as runs:
                 try:
                     while not self._stopping:
-                        state = await self._contexts.current(self.context_id)
-                        if state.record.lifecycle is not ContextLifecycle.OPEN:
-                            if state.record.lifecycle is ContextLifecycle.CLOSING:
-                                await self._cancel_closing_code(state)
+                        work = await self._work()
+                        now = work.now
+                        if now.record.lifecycle is not ContextLifecycle.OPEN:
+                            if now.record.lifecycle is ContextLifecycle.CLOSING:
+                                await self._cancel_closing_code(work)
                             return
                         if (
                             execute is not None
@@ -1192,24 +1119,20 @@ class ContextLanes:
                             execute = None
                         if execute is None:
                             self._code_residency_broken = False
-                        unclaimed = state.code_runs.unclaimed()
+                        unclaimed = work.unclaimed
                         if not unclaimed:
                             try:
-                                dispatched = await self.enqueue_event_code(state)
+                                dispatched = await self.enqueue_event_code()
                             except ContextCommandRefused as error:
-                                current = await self._contexts.current(self.context_id)
+                                later = await self._work()
                                 if (
-                                    current.record.lifecycle
+                                    later.now.record.lifecycle
                                     is not ContextLifecycle.OPEN
                                 ):
                                     continue
-                                if (
-                                    current.code_runs.goal_revision
-                                    != state.code_runs.goal_revision
-                                    or (
-                                        isinstance(error, EventFiringDispatchRefused)
-                                        and current.log_position != state.log_position
-                                    )
+                                if later.goal_revision != work.goal_revision or (
+                                    isinstance(error, EventFiringDispatchRefused)
+                                    and later.now.position != now.position
                                 ):
                                     continue
                                 raise
@@ -1226,13 +1149,7 @@ class ContextLanes:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
-                                    state = await self._contexts.current(
-                                        self.context_id
-                                    )
-                                    if any(
-                                        operation.phase is not OperationPhase.SETTLED
-                                        for operation in state.current_operations.operations
-                                    ):
+                                    if await self._read(open_calls):
                                         continue
                                     if idle.cancelled_caught:
                                         await execute.close_sessions()
@@ -1242,14 +1159,20 @@ class ContextLanes:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
-                        security = code_run_security(state, submission)
+                        security, _reason = await self._read(
+                            partial(submitted_flags, code_run_id=submission.code_run_id)
+                        )
                         limit: CodeRunLimit | None = None
                         if self._code_running:
                             self._code_ended = anyio.Event()
-                            instance = await self._current_instance_flags(state)
+                            instance = await self._current_instance_flags(now)
                             if instance is not None:
-                                limit = limit_beside_running_code(
-                                    state, security, instance=instance
+                                limit = await self._read(
+                                    partial(
+                                        limit_beside_running_code,
+                                        flags=security,
+                                        instance=instance,
+                                    )
                                 )
                             if limit is not None:
                                 security = limit.flags
@@ -1260,13 +1183,13 @@ class ContextLanes:
                                 # settled, or the Context lost its authority.
                                 await _receive_unless(subscription, self._code_ended)
                                 continue
-                        control_revision = state.record.control_revision
+                        control_revision = now.record.control_revision
                         try:
                             async with self._code_value_lock:
                                 claim = await self._claim_code_run(submission, limit)
                         except ContextCommandRefused:
-                            current = await self._contexts.current(self.context_id)
-                            if current.record.lifecycle is not ContextLifecycle.OPEN:
+                            later = await self._contexts.now(self.context_id)
+                            if later.record.lifecycle is not ContextLifecycle.OPEN:
                                 continue
                             raise
                         if await self._cancel_obsolete_code_claim(claim):
@@ -1275,11 +1198,9 @@ class ContextLanes:
                         while opened is None:
                             current: CurrentFilePolicy | None = None
                             try:
-                                state = await self._contexts.current(self.context_id)
+                                now = await self._contexts.now(self.context_id)
                                 current = (
-                                    await self._configurations.runtime_file_policy(
-                                        state
-                                    )
+                                    await self._configurations.runtime_file_policy(now)
                                 )
                                 file_policy = with_run_security(current, security)
                                 process_policy = with_run_security(
@@ -1295,7 +1216,7 @@ class ContextLanes:
                                         and (
                                             file_policy.lineage.sandbox
                                             is not process_policy.lineage.sandbox
-                                            or not await execute.is_current(state)
+                                            or not await execute.is_current(now)
                                         )
                                     )
                                 ):
@@ -1327,7 +1248,7 @@ class ContextLanes:
                                 opened = execute
                             except Exception as error:
                                 changed = await self._authority_changed_since(
-                                    state, current
+                                    now, current
                                 )
                                 if not (changed and execute is not None):
                                     await residency.aclose()
@@ -1373,12 +1294,12 @@ class ContextLanes:
                 finally:
                     await subscription.aclose()
 
-    async def _cancel_closing_code(self, state: ContextState) -> None:
+    async def _cancel_closing_code(self, work: LaneWork) -> None:
         """Settle submitted code without starting any more execution."""
 
         for active in tuple(self._code_running.values()):
             active.cancel(_CODE_CONTEXT_CLOSING)
-        for submission in state.code_runs.unclaimed():
+        for submission in work.unclaimed:
             reason = submission.cancel_reason or _CODE_CONTEXT_CLOSING
             if submission.cancel_reason is None:
                 command_id = derive_downstream_command_id(
@@ -1458,7 +1379,6 @@ class ContextLanes:
                     CodeRunOutcome.CANCELLED,
                 }:
                     await self._reconcile_code_effects(
-                        await self._contexts.current(self.context_id),
                         claim,
                         # Code that failed or was cancelled leaves its process
                         # running, and with it the Handles it started.
@@ -1665,18 +1585,18 @@ class ContextLanes:
         if not running:
             return
         try:
-            state = await self._contexts.current(self.context_id)
+            work = await self._work()
         except ContextRuntimeUnavailableError:
             for active in running:
                 active.cancel("The Context execution authority became unavailable")
             return
-        if state.record.lifecycle is not ContextLifecycle.OPEN:
+        if work.now.record.lifecycle is not ContextLifecycle.OPEN:
             for active in running:
                 active.cancel(_CODE_CONTEXT_CLOSING)
             return
         policy: CurrentFilePolicy | None
         try:
-            state, policy = await self._configurations.runtime_file_authority(
+            _now, policy = await self._configurations.runtime_file_authority(
                 self.context_id
             )
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
@@ -1684,18 +1604,16 @@ class ContextLanes:
         try:
             # A goal revision changes the authority too; the revision may land
             # while the policy is read, and then it is the reason.
-            goal_revision = (
-                await self._contexts.current(self.context_id)
-            ).code_runs.goal_revision.value
+            work = await self._work()
         except ContextRuntimeUnavailableError:
-            goal_revision = state.code_runs.goal_revision.value
+            pass
         for active in running:
             claim = active.claim
-            submission = state.code_runs.running_submission(claim.claim_id)
+            submission = work.submission_of(claim)
             held = (
                 None if policy is None else with_run_security(policy, active.security)
             )
-            if claim.goal_revision != goal_revision:
+            if claim.goal_revision != work.goal_revision:
                 active.cancel(CODE_RUN_GOAL_CHANGED)
             elif held is None or not held.keeps_authority_of(active.policy):
                 active.cancel(
@@ -1703,7 +1621,7 @@ class ContextLanes:
                 )
             elif submission is not None and submission.cancel_reason is not None:
                 active.cancel(submission.cancel_reason)
-            elif state.record.last_cancel_revision > active.control_revision:
+            elif work.now.record.last_cancel_revision > active.control_revision:
                 active.cancel("The operator cancelled this CodeRun")
             else:
                 # What was widened here counts as held from now on, so taking
@@ -1719,16 +1637,16 @@ class ContextLanes:
     async def _recover(self) -> None:
         """Settle everything the last lifetime of these lanes left running."""
 
-        state = await self._supervised_state()
         if self._released_results is not None:
-            await self._released_results(state)
-        if state.code_runs.running:
+            await self._released_results(self.context_id)
+        running = (await self._work()).running
+        if running:
             positions = read_code_run_positions(
                 context_runtime_artifacts_root(self._instance_root, self.context_id)
             )
-            for claim in state.code_runs.running:
+            for claim in running:
                 await self._reconcile_code_effects(
-                    state, claim, process_lives=False, host_lives=False
+                    claim, process_lives=False, host_lives=False
                 )
                 await self._settle_code_run(
                     CodeRunSettlement(
@@ -1738,7 +1656,7 @@ class ContextLanes:
                         stopped_at=positions.get(str(claim.claim_id)),
                     )
                 )
-        await self._settle_lost_code_calls(state)
+        await self._settle_lost_code_calls()
         await self._end_interrupted_maintenance()
 
     async def run(
@@ -1784,7 +1702,7 @@ class ContextLanes:
                         self._reconcile_scope = reconcile
                         if self._abandon_reconcile:
                             reconcile.cancel()
-                        await self._reconcile(await self._supervised_state())
+                        await self._reconcile()
                     self._reconcile_scope = None
                     if self._stopping and self._dispatching is None:
                         break
@@ -2038,8 +1956,8 @@ class ContextScheduler:
             # Its actual exit must wake close reconciliation without a new fact.
             with anyio.CancelScope(shield=True):
                 try:
-                    state = await self._contexts.current(context_id)
-                    if state.record.lifecycle is ContextLifecycle.CLOSING:
+                    now = await self._contexts.now(context_id)
+                    if now.record.lifecycle is ContextLifecycle.CLOSING:
                         await self._contexts.request_close_reconciliation(context_id)
                 except Exception:
                     logger.exception(

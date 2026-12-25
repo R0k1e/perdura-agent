@@ -22,7 +22,7 @@ from perdura.infra.persistence.message_log.retired_waits_and_actions_upgrade imp
     retire_waits_and_event_actions,
 )
 from perdura.kernel.context.code_run_state import NeedsDecision
-from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
@@ -179,7 +179,7 @@ _CODE: JsonObject = {
 def test_a_cancelled_command_is_named_with_its_schedule(action: JsonObject) -> None:
     record = _upgraded(action, fire_count=1)
     assert record.status is EventSubscriptionStatus.CANCELLED
-    cancelled = cancelled_commands_program(EventState(subscriptions=(record,)))
+    cancelled = cancelled_commands_program((record,))
     assert cancelled is not None
     subscription_ids, program = cancelled
     assert subscription_ids == (record.subscription.subscription_id,)
@@ -195,11 +195,11 @@ def test_a_cancelled_command_is_named_with_its_schedule(action: JsonObject) -> N
 def test_a_finished_command_is_not_named(facts: dict[str, object]) -> None:
     record = _upgraded(_SPAWN, **facts)
     assert record.status is not EventSubscriptionStatus.ACTIVE
-    assert cancelled_commands_program(EventState(subscriptions=(record,))) is None
+    assert cancelled_commands_program((record,)) is None
 
 
 def test_a_command_still_due_at_its_last_firing_is_named() -> None:
     record = _upgraded(
         _SPAWN, fire_count=2, pending_spawn_fire_id="fired", pending_spawn_fired_at=1.0
     )
-    assert cancelled_commands_program(EventState(subscriptions=(record,))) is not None
+    assert cancelled_commands_program((record,)) is not None

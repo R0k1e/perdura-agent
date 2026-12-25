@@ -118,7 +118,7 @@ async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
     for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
         record = restored.events.require(subscription_id)
         assert record.status is EventSubscriptionStatus.CANCELLED
-    named = cancelled_commands_program(restored.events)
+    named = cancelled_commands_program(restored.events.subscriptions)
     assert named is not None
     subscription_ids, program = named
     assert set(subscription_ids) == {FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION}

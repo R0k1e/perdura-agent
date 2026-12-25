@@ -34,12 +34,14 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import INFERENCE
+from perdura.kernel.inbox.claims import goal_revision
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.syscall.interrupted_operation_recovery import (
@@ -62,24 +64,24 @@ class NativeExecutionConfigurationChecks:
     async def require_context_access(self, context_id: ContextId) -> None:
         if context_id != self.owner:
             raise ValueError("Unexpected Context execution owner")
-        state = await self.contexts.snapshot(context_id)
+        state = await self.contexts.now(context_id)
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         """This fixture's runtime loads no Plugin package."""
 
-    async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def runtime_file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         if state.record.context_id != self.owner:
             raise PermissionError("The execution fixture owns another Context")
-        current = await self.contexts.snapshot(self.owner)
+        current = await self.contexts.now(self.owner)
         if current.record != state.record:
             raise ContextCommandRefused(
                 "Context changed while freezing File permissions"
             )
         records = [current.record]
         while records[0].parent_context_id is not None:
-            parent = await self.contexts.snapshot(records[0].parent_context_id)
+            parent = await self.contexts.now(records[0].parent_context_id)
             records.insert(0, parent.record)
         return CurrentFilePolicy(
             instance_id=LOCAL_INSTANCE_ID,
@@ -90,19 +92,21 @@ class NativeExecutionConfigurationChecks:
 
     async def runtime_file_authority(
         self, context_id: ContextId
-    ) -> tuple[ContextState, CurrentFilePolicy]:
-        state = await self.contexts.snapshot(context_id)
+    ) -> tuple[ContextNow, CurrentFilePolicy]:
+        state = await self.contexts.now(context_id)
         return state, await self.runtime_file_policy(state)
 
     async def inference_execution(
-        self, state: ContextState, inference_id: OperationId
+        self, context_id: ContextId, inference_id: OperationId
     ) -> InferenceExecution:
         """The fixture's Inferences run under the Context's current lineage."""
 
-        admission = state.code_runs.inference_admission(inference_id)
+        admission = await self.contexts.read(
+            context_id, lambda rows: rows.get(INFERENCE, str(inference_id))
+        )
         if admission is None:
             raise LookupError("Inference does not belong to this Context")
-        policy = await self.runtime_file_policy(state)
+        _now, policy = await self.runtime_file_authority(context_id)
         return InferenceExecution(
             admission=admission, configuration=resolve_context(policy.lineage)
         )
@@ -139,7 +143,7 @@ class CallbackCodeRuns:
     def loop_block(self) -> CodeRunLoopBlock | None:
         return None
 
-    async def is_current(self, state: ContextState) -> bool:
+    async def is_current(self, state: ContextNow) -> bool:
         del state
         return True
 
@@ -168,14 +172,14 @@ def build_native_scheduler(
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextScheduler:
     async def finish_inference(
-        state: ContextState, execution: InferenceExecution
+        _context_id: ContextId, execution: InferenceExecution
     ) -> None:
         origin = execution.admission.origin
         await record_inference_end(
             contexts,
             context_id=owner,
             inference_id=origin.operation_id,
-            goal_revision=state.code_runs.goal_revision.value,
+            goal_revision=await contexts.read(owner, goal_revision),
             completion=ModelCompletion(usage=UsageMetrics(), finish_reason="stop"),
             inference_origin=origin,
             occurred_at=clock(),

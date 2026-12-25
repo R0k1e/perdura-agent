@@ -14,7 +14,7 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 
 # The one source Personal watches: the messages it receives. Timer, file,
 # webhook and WorkItem sources are continuing work, which belongs to a
@@ -88,13 +88,13 @@ CANCELLED_COMMAND_ACTION = "perdura_cancelled_command"
 
 
 def cancelled_commands_program(
-    events: EventState,
+    subscriptions: tuple[EventSubscriptionRecord, ...],
 ) -> tuple[tuple[SubscriptionId, ...], str] | None:
     """The subscriptions an upgrade cancelled, and code that names them once."""
 
     cancelled = tuple(
         (record.subscription.subscription_id, record.subscription.action.code)
-        for record in events.subscriptions
+        for record in subscriptions
         if record.cancelled
         and record.subscription.action is not None
         and record.subscription.action.name == CANCELLED_COMMAND_ACTION
