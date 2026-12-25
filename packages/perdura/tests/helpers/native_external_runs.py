@@ -53,7 +53,7 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
 )
-from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_artifacts import context_actor_artifacts
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -66,11 +66,7 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileSto
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.creation import ACTIVATE_CONTEXT_CREATION
-from perdura.kernel.context.definitions import (
-    select_context_resources,
-)
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.context_provisioning_commands import PROVISION_CONTEXT
@@ -79,7 +75,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
@@ -205,11 +200,9 @@ def _core_bindings(packages: tuple[PluginPackage, ...]) -> tuple[PluginBinding, 
     )
 
 
-def _verify_context_resource(root, record, state):
-    if not isinstance(state, ContextState):
-        raise ValueError("Context resource integrity requires Context state")
+def _verify_context_resource(root, context_id, record):
     return ContentAddressedResourceStore(
-        context_resources_root(root, state.record.context_id)
+        context_resources_root(root, context_id)
     ).verify(record)
 
 
@@ -300,7 +293,7 @@ async def native_external_runs(
                     configuration,
                     backend,
                     SameRunSecretWrites(
-                        lambda owner: contexts.resident_state(owner), backend
+                        lambda owner: contexts.now_at_once(owner), backend
                     ),
                 ),
             ) as packages:
@@ -309,15 +302,12 @@ async def native_external_runs(
                     if execution_config is not None
                     else ExecutionConfig(runtime_operation_timeout_seconds=5)
                 )
-                artifacts = NativeContextArtifactsFactory(
+                artifacts = context_actor_artifacts(
                     instance_state=lambda: actor.state,
                     builtin_names=frozenset(
                         PluginName(package.manifest.name) for package in core
                     ),
-                    resource_dependencies=ResourceCommandDependencies(
-                        state_selector=select_context_resources,
-                        integrity_validator=partial(_verify_context_resource, root),
-                    ),
+                    bytes_match=partial(_verify_context_resource, root),
                     skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
@@ -459,9 +449,7 @@ async def native_external_runs(
                         ),
                     )
                     conversation = ContextConversationDispatcher(
-                        definitions=lambda context_id: contexts.artifacts_for(
-                            context_id
-                        ).message_definitions,
+                        definitions=lambda _context_id: contexts.message_definitions,
                         contexts=contexts,
                         commands=commands,
                         configurations=configurations,

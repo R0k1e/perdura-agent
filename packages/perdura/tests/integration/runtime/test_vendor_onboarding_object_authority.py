@@ -59,7 +59,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferenceExecution
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -520,23 +519,23 @@ def _prepare_after_the_kickoff(
     read = ContextRuntimeQueries.inference_execution
 
     async def read_after_the_kickoff(
-        self: ContextRuntimeQueries, state: ContextState, inference_id: OperationId
+        self: ContextRuntimeQueries, context_id: ContextId, inference_id: OperationId
     ) -> InferenceExecution:
-        if str(state.record.context_id) == owner:
-            subscription = runtime.subscribe(state.record.context_id)
+        if str(context_id) == owner:
+            subscription = runtime.subscribe(context_id)
             try:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not any(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == "vendor-kickoff"
-                        for message in runtime.resident_state(
-                            state.record.context_id
-                        ).communication.messages
+                        for message in (
+                            await view_context(runtime, context_id)
+                        ).messages
                     ):
                         await subscription.receive()
             finally:
                 await subscription.aclose()
-        return await read(self, state, inference_id)
+        return await read(self, context_id, inference_id)
 
     monkeypatch.setattr(
         ContextRuntimeQueries, "inference_execution", read_after_the_kickoff

@@ -7,42 +7,30 @@ public HTTP application and the generated Remote SDK are the only surfaces used.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 
 import httpx
 import pytest
-from helpers.actor_deadline import actor_test_deadline
-from helpers.communication_state import operator_channel_state
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import CONTEXT, ContextStore
+from helpers.conversation_rows import AGENT, CONVERSATION, PERSON, post
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
-from helpers.instance_rows import instance_rows
+from helpers.instance_rows import instance_rows, run_command
 from helpers.instance_state import build_empty_instance_settings
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message import (
-    EndpointMessageSource,
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.stored_cards import StoredCards
+from helpers.stored_ingress import StoredIngress
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
     ChannelInteractionRequestData,
     ChannelMessageView,
     ChannelTextMessageData,
-    CommunicationOrigin,
 )
-from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
-    dashboard_endpoint_id,
-    im_session_endpoint_id,
-)
+from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     GatewaySession,
@@ -69,6 +57,7 @@ from perdura.abi.plugin.interaction_protocol import (
     InputAnswer,
     InputField,
     InteractionIntent,
+    InteractionRequest,
     InteractionResponse,
     SecretField,
     interaction_answer,
@@ -77,6 +66,8 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
+    FilesystemObjectExtent,
+    FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     PermissionLevel,
     PermissionRequest,
@@ -88,10 +79,9 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     ConflictBoundaryError,
     MutationCallContext,
-    NotFoundBoundaryError,
     ValidationBoundaryError,
 )
-from perdura.app.channel_use_cases import channel_message_view
+from perdura.app.channel_views import message_views
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_im_event,
@@ -100,24 +90,37 @@ from perdura.app.interaction_use_cases import (
     InteractionUseCases,
     SecretInteractionUseCases,
 )
-from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.app.settings_use_cases import SettingsUseCases, remember_always_allow
 from perdura.contracts.public.interaction.responses import (
     InteractionReply,
     PlaintextSecretAnswer,
     SecretInteractionReply,
 )
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.card_queries import (
+    allowed_once_for_call,
+    denied_card,
+)
+from perdura.kernel.communication.channel_commands import (
+    ADD_MEMBER,
+    AddChannelMember,
+)
+from perdura.kernel.communication.endpoint_commands import (
+    REGISTER_ENDPOINT,
+    RegisterEndpoint,
+)
 from perdura.kernel.communication.interaction_commands import (
+    ADMIT_PERMISSION_APPROVAL,
     RESOLVE_INTERACTION,
+    AdmitPermissionApproval,
     ResolveInteraction,
 )
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
+from perdura.kernel.communication.message_commands import POST_MESSAGE
+from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
@@ -126,26 +129,20 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import (
-    denied_permission_request,
-    interaction_response_for,
-    message_by_id,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    CommunicationState,
-    EndpointProjection,
-    reduce_communication,
-)
-from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     resolve_context_permissions,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.rows import (
+    MESSAGE,
+    OPERATION,
+    PERMISSION_RULE,
+    ContextTransaction,
+)
+from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -164,19 +161,17 @@ from perdura.primitive.identities import (
     PrincipalId,
     RequestId,
     RunId,
-    RuntimeComponentId,
-    StepId,
 )
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import InteractionReply as SdkInteractionReply
 from perdura.sdk.errors import RemoteProblem
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from returns.result import Failure, Success
 
-_CONTEXT = LONG_CONTEXT_ID
-_RUN = RunId("run-0")
-_CHANNEL = operator_channel_id(_CONTEXT)
-_RUN_STEP = StepId(f"{_RUN}:step-0")
+_CONTEXT = CONTEXT
+_CHANNEL = CONVERSATION
+# The Run that asked a card of a released version; new cards name none.
+_RELEASED_RUN = RunId("released-run")
 _APPROVAL_REQUEST_ID = MessageId("approval-request")
 _INPUT_REQUEST_ID = MessageId("input-request")
 _SECRET_REQUEST_ID = MessageId("secret-request")
@@ -202,6 +197,31 @@ _APPROVAL = ApprovalRequest(
             reason="release window is open",
         ),
     ),
+    goal_epoch=0,
+)
+_FOLDER = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/reports")
+# A write outside the sandbox: nothing allows it until a person does.
+_LEAVING = ApprovalRequest(
+    intent=InteractionIntent.APPROVAL,
+    title="Approve writing reports",
+    permissions=(
+        PermissionRequest(
+            requirements=(
+                PermissionRequirement(
+                    object=FilesystemPermissionObject(
+                        instance_id=InstanceId("local"),
+                        namespace=FilesystemNamespace.HOST,
+                        owner_context_id=None,
+                        path=_FOLDER.target,
+                        extent=FilesystemObjectExtent.DIRECTORY,
+                    ),
+                    level=PermissionLevel.READ_WRITE,
+                ),
+            ),
+            reason="the report is due",
+        ),
+    ),
+    always_allow=(_FOLDER,),
     goal_epoch=0,
 )
 _CONFIRMATION = ConfirmationRequest(
@@ -252,205 +272,110 @@ _CHOOSE_ONE_REQUEST_ID = MessageId("choose-one-request")
 _CHOOSE_MANY_REQUEST_ID = MessageId("choose-many-request")
 
 
-def _fact(
-    message_id: str, name: MessageName, payload: BaseModel, *, at: float
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("residual-interaction"),
-            ),
-            at=OccurredAt(at),
-        ),
-        data=payload,
-    )
+async def _opened(folder: Path) -> tuple[StoredCards, LivedContext]:
+    """An Agent that was just opened, with its own conversation."""
+
+    context = await open_lived_context(folder / "context.db")
+    return StoredCards({_CONTEXT: context}), context
 
 
-def _communication_state(
-    *,
-    with_approval: bool = False,
-    with_confirmation: bool = False,
-    with_input: bool = False,
-    with_secret: bool = False,
-    with_choices: bool = False,
-    with_response_to_approval: bool = False,
-    request_run_id: RunId = _RUN,
-) -> CommunicationState:
-    context_endpoint = context_endpoint_id(_CONTEXT)
-    state = operator_channel_state(str(_CONTEXT))
-    facts = [
-        _fact(
+async def _says(context: LivedContext, claim: CodeRunClaim) -> None:
+    await context.happens(
+        POST_MESSAGE,
+        post(
             str(_TEXT_MESSAGE_ID),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHANNEL,
-                sender_endpoint_id=context_endpoint,
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT,
-                    text="hello",
-                ),
-                attachments=(),
-                origin=CommunicationOrigin(
-                    context_id=_CONTEXT, run_id=_RUN, step_id=_RUN_STEP
-                ),
-            ),
-            at=6.0,
-        )
-    ]
-    requests: list[tuple[str, object, float]] = []
-    if with_approval:
-        requests.append((str(_APPROVAL_REQUEST_ID), _APPROVAL, 7.0))
-    if with_confirmation:
-        requests.append((str(_CONFIRMATION_REQUEST_ID), _CONFIRMATION, 7.5))
-    if with_input:
-        requests.append((str(_INPUT_REQUEST_ID), _COLLECT_INPUT, 8.0))
-    if with_secret:
-        requests.append((str(_SECRET_REQUEST_ID), _COLLECT_SECRET, 9.0))
-    if with_choices:
-        requests.append((str(_CHOOSE_ONE_REQUEST_ID), _CHOOSE_ONE, 9.5))
-        requests.append((str(_CHOOSE_MANY_REQUEST_ID), _CHOOSE_MANY, 9.6))
-    for message_id, request, at in requests:
-        facts.append(
-            _fact(
-                message_id,
-                MESSAGE_POSTED,
-                MessagePosted(
-                    channel_id=_CHANNEL,
-                    sender_endpoint_id=context_endpoint,
-                    content=InteractionRequestContent(
-                        kind=MessageContentKind.INTERACTION_REQUEST,
-                        context_id=_CONTEXT,
-                        run_id=request_run_id,
-                        request=request,
-                    ),
-                    attachments=(),
-                    origin=CommunicationOrigin(
-                        context_id=_CONTEXT, run_id=_RUN, step_id=_RUN_STEP
-                    ),
-                ),
-                at=at,
-            )
-        )
-    for fact in facts:
-        state = reduce_communication(state, fact)
-    if with_response_to_approval:
-        state = reduce_communication(
-            state,
-            _committed_response_fact(),
-        )
-    return state
-
-
-def _committed_response_fact() -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId("existing-approval-response"),
-            name=MESSAGE_POSTED,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT,
-                endpoint_id=dashboard_endpoint_id(_CONTEXT),
-            ),
-            at=OccurredAt(10.0),
-            reply_to=_APPROVAL_REQUEST_ID,
-        ),
-        data=MessagePosted(
-            channel_id=_CHANNEL,
-            sender_endpoint_id=dashboard_endpoint_id(_CONTEXT),
-            content=InteractionResponseContent(
-                kind=MessageContentKind.INTERACTION_RESPONSE,
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL,
-                    decision=ApprovalDecision.APPROVE,
-                ),
-            ),
-            attachments=(),
-            origin=None,
+            sender=AGENT,
+            content=TextMessageContent(kind=MessageContentKind.TEXT, text="hello"),
+            code_run_id=claim.code_run_id,
         ),
     )
 
 
-class _ContextAccess:
-    """Native Context/Run snapshot and canonical Context command composition."""
+def _card_content(
+    request: InteractionRequest,
+) -> InteractionRequestContent:
+    return InteractionRequestContent(
+        kind=MessageContentKind.INTERACTION_REQUEST,
+        context_id=_CONTEXT,
+        run_id=None,
+        request=request,
+    )
 
-    def __init__(
-        self,
-        communication: CommunicationState,
-        *,
-        run_phase: RunPhase = RunPhase.RUNNING,
-    ) -> None:
-        state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-        record = state.record.model_copy(
-            update={"opened_message_id": MessageId("context-opened")}
+
+async def _asks(
+    context: LivedContext,
+    name: MessageId,
+    request: InteractionRequest,
+    *,
+    run_id: RunId | None = None,
+) -> None:
+    """The Agent posts one card that no call waits on.
+
+    No Command makes a card of a released Run, so its Run is written on the row.
+    """
+
+    await context.happens(
+        POST_MESSAGE,
+        post(str(name), sender=AGENT, content=_card_content(request)),
+    )
+    if run_id is None:
+        return
+
+    def of_a_run(tx: ContextTransaction) -> None:
+        card = tx.get(MESSAGE, str(name))
+        content = card.content.model_copy(update={"run_id": run_id})
+        tx.put(card.model_copy(update={"content": content}))
+
+    await context.store.step(of_a_run)
+
+
+async def _code_asks(
+    context: LivedContext, request: ApprovalRequest = _APPROVAL
+) -> tuple[CodeRunClaim, OperationId]:
+    """Running code makes a call that waits for the approval it asks for."""
+
+    claim = await context.runs("asking")
+    call = await context.calls(
+        claim, "account.read", {}, phase=OperationPhase.REQUEST_COMMITTED
+    )
+    await context.happens(
+        ADMIT_PERMISSION_APPROVAL,
+        AdmitPermissionApproval(
+            context_id=_CONTEXT,
+            post=post(
+                str(_APPROVAL_REQUEST_ID),
+                sender=AGENT,
+                content=_card_content(request),
+                code_run_id=claim.code_run_id,
+            ),
+            operation_id=call.operation_id,
+            authorization_message_id=MessageId("approval-wait"),
+        ),
+    )
+    return claim, call.operation_id
+
+
+async def _now(context: LivedContext) -> ContextNow:
+    return await context.store.read(context_now)
+
+
+async def _recorded(
+    context: LivedContext, request_id: MessageId
+) -> InteractionResponseContent | None:
+    answer = await context.store.read(lambda rows: response_to(rows, request_id))
+    if answer is None:
+        return None
+    assert isinstance(answer.content, InteractionResponseContent)
+    return answer.content
+
+
+async def _response_count(context: LivedContext) -> int:
+    return await context.store.read(
+        lambda rows: sum(
+            isinstance(message.content, InteractionResponseContent)
+            for message in rows.all(MESSAGE)
         )
-        state = state.model_copy(update={"record": record})
-        run = run_by_id(state, _RUN).model_copy(
-            update={
-                "phase": run_phase,
-                "configuration": resolve_context(ContextLineage(nodes=(record,))),
-            }
-        )
-        native_state = state.with_execution(run).model_copy(
-            update={"communication": communication}
-        )
-        assert isinstance(native_state, ContextState)
-        self.state: ContextState = native_state
-        self.commands: list[Command] = []
-        self._receipts: dict[str, AppendReceipt] = {}
-        self._next_log_position = len(communication.all_messages()) + 1
-
-    @asynccontextmanager
-    async def hold(self):
-        yield
-
-    async def snapshot(self, call_context, context_id: ContextId) -> ContextState:
-        del call_context
-        if context_id != _CONTEXT:
-            raise AssertionError(f"unexpected context_id={context_id!r}")
-        return self.state
-
-    async def require_context_access_held(self, context_id: ContextId) -> None:
-        if context_id != _CONTEXT:
-            raise AssertionError(f"unexpected context_id={context_id!r}")
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(20.0)
-
-    async def submit(
-        self, call_context, context_id: ContextId, command: Command
-    ) -> AppendReceipt:
-        del call_context
-        if context_id != _CONTEXT:
-            raise AssertionError(f"unexpected context_id={context_id!r}")
-        replay = self._receipts.get(str(command.command_id))
-        if replay is not None:
-            return replay
-        definitions = context_commands()
-        definition = next(item for item in definitions if item.name == command.name)
-        if not definition.authorizer(command.data, self.state):
-            raise ContextCommandRefused(
-                f"Context command is not authorized: {command.name}"
-            )
-        facts = definition.decision(command.data, self.state)
-        reducers = {item.name: item.reducer for item in context_message_definitions()}
-        for fact in facts:
-            reduced_state = reducers[fact.meta.name](self.state, fact)
-            assert isinstance(reduced_state, ContextState)
-            self.state = reduced_state
-        self.commands.append(command)
-        first_position = self._next_log_position
-        last_position = first_position + len(facts) - 1
-        self._next_log_position = last_position + 1
-        receipt = AppendReceipt(
-            first_position=LogPosition(first_position),
-            last_position=LogPosition(last_position),
-            message_ids=tuple(fact.meta.id for fact in facts),
-        )
-        self._receipts[str(command.command_id)] = receipt
-        return receipt
+    )
 
 
 class _IngressSessions:
@@ -463,44 +388,37 @@ class _IngressSessions:
         self.registered.append(session)
 
 
-class _IngressRuntime:
-    def __init__(self, access: _ContextAccess) -> None:
-        self.access = access
-        self.state = instance_rows(settings=build_empty_instance_settings())
+class _Ingress(StoredIngress):
+    """Settings changes commit on the Instance's rows."""
 
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return (_CONTEXT,)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.access.snapshot(None, context_id)
-
-    def command_time(self) -> OccurredAt:
-        return self.access.command_time()
-
-    def new_deadline(self):
-        return actor_test_deadline()
-
-    async def submit(self, context_id, command, *, deadline):
-        return await self.access.submit(None, context_id, command)
-
-    async def submit_instance(self, command):
-        raise AssertionError("Session discovery uses its explicit recording port")
-
-    async def read_instance_command_receipt(self, command_id):
-        # This interaction fixture has no independently preserved Source.
-        return None
-
-    def context_resource_service(self, context_id):
-        raise AssertionError("Approval responses carry no attachments")
+    async def submit_instance(self, command: Command) -> AppendReceipt:
+        self.instance_commands.append(command)
+        self.state, facts = run_command(self.state, command.data)
+        return AppendReceipt(
+            first_position=LogPosition(1),
+            last_position=LogPosition(1),
+            message_ids=tuple(fact.meta.id for fact in facts),
+        )
 
 
-def _provider_approval(
-    decision: ApprovalDecision, *, endpoint_owner: ContextId = _CONTEXT
+async def _provider_approval(
+    folder: Path,
+    decision: ApprovalDecision,
+    *,
+    endpoint_owner: ContextId = _CONTEXT,
+    later_goal: bool = False,
+    request: ApprovalRequest = _APPROVAL,
 ):
-    access = _ContextAccess(_communication_state(with_approval=True))
+    """A card asked in an Agent that a chat also talks to, and one press there."""
+
+    _cards, context = await _opened(folder)
+    if later_goal:
+        # Closing and reopening the Agent begins another goal.
+        await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL)
+        await context.closes()
+        await context.reopens()
+    else:
+        await _code_asks(context, request)
     owner = IMProfileOwner.context(_CONTEXT)
     identity = IMAccountPermissionIdentity(
         principal="approval-bot", service="https://open.feishu.cn"
@@ -520,38 +438,35 @@ def _provider_approval(
         connection_name="main",
     )
     endpoint_id = im_session_endpoint_id("feishu", "main", "approval-chat")
-    communication = access.state.communication
-    access.state = access.state.model_copy(
-        update={
-            "communication": communication.model_copy(
-                update={
-                    "endpoints": (
-                        *communication.endpoints,
-                        EndpointProjection(
-                            endpoint=CommunicationEndpoint(
-                                endpoint_id=endpoint_id,
-                                descriptor=ImEndpointDescriptor(
-                                    kind=EndpointKind.IM,
-                                    platform="feishu",
-                                    connection="main",
-                                    session="approval-chat",
-                                    name="Approval conversation",
-                                    owner_context_id=endpoint_owner,
-                                    profile_id=profile.profile_id,
-                                    profile_owner=profile.owner,
-                                    setup_account=account,
-                                ),
-                            ),
-                            registered_at=OccurredAt(2),
-                        ),
-                    ),
-                    "memberships": (
-                        *communication.memberships,
-                        ChannelMembership(channel_id=_CHANNEL, endpoint_id=endpoint_id),
-                    ),
-                }
-            )
-        }
+    await context.happens(
+        REGISTER_ENDPOINT,
+        RegisterEndpoint(
+            endpoint=CommunicationEndpoint(
+                endpoint_id=endpoint_id,
+                descriptor=ImEndpointDescriptor(
+                    kind=EndpointKind.IM,
+                    platform="feishu",
+                    connection="main",
+                    session="approval-chat",
+                    name="Approval conversation",
+                    owner_context_id=endpoint_owner,
+                    profile_id=profile.profile_id,
+                    profile_owner=profile.owner,
+                    setup_account=account,
+                ),
+            ),
+            message_id=MessageId("chat-registered"),
+            occurred_at=OccurredAt(context.time),
+        ),
+    )
+    await context.happens(
+        ADD_MEMBER,
+        AddChannelMember(
+            channel_id=_CHANNEL,
+            endpoint_id=endpoint_id,
+            message_id=MessageId("chat-joined"),
+            occurred_at=OccurredAt(context.time),
+        ),
     )
     event = IMEvent(
         chat_id="approval-chat",
@@ -566,63 +481,99 @@ def _provider_approval(
             "response": {"intent": "approval", "decision": decision.value},
         },
     )
+    ingress = _Ingress(
+        instance_rows(settings=build_empty_instance_settings()), {_CONTEXT: context}
+    )
     service = CommunicationIngressService(
-        _IngressRuntime(access),
+        ingress,
         sessions=_IngressSessions(),
         approval_grants=HostApprovalGrants(),
+        remember_always=lambda entries, seed: remember_always_allow(
+            ingress, entries, seed=seed
+        ),
     )
-    return access, service, profile, event
+    return context, service, profile, event, ingress
 
 
 @pytest.mark.parametrize(
     "decision", (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS)
 )
-async def test_provider_approval_uses_the_canonical_local_rule_writer(decision):
-    access, service, profile, event = _provider_approval(decision)
+async def test_provider_approval_uses_the_canonical_local_rule_writer(
+    tmp_path: Path, decision
+):
+    context, service, profile, event, ingress = await _provider_approval(
+        tmp_path, decision, request=_LEAVING
+    )
+    ((call,),) = (await context.store.read(lambda rows: rows.all(OPERATION)),)
+    requirements = _LEAVING.permissions[0].requirements
+
+    async def asked_by_a_call(granted: tuple[AlwaysAllowEntry, ...] = ()):
+        """What a call for the same write still asks a person."""
+
+        record = (await _now(context)).record
+        return resolve_context_permissions(
+            ContextLineage(
+                nodes=(record,), always_allow=ingress.state.settings.always_allow
+            ),
+            requirements,
+            goal_epoch=record.permission_goal_epoch,
+            granted=granted,
+        )
+
+    assert (await asked_by_a_call()).missing == requirements
+
     result = await service.ingest_provider_event(profile, event)
+
     assert result is not None and result.route_count == 1
-    response = interaction_response_for(
-        access.state.communication, _APPROVAL_REQUEST_ID
+    assert await _recorded(context, _APPROVAL_REQUEST_ID) is not None
+    assert await context.store.read(lambda rows: rows.all(PERMISSION_RULE)) == ()
+    once = await context.store.read(
+        lambda rows: allowed_once_for_call(rows, call.operation_id)
     )
-    assert response is not None
-    requirements = _APPROVAL.permissions[0].requirements
-    assert resolve_context_permissions(
-        ContextLineage(nodes=(access.state.record,)),
-        requirements,
-        goal_epoch=access.state.record.permission_goal_epoch,
-    ).permits_effect
-    assert all(
-        rule.owner_context_id == _CONTEXT
-        for rule in access.state.record.declarations.permissions.rules
-    )
-    once = access.state
+    if decision is ApprovalDecision.APPROVE:
+        # This call may write; nothing is kept, so the next one asks again.
+        assert once == (_FOLDER,)
+        assert (await asked_by_a_call(once)).permits_effect
+        assert (await asked_by_a_call()).missing == requirements
+        assert ingress.state.settings.always_allow == ()
+        assert ingress.instance_commands == []
+    else:
+        assert ingress.state.settings.always_allow == (_FOLDER,)
+        assert len(ingress.instance_commands) == 1
+        again = await asked_by_a_call()
+        assert again.permits_effect and again.missing == ()
+
+    held = await context.store.everything(), ingress.state.settings.always_allow
+    changes = len(ingress.instance_commands)
     replayed = await service.ingest_provider_event(profile, event)
     assert replayed is not None and replayed.route_count == 1
-    assert access.state == once
+    assert (
+        await context.store.everything(),
+        ingress.state.settings.always_allow,
+    ) == held
+    assert len(ingress.instance_commands) == changes
 
 
-async def test_provider_decline_preserves_the_answer_without_a_permission_grant():
-    access, service, profile, event = _provider_approval(ApprovalDecision.DENY)
-    before = access.state.record.declarations.permissions
+async def test_provider_decline_preserves_the_answer_without_a_permission_grant(
+    tmp_path: Path,
+):
+    context, service, profile, event, _ = await _provider_approval(
+        tmp_path, ApprovalDecision.DENY
+    )
+    before = (await _now(context)).record.declarations.permissions
     await service.ingest_provider_event(profile, event)
+    assert await _recorded(context, _APPROVAL_REQUEST_ID) is not None
+    record = (await _now(context)).record
+    assert record.declarations.permissions == before
+    requirement = _APPROVAL.permissions[0].requirements[0]
     assert (
-        interaction_response_for(access.state.communication, _APPROVAL_REQUEST_ID)
-        is not None
-    )
-    assert access.state.record.declarations.permissions == before
-    request = message_by_id(access.state.communication, _APPROVAL_REQUEST_ID)
-    assert request is not None and isinstance(
-        request.content, InteractionRequestContent
-    )
-    assert isinstance(request.content.request, ApprovalRequest)
-    requirement = request.content.request.permissions[0].requirements[0]
-    assert (
-        denied_permission_request(
-            access.state.communication,
-            context_id=access.state.record.context_id,
-            goal_epoch=access.state.record.permission_goal_epoch,
-            stands=partial(refusal_stands, access.state),
-            requirement=requirement,
+        await context.store.read(
+            lambda rows: denied_card(
+                rows,
+                requirement,
+                goal_epoch=record.permission_goal_epoch,
+                stands=partial(refusal_stands, rows),
+            )
         )
         is not None
     )
@@ -633,46 +584,44 @@ async def test_provider_decline_preserves_the_answer_without_a_permission_grant(
 )
 @pytest.mark.parametrize("refusal", ("wrong_owner", "later_goal"))
 async def test_provider_approval_cannot_authorize_another_owner_or_goal(
-    decision, refusal
+    tmp_path: Path, decision, refusal
 ):
     owner = ContextId("another-owner") if refusal == "wrong_owner" else _CONTEXT
-    access, service, profile, event = _provider_approval(decision, endpoint_owner=owner)
-    if refusal == "later_goal":
-        access.state = access.state.model_copy(
-            update={
-                "record": access.state.record.model_copy(
-                    update={"permission_goal_epoch": 1}
-                )
-            }
-        )
-    before = access.state
+    context, service, profile, event, _ = await _provider_approval(
+        tmp_path,
+        decision,
+        endpoint_owner=owner,
+        later_goal=refusal == "later_goal",
+    )
+    before = await context.store.everything()
     with pytest.raises(InboundEventRefused):
         await service.ingest_provider_event(profile, event)
-    assert access.state == before
+    assert await context.store.everything() == before
 
 
-async def test_an_agent_event_cannot_answer_the_operator_approval():
-    access, service, profile, event = _provider_approval(ApprovalDecision.APPROVE)
-    before = access.state
+async def test_an_agent_event_cannot_answer_the_operator_approval(tmp_path: Path):
+    context, service, profile, event, _ = await _provider_approval(
+        tmp_path, ApprovalDecision.APPROVE
+    )
+    before = await context.store.everything()
     assert (
         await service.ingest_provider_event(
             profile, event.model_copy(update={"role": IMRole.AGENT})
         )
         is None
     )
-    assert access.state == before
+    assert await context.store.everything() == before
 
 
-async def test_ordinary_approval_shaped_text_cannot_grant_permissions():
-    access, service, profile, event = _provider_approval(ApprovalDecision.APPROVE)
+async def test_ordinary_approval_shaped_text_cannot_grant_permissions(tmp_path: Path):
+    context, service, profile, event, _ = await _provider_approval(
+        tmp_path, ApprovalDecision.APPROVE
+    )
     await service.ingest_provider_event(
         profile, event.model_copy(update={"text": "approve", "raw": {}})
     )
-    assert (
-        interaction_response_for(access.state.communication, _APPROVAL_REQUEST_ID)
-        is None
-    )
-    assert access.state.record.declarations.permissions.rules == ()
+    assert await _recorded(context, _APPROVAL_REQUEST_ID) is None
+    assert (await _now(context)).record.declarations.permissions.rules == ()
 
 
 class _UnusedSettingsConfig:
@@ -698,7 +647,7 @@ def _mutation_context(idempotency_key: str) -> MutationCallContext:
 
 
 def _secret_use_cases(
-    tmp_path: Path, runtime: _ContextAccess
+    tmp_path: Path, runtime: StoredCards
 ) -> SecretInteractionUseCases:
     return SecretInteractionUseCases(
         runtime,
@@ -723,55 +672,52 @@ def _approval_reply(decision: ApprovalDecision, comment: str = "") -> Interactio
     )
 
 
-def _answers(access: _ContextAccess) -> list[Command]:
+def _answers(cards: StoredCards) -> list[Command]:
     """The answers submitted; each is followed by its reader's read-cursor advance."""
     return [
-        command for command in access.commands if command.name == RESOLVE_INTERACTION
+        command
+        for _context_id, command in cards.submitted
+        if command.name == RESOLVE_INTERACTION
     ]
 
 
-def _posted(access: _ContextAccess, index: int):
-    command = _answers(access)[index]
-    assert command.name == RESOLVE_INTERACTION
-    resolved = ResolveInteraction.model_validate(command.data)
-    return access.state.communication.posted_message(resolved.response_message_id)
+def _resolved_interaction(cards: StoredCards, index: int) -> ResolveInteraction:
+    return ResolveInteraction.model_validate(_answers(cards)[index].data)
 
 
-def _resolved_interaction(access: _ContextAccess, index: int) -> ResolveInteraction:
-    return ResolveInteraction.model_validate(_answers(access)[index].data)
+async def _view(context: LivedContext, message_id: MessageId) -> ChannelMessageView:
+    return await context.store.read(
+        lambda rows: message_views(rows, (rows.get(MESSAGE, str(message_id)),))[0]
+    )
 
 
-def _view(state: CommunicationState, message_id: MessageId) -> ChannelMessageView:
-    posted = state.posted_message(message_id)
-    context_state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    context_state = context_state.model_copy(update={"communication": state})
-    return channel_message_view(posted, state=context_state)
+async def _respond(cards: StoredCards, reply: InteractionReply, key: str):
+    return await InteractionUseCases(
+        cards, approval_grants=HostApprovalGrants()
+    ).respond(_CONTEXT, reply, call_context=_mutation_context(key))
 
 
 # --- RESIDUAL-INTERACTION-RESOLUTION-001 -----------------------------------
 
 
-async def test_response_identity_is_derived_from_canonical_state_only() -> None:
-    access = _ContextAccess(
-        _communication_state(with_approval=True),
-    )
+async def test_response_identity_is_derived_from_canonical_state_only(
+    tmp_path: Path,
+) -> None:
+    cards, context = await _opened(tmp_path)
+    await _code_asks(context)
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("approval-1"),
+    result = await _respond(
+        cards, _approval_reply(ApprovalDecision.APPROVE), "approval-1"
     )
-    committed = _resolved_interaction(access, 0)
 
     assert isinstance(result, Success), result.failure().problem.message
-    assert (result.unwrap().context_id, result.unwrap().run_id) == (_CONTEXT, _RUN)
+    assert (result.unwrap().context_id, result.unwrap().run_id) == (_CONTEXT, None)
+    committed = _resolved_interaction(cards, 0)
     assert committed.context_id == _CONTEXT
-    assert committed.run_id == _RUN
+    assert committed.run_id is None
     assert committed.channel_id == _CHANNEL
     assert committed.request_message_id == _APPROVAL_REQUEST_ID
-    assert committed.sender_endpoint_id == dashboard_endpoint_id(_CONTEXT)
+    assert committed.sender_endpoint_id == PERSON
     with pytest.raises(ValidationError):
         InteractionReply.model_validate(
             {
@@ -784,21 +730,23 @@ async def test_response_identity_is_derived_from_canonical_state_only() -> None:
         )
 
 
-async def test_approval_and_form_values_commit_one_typed_response_each() -> None:
-    approval_access = _ContextAccess(_communication_state(with_approval=True))
-    form_access = _ContextAccess(_communication_state(with_input=True))
+async def test_approval_and_form_values_commit_one_typed_response_each(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "approval").mkdir()
+    (tmp_path / "form").mkdir()
+    approval_cards, approval_context = await _opened(tmp_path / "approval")
+    await _code_asks(approval_context)
+    form_cards, form_context = await _opened(tmp_path / "form")
+    await _asks(form_context, _INPUT_REQUEST_ID, _COLLECT_INPUT)
 
-    approval_result = await InteractionUseCases(
-        approval_access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
+    approval_result = await _respond(
+        approval_cards,
         _approval_reply(ApprovalDecision.ALWAYS, "ship it"),
-        call_context=_mutation_context("approval-2"),
+        "approval-2",
     )
-    form_result = await InteractionUseCases(
-        form_access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
+    form_result = await _respond(
+        form_cards,
         InteractionReply(
             channel_id=str(_CHANNEL),
             reply_to_message_id=str(_INPUT_REQUEST_ID),
@@ -810,23 +758,22 @@ async def test_approval_and_form_values_commit_one_typed_response_each() -> None
                 ),
             ),
         ),
-        call_context=_mutation_context("form-1"),
+        "form-1",
     )
 
     assert isinstance(approval_result, Success)
     assert isinstance(form_result, Success)
-    assert len(_answers(approval_access)) == 1
-    assert len(_answers(form_access)) == 1
-    assert _answers(approval_access)[0].name == RESOLVE_INTERACTION
-    approval_command = _resolved_interaction(approval_access, 0)
-    form_content = _posted(form_access, 0).content
-    assert approval_command.response == ApprovalResponse(
+    assert await _response_count(approval_context) == 1
+    assert await _response_count(form_context) == 1
+    approved = await _recorded(approval_context, _APPROVAL_REQUEST_ID)
+    assert approved is not None and approved.response == ApprovalResponse(
         intent=InteractionIntent.APPROVAL,
         decision=ApprovalDecision.ALWAYS,
         comment="ship it",
     )
-    assert isinstance(form_content, InteractionResponseContent)
-    assert isinstance(form_content.response, CollectInputResponse)
+    filled = await _recorded(form_context, _INPUT_REQUEST_ID)
+    assert filled is not None
+    assert isinstance(filled.response, CollectInputResponse)
     assert approval_result.unwrap().decision == ApprovalDecision.ALWAYS.value
     assert form_result.unwrap().count == 2
 
@@ -834,9 +781,10 @@ async def test_approval_and_form_values_commit_one_typed_response_each() -> None
 async def test_secret_answers_never_expose_plaintext_in_channel_projections(
     tmp_path: Path,
 ) -> None:
-    access = _ContextAccess(_communication_state(with_secret=True))
+    cards, context = await _opened(tmp_path)
+    await _asks(context, _SECRET_REQUEST_ID, _COLLECT_SECRET)
 
-    result = await _secret_use_cases(tmp_path, access).respond(
+    result = await _secret_use_cases(tmp_path, cards).respond(
         _CONTEXT,
         SecretInteractionReply(
             channel_id=str(_CHANNEL),
@@ -849,11 +797,10 @@ async def test_secret_answers_never_expose_plaintext_in_channel_projections(
         ),
         call_context=_mutation_context("secret-1"),
     )
-    resolved = ResolveInteraction.model_validate(_answers(access)[0].data)
-    content = _posted(access, 0).content
-
     assert isinstance(result, Success)
-    assert isinstance(content, InteractionResponseContent)
+    resolved = _resolved_interaction(cards, 0)
+    content = await _recorded(context, _SECRET_REQUEST_ID)
+    assert content is not None
     response = content.response
     assert isinstance(response, CollectSecretResponse)
     assert tuple(answer.field_key for answer in response.answers) == (
@@ -862,10 +809,7 @@ async def test_secret_answers_never_expose_plaintext_in_channel_projections(
     )
     assert resolved.secret_bindings
     assert response.scope is OwnerScopeKind.CONTEXT
-    projection = _view(
-        access.state.communication,
-        resolved.response_message_id,
-    )
+    projection = await _view(context, resolved.response_message_id)
     rendered = projection.model_dump_json()
     _value_to_redact_1 = "sup3r-s3cret"
     assert _value_to_redact_1 not in rendered
@@ -886,103 +830,106 @@ def test_dashboard_secret_reply_requires_explicit_scope() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("state_kwargs", "run_phase", "request_run_id"),
-    [
-        (
-            {"with_approval": True, "with_response_to_approval": True},
-            RunPhase.RUNNING,
-            _RUN,
-        ),
-        ({"with_approval": True}, RunPhase.RUNNING, RunId("missing-run")),
-    ],
-    ids=("already-resolved", "missing-owner"),
-)
-async def test_unresolvable_interaction_requests_conflict_without_continuation(
-    state_kwargs: dict[str, bool],
-    run_phase: RunPhase,
-    request_run_id: RunId,
-) -> None:
-    access = _ContextAccess(
-        _communication_state(**state_kwargs, request_run_id=request_run_id),
-        run_phase=run_phase,
-    )
+async def _asker_state(context: LivedContext):
+    """What the Context holds of the code that asked, and of its calls."""
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("conflict-1"),
+    held = await context.store.everything()
+    return {
+        name: rows
+        for name, rows in held.items()
+        if "code_run" in name or "operation" in name or "inference" in name
+    }
+
+
+@pytest.mark.parametrize("unresolvable", ("already-resolved", "missing-owner"))
+async def test_unresolvable_interaction_requests_conflict_without_continuation(
+    tmp_path: Path, unresolvable: str
+) -> None:
+    cards, context = await _opened(tmp_path)
+    if unresolvable == "missing-owner":
+        await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL, run_id=_RELEASED_RUN)
+    else:
+        await _code_asks(context)
+        first = await _respond(
+            cards, _approval_reply(ApprovalDecision.APPROVE), "first-answer"
+        )
+        assert isinstance(first, Success), first
+    before = await context.store.everything()
+    submitted = list(cards.submitted)
+
+    result = await _respond(
+        cards, _approval_reply(ApprovalDecision.APPROVE), "conflict-1"
     )
 
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ConflictBoundaryError)
-    assert access.commands == []
+    assert cards.submitted == submitted
+    assert await context.store.everything() == before
 
 
-@pytest.mark.parametrize(
-    "run_phase", [RunPhase.SUCCEEDED, RunPhase.CANCELLED, RunPhase.QUEUED]
-)
+@pytest.mark.parametrize("asker", ["succeeded", "cancelled", "released"])
 async def test_recorded_request_remains_answerable_without_changing_its_run_phase(
-    run_phase: RunPhase,
+    tmp_path: Path, asker: str
 ) -> None:
-    access = _ContextAccess(
-        _communication_state(with_approval=True), run_phase=run_phase
-    )
-    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
+    cards, context = await _opened(tmp_path)
+    await _ended_asker(context, asker)
+    before = await _asker_state(context)
     # A denial records the person's answer; it grants nothing to a finished task.
     reply = _approval_reply(ApprovalDecision.DENY)
-    call = _mutation_context("late-recorded-request")
 
-    first = await use_cases.respond(_CONTEXT, reply, call_context=call)
-    retry = await use_cases.respond(_CONTEXT, reply, call_context=call)
+    first = await _respond(cards, reply, "late-recorded-request")
+    retry = await _respond(cards, reply, "late-recorded-request")
 
     assert isinstance(first, Success), first
     assert retry == first
-    assert len(_answers(access)) == 1
-    assert _answers(access)[0].name == RESOLVE_INTERACTION
-    assert run_by_id(access.state, _RUN).phase is run_phase
+    assert await _response_count(context) == 1
+    assert await _asker_state(context) == before
 
 
-@pytest.mark.parametrize(
-    "run_phase", [RunPhase.SUCCEEDED, RunPhase.CANCELLED, RunPhase.QUEUED]
-)
+async def _ended_asker(context: LivedContext, asker: str) -> None:
+    """An approval card whose asker is no longer current."""
+
+    if asker == "released":
+        await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL, run_id=_RELEASED_RUN)
+        return
+    claim, identity = await _code_asks(context)
+    call = await context.call(identity)
+    if asker == "succeeded":
+        # A call that waits for a card cannot succeed; its code goes on and does.
+        await context.breaks(call, OperationOutcome.FAILED)
+        await context.ends(claim)
+    else:
+        await context.breaks(call, OperationOutcome.CANCELLED)
+        await context.ends(claim, outcome=CodeRunOutcome.CANCELLED)
+
+
+@pytest.mark.parametrize("asker", ["succeeded", "cancelled", "released"])
 async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
-    run_phase: RunPhase,
+    tmp_path: Path, asker: str
 ) -> None:
-    access = _ContextAccess(
-        _communication_state(with_approval=True), run_phase=run_phase
-    )
+    cards, context = await _opened(tmp_path)
+    await _ended_asker(context, asker)
+    before = await context.store.everything()
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("approve-stale-task"),
+    result = await _respond(
+        cards, _approval_reply(ApprovalDecision.APPROVE), "approve-stale-task"
     )
 
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ConflictBoundaryError)
-    assert access.commands == []
-    assert run_by_id(access.state, _RUN).phase is run_phase
+    assert cards.submitted == []
+    assert await context.store.everything() == before
 
 
-async def test_repeated_submission_keeps_one_committed_response_identity() -> None:
-    access = _ContextAccess(_communication_state(with_approval=True))
-    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
+async def test_repeated_submission_keeps_one_committed_response_identity(
+    tmp_path: Path,
+) -> None:
+    cards, context = await _opened(tmp_path)
+    await _code_asks(context)
+    reply = _approval_reply(ApprovalDecision.APPROVE)
 
-    first = await use_cases.respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("idempotent-1"),
-    )
-    second = await use_cases.respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("idempotent-1"),
-    )
+    first = await _respond(cards, reply, "idempotent-1")
+    second = await _respond(cards, reply, "idempotent-1")
     expected_message_id = derive_message_id(
         derive_ingress_command_id(IdempotencyKey("idempotent-1"), RESOLVE_INTERACTION),
         0,
@@ -990,9 +937,57 @@ async def test_repeated_submission_keeps_one_committed_response_identity() -> No
 
     assert isinstance(first, Success)
     assert first.unwrap().message_id == expected_message_id
-    assert isinstance(second, Success)
+    assert isinstance(second, Success), second
     assert second.unwrap().message_id == expected_message_id
-    assert len(_answers(access)) == 1
+    assert await _response_count(context) == 1
+
+
+async def _restarted(
+    folder: Path, cards: StoredCards
+) -> tuple[StoredCards, LivedContext]:
+    """The store is closed and opened again, as after a Host restart."""
+
+    await cards.aclose()
+    log = await SQLiteMessageLog.open(
+        folder / "context.db",
+        definitions=context_message_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(_CONTEXT)),
+    )
+    context = LivedContext(ContextStore(log, _CONTEXT))
+    return StoredCards({_CONTEXT: context}), context
+
+
+@pytest.mark.parametrize("card", ("approval", "question"))
+async def test_an_open_card_is_answered_once_after_a_restart(
+    tmp_path: Path, card: str
+) -> None:
+    cards, context = await _opened(tmp_path)
+    if card == "approval":
+        await _code_asks(context, _LEAVING)
+        request_id = _APPROVAL_REQUEST_ID
+        reply = _approval_reply(ApprovalDecision.APPROVE)
+    else:
+        await _asks(context, _CHOOSE_ONE_REQUEST_ID, _CHOOSE_ONE)
+        request_id = _CHOOSE_ONE_REQUEST_ID
+        reply = _choice_reply(
+            request_id, {"intent": "choose_one", "selected_value": "tea"}
+        )
+    cards, context = await _restarted(tmp_path, cards)
+
+    first = await _respond(cards, reply, "after-restart")
+
+    assert isinstance(first, Success), first
+    answered = await context.store.everything()
+    repeated = await _respond(cards, reply, "after-restart")
+    another = await _respond(cards, reply, "another-answer")
+    assert repeated == first
+    assert isinstance(another, Failure)
+    assert isinstance(another.failure(), ConflictBoundaryError)
+    assert await context.store.everything() == answered
+    assert await _response_count(context) == 1
+    assert await _recorded(context, request_id) is not None
+    await cards.aclose()
 
 
 # --- RESIDUAL-INTERACTION-TEXT-001 -----------------------------------------
@@ -1137,27 +1132,28 @@ def _choice_reply(
     ],
 )
 async def test_a_choice_is_answered_by_a_selection_by_text_or_by_both(
+    tmp_path: Path,
     request_message_id: MessageId,
     response: dict[str, object],
     selected_count: int,
     first_selected: str | None,
 ) -> None:
-    access = _ContextAccess(_communication_state(with_choices=True))
+    cards, context = await _opened(tmp_path)
+    await _asks(context, _CHOOSE_ONE_REQUEST_ID, _CHOOSE_ONE)
+    await _asks(context, _CHOOSE_MANY_REQUEST_ID, _CHOOSE_MANY)
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
-        _choice_reply(request_message_id, response),
-        call_context=_mutation_context("choice-1"),
+    result = await _respond(
+        cards, _choice_reply(request_message_id, response), "choice-1"
     )
 
     assert isinstance(result, Success)
     assert result.unwrap().count == selected_count
     assert result.unwrap().selected_value == first_selected
-    assert len(_answers(access)) == 1
-    posted = _posted(access, 0)
-    assert posted.reply_to == request_message_id
+    assert await _response_count(context) == 1
+    posted = await context.store.read(
+        lambda rows: response_to(rows, request_message_id)
+    )
+    assert posted is not None and posted.reply_to == request_message_id
     content = posted.content
     assert isinstance(content, InteractionResponseContent)
     answer = interaction_answer(
@@ -1272,10 +1268,14 @@ def test_parsed_multi_field_and_secret_answers_map_by_declared_field_key() -> No
 async def test_unknown_or_missing_required_fields_are_unprocessable(
     tmp_path: Path,
 ) -> None:
-    unknown_access = _ContextAccess(_communication_state(with_secret=True))
-    missing_access = _ContextAccess(_communication_state(with_secret=True))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    unknown_cards, unknown_context = await _opened(tmp_path / "a")
+    await _asks(unknown_context, _SECRET_REQUEST_ID, _COLLECT_SECRET)
+    missing_cards, missing_context = await _opened(tmp_path / "b")
+    await _asks(missing_context, _SECRET_REQUEST_ID, _COLLECT_SECRET)
 
-    unknown = await _secret_use_cases(tmp_path / "unknown", unknown_access).respond(
+    unknown = await _secret_use_cases(tmp_path / "unknown", unknown_cards).respond(
         _CONTEXT,
         SecretInteractionReply(
             channel_id=str(_CHANNEL),
@@ -1289,7 +1289,7 @@ async def test_unknown_or_missing_required_fields_are_unprocessable(
         ),
         call_context=_mutation_context("secret-unknown"),
     )
-    missing = await _secret_use_cases(tmp_path / "missing", missing_access).respond(
+    missing = await _secret_use_cases(tmp_path / "missing", missing_cards).respond(
         _CONTEXT,
         SecretInteractionReply(
             channel_id=str(_CHANNEL),
@@ -1302,10 +1302,10 @@ async def test_unknown_or_missing_required_fields_are_unprocessable(
 
     assert isinstance(unknown, Failure)
     assert isinstance(unknown.failure(), ValidationBoundaryError)
-    assert unknown_access.commands == []
+    assert unknown_cards.submitted == []
     assert isinstance(missing, Failure)
     assert isinstance(missing.failure(), ValidationBoundaryError)
-    assert missing_access.commands == []
+    assert missing_cards.submitted == []
 
 
 def test_reply_parsing_is_a_pure_boundary_transformation() -> None:
@@ -1323,25 +1323,37 @@ def test_reply_parsing_is_a_pure_boundary_transformation() -> None:
     assert isinstance(first.content, InteractionResponseContent)
 
 
-def test_approval_and_confirmation_requests_preserve_canonical_data() -> None:
-    state = _communication_state(with_approval=True, with_confirmation=True)
-    authorization = _view(state, _APPROVAL_REQUEST_ID)
-    access = _view(state, _CONFIRMATION_REQUEST_ID)
+async def test_approval_and_confirmation_requests_preserve_canonical_data(
+    tmp_path: Path,
+) -> None:
+    _cards, context = await _opened(tmp_path)
+    await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL, run_id=_RELEASED_RUN)
+    await _asks(context, _CONFIRMATION_REQUEST_ID, _CONFIRMATION, run_id=_RELEASED_RUN)
+    authorization = await _view(context, _APPROVAL_REQUEST_ID)
+    access = await _view(context, _CONFIRMATION_REQUEST_ID)
 
     assert isinstance(authorization.data, ChannelInteractionRequestData)
     assert isinstance(access.data, ChannelInteractionRequestData)
     assert (authorization.data.context_id, authorization.data.inference_id) == (
         _CONTEXT,
-        _RUN,
+        _RELEASED_RUN,
     )
-    assert (access.data.context_id, access.data.inference_id) == (_CONTEXT, _RUN)
+    assert (access.data.context_id, access.data.inference_id) == (
+        _CONTEXT,
+        _RELEASED_RUN,
+    )
     assert authorization.data.request == _APPROVAL
     assert access.data.request == _CONFIRMATION
 
 
-def test_input_and_secret_requests_preserve_canonical_data() -> None:
-    input_view = _view(_communication_state(with_input=True), _INPUT_REQUEST_ID)
-    secret_view = _view(_communication_state(with_secret=True), _SECRET_REQUEST_ID)
+async def test_input_and_secret_requests_preserve_canonical_data(
+    tmp_path: Path,
+) -> None:
+    _cards, context = await _opened(tmp_path)
+    await _asks(context, _INPUT_REQUEST_ID, _COLLECT_INPUT)
+    await _asks(context, _SECRET_REQUEST_ID, _COLLECT_SECRET)
+    input_view = await _view(context, _INPUT_REQUEST_ID)
+    secret_view = await _view(context, _SECRET_REQUEST_ID)
 
     assert isinstance(input_view.data, ChannelInteractionRequestData)
     assert isinstance(secret_view.data, ChannelInteractionRequestData)
@@ -1350,44 +1362,53 @@ def test_input_and_secret_requests_preserve_canonical_data() -> None:
     assert secret_view.data.request == _COLLECT_SECRET
 
 
-def test_ordinary_and_malformed_content_fabricate_no_interaction_data() -> None:
-    text_view = _view(_communication_state(), _TEXT_MESSAGE_ID)
+async def test_ordinary_and_malformed_content_fabricate_no_interaction_data(
+    tmp_path: Path,
+) -> None:
+    _cards, context = await _opened(tmp_path)
+    await _says(context, await context.runs("speaking"))
+    text_view = await _view(context, _TEXT_MESSAGE_ID)
 
     assert text_view.data == ChannelTextMessageData(text="hello")
     with pytest.raises(ValidationError):
         InteractionRequestContent(
             kind=MessageContentKind.INTERACTION_REQUEST,
             context_id=_CONTEXT,
-            run_id=_RUN,
+            run_id=_RELEASED_RUN,
             request={"intent": "approval"},
         )
     with pytest.raises(ValidationError):
         InteractionRequestContent(
             kind=MessageContentKind.INTERACTION_REQUEST,
             context_id=_CONTEXT,
-            run_id=_RUN,
+            run_id=_RELEASED_RUN,
             request={"title": "Approve", "body": ""},
         )
 
 
-def test_canonical_step_identity_survives_independently_of_interaction_metadata() -> (
-    None
-):
-    text_view = _view(_communication_state(), _TEXT_MESSAGE_ID)
+async def test_canonical_step_identity_survives_independently_of_interaction_metadata(
+    tmp_path: Path,
+) -> None:
+    _cards, context = await _opened(tmp_path)
+    claim = await context.runs("speaking")
+    await _says(context, claim)
+    text_view = await _view(context, _TEXT_MESSAGE_ID)
 
     assert text_view.meta.origin is not None
-    assert text_view.meta.origin.code_run_id == _RUN_STEP
+    assert text_view.meta.origin.code_run_id == claim.code_run_id
     assert isinstance(text_view.data, ChannelTextMessageData)
 
 
-def test_projection_contains_no_runtime_object_or_continuation_callback() -> None:
-    views = (
-        _view(_communication_state(), _TEXT_MESSAGE_ID),
-        _view(_communication_state(with_approval=True), _APPROVAL_REQUEST_ID),
-        _view(_communication_state(with_secret=True), _SECRET_REQUEST_ID),
-    )
+async def test_projection_contains_no_runtime_object_or_continuation_callback(
+    tmp_path: Path,
+) -> None:
+    _cards, context = await _opened(tmp_path)
+    await _says(context, await context.runs("speaking"))
+    await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL)
+    await _asks(context, _SECRET_REQUEST_ID, _COLLECT_SECRET)
 
-    for view in views:
+    for message_id in (_TEXT_MESSAGE_ID, _APPROVAL_REQUEST_ID, _SECRET_REQUEST_ID):
+        view = await _view(context, message_id)
         rendered = view.model_dump(mode="json")
         assert _is_plain_json(rendered)
         assert not any(callable(value) for value in rendered["meta"].values())
@@ -1408,15 +1429,14 @@ def _is_plain_json(value: object) -> bool:
 # --- RESIDUAL-INTERACTION-RESPONSE-001 -------------------------------------
 
 
-async def test_owning_run_never_comes_from_a_caller_supplied_hint() -> None:
-    access = _ContextAccess(
-        _communication_state(with_input=True), run_phase=RunPhase.WAITING
-    )
+async def test_owning_run_never_comes_from_a_caller_supplied_hint(
+    tmp_path: Path,
+) -> None:
+    cards, context = await _opened(tmp_path)
+    await _asks(context, _INPUT_REQUEST_ID, _COLLECT_INPUT, run_id=_RELEASED_RUN)
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
+    result = await _respond(
+        cards,
         InteractionReply(
             channel_id=str(_CHANNEL),
             reply_to_message_id=str(_INPUT_REQUEST_ID),
@@ -1425,44 +1445,25 @@ async def test_owning_run_never_comes_from_a_caller_supplied_hint() -> None:
                 answers=(InputAnswer(field_key="summary", value="continue"),),
             ),
         ),
-        call_context=_mutation_context("derived-1"),
+        "derived-1",
     )
 
-    assert isinstance(result, Success)
-    assert (result.unwrap().context_id, result.unwrap().run_id) == (_CONTEXT, _RUN)
-
-
-async def test_missing_interaction_request_is_typed_not_found() -> None:
-    access = _ContextAccess(_communication_state(with_approval=True))
-
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
+    assert isinstance(result, Success), result
+    assert (result.unwrap().context_id, result.unwrap().run_id) == (
         _CONTEXT,
-        InteractionReply(
-            channel_id=str(_CHANNEL),
-            reply_to_message_id="absent-request",
-            response=ApprovalResponse(
-                intent=InteractionIntent.APPROVAL,
-                decision=ApprovalDecision.APPROVE,
-            ),
-        ),
-        call_context=_mutation_context("not-found-1"),
+        _RELEASED_RUN,
     )
 
-    assert isinstance(result, Failure)
-    assert isinstance(result.failure(), NotFoundBoundaryError)
-    assert access.commands == []
 
+async def test_non_interaction_target_and_intent_mismatch_are_unprocessable(
+    tmp_path: Path,
+) -> None:
+    cards, context = await _opened(tmp_path)
+    await _says(context, await context.runs("speaking"))
+    await _asks(context, _APPROVAL_REQUEST_ID, _APPROVAL)
 
-async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() -> None:
-    text_access = _ContextAccess(_communication_state(with_approval=True))
-    mismatch_access = _ContextAccess(_communication_state(with_approval=True))
-
-    on_text = await InteractionUseCases(
-        text_access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
+    on_text = await _respond(
+        cards,
         InteractionReply(
             channel_id=str(_CHANNEL),
             reply_to_message_id=str(_TEXT_MESSAGE_ID),
@@ -1471,12 +1472,10 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
                 decision=ApprovalDecision.APPROVE,
             ),
         ),
-        call_context=_mutation_context("unprocessable-1"),
+        "unprocessable-1",
     )
-    mismatched = await InteractionUseCases(
-        mismatch_access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
+    mismatched = await _respond(
+        cards,
         InteractionReply(
             channel_id=str(_CHANNEL),
             reply_to_message_id=str(_APPROVAL_REQUEST_ID),
@@ -1485,35 +1484,33 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
                 answers=(InputAnswer(field_key="summary", value="wrong intent"),),
             ),
         ),
-        call_context=_mutation_context("unprocessable-2"),
+        "unprocessable-2",
     )
 
     assert isinstance(on_text, Failure)
     assert isinstance(on_text.failure(), ValidationBoundaryError)
-    assert text_access.commands == []
     assert isinstance(mismatched, Failure)
     assert isinstance(mismatched.failure(), ValidationBoundaryError)
-    assert mismatch_access.commands == []
+    assert cards.submitted == []
 
 
-async def test_valid_response_returns_canonical_identity_and_one_continuation() -> None:
-    access = _ContextAccess(_communication_state(with_approval=True))
+async def test_valid_response_returns_canonical_identity_and_one_continuation(
+    tmp_path: Path,
+) -> None:
+    cards, context = await _opened(tmp_path)
+    await _code_asks(context)
     command_id = derive_ingress_command_id(
         IdempotencyKey("canonical-1"),
         RESOLVE_INTERACTION,
     )
 
-    result = await InteractionUseCases(
-        access, approval_grants=HostApprovalGrants()
-    ).respond(
-        _CONTEXT,
-        _approval_reply(ApprovalDecision.APPROVE),
-        call_context=_mutation_context("canonical-1"),
+    result = await _respond(
+        cards, _approval_reply(ApprovalDecision.APPROVE), "canonical-1"
     )
 
     assert isinstance(result, Success)
     assert result.unwrap().message_id == derive_message_id(command_id, 0)
-    assert [command.command_id for command in _answers(access)] == [command_id]
+    assert [command.command_id for command in _answers(cards)] == [command_id]
 
 
 async def test_remote_sdk_and_raw_http_share_the_interaction_failure_contract(

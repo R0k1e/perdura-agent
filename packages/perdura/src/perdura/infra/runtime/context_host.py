@@ -108,9 +108,6 @@ class ContextHostRuntime:
     def require_available(self, context_id: ContextId) -> None:
         self.contexts.require_available(context_id)
 
-    async def context_snapshot(self, context_id: ContextId) -> ContextNow:
-        return await self.contexts.now(context_id)
-
     async def snapshot(self, context_id: ContextId) -> ContextNow:
         return await self.contexts.now(context_id)
 

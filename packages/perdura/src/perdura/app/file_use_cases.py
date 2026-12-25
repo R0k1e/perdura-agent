@@ -28,8 +28,7 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
-from perdura.app.code_run_facts import require_code_run
-from perdura.app.code_run_files import code_run_files_view
+from perdura.app.code_run_files import code_run_file_calls, code_run_files_view
 from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
@@ -62,7 +61,6 @@ from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.rows import addressed_inference
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
@@ -100,7 +98,7 @@ def _files_asked(
 class FileRuntime(PluginCatalogRuntime, OperatorRowReads, Protocol):
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
 
     def context_resource_service(
         self, context_id: ContextId
@@ -564,14 +562,15 @@ class FileUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[DashboardCodeRunFilesView, BoundaryError]:
         async def read() -> DashboardCodeRunFilesView:
-            state = await self._runtime.snapshot(call_context, context_id)
-            fact = require_code_run(state, code_run_id)
-            now = await self._runtime.read(call_context, context_id, context_now)
+            calls = await self._runtime.read(
+                call_context,
+                context_id,
+                partial(code_run_file_calls, code_run_id=code_run_id),
+            )
             return code_run_files_view(
-                state,
-                fact,
-                await self._runtime.configuration_for(now, fact.inference_id),
-                await self.projection(call_context, context_id, fact.inference_id),
+                calls,
+                await self._runtime.configuration_for(calls.now, calls.inference_id),
+                await self.projection(call_context, context_id, calls.inference_id),
             )
 
         return await boundary_result(read)

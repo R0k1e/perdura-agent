@@ -120,31 +120,6 @@ def setup_person_for_conversation(
     return None
 
 
-def channel_endpoints(
-    state: ContextState, channel_id: ChannelId
-) -> tuple[CommunicationEndpoint, ...]:
-    return tuple(
-        state.communication.endpoint(item.endpoint_id).endpoint
-        for item in state.communication.memberships
-        if item.channel_id == channel_id
-    )
-
-
-def channel_owner_context(state: ContextState, channel_id: ChannelId) -> ContextId:
-    """The Context that owns a Channel this Context belongs to."""
-
-    owners = {
-        item.source_context_id
-        # An owner that posted only inputs that ended still owns it.
-        for item in state.inbox.all_entries()
-        if item.channel_id == channel_id
-        and item.source_context_id != state.record.context_id
-    }
-    if len(owners) > 1:
-        raise ValueError("A Channel requires one canonical owning Context")
-    return next(iter(owners)) if owners else state.record.context_id
-
-
 async def channel_target_requirements(
     authority: ChannelTargetAuthority,
     *,

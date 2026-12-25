@@ -47,8 +47,11 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.communication.read_cursor_commands import ADVANCE_READ_CURSOR
+from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.rows import MEMBERSHIP, MESSAGE
 from perdura.kernel.messaging.idempotency import derive_ingress_command_id
 from perdura.kernel.messaging.message_log import MessageLogClosed
@@ -57,6 +60,7 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     MessageId,
+    OccurredAt,
     ResourceId,
 )
 from pydantic import ValidationError
@@ -209,6 +213,51 @@ def test_sender_operator_role_comes_from_the_typed_transport_not_the_name(
     assert identity.is_operator is is_operator
     assert identity.is_user is True
     assert identity.display_name == "Operator"
+
+
+async def test_a_message_shows_who_sent_it_by_the_registered_name(tmp_path):
+    endpoint_id = im_session_endpoint_id("feishu", "main", "chat-7")
+    endpoint = im_endpoint(endpoint_id, "feishu", "main", "chat-7")
+    endpoint = endpoint.model_copy(
+        update={
+            "descriptor": endpoint.descriptor.model_copy(update={"name": "Alice Chen"})
+        }
+    )
+    async with _opened(tmp_path) as (context, _runtime, _channels):
+        await context.hears("from the operator")
+        await said(context, "from the Agent")
+
+        def arrive(tx):
+            tx.put(EndpointProjection(endpoint=endpoint, registered_at=OccurredAt(49)))
+            tx.put(
+                PostedCommunicationMessage(
+                    message_id=MessageId("external"),
+                    channel_id=operator_channel_id(CONTEXT),
+                    sender_endpoint_id=endpoint_id,
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text="from outside"
+                    ),
+                    attachments=(),
+                    reply_to=None,
+                    occurred_at=OccurredAt(50),
+                    origin=None,
+                )
+            )
+
+        await context.store.step(arrive)
+        views = await context.store.read(
+            lambda rows: message_views(rows, rows.all(MESSAGE))
+        )
+    _operator, agent, external = (view.meta.sender_identity for view in views)
+    assert external.endpoint_kind == "im"
+    assert external.display_name == "Alice Chen"
+    assert external.transport_label == "Feishu"
+    assert external.avatar_label == "AC"
+    assert external.is_user is True
+    assert external.context_id == endpoint.descriptor.owner_context_id
+    assert str(endpoint_id) not in external.display_name
+    assert agent.context_id == CONTEXT
+    assert agent.is_user is False
 
 
 async def test_a_message_names_each_inference_it_was_delivered_to_once(tmp_path):

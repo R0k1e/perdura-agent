@@ -54,6 +54,7 @@ from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
     MessageLogDecodeFailed,
+    StoredRowInvalid,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -91,22 +92,6 @@ def _stored_rows(path: Path) -> tuple[tuple[object, ...], ...]:
             *connection.execute("SELECT * FROM object ORDER BY number"),
             *connection.execute("SELECT seq, message_id FROM message_log"),
         )
-
-
-def _stored_state(path: Path) -> tuple[tuple[object, ...], ...]:
-    with sqlite_transaction(path) as connection:
-        rows = connection.execute(
-            """
-            SELECT partition, record_key, ordinal, payload_json,
-                   last_changed_position
-            FROM actor_state_record
-            ORDER BY partition, record_key
-            """
-        ).fetchall()
-        high_water = connection.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM message_log"
-        ).fetchone()
-    return (*rows, high_water)
 
 
 @pytest.mark.anyio
@@ -160,7 +145,7 @@ async def test_store_admission_rejects_context_history_that_no_longer_decodes(
         assert committed.record.declarations.settings.default_model_id == "retained"
 
     path = context_store_path(tmp_path, owner)
-    current_state_before = _stored_state(path)
+    current_state_before = _stored_rows(path)
     with sqlite_transaction(path) as connection:
         connection.execute(
             """
@@ -172,14 +157,14 @@ async def test_store_admission_rejects_context_history_that_no_longer_decodes(
 
     async with native_external_runs(tmp_path, recover=True) as recovered:
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await view_context(recovered.contexts, owner)
+            await _open_the_owner(recovered, owner)
         cause = unavailable.value.__cause__
         assert isinstance(cause, MessageLogDecodeFailed)
         assert cause.name == parse_message_name("retired.message")
         with pytest.raises(ContextRuntimeUnavailableError) as retried:
-            await view_context(recovered.contexts, owner)
+            await _open_the_owner(recovered, owner)
         assert retried.value.__cause__ is cause
-        assert _stored_state(path) == current_state_before
+        assert _stored_rows(path) == current_state_before
         await _change_context_settings(
             recovered, sibling, "after-corruption", "healthy"
         )
@@ -294,7 +279,7 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
         async with recovered.coordinator.hold():
             restored = await view_context(recovered.contexts, owner)
             lineage = await recovered.configurations.lineage_for_held(
-                await recovered.contexts.snapshot(owner)
+                await recovered.contexts.now(owner)
             )
             write = PermissionRequirement(
                 object=account, level=PermissionLevel.READ_WRITE
@@ -349,30 +334,27 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
     with sqlite_transaction(owner_path) as connection:
         connection.execute(
             """
-            UPDATE actor_state_record
-            SET payload_json = '{"corrupt": true}'
-            WHERE partition = 'context.metadata'
+            UPDATE object
+            SET body = CAST('{"corrupt": true}' AS BLOB)
+            WHERE kind = 'context'
             """
         )
 
     async with native_external_runs(tmp_path, recover=True) as recovered:
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await view_context(recovered.contexts, owner)
+            await _open_the_owner(recovered, owner)
         cause = unavailable.value.__cause__
-        assert isinstance(cause, ActorCurrentStateInvalid)
-        assert "digest mismatch" in str(cause)
+        assert isinstance(cause, StoredRowInvalid)
         with pytest.raises(ContextRuntimeUnavailableError) as retried:
-            await view_context(recovered.contexts, owner)
+            await _open_the_owner(recovered, owner)
         assert retried.value.__cause__ is cause
         with sqlite_transaction(owner_path) as connection:
             corrupt_payload = connection.execute(
                 """
-                SELECT payload_json
-                FROM actor_state_record
-                WHERE partition = 'context.metadata'
+                SELECT body FROM object WHERE kind = 'context'
                 """
             ).fetchone()
-        assert corrupt_payload == ('{"corrupt": true}',)
+        assert corrupt_payload == (b'{"corrupt": true}',)
         assert (
             await view_context(recovered.contexts, sibling)
         ).record.declarations.settings.default_model_id == "sibling"
@@ -383,6 +365,32 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
             await view_context(recovered.contexts, sibling)
         ).record.declarations.settings.default_model_id == "still-healthy"
         assert recovered.instance.control_plane_fault is None
+
+
+async def _open_the_owner(opened: NativeExternalRuns, owner: ContextId) -> None:
+    """Send a Command, which opens the owner; a read needs none."""
+
+    command_id = CommandId("wakes-the-owner")
+    await opened.contexts.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=CHANGE_CONTEXT_SETTINGS,
+            data=ChangeContextSettings(
+                context_id=owner,
+                expected_revision=0,
+                settings=ExecutionSettings(default_model_id="never"),
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=opened.instance.command_time(),
+                source=RuntimeMessageSource(
+                    kind=MessageSourceKind.RUNTIME,
+                    content_authority=MessageAuthority.RUNTIME,
+                    component_id=RuntimeComponentId("test.actor-current-state"),
+                ),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
 
 
 async def _change_context_settings(

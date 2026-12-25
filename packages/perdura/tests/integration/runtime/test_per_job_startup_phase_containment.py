@@ -76,9 +76,7 @@ def _intent(
 
 
 def _settings_command(opened, context_id: ContextId, key: str, model: str) -> Command:
-    current = opened.contexts.resident_state(context_id)
-    if current is None:
-        raise ContextRuntimeUnavailableError(context_id)
+    current = opened.contexts.now_at_once(context_id)
     command_id = CommandId(key)
     return Command(
         command_id=command_id,
@@ -102,7 +100,7 @@ def _reject_next_owner_commit(path: Path) -> None:
     with sqlite_transaction(path) as connection:
         connection.execute(
             """CREATE TRIGGER reject_next_owner_commit
-               BEFORE UPDATE ON actor_state_root
+               BEFORE INSERT ON message_log
                BEGIN SELECT RAISE(ABORT, 'injected Context owner commit failure'); END"""
         )
 
@@ -136,7 +134,7 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
                 deadline=create_local_deadline(5),
             )
         with pytest.raises(ContextRuntimeUnavailableError):
-            await view_context(opened.contexts, broken)
+            opened.contexts.require_available(broken)
 
         await opened.contexts.submit(
             sibling,
@@ -220,9 +218,12 @@ async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
             deadline=partial(create_local_deadline, 5),
             clock=restarted.instance.command_time,
         )
-        await closing.repair_closed_ancestors(restarted.contexts.read_startup_lifecycle)
-        with pytest.raises(ContextRuntimeUnavailableError):
-            restarted.contexts.resident_state(open_parent)
+
+        async def lifecycle(context_id: ContextId) -> ContextLifecycle:
+            return (await restarted.contexts.now(context_id)).record.lifecycle
+
+        await closing.repair_closed_ancestors(lifecycle)
+        assert restarted.contexts.open_position(open_parent) is None
         assert (
             await view_context(restarted.contexts, open_child)
         ).record.lifecycle is ContextLifecycle.OPEN

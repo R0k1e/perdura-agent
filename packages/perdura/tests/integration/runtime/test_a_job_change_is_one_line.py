@@ -83,12 +83,12 @@ class ContextWritePath:
 
     @property
     def state(self) -> ContextView:
-        return ContextView(self.opened.contexts.resident_state(self.context_id))
+        return self.opened.contexts.read_at_once(self.context_id, ContextView.of)
 
     @property
     def bystander_state(self) -> ContextView:
-        return ContextView(
-            self.opened.contexts.resident_state(self.bystander_context_id)
+        return self.opened.contexts.read_at_once(
+            self.bystander_context_id, ContextView.of
         )
 
     async def commit(self, command: Command) -> None:
@@ -99,14 +99,17 @@ class ContextWritePath:
     async def model_state(self, *, bystander: bool = False) -> str:
         """The volatile Context segment the active Inference's prompt reads."""
 
-        state = self.opened.contexts.resident_state(
-            self.bystander_context_id if bystander else self.context_id
-        )
+        context_id = self.bystander_context_id if bystander else self.context_id
         admission = self.bystander_inference if bystander else self.inference
         execution = await self.opened.configurations.inference_execution(
-            state, admission.origin.operation_id
+            context_id, admission.origin.operation_id
         )
-        prompt = render_inference_prompt(state, execution, admission.origin).snapshot
+        prompt = await self.opened.contexts.read(
+            context_id,
+            lambda rows: (
+                render_inference_prompt(rows, execution, admission.origin).snapshot
+            ),
+        )
         assert prompt.context_segments is not None
         return prompt.context_segments.volatile
 

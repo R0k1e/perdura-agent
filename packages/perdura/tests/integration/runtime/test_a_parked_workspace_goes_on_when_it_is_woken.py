@@ -1,18 +1,17 @@
-"""A parked workspace loads its history when it wakes, not when the Host starts.
+"""A parked workspace goes on when something wakes it, and only then.
 
 Personal hands three tasks to three workspaces. Each takes an inference and
 parks: the first and second wait for someone to speak, the third waits on a
-ten-minute timer. After a restart, every workspace is supervised from its
-current state. The timer's next firing wakes the third and a message wakes the
-second; each loads its history once, runs its next inference and parks again.
-The first is never woken and never loads its history.
+ten-minute timer. After a restart the timer's next firing wakes the third and a
+message wakes the second; each runs its next inference and parks again. The
+first is never woken.
 
 The schedule clock is held by the test after the restart: the firing happens
 when the test moves the clock to its due time, which comes before an idle
 workspace is due for maintenance.
 
 Personal also holds the handle of a parked workspace across a restart; its
-next inference refreshes the handle without that workspace loading its history.
+next inference refreshes the handle and leaves that workspace asleep.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from time import time
 
 import anyio
 import pytest
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -45,7 +44,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
-from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.abi.context import ContextLifecycle
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     decode_message_log_checkpoint,
@@ -55,7 +54,6 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -172,7 +170,7 @@ class _HeldClock:
         previous.set()
 
 
-async def test_parked_workspaces_load_their_history_only_when_they_wake(
+async def test_only_what_is_woken_goes_on_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -195,9 +193,7 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 )
                 runtime = host_server_state(host.app).services.runtime
                 seqs = {
-                    workspace: _ended_inferences(
-                        ContextView(await runtime.current(workspace))
-                    )
+                    workspace: _ended_inferences(await view_context(runtime, workspace))
                     for workspace in (idle, spoken_to, timed)
                 }
 
@@ -207,19 +203,17 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
             state = host_server_state(host.app)
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            contexts = runtime.contexts
 
             # The timer firing wakes the timed workspace on its Work wait.
-            opened = await runtime.current(timed)
-            assert isinstance(opened, CurrentContextState)
+            opened = await view_context(runtime, timed)
             (subscription,) = (
                 record
-                for record in opened.events.subscriptions
+                for record in opened.subscriptions
                 if record.subscription.origin.value == "agent"
             )
             (due,) = (
                 schedule.due_at
-                for schedule in opened.schedules.pending()
+                for schedule in opened.pending_schedules
                 if getattr(schedule.target, "subscription_id", None)
                 == subscription.subscription.subscription_id
             )
@@ -235,15 +229,8 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 fired.subscription(subscription.subscription.subscription_id).fire_count
                 == 1
             )
-            assert contexts.history_loads(timed) == 1
 
-            # The timed workspace opens last, so the others have started:
-            # neither loaded its history for being parked.
-            for workspace in (idle, spoken_to):
-                assert isinstance(await runtime.current(workspace), CurrentContextState)
-                assert contexts.history_loads(workspace) == 0
-
-            # A message wakes the second workspace, which loads its history once.
+            # A message wakes the second workspace.
             inference.enqueue_response(_PARK_AGAIN)
             await post_directed_message(host, str(spoken_to), "Are you there?")
             await wait_for_context_state(
@@ -252,9 +239,6 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 predicate=_parked_after(seqs[spoken_to]),
                 what="the message to wake the workspace and park it again",
             )
-            woken = await runtime.current(spoken_to)
-            assert not isinstance(woken, CurrentContextState)
-            assert contexts.history_loads(spoken_to) == 1
 
             path = (
                 f"/api/v1/contexts/{idle}/channels/{operator_channel_id(idle)}/events"
@@ -272,14 +256,12 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                             else:
                                 pytest.fail("Channel stream closed before keepalive")
 
-            # The first workspace was never woken and never loaded its history.
-            assert isinstance(await runtime.current(idle), CurrentContextState)
-            assert contexts.history_loads(idle) == 0
-            assert contexts.history_loads(timed) == 1
+            # The first workspace was never woken.
+            assert _ended_inferences(await view_context(runtime, idle)) == seqs[idle]
             assert inference.unserved_turns == 0
 
 
-async def test_a_held_handle_refreshes_without_loading_its_workspace_history(
+async def test_a_held_handle_refreshes_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -308,18 +290,17 @@ None  # perdura-test: report returned""",
             inference_id = await converse(
                 host, personal_id, "How is the workspace doing?"
             )
-            personal = ContextView(await runtime.current(ContextId(personal_id)))
+            personal = await view_context(runtime, ContextId(personal_id))
             (read,) = personal.code_runs_of(InferenceAddress(inference_id))
             settlement = personal.code_run_end(read.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement
             assert inference.unserved_turns == 0
 
-            assert isinstance(await runtime.current(parked), CurrentContextState)
-            assert runtime.contexts.history_loads(parked) == 0
+            assert not (await view_context(runtime, parked)).open_code_runs
 
 
-async def test_channel_replays_old_inference_updates_without_loading_context_history(
+async def test_channel_replays_old_inference_updates_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -339,7 +320,7 @@ async def test_channel_replays_old_inference_updates_without_loading_context_his
                 runtime = host_server_state(host.app).services.runtime
                 assert isinstance(runtime, ContextHostRuntime)
                 channel = operator_channel_id(workspace)
-                before = ContextView(await runtime.current(workspace))
+                before = await view_context(runtime, workspace)
                 cursor = encode_message_log_cursor(
                     before.position, context_id=workspace, channel_id=channel
                 )
@@ -376,27 +357,12 @@ async def test_channel_replays_old_inference_updates_without_loading_context_his
                 assert started is not None and ended is not None
                 expected = [started[0], ended[0]]
 
-    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
-
-    async def dispatch_other_contexts(
-        dispatcher: ContextConversationDispatcher, context_id: ContextId
-    ) -> None:
-        # Observe replay's history reads independently of the workspace's
-        # background wake check, which can also request its complete history.
-        if context_id != workspace:
-            await dispatch(dispatcher, context_id)
-
-    monkeypatch.setattr(
-        ContextConversationDispatcher,
-        "dispatch_pending_context_conversation",
-        dispatch_other_contexts,
-    )
     async with scripted_inference(root, monkeypatch, ()):
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            current = await runtime.current(workspace)
-            assert isinstance(current, CurrentContextState)
+            opened = await runtime.current(workspace)
+            assert opened.record.lifecycle is ContextLifecycle.OPEN
             path = f"/api/v1/contexts/{workspace}/channels/{channel}/events"
             observed = []
             async with serve_http_app(host.app) as base_url:
@@ -430,4 +396,3 @@ async def test_channel_replays_old_inference_updates_without_loading_context_his
                                     if len(observed) == 2:
                                         break
             assert observed == expected
-            assert runtime.contexts.history_loads(workspace) == 0

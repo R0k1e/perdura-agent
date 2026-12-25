@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -1041,31 +1042,25 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
 
             initialize = ContextCloseCompletion.__init__
 
-            class HistoricalSnapshots:
+            class HistoricalReads:
+                """Reports every Context but the parent as already closed."""
+
                 def __init__(self, contexts):
                     self.contexts = contexts
 
-                async def current(self, context_id):
-                    return (await self.snapshot(context_id)).current_view()
-
-                async def snapshot(self, context_id):
-                    snapshot = await self.contexts.snapshot(context_id)
-                    if context_id != parent:
-                        return snapshot.model_copy(
-                            update={
-                                "record": snapshot.record.model_copy(
-                                    update={
-                                        "lifecycle": ContextLifecycle.CLOSED,
-                                    }
-                                ),
-                            }
-                        )
-                    return snapshot
+                async def now(self, context_id):
+                    now = await self.contexts.now(context_id)
+                    if context_id == parent:
+                        return now
+                    return replace(
+                        now,
+                        record=now.record.model_copy(
+                            update={"lifecycle": ContextLifecycle.CLOSED}
+                        ),
+                    )
 
             def historical_completion(completion, *, contexts, **arguments):
-                initialize(
-                    completion, contexts=HistoricalSnapshots(contexts), **arguments
-                )
+                initialize(completion, contexts=HistoricalReads(contexts), **arguments)
 
             before_cascade.setattr(
                 ContextRunClosing, "close_open_descendants_held", no_cascade

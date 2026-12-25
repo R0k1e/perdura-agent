@@ -14,8 +14,6 @@ from perdura.abi.plugin.channel import (
     InteractionDeliveryErrorView,
     InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
-    SentMessageDelivery,
-    SentMessageDeliveryState,
 )
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -98,9 +96,8 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import MESSAGE
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
-from perdura.kernel.delivery.sends import sends_of, shown_on_dashboard
+from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -127,43 +124,6 @@ from perdura.primitive.identities import (
     SecretName,
 )
 from returns.result import Result
-
-
-def sent_message_delivery(
-    state: ContextState, message_id: MessageId
-) -> SentMessageDelivery:
-    """Whether one posted Message was delivered, read from its sends.
-
-    A send receipt and an IM activation both state it from here. An unsettled
-    send outranks a failed one, because the Message's outcome is not known
-    until every send of it has ended.
-    """
-
-    found = sends_of(state.current_operations, message_id)
-    if not found:
-        posted = message_by_id(state.communication, message_id)
-        return SentMessageDelivery(
-            message_id=message_id,
-            state=SentMessageDeliveryState.DELIVERED
-            if posted is not None and shown_on_dashboard(state.communication, posted)
-            else SentMessageDeliveryState.NOT_ROUTED,
-        )
-    if any(not send.settled for send in found):
-        return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.PENDING
-        )
-    error = next((send.error for send in found if not send.delivered), None)
-    if error is None:
-        return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.DELIVERED
-        )
-    return SentMessageDelivery(
-        message_id=message_id,
-        state=SentMessageDeliveryState.FAILED,
-        error_category=error.category.value,
-        error_detail=error.detail,
-        possibly_delivered=error.possibly_delivered,
-    )
 
 
 def _host_policy_refusal(

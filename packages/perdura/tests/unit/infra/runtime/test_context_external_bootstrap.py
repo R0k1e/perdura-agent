@@ -2,6 +2,7 @@
 
 import pytest
 from helpers.context_plugin_services import _call
+from helpers.context_view import view_context
 from helpers.external_context_bootstrap import (
     bootstrap_harness,
 )
@@ -117,7 +118,9 @@ async def test_im_plaintext_uses_real_normalizer_secret_backend_and_replays_orig
     _value_to_redact_1 = "bootstrap-token"
     assert _value_to_redact_1 not in configured.model_dump_json()
     _value_to_redact_2 = "bootstrap-token"
-    assert _value_to_redact_2 not in state.model_dump_json()
+    kept = await view_context(runtime.contexts, ContextId("leaf"))
+    assert "telegram" in repr(kept)
+    assert _value_to_redact_2 not in repr(kept)
     secrets = state.record.declarations.secret_bindings
     assert len(secrets) == 1
     assert (
@@ -183,7 +186,7 @@ async def test_unknown_eager_skill_refuses_without_starting_a_run(tmp_path):
     )
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ValidationBoundaryError)
-    assert runtime.states[ContextId("leaf")].runs == ()
+    assert not (await view_context(runtime.contexts, "leaf")).inferences
 
 
 @pytest.mark.anyio
@@ -279,14 +282,7 @@ async def test_nonempty_mcp_configuration_and_im_profile_require_actual_pins(tmp
 @pytest.mark.anyio
 async def test_closed_context_refuses_bootstrap_before_package_admission(tmp_path):
     bootstrap, runtime, backend, registry = bootstrap_harness(tmp_path, selected=())
-    state = runtime.states[ContextId("leaf")]
-    runtime.states[ContextId("leaf")] = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(ContextId("leaf"), lifecycle=ContextLifecycle.CLOSED)
     skill = tmp_path / "not-admitted"
     skill.mkdir()
     (skill / "SKILL.md").write_text(

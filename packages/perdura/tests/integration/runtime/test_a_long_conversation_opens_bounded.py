@@ -1,15 +1,16 @@
-"""A Context with hundreds of Messages opens holding only a bounded few.
+"""A Context with hundreds of Messages opens by reading a bounded few.
 
-Personal posts hundreds of Messages to its person and delivers them. After a
-restart its current view holds each Channel's recent and unread Messages
-only, and no history is loaded. An old Message still reads back unchanged by id and from
-the Channel's history pages, and a person's reply to it still threads under it.
+Personal posts hundreds of Messages to its person and delivers them. A Host
+that starts again reads a bounded few of them, also in the reconciliation that
+follows its start. An old Message still reads back unchanged by id and from the
+Channel's history pages, and a person's reply to it still threads under it.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_context_observation import parked, wait_for_context_state
@@ -22,13 +23,14 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
+from helpers.rows_read import record_rows_read
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
-from perdura.kernel.context.history_not_loaded import MessageNotLoaded
-from perdura.kernel.context.state import CurrentContextState
-from perdura.primitive.identities import ContextId, MessageId
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import MESSAGE
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -37,7 +39,9 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-# More than one history page of 200, and many times what a view may hold.
+_READ_AT_MOST = 80
+_RECONCILIATION_DWELL_SECONDS = 4.0
+# More than one history page of 200, and many times what a start may read.
 _POSTED = 300
 _POST_THE_LOG = code_tool_turn(
     "Posting the whole log.",
@@ -105,34 +109,27 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
     assert len(logged) == _POSTED
     oldest_text, oldest = next(iter(logged.items()))
 
+    store = context_store_path(root, ContextId(personal_id))
+    seen = record_rows_read(monkeypatch)
     async with scripted_inference(root, monkeypatch, (_RETURN,)) as inference:
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             context = ContextId(personal_id)
-            current = await runtime.current(context)
-            assert isinstance(current, CurrentContextState)
-            communication = current.communication
-            assert not communication.is_complete
-            assert communication.message_count == len(complete.messages)
-            # Each of the two Channels holds its recent Messages, and what
-            # the person has not read yet; nothing near the whole log.
-            assert len(communication.messages) < 4 * RECENT_MESSAGES_PER_CHANNEL
-            assert communication.latest_message() == (complete.messages[-1])
-            with pytest.raises(MessageNotLoaded):
-                communication.find_message(oldest.message_id)
-            assert runtime.contexts.history_loads(context) == 0
+            # Startup reconciliation runs after the Host reports ready; give
+            # it time to touch the Context.
+            await anyio.sleep(_RECONCILIATION_DWELL_SECONDS)
+            runtime.require_available(context)
+            assert seen.of(store, MESSAGE) < _READ_AT_MOST
 
-            assert await runtime.contexts.read_message(context, oldest.message_id) == (
-                oldest
-            )
-            assert (
-                await runtime.contexts.read_message(
-                    context, MessageId("no-such-message")
+            def named(rows: ContextRows) -> tuple[object, ...]:
+                return (
+                    rows.get(MESSAGE, oldest.message_id),
+                    rows.get(MESSAGE, "no-such-message"),
                 )
-                is None
-            )
-            assert runtime.contexts.history_loads(context) == 0
+
+            assert await runtime.read(context, named) == (oldest, None)
+            assert seen.of(store, MESSAGE) < _READ_AT_MOST
             assert await _history(host, personal_id) == before
 
             channel = operator_channel_id(context)

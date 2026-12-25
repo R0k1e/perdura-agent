@@ -37,7 +37,7 @@ from perdura.plugins.builtin.telegram.provider import build_provider_spec
 from perdura.primitive.identities import MessageId, PluginName
 
 from helpers.config_service import build_test_config_service
-from helpers.context_plugin_services import _Materializer, _Runtime, _Snapshots
+from helpers.context_plugin_services import _Materializer, _Runtime
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.process_scratch import process_scratch_for_tests
 
@@ -195,7 +195,7 @@ def bootstrap_harness(
         },
     )
     queries = ContextRuntimeQueries(
-        _Snapshots(runtime),
+        runtime.contexts,
         coordinator=runtime.coordinator,
         defaults=ExecutionSettings(),
         materializer=materializer,

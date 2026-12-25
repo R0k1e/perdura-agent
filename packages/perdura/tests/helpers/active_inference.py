@@ -1,10 +1,10 @@
 """Native Inference admission through HTTP and the Context Actor."""
 
 from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.rows import active_inference
 from perdura.primitive.identities import ContextId
 
 from helpers.active_code_run import create_native_context
-from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns
 
 
@@ -19,8 +19,7 @@ async def admit_active_inference(
 
     context_id = await create_native_context(opened, key=key)
     await opened.conversation.dispatch_pending_context_conversation(context_id)
-    state = await view_context(opened.contexts, context_id)
-    admission = state.active_inference
+    admission = await opened.contexts.read(context_id, active_inference)
     if admission is None:
         raise AssertionError("The Context opening admitted no Inference")
     return context_id, admission

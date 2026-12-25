@@ -25,10 +25,11 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.app import context_dashboard_queries as dashboard_queries
 from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -139,16 +140,12 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             runs_before = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
 
         async with open_lane_host(root) as host:
-            # The scenario: both workspaces open with current state only.
             runtime = host_server_state(host.app).services.runtime
             for workspace in (outage, other):
                 opened = await runtime.current(ContextId(workspace))
-                assert isinstance(opened, CurrentContextState)
+                assert opened.record.lifecycle is ContextLifecycle.OPEN
             workspaces = await _read(host, "/ui-api/v1/workspaces")
             home = await _read(host, "/ui-api/v1/workspaces?include_home=true")
-            for context_id in (personal_id, outage, other):
-                current = await runtime.current(ContextId(context_id))
-                assert isinstance(current, CurrentContextState), context_id
             attention = await _read(host, "/ui-api/v1/attention")
             applications = await _read(host, "/ui-api/v1/applications")
 
@@ -206,8 +203,7 @@ async def test_a_restart_lists_a_workspace_a_timer_woke(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             opened = await runtime.current(ContextId(woken))
-            assert isinstance(opened, CurrentContextState)
-            assert not opened.inbox.history_loaded
+            assert opened.record.lifecycle is ContextLifecycle.OPEN
             items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
             assert isinstance(items, list), items
             (row,) = (item for item in items if str(item["context_id"]) == woken)

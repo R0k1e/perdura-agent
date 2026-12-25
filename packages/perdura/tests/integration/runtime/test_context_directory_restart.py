@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, Request
-from helpers.context_definitions import no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.context_owner import bare_context_artifacts
 from helpers.context_view import view_context
 from helpers.dashboard_queries import dashboard_queries
 from helpers.instance_actor import open_instance_log, running_instance
@@ -41,18 +41,15 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.contracts.public.filesystem.commands import FileUploadRequest
 from perdura.contracts.public.filesystem.root import FilesystemRoot
 from perdura.infra.persistence.context.layout import (
-    context_resources_root,
     context_store_path,
 )
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import (
-    ContextActorArtifacts,
     ContextSupervisor,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
@@ -61,13 +58,9 @@ from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.definitions import (
     OPEN_CONTEXT,
-    context_command_definitions,
-    context_message_definitions,
-    select_context_resources,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
@@ -80,22 +73,13 @@ from perdura.kernel.instance.context_provisioning_commands import (
     ProvisionContext,
 )
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.definitions import (
-    ResourceCommandDependencies,
-    resource_command_definitions,
-)
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -108,7 +92,6 @@ from perdura.primitive.identities import (
     PrincipalId,
     RequestId,
 )
-from pydantic import BaseModel
 from returns.result import Failure
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
@@ -354,7 +337,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
             activity=LogAdvanceHub(location="Context integration activity"),
             instance_root=tmp_path,
             directory=lambda: actor.state.contexts,
-            artifacts=NativeArtifacts(tmp_path),
+            artifacts=bare_context_artifacts(tmp_path),
             clock=lambda: OccurredAt(2),
             mailbox_capacity=4,
             command_timeout_seconds=5,
@@ -624,42 +607,3 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     fetched = await client.get(f"{endpoint}/resources/{resource}")
                     assert fetched.content == b"sent over HTTP"
                     assert fetched.headers["content-type"].startswith("text/plain")
-
-
-@dataclass(frozen=True)
-class NativeArtifacts:
-    instance_root: Path
-
-    def _verify(self, record: ResourceRecord, state: BaseModel) -> bool:
-        if not isinstance(state, ContextState):
-            raise ValueError("Context resource integrity requires Context state")
-        return ContentAddressedResourceStore(
-            context_resources_root(self.instance_root, state.record.context_id)
-        ).verify(record)
-
-    async def build(self):
-        registry = MessageDefinitionRegistry()
-        for definition in context_message_definitions():
-            registry.register(definition)
-        registry.close()
-        definitions = EffectiveMessageDefinitionRegistry(registry)
-        commands = CommandDefinitionRegistry()
-        for definition in context_command_definitions(
-            message_definitions=definitions,
-            skill_is_effective=no_effective_skills,
-        ):
-            commands.register(definition)
-        for definition in resource_command_definitions(
-            ResourceScope.CONTEXT,
-            ResourceCommandDependencies(
-                state_selector=select_context_resources,
-                integrity_validator=self._verify,
-            ),
-        ):
-            commands.register(definition)
-        commands.close()
-        return ContextActorArtifacts(
-            commands=commands,
-            message_definitions=definitions,
-            require_packages=lambda state: None,
-        )

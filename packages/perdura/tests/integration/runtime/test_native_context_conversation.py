@@ -11,16 +11,21 @@ import anyio
 import httpx
 import pytest
 from fastapi import FastAPI, Request
-from helpers.context_definitions import no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.context_owner import bare_context_artifacts
 from helpers.context_view import view_context
 from helpers.long_context_reads import call_context
-from helpers.native_work import inference_admission
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.tool.availability import AgentRole
@@ -33,7 +38,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
-from perdura.app.channel_use_cases import ChannelUseCases, reader_endpoints
+from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_close_completion import ContextCloseCompletion
@@ -44,42 +49,35 @@ from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     encode_message_log_cursor,
 )
-from perdura.infra.persistence.context.layout import context_resources_root
-from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import (
-    ContextActorArtifacts,
     ContextSupervisor,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.communication.attention_queries import pending_requests_for_reader
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
 )
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
 )
-from perdura.kernel.context.commands import ADMIT_INFERENCE
-from perdura.kernel.context.definitions import (
-    context_command_definitions,
-    select_context_resources,
+from perdura.kernel.communication.pending_requests import (
+    open_requests,
+    responsible_endpoint,
 )
+from perdura.kernel.context.commands import ADMIT_INFERENCE, AdmitInference
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import context_record
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
 )
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.definitions import (
-    ResourceCommandDependencies,
-    resource_command_definitions,
-)
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -89,8 +87,8 @@ from perdura.primitive.identities import (
     OperationId,
     PrincipalId,
     RequestId,
+    RuntimeComponentId,
 )
-from pydantic import BaseModel
 from starlette.types import Message as ASGIMessage
 
 pytestmark = pytest.mark.contract_family("runtime.context")
@@ -103,42 +101,6 @@ class _UnusedSettingsConfig:
 
     def provider_options_catalog(self) -> Never:
         raise AssertionError("No provider catalog is read by secret rejection")
-
-
-class _Artifacts:
-    def __init__(self, instance_root: Path):
-        self.instance_root = instance_root
-
-    def verify_resource(self, record: ResourceRecord, state: BaseModel) -> bool:
-        if not isinstance(state, ContextState):
-            raise TypeError("Expected actual Context state")
-        return ContentAddressedResourceStore(
-            context_resources_root(self.instance_root, state.record.context_id)
-        ).verify(record)
-
-    async def build(self) -> ContextActorArtifacts:
-        definitions = build_context_message_definitions()
-        commands = CommandDefinitionRegistry()
-        for definition in (
-            *context_command_definitions(
-                message_definitions=definitions,
-                skill_is_effective=no_effective_skills,
-            ),
-            *resource_command_definitions(
-                ResourceScope.CONTEXT,
-                ResourceCommandDependencies(
-                    state_selector=select_context_resources,
-                    integrity_validator=self.verify_resource,
-                ),
-            ),
-        ):
-            commands.register(definition)
-        commands.close()
-        return ContextActorArtifacts(
-            commands=commands,
-            message_definitions=definitions,
-            require_packages=lambda state: None,
-        )
 
 
 class _ConversationRuntime:
@@ -164,11 +126,14 @@ class _ConversationRuntime:
 
     async def snapshot(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await self.contexts.snapshot(context_id)
+        return await self.contexts.now(context_id)
 
     async def current(self, call_context: BoundaryCallContext, context_id: ContextId):
+        return await self.snapshot(call_context, context_id)
+
+    async def read(self, call_context, context_id, question):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await self.contexts.current(context_id)
+        return await self.contexts.read(context_id, question)
 
     async def require_context_access_held(self, context_id: ContextId):
         state = await view_context(self.contexts, context_id)
@@ -197,10 +162,7 @@ class _ConversationRuntime:
         return await self.contexts.get_message(context_id, message_id)
 
     async def pending_requests(self, call_context, state):
-        LocalOperatorContextReads.authorize_operator_call(call_context)
-        return pending_requests_for_reader(
-            state.communication, reader_endpoints(state), unanswerable_runs=frozenset()
-        )
+        return await self.read(call_context, state.record.context_id, open_requests)
 
     def subscribe_activity(self):
         return self.activity.subscribe()
@@ -311,7 +273,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=bare_context_artifacts(tmp_path),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -449,12 +411,10 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
     async with supervisor().running() as recovered:
         recovered_state = await view_context(recovered, context_id)
         assert len(recovered_state.inputs) == 2
-        assert (
-            ContextResourceServices(
-                tmp_path, recovered, partial(create_local_deadline, 5)
-            )(context_id).read(resource_id)
-            == b"source evidence"
-        )
+        resources = ContextResourceServices(
+            tmp_path, recovered, partial(create_local_deadline, 5)
+        )(context_id)
+        assert await resources.read(resource_id) == b"source evidence"
         assert recovered_state.messages[0].attachments[0].resource_id == resource_id
         assert tuple(message.content.text for message in recovered_state.messages) == (
             "Question",
@@ -491,7 +451,7 @@ async def test_actual_context_actors_share_global_hints_but_keep_source_cursors(
         diagnostics=BindableRuntimeDiagnosticSink(),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=_Artifacts(tmp_path),
+        artifacts=bare_context_artifacts(tmp_path),
         activity=activity,
         clock=lambda: OccurredAt(1),
         mailbox_capacity=8,
@@ -599,6 +559,32 @@ async def test_actual_context_actors_share_global_hints_but_keep_source_cursors(
         await activity.aclose()
 
 
+def _answers_the_opening(rows: ContextRows) -> AdmitInference:
+    """What a Host sends when an inference is to answer what opened the Context."""
+
+    context = context_record(rows)
+    assert context.opened_message_id is not None
+    lineage = ContextLineage(nodes=(context,))
+    identity = OperationId("answers-the-opening")
+    return AdmitInference(
+        invocation=InferenceInvocation(
+            context_id=context.context_id,
+            operation_id=identity,
+            wake_message_id=context.opened_message_id,
+        ),
+        lineage=lineage,
+        configuration=resolve_context(lineage, defaults=ExecutionSettings()),
+        responsible=responsible_endpoint(rows),
+        message_id=MessageId(f"{identity}:admitted"),
+        occurred_at=OccurredAt(1),
+        source=RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            content_authority=MessageAuthority.RUNTIME,
+            component_id=RuntimeComponentId("test:close"),
+        ),
+    )
+
+
 class _LifecycleRuntime(_ConversationRuntime):
     async def read_command_receipt(self, call_context, context_id, command_id):
         await self.snapshot(call_context, context_id)
@@ -652,7 +638,7 @@ async def test_context_close_is_durable_and_original_receipt_replays(
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=bare_context_artifacts(tmp_path),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -674,7 +660,7 @@ async def test_context_close_is_durable_and_original_receipt_replays(
                 Command(
                     command_id=CommandId("close-admit"),
                     name=ADMIT_INFERENCE,
-                    data=inference_admission(await contexts.snapshot(context_id)),
+                    data=await contexts.read(context_id, _answers_the_opening),
                 ),
                 deadline=create_local_deadline(5),
             )

@@ -14,7 +14,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
@@ -55,9 +54,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
 def _settings_command(
     opened, context_id: ContextId, command_id: str, model_id: str
 ) -> Command:
-    state = opened.contexts.resident_state(context_id)
-    if state is None:
-        raise ContextRuntimeUnavailableError(context_id)
+    state = opened.contexts.now_at_once(context_id)
     command_identity = CommandId(command_id)
     return Command(
         command_id=command_identity,

@@ -27,7 +27,6 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
@@ -37,9 +36,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
-from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import (
@@ -215,16 +212,8 @@ async def _told_and_idle(host: LaneHost, personal: str, losses: int = 1) -> None
 async def _opened(host: LaneHost, context_id: str) -> None:
     """Wait until a Host that just started serves this Context."""
 
-    await host_server_state(host.app).services.runtime.current(ContextId(context_id))
-
-
-async def _history_dropped(host: LaneHost, context_id: str) -> None:
     runtime = host_server_state(host.app).services.runtime
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while not isinstance(
-            await runtime.current(ContextId(context_id)), CurrentContextState
-        ):
-            await anyio.sleep(0.05)
+    await runtime.current(ContextId(context_id))
 
 
 async def _told_once(
@@ -380,8 +369,7 @@ async def test_a_loss_told_before_a_restart_is_not_told_again(
         observer_failures.clear()
         async with open_lane_host(tmp_path) as host:
             await _opened(host, personal)
-            # The message below loads the history. What Personal does at the
-            # Host's start runs without it, and is over well within this time.
+            # What Personal does at the Host's start is over well within this time.
             await anyio.sleep(_START_SECONDS)
             await _told_once(host, inference, personal, delegation.delegation_id)
         assert not [said for said in observer_failures if personal in said]
@@ -397,10 +385,9 @@ async def test_an_idle_delegator_hears_of_the_next_loss(
         async with open_lane_host(tmp_path) as host:
             personal, state = await _delegate(host, inference, _DELEGATE)
             alpha, beta = state.delegations
-        monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", 0.5)
         async with open_lane_host(tmp_path) as host:
             for losses, lost in enumerate((alpha, beta), start=1):
-                await _history_dropped(host, personal)
+                await _opened(host, personal)
                 workspace = str(lost.receiver_context_id)
                 await _opened(host, workspace)
                 await _archive(host, workspace)

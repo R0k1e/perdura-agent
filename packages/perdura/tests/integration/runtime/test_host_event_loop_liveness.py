@@ -27,6 +27,7 @@ import anyio
 import httpx
 import pytest
 from anyio.lowlevel import checkpoint
+from helpers.context_view import ContextView, view_context
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
@@ -39,6 +40,8 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CONTEXT_KINDS
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.plugins.builtin.openai_codex_provider.service import (
@@ -46,7 +49,6 @@ from perdura.plugins.builtin.openai_codex_provider.service import (
     CodexSubscriptionService,
 )
 from perdura.primitive.identities import ContextId, MessageId
-from pydantic import BaseModel
 from returns.pipeline import is_successful
 from returns.result import Result
 
@@ -304,13 +306,17 @@ def _request_health(base_url: str) -> int:
         connection.close()
 
 
-def _deep_validation_cpu_seconds(state: BaseModel) -> float:
-    """Loop-thread CPU time of one whole-state deep validation of ``state``."""
+def _whole_context(rows: ContextRows) -> int:
+    return sum(len(rows.all(kind)) for kind in CONTEXT_KINDS)
+
+
+def _whole_read_cpu_seconds(context: ContextView) -> float:
+    """Loop-thread CPU time of reading every row of the Context once."""
 
     samples: list[float] = []
     for _ in range(_DEEP_VALIDATION_SAMPLES):
         started = time.thread_time()
-        type(state).model_validate(state.model_dump())
+        context.ask(_whole_context)
         samples.append(time.thread_time() - started)
     return statistics.median(samples)
 
@@ -481,8 +487,8 @@ async def test_populated_actor_command_does_not_block_served_host_liveness(
                             first_index=_POPULATING_MESSAGE_COUNT + ordinal,
                             count=1,
                         )
-                        deep_validation_cpu_seconds = _deep_validation_cpu_seconds(
-                            runtime.resident_state(context_id)
+                        whole_read_cpu_seconds = _whole_read_cpu_seconds(
+                            await view_context(runtime, context_id)
                         )
                         longest_turn_cpu_seconds = await _probed_acknowledgement(
                             base_url,
@@ -491,12 +497,10 @@ async def test_populated_actor_command_does_not_block_served_host_liveness(
                             latest_message_id,
                             ordinal,
                         )
-                        ratios.append(
-                            longest_turn_cpu_seconds / deep_validation_cpu_seconds
-                        )
+                        ratios.append(longest_turn_cpu_seconds / whole_read_cpu_seconds)
                         evidence.append(
                             f"{longest_turn_cpu_seconds:.6f}/"
-                            f"{deep_validation_cpu_seconds:.6f}"
+                            f"{whole_read_cpu_seconds:.6f}"
                         )
 
                 # A path that validates the whole state several times without

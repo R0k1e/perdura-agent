@@ -1,8 +1,7 @@
-"""Code goes on after its idle Context has dropped the history.
+"""Code goes on after its Context was idle for a while.
 
-A Context drops the history it loaded once nothing used it for a while, also
-while its code runs. The code's next call loads it again, and a call that ran
-on meanwhile, within its code or past its end, still records its outcome.
+Code that waited makes its next call, and a call that ran on meanwhile, within
+its code or past its end, still records its outcome.
 """
 
 from __future__ import annotations
@@ -26,14 +25,11 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId
 
 _IDLE_SECONDS = 0.5
@@ -90,12 +86,7 @@ slow = await shell.spawn(["bash", "-c", wait, str(marker)], timeout=None).handle
 async def _idle_past_the_limit(
     host: LaneHost, context_id: str, predicate: Callable[[ContextView], bool]
 ) -> None:
-    """Let the Context stay idle well past the time its history is kept.
-
-    `test_an_idle_context_drops_its_history_while_code_waits` alone requires that
-    it drops the history: a Context that kept it would otherwise use up the
-    observation budget in every test.
-    """
+    """Let the Context stay idle for a while."""
 
     await wait_for_context_state(
         host_server_state(host.app),
@@ -157,40 +148,11 @@ async def _settled(
     return ended.code_run_ends
 
 
-async def _history_dropped(host: LaneHost, context_id: str) -> None:
-    runtime = host_server_state(host.app).services.runtime
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while not isinstance(
-            await runtime.current(ContextId(context_id)), CurrentContextState
-        ):
-            await anyio.sleep(0.05)
-
-
-async def test_an_idle_context_drops_its_history_while_code_waits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
-    # The code waits while a command that it started runs.
-    turns: tuple[ScriptedTurn, ...] = (
-        code_tool_turn("Wait.", _WAIT + _LONG_CALLS["a-handle"], background=True),
-        *(["Noted."] * 6),
-    )
-    async with scripted_inference(tmp_path, monkeypatch, turns):
-        async with open_lane_host(tmp_path) as host:
-            context_id = await permitted_workspace_context(host)
-            await post_directed_message(host, context_id, "Wait for it")
-            await _idle_past_the_limit(host, context_id, _executing)
-            await _history_dropped(host, context_id)
-            _go_on(tmp_path, context_id)
-            await _settled(host, context_id, 1)
-
-
 @pytest.mark.parametrize("call", tuple(_FIRST_CALLS))
 async def test_code_that_waited_past_the_idle_time_makes_a_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
-    # Only the call that sends has a child: a child's own posts load the history.
+    # Only the call that sends has a child: a child's own posts end the wait.
     child = (
         f"child = await agents.create({_CHILD_GOAL!r})\n"
         if call == "send-to-an-agent"
@@ -218,7 +180,6 @@ async def test_code_that_waited_past_the_idle_time_makes_a_call(
 async def test_a_call_that_ran_past_the_idle_time_returns_to_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
     turns: tuple[ScriptedTurn, ...] = (
         code_tool_turn("Wait.", _WAIT + _LONG_CALLS[call], background=True),
         *(["Noted."] * 6),
@@ -235,7 +196,6 @@ async def test_a_call_that_ran_past_the_idle_time_returns_to_its_code(
 async def test_code_goes_on_when_its_card_is_answered_after_the_idle_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
     turns = (code_tool_turn("Ask.", _ASK, background=True), *(["Noted."] * 6))
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:
@@ -251,8 +211,6 @@ async def test_code_goes_on_when_its_card_is_answered_after_the_idle_time(
 async def test_a_call_that_outlives_its_code_records_its_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
-
     turns: tuple[ScriptedTurn, ...] = (
         code_tool_turn("Start a slow command and leave it.", _SLOW_COMMAND),
         "It runs.",
@@ -277,15 +235,13 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
                 predicate=lambda state: not _executing(state),
                 what="the outcome of the command to be recorded",
             )
-            await _history_dropped(host, context_id)
             await post_directed_message(host, context_id, "Read it")
             await _settled(host, context_id, 2)
 
 
-async def test_a_message_after_the_history_was_dropped_runs_code(
+async def test_a_message_after_the_idle_time_runs_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
     turns: tuple[ScriptedTurn, ...] = (
         code_tool_turn("Keep a number.", "kept = 41"),
         "Kept.",
@@ -299,6 +255,6 @@ async def test_a_message_after_the_history_was_dropped_runs_code(
             context_id = await permitted_workspace_context(host)
             await post_directed_message(host, context_id, "Keep 41")
             await _settled(host, context_id, 1)
-            await _history_dropped(host, context_id)
+            await _idle_past_the_limit(host, context_id, lambda state: True)
             await post_directed_message(host, context_id, "Add one")
             await _settled(host, context_id, 2)

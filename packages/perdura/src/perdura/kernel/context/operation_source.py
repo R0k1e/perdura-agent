@@ -7,7 +7,6 @@ An origin that has no such evidence is refused.
 """
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
@@ -19,7 +18,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
@@ -27,16 +25,8 @@ from perdura.kernel.context.unread_configuration import run_interaction_mode
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, EndpointId, MessageId, OperationId
+from perdura.primitive.identities import ContextId, MessageId, OperationId
 from pydantic import BaseModel, ConfigDict, Field
-
-
-def caller_endpoint(state: ContextState, caller: ContextCaller) -> EndpointId:
-    """The endpoint a call acts as: its Run's, or the Agent's own for code."""
-
-    if caller.run_id is None:
-        return context_endpoint_id(caller.context_id)
-    return run_by_id(state, caller.run_id).responsible_endpoint_id
 
 
 class CodeRunOperationSource(BaseModel):
@@ -178,17 +168,6 @@ def outlived_its_code(state: ContextState, operation: OperationRecord) -> bool:
         and operation.run_id is None
         and operation.authorization is not None
         and state.code_runs.running_claim(origin.claim_message_id) is None
-    )
-
-
-def calls_left_by_code(state: ContextState) -> tuple[OperationRecord, ...]:
-    """The calls that still wait for an approval after their code ended."""
-
-    return tuple(
-        operation
-        for operation in state.current_operations.operations
-        if operation.phase is OperationPhase.REQUEST_COMMITTED
-        and outlived_its_code(state, operation)
     )
 
 
