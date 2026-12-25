@@ -26,6 +26,7 @@ from perdura.infra.runtime.execution.operation_executor import (
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -74,6 +75,7 @@ class CodeCallContext:
         self.commands: list[Command] = []
         self.sandbox = SandboxMode.WORKSPACE_WRITE
         self.approval = ApprovalPolicy.ON_REQUEST
+        self.network = True
         self.before_commit: Callable[[Command], object] | None = None
         self.backend = SecretOperationBackend(LocalSecretBackend(root / "secrets.json"))
 
@@ -87,6 +89,13 @@ class CodeCallContext:
         return await self.held.store.read(question)
 
     # The ports of the executor.
+
+    async def lineage(self, context_id: ContextId) -> ContextLineage:
+        """The stored Context under the switches as the test last set them."""
+
+        return await CallLineage(
+            self.held, self.sandbox, self.approval, self.network
+        ).lineage(context_id)
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
@@ -152,10 +161,7 @@ class CodeCallContext:
         collaborators["configurations"] = stated.get("configurations")
         collaborators["live_permissions"] = stated.get(
             "live_permissions",
-            ContextLivePermissions(
-                self.context_id,
-                CallLineage(self.held, self.sandbox, self.approval, True),
-            ),
+            ContextLivePermissions(self.context_id, self),
         )
         return RunOwnedOperationExecutor(
             contexts=self,

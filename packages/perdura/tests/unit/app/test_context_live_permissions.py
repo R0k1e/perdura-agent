@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.code_call_operations import open_code_call_context
+from helpers.context_store import SOURCE
 from helpers.plugin_acquisition_context import context
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -13,6 +14,7 @@ from perdura.abi.execution.sandbox_policy import (
     EscalationKind,
     RequestFlags,
 )
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
@@ -35,9 +37,14 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemRes
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.rows import MESSAGE, context_record
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    ChangeContextPermissions,
+)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
 _OWNER = ContextId("child")
 _PARENT = ContextId("parent")
@@ -283,66 +290,51 @@ async def test_removing_a_file_rule_keeps_a_sandbox_read_and_a_protected_read_as
             protected.close()
 
 
-def _network_never(boundary: NativeRunOperationBoundary) -> None:
-    run = run_by_id(boundary.state, boundary.template.run_id)
-    settings = run.configuration.settings.model_copy(
-        update={"network": False, "approval": ApprovalPolicy.NEVER}
-    )
-    configuration = run.configuration.model_copy(update={"settings": settings})
-    boundary.state = boundary.state.with_execution(
-        run.model_copy(update={"configuration": configuration})
-    )
-
-
 async def test_network_follows_the_switch_and_a_stored_none_does_not(tmp_path: Path):
-    boundary = NativeRunOperationBoundary(tmp_path)
+    context = await open_code_call_context(tmp_path)
     requirement = network_endpoint_requirement(
         _DESTINATION,
         instance_id=LOCAL_INSTANCE_ID,
         namespace=NetworkNamespace.TASK,
         level=PermissionLevel.READ,
     )
-    state = boundary.state
-    grant = _rule(state.record.context_id, requirement)
+    grant = _rule(context.context_id, requirement)
     none = _rule(
-        state.record.context_id, requirement, level=PermissionLevel.NONE
+        context.context_id, requirement, level=PermissionLevel.NONE
     ).model_copy(update={"id": "current-none"})
-
-    def install(rules):
-        current = boundary.state
-        boundary.state = current.model_copy(
-            update={
-                "record": current.record.model_copy(
-                    update={
-                        "declarations": current.record.declarations.model_copy(
-                            update={"permissions": PermissionConfiguration(rules=rules)}
-                        )
-                    }
-                )
-            }
-        )
-
-    install((grant, none))
-    authority = TaskEgressAuthority(
-        admission=boundary.executor(
-            "network.transport", {}, operation_id=OperationId("network-revocation")
+    held = await context.rows(context_record)
+    await context.held.happens(
+        CHANGE_CONTEXT_PERMISSIONS,
+        ChangeContextPermissions(
+            context_id=context.context_id,
+            expected_revision=held.revision,
+            permissions=PermissionConfiguration(rules=(grant, none)),
+            edit_intent_digest=derive_intent_digest("grant-and-none"),
+            message_id=MessageId("permitted"),
+            occurred_at=OccurredAt(context.held.time),
+            source=SOURCE,
         ),
     )
-    before = boundary.state.communication.all_messages()
+    call = await context.records_call(
+        "network.transport", phase=OperationPhase.EXECUTING
+    )
+    authority = TaskEgressAuthority(admission=context.executor(call))
+
+    async def messages():
+        return await context.rows(lambda rows: rows.all(MESSAGE))
+
+    before = await messages()
     assert await authority.authorize(_DESTINATION, level=PermissionLevel.READ) is None
-    assert boundary.state.communication.all_messages() == before
-    _network_never(boundary)
+    assert await messages() == before
+    context.network, context.approval = False, ApprovalPolicy.NEVER
     with pytest.raises(NetworkEgressDenied) as refused:
         await authority.authorize(_DESTINATION, level=PermissionLevel.READ)
     assert refused.value.refusal is not None
     assert isinstance(refused.value.refusal.to_exception(), PermissionDeniedError)
-    [explanation] = [
-        item
-        for item in boundary.state.communication.all_messages()
-        if item not in before
-    ]
+    [explanation] = [item for item in await messages() if item not in before]
     assert not explanation.content.request.waits_for_decision
     assert (
         explanation.content.request.permissions[0].requirements
         == refused.value.refusal.requirements
     )
+    await context.held.close()
