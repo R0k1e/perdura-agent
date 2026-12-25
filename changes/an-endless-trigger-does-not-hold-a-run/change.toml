@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-endless-trigger-does-not-hold-a-run"
+
+[change.source]
+kind = "agent_direction"
+summary = "perdura run waits for a trigger that repeats without an end, so a script that starts such a run never gets its result. The last release ended the run."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed that only what ends by itself holds a run, that the result names the triggers left, and that Ctrl-C ends a run with the answer so far. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "73707667c9cfa7cd26417f0218aa78ed90c77015" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A trigger without an end does not hold perdura run, and the result names it."
+acceptance = ["A run whose Agent left an endless timer completes and lists its kind, its name and whether it stops with the run.", "A single or bounded timer, a command, delegated work and a delivery still hold the run."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Ctrl-C ends a run with one result that holds the answer so far."
+acceptance = ["A local run whose command never ends prints its result after an interrupt and leaves no process.", "A connected run prints its result after an interrupt and the work on the Host goes on.", "The help and the documentation say so."]
+
+[change.contract.autonomy]
+allowed = ["Add the remaining triggers to the public completion read", "Change tests and test helpers"]
+requires_confirmation = ["A new public usage read", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Separate the triggers that hold a Context from those that remain, handle both termination signals in the command, and test both on a real Host."
