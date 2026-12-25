@@ -20,11 +20,16 @@ id = "REQ-001"
 outcome = "The error of a CodeRun whose sandbox process died states the stable sandbox-death location."
 acceptance = ["A CodeRun that kills its process reports that location.", "A CodeRun that the Host stopped, or that ran in a live process, reports no sandbox-death location."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Dashboard shows the recorded location beside the cause in the detail of a CodeRun."
+acceptance = ["The detail shows the location in small text when the error records one, and nothing when it records none."]
+
 [change.contract.autonomy]
 allowed = ["Choose how the settlement states that its process died"]
-requires_confirmation = ["Adding interface to the Dashboard"]
+requires_confirmation = ["Adding a Dashboard page or control"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001"]
+requirements = ["REQ-001", "REQ-002"]
 action = "Record the crash on the interrupted settlement, fill the location where the error of a CodeRun is built, and bring the residency test to the current wait form."

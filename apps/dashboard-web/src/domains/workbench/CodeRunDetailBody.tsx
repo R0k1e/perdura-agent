@@ -78,6 +78,11 @@ function CodeRunText({ label, output }: { label: string; output: DashboardTextOu
   );
 }
 
+function CodeRunErrorLocation({ detail }: { detail: DashboardCodeRunDetailViewOutput }) {
+  const location = detail.error?.location;
+  return location == null ? null : <small>{location}</small>;
+}
+
 /** How this CodeRun ended, stated first in the Output pane when it did not simply finish. */
 function CodeRunOutcome({ detail }: { detail: DashboardCodeRunDetailViewOutput }) {
   const { status, started_at: startedAt } = detail.code_run;
@@ -87,6 +92,7 @@ function CodeRunOutcome({ detail }: { detail: DashboardCodeRunDetailViewOutput }
       <Grid columns="implicit" gap="tight" className="code-run-detail-failure" role="alert">
         <strong>{word}</strong>
         {reason}
+        <CodeRunErrorLocation detail={detail} />
         {detail.error?.model_failure == null ? null : <ModelFailureDetails failure={detail.error.model_failure} />}
       </Grid>
     );
@@ -97,6 +103,7 @@ function CodeRunOutcome({ detail }: { detail: DashboardCodeRunDetailViewOutput }
       <>
         <Text as="p" role="supporting">{t(startedAt === null ? "workbench.codeRun.interruptedBeforeCode" : "workbench.codeRun.interruptedWhileRunning")}</Text>
         {cause == null || cause === "" || cause === status ? null : <Text as="p" role="supporting">{t("workbench.codeRun.interruptedCause", { cause })}</Text>}
+        <CodeRunErrorLocation detail={detail} />
       </>
     );
   }
