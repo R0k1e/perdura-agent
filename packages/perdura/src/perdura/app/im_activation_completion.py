@@ -23,6 +23,7 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.im_activation_error import (
     im_activation_delivery_error,
+    unconfirmed_greeting_action,
     unconfirmed_greeting_sentence,
 )
 from perdura.abi.plugin.im_operation import IMOperation
@@ -132,7 +133,7 @@ async def im_activation_completion(
             next_action=(
                 IMActivationNextAction.USE_ATTACHED_SESSION
                 if attached
-                else IMActivationNextAction.RETRY_VERIFICATION
+                else unconfirmed_greeting_action(delivery.possibly_delivered)
             ),
             context_addressable=attached,
             attached_session_id=session_id,
@@ -209,10 +210,14 @@ def _unconfirmed_setup(greeted: _Greeted, *, now: OccurredAt) -> Command:
             agent_sentence=unconfirmed_greeting_sentence(
                 delivery.error_detail,
                 possibly_delivered=delivery.possibly_delivered,
+                conversation_known=False,
             ),
             details={
                 "platform": identity.platform,
                 "name": identity.name,
+                "next_action": unconfirmed_greeting_action(
+                    delivery.possibly_delivered
+                ).value,
                 **delivery.model_dump(mode="json"),
             },
         ),

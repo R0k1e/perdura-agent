@@ -1119,6 +1119,7 @@ class InteractionDeliveryErrorView(BaseModel):
     )
     category: Annotated[str, Field(title="Category")]
     detail: Annotated[str, Field(title="Detail")]
+    possibly_delivered: Annotated[bool, Field(title="Possibly Delivered")] = False
 
 
 class InteractionRequestLifecycleState(StrEnum):

@@ -439,7 +439,7 @@ def interaction_request_state_shape_doc() -> ShapeDoc:
             "message_id": "This interaction request's own Message identifier.",
             "delivery_id": "Provider delivery attempt identifier, once delivery starts.",
             "provider_message_id": "Provider-native message identifier, once delivered.",
-            "error": "Structured delivery error detail, present only after delivery_failed.",
+            "error": "Structured delivery error detail, present only after delivery_failed; its possibly_delivered is true when the request may have arrived all the same.",
             "comment": "Optional free-text comment the responder attached, once answered.",
         },
         type_text={
@@ -1204,11 +1204,20 @@ class _InteractionRequestHandle(ResultCapability, BaseHandle):
                     f"decision; request_message_id={handle.message_id!r}"
                 )
             if state == "delivery_failed":
+                error = result.get("error")
+                unconfirmed = isinstance(error, dict) and error.get(
+                    "possibly_delivered"
+                )
                 raise InteractionDeliveryFailed(
-                    "interaction provider delivery failed; "
-                    f"request_message_id={handle.message_id!r} "
+                    (
+                        "the interaction request may or may not have arrived, "
+                        "because its provider did not confirm it; "
+                        if unconfirmed
+                        else "interaction provider delivery failed; "
+                    )
+                    + f"request_message_id={handle.message_id!r} "
                     f"delivery_id={result.get('delivery_id')!r} "
-                    f"error={result.get('error')!r}"
+                    f"error={error!r}"
                 )
         terminal = _interaction_terminal_result(
             result,
@@ -1251,7 +1260,8 @@ def _interaction_request_contract(
         description=(
             "Await and inspect one typed human interaction response. "
             f"await handle returns {result_shape.name} once answered and raises "
-            "InteractionDeliveryFailed after terminal delivery failure."
+            "InteractionDeliveryFailed after terminal delivery failure, or when "
+            "the provider never confirmed the request."
         ),
         visible_prefix=visible_prefix,
         resource_type="interaction",

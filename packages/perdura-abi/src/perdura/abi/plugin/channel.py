@@ -308,6 +308,8 @@ class InteractionRequestLifecycleState(StrEnum):
 class InteractionDeliveryErrorView(BaseModel, frozen=True):
     category: str
     detail: str
+    # The provider never confirmed the send, so it may have arrived.
+    possibly_delivered: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class InteractionRequestLifecycleView(BaseModel, frozen=True):

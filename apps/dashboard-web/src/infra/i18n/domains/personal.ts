@@ -47,6 +47,7 @@ export const personal = {
       awaiting_response: "Waiting for your answer",
       answered: "Answered",
       delivery_failed: "Delivery failed",
+      delivery_unconfirmed: "May or may not have been delivered",
       invalid: "No longer valid",
       unanswerable: "Cannot be answered",
     },

@@ -147,6 +147,8 @@ export const zhCNChat = {
     "invalidResponseBadge": "响应异常",
     "invalidResponseTitle": "无法关联交互响应",
     "deliveryFailedBadge": "投递失败",
+    "deliveryUnconfirmedBadge": "未确认送达",
+    "deliveryUnconfirmedDetail": "不确定此卡片是否已送达（{category}）：{detail}",
     "unanswerableBadge": "已无法回复",
     "unanswerableDetail": "发起该请求的 Run 已不在运行，回复无法再送达。",
     "deliveryFailedDetail": "频道服务商投递失败（{category}）：{detail}",

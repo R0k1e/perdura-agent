@@ -193,6 +193,18 @@ export function InteractionCard({
   return <ExactInteractionCard key={interactionResponseIdentity(context.api, draftKey)} inline={inline} event={event} context={context} footer={footer} checklist={checklist} />;
 }
 
+type DeliveryError = NonNullable<NonNullable<ChannelChatEventViewModel["interactionLifecycle"]>["error"]>;
+
+/** A send nobody confirmed may have arrived, so it is never called failed. */
+function unconfirmedDelivery({ category, detail }: DeliveryError): string {
+  return t("chat.interactionCards.deliveryUnconfirmedDetail", { category, detail });
+}
+
+/** What an approval, which can still be answered here, says of its own send. */
+function approvalDeliveryNote(error: DeliveryError | null | undefined): string {
+  return error?.possibly_delivered ? unconfirmedDelivery(error) : error?.detail ?? t("chat.interactionCards.deliveryFailedBadge");
+}
+
 function ExactInteractionCard({ inline, event, context, footer, checklist }: { inline: boolean; event: ChannelChatEventViewModel; context: InteractionContext; footer: ReactNode; checklist: readonly ChannelChatEventViewModel[] }) {
   const request = event.interactionRequest;
   if (event.interactionOwner === null || event.interactionOwner.context_id !== context.contextId) throw new Error("An interaction response requires the canonical Channel owner's request");
@@ -210,14 +222,14 @@ function ExactInteractionCard({ inline, event, context, footer, checklist }: { i
   if (lifecycle.state === "delivery_failed" && request.intent !== "approval") {
     return (
       <CardShell
-        badge={t("chat.interactionCards.deliveryFailedBadge")}
+        badge={t(lifecycle.error?.possibly_delivered ? "chat.interactionCards.deliveryUnconfirmedBadge" : "chat.interactionCards.deliveryFailedBadge")}
         event={event}
         footer={footer}
         pending={false}
       >
         <Grid columns="single" className="agent-ask-status">
           <FailureNote
-            failure={t("chat.interactionCards.deliveryFailedDetail", {
+            failure={lifecycle.error?.possibly_delivered ? unconfirmedDelivery(lifecycle.error) : t("chat.interactionCards.deliveryFailedDetail", {
               category: lifecycle.error?.category ?? "unknown",
               detail: lifecycle.error?.detail ?? "No provider detail",
             })}
@@ -419,7 +431,7 @@ function SandboxRequestCard({
   return (
     <CardShell badge={null} event={event} footer={footer} heading={heading} pending>
       <Grid columns="single" className="agent-ask-status">
-        {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={event.interactionLifecycle.error?.detail ?? t("chat.interactionCards.deliveryFailedBadge")} /> : null}
+        {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={approvalDeliveryNote(event.interactionLifecycle.error)} /> : null}
         <SandboxApprovalCard busy={busy} error={error} items={items} onAnswer={answer} submitted={submitted} />
       </Grid>
     </CardShell>
@@ -527,7 +539,7 @@ function ApprovalRequestCard({
   return (
     <CardShell badge={null} event={event} footer={footer} pending={request.waits_for_decision}>
       <Grid columns="single" className="agent-ask-status">
-        {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={event.interactionLifecycle.error?.detail ?? t("chat.interactionCards.deliveryFailedBadge")} /> : null}
+        {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={approvalDeliveryNote(event.interactionLifecycle.error)} /> : null}
         {request.blocks.length > 0 ? <p className="perdura-text-loud perdura-text-label approval-status" role={reviewChanged ? "status" : undefined}>{t(!reviewChanged && reviewedBlocks.some(block => block.level === "none") ? "chat.interactionCards.blockedGrant" : "chat.interactionCards.reviewUpdated")}</p> : null}
         {request.waits_for_decision ? null : <Text as="p" role="label" tone="loud" className="approval-status">{t("chat.interactionCards.attemptStopped")}</Text>}
         {request.permissions.map((permission, index) => (

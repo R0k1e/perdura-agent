@@ -49,6 +49,7 @@ export const zhCNPersonal = {
       awaiting_response: "等待你的回复",
       answered: "已回复",
       delivery_failed: "送达失败",
+      delivery_unconfirmed: "不确定是否已送达",
       invalid: "已失效",
       unanswerable: "无法回复",
     },

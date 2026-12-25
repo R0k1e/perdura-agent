@@ -63,8 +63,15 @@ async def test_create_returns_message_identity_handle_after_one_syscall(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("unconfirmed", "said"),
+    [
+        ({}, "provider delivery failed"),
+        ({"possibly_delivered": True}, "may or may not have arrived"),
+    ],
+)
 async def test_terminal_delivery_failure_does_not_remain_pending(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, unconfirmed: dict[str, bool], said: str
 ) -> None:
     context = _SyscallContext(
         [
@@ -76,6 +83,7 @@ async def test_terminal_delivery_failure_does_not_remain_pending(
                 "error": {
                     "category": "unsupported_capability",
                     "detail": "custom input unsupported",
+                    **unconfirmed,
                 },
             }
         ]
@@ -87,7 +95,7 @@ async def test_terminal_delivery_failure_does_not_remain_pending(
         message_id="message-request-failed",
     )
 
-    with pytest.raises(InteractionDeliveryFailed, match="delivery-1"):
+    with pytest.raises(InteractionDeliveryFailed, match=f"{said}.*delivery-1"):
         await request
 
 

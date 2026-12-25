@@ -81,7 +81,9 @@ def _sent(send: MessageSend) -> InteractionRequestLifecycleView:
         error=None
         if send.error is None
         else InteractionDeliveryErrorView(
-            category=send.error.category.value, detail=send.error.detail
+            category=send.error.category.value,
+            detail=send.error.detail,
+            possibly_delivered=send.state is SendState.UNKNOWN,
         ),
     )
 

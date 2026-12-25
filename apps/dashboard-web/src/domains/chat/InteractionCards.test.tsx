@@ -185,6 +185,7 @@ describe("InteractionCard", () => {
               error: {
                 category: "provider_rejection",
                 detail: "Card rejected by provider",
+                possibly_delivered: false,
               },
             },
           })}
@@ -1310,9 +1311,27 @@ describe("approval card decisions", () => {
     await act(async () => root.unmount());
   });
 
+  it("says that a question nobody confirmed may have arrived", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<InteractionCard context={interactionContext} event={buildEvent({ interactionLifecycle: { state: "delivery_failed", delivery_id: "delivery-1", provider_message_id: "", error: { category: "timeout", detail: "the provider did not answer", possibly_delivered: true } } })} footer={<small>time</small>} />);
+    });
+    expect(container.textContent).toContain("may or may not have been delivered (timeout): the provider did not answer");
+    expect(container.textContent).not.toContain("Delivery failed");
+    await act(async () => root.unmount());
+  });
+
+  it("says that an approval nobody confirmed may have arrived", async () => {
+    const event = { ...fileRequest(), interactionLifecycle: { state: "delivery_failed" as const, delivery_id: "cut-delivery", provider_message_id: "", error: { category: "timeout", detail: "the provider did not answer", possibly_delivered: true } } };
+    const { container, root } = await renderCard(event);
+    expect(container.querySelector(".failure-note")?.textContent).toContain("may or may not have been delivered");
+    await act(async () => root.unmount());
+  });
+
   it("can answer the canonical approval when its native notification failed", async () => {
     const request = fileRequest();
-    const event = { ...request, interactionLifecycle: { state: "delivery_failed" as const, delivery_id: "failed-delivery", provider_message_id: "", error: { category: "transport", detail: "The connected carrier is offline" } } };
+    const event = { ...request, interactionLifecycle: { state: "delivery_failed" as const, delivery_id: "failed-delivery", provider_message_id: "", error: { category: "transport", detail: "The connected carrier is offline", possibly_delivered: false } } };
     const { container, root } = await renderCard(event);
     await act(async () => optionFor(container, "always")?.click());
     expect(submitChannelInteractionResponse).toHaveBeenCalledTimes(1);

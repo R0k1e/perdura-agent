@@ -138,11 +138,14 @@ def agent_interaction_request_lifecycle(
         return lifecycle
     if disclosure.model_id is None:
         raise ValueError("Model approval disclosure has no actual selected identity")
+    unconfirmed = lifecycle.error.possibly_delivered
+    fared = "may or may not have been delivered" if unconfirmed else "delivery failed"
     return lifecycle.model_copy(
         update={
             "error": InteractionDeliveryErrorView(
                 category=lifecycle.error.category,
-                detail=f"Model approval delivery failed for {disclosure.model_id}.",
+                detail=f"Model approval {fared} for {disclosure.model_id}.",
+                possibly_delivered=unconfirmed,
             ),
         }
     )

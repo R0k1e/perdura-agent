@@ -355,6 +355,8 @@ class DashboardWorkActivityInteractionRequest(_ActivityItem):
     permissions: tuple[PermissionRequest, ...] = ()
     # Current availability, including a response that happened outside the selected period.
     current_handling: InteractionRequestLifecycleState | None = None
+    # With `delivery_failed`: nobody confirmed the send, so it may have arrived.
+    possibly_delivered: bool = False
     detail: DashboardWorkActivityMessageDetail
 
 

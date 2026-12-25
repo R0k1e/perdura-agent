@@ -14,7 +14,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import (
+    InteractionDeliveryErrorView,
+    InteractionRequestLifecycleState,
+    InteractionRequestLifecycleView,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
     FileEventSource,
@@ -183,7 +187,7 @@ class ExactFacts:
 
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
-    ) -> InteractionRequestLifecycleState | None:
+    ) -> InteractionRequestLifecycleView | None:
         return None
 
     async def inference_wake_message_id(
@@ -613,26 +617,52 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
     )
 
 
-class _AnsweredFacts(ExactFacts):
+class _HandledFacts(ExactFacts):
+    def __init__(self, handling: InteractionRequestLifecycleView) -> None:
+        super().__init__(messages=(_asked(),))
+        self.handling = handling
+
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
-    ) -> InteractionRequestLifecycleState:
+    ) -> InteractionRequestLifecycleView:
         assert (message_id, content) == (MessageId("request"), _asked().content)
-        return InteractionRequestLifecycleState.ANSWERED
+        return self.handling
 
 
 @pytest.mark.anyio
-async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("handling", "possibly_delivered"),
+    [
+        (
+            InteractionRequestLifecycleView(
+                state=InteractionRequestLifecycleState.ANSWERED
+            ),
+            False,
+        ),
+        (
+            InteractionRequestLifecycleView(
+                state=InteractionRequestLifecycleState.DELIVERY_FAILED,
+                error=InteractionDeliveryErrorView(
+                    category="timeout", detail="no answer", possibly_delivered=True
+                ),
+            ),
+            True,
+        ),
+    ],
+    ids=("answered", "unconfirmed"),
+)
+async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed(
+    handling: InteractionRequestLifecycleView, possibly_delivered: bool
+) -> None:
     item = await project_activity_fact(
         _posted(2, _asked()),
         context_id=CONTEXT,
         high_water=LogPosition(2),
-        facts=_AnsweredFacts(messages=(_asked(),)),
+        facts=_HandledFacts(handling),
     )
     assert isinstance(item, DashboardWorkActivityInteractionRequest)
-    assert item.current_handling is InteractionRequestLifecycleState.ANSWERED
+    assert item.current_handling is handling.state
+    assert item.possibly_delivered is possibly_delivered
 
 
 @pytest.mark.anyio

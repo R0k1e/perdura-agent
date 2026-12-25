@@ -50,7 +50,10 @@ from perdura.abi.plugin.host_ports import (
     PreparedEffectPort,
     kernel_op,
 )
-from perdura.abi.plugin.im_activation_error import im_activation_delivery_error
+from perdura.abi.plugin.im_activation_error import (
+    im_activation_delivery_error,
+    unconfirmed_greeting_action,
+)
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_profile import resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
@@ -941,7 +944,7 @@ def _activation_verification_failed(
         platform=session.platform,
         name=session.name,
         activation_phase=IMActivationPhase.TASK_ATTACHED,
-        next_action=IMActivationNextAction.RETRY_VERIFICATION,
+        next_action=unconfirmed_greeting_action(possibly_delivered),
         context_addressable=False,
         attached_session_id=session.session_id,
         channel_id=channel_id,

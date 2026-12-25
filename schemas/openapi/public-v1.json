@@ -3731,6 +3731,11 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "possibly_delivered": {
+            "default": false,
+            "title": "Possibly Delivered",
+            "type": "boolean"
           }
         },
         "required": [

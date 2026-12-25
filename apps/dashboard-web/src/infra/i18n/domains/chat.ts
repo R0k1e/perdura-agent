@@ -148,6 +148,8 @@ export const chat = {
     invalidResponseBadge: "Invalid response",
     invalidResponseTitle: "Interaction response could not be correlated",
     deliveryFailedBadge: "Delivery failed",
+    deliveryUnconfirmedBadge: "Delivery not confirmed",
+    deliveryUnconfirmedDetail: "This card may or may not have been delivered ({category}): {detail}",
     unanswerableBadge: "No longer answerable",
     unanswerableDetail:
       "The code that asked is no longer running, so a reply can no longer reach it.",

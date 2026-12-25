@@ -60,7 +60,7 @@ _ACTIVATE_UNANSWERED = """profile = next(p for p in await comms.list_configured(
 try:
     ended = await profile.activate_for_context(greeting="Connection ready.")
 except Exception as error:
-    ended = [type(error).__name__, str(error)]
+    ended = [type(error).__name__, str(error), error.error.details["next_action"]]
 ended"""
 
 
@@ -332,6 +332,8 @@ async def test_a_greeting_the_service_never_confirmed_is_no_failure(
             assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
             assert "OperationOutcomeUnknown" in ended.value_excerpt
             assert "may or may not have arrived" in ended.value_excerpt
+            assert "Ask the person to write to the bot" in ended.value_excerpt
+            assert "ask_person_to_write" in ended.value_excerpt
             attention = await host.http.get("/ui-api/v1/attention")
             assert attention.status_code == 200, attention.text
             (alert,) = attention.json()["alerts"]

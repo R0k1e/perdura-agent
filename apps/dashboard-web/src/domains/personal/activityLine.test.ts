@@ -91,6 +91,8 @@ it("keeps every recorded reason and catalog identity without inventing provenanc
   expect(several.details?.filter(detail => detail.label === t("personal.activityDetail.reason")).map(detail => detail.value)).toEqual([UNKNOWN_REASON, "A different recorded reason"]);
   const answered = activityLine({ ...base, kind: "interaction_request", title: "Approve the transfer", permissions: [], current_handling: "answered" } as unknown as Item);
   expect(answered.meta).toBe(t("personal.briefing.handling.answered"));
+  const cutOff = activityLine({ ...base, kind: "interaction_request", title: "Approve the transfer", permissions: [], current_handling: "delivery_failed", possibly_delivered: true } as unknown as Item);
+  expect(cutOff.meta).toBe(t("personal.briefing.handling.delivery_unconfirmed"));
   const unavailable = activityLine({ ...base, kind: "interaction_request", title: "Approve the transfer", permissions: [], current_handling: null } as unknown as Item);
   expect(unavailable.meta).toBe(t("personal.briefing.handlingUnavailable"));
   expect(unavailable.meta).not.toBe(t("personal.briefing.handling.answered"));

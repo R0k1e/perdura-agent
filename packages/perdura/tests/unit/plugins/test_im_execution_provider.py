@@ -44,6 +44,10 @@ from perdura.abi.plugin.configuration import PluginConfigValueSource
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
+    IMActivationNextAction,
+    IMActivationPhase,
+    IMActivationResult,
+    IMActivationStatus,
     IMCapability,
     IMConfiguredProfileRow,
     IMDirectConversation,
@@ -58,6 +62,10 @@ from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileFailureStage,
     GatewayProfileRuntimeFailure,
     RuntimeGenerationId,
+)
+from perdura.abi.plugin.im_activation_error import (
+    im_activation_delivery_error,
+    unconfirmed_greeting_action,
 )
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind, PluginBinding
@@ -1188,6 +1196,37 @@ async def test_im_activation_post_failure_completes_with_its_structured_error() 
     assert result["context_addressable"] is False
     assert result["verification_delivered"] is False
     assert result["verification_error_type"] == "RuntimeError"
+
+
+@pytest.mark.parametrize(
+    ("possibly_delivered", "action"),
+    [
+        (False, IMActivationNextAction.RETRY_VERIFICATION),
+        (True, IMActivationNextAction.ASK_PERSON_TO_WRITE),
+    ],
+)
+def test_an_unconfirmed_greeting_names_what_helps(
+    possibly_delivered: bool, action: IMActivationNextAction
+) -> None:
+    """A greeting that may have arrived is not sent again by a new activation."""
+
+    result = IMActivationResult(
+        status=IMActivationStatus.ATTACHED_VERIFICATION_FAILED,
+        platform="telegram",
+        name="main",
+        activation_phase=IMActivationPhase.TASK_ATTACHED,
+        next_action=unconfirmed_greeting_action(possibly_delivered),
+        context_addressable=False,
+        attached_session_id="chat-1",
+        channel_id="channel-1",
+        verification_error_type="timeout",
+        verification_error="the service did not answer",
+        verification_possibly_delivered=possibly_delivered,
+    )
+    error = im_activation_delivery_error(result)
+
+    assert error.details["next_action"] == action.value
+    assert ("Ask the person to write" in error.agent_sentence) is possibly_delivered
 
 
 @pytest.mark.anyio

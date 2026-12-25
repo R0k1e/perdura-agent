@@ -623,6 +623,9 @@ class IMActivationNextAction(enum.StrEnum):
     USE_ATTACHED_SESSION = "use_attached_session"
     AWAIT_VERIFICATION = "await_verification"
     RETRY_VERIFICATION = "retry_verification"
+    # The greeting may have arrived and is not sent again; the person's own
+    # message is what shows that the conversation works.
+    ASK_PERSON_TO_WRITE = "ask_person_to_write"
     REPORT_RUNTIME_FAILURE = "report_runtime_failure"
 
 

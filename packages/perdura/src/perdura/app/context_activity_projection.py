@@ -6,7 +6,7 @@ from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import InteractionRequestLifecycleView
 from perdura.abi.plugin.events import (
     EventExecutionKind,
     FileEventSource,
@@ -187,7 +187,7 @@ class ActivityFactReads(Protocol):
 
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
-    ) -> InteractionRequestLifecycleState | None: ...
+    ) -> InteractionRequestLifecycleView | None: ...
 
 
 async def project_activity_fact(
@@ -569,6 +569,8 @@ async def _project_interaction(
     if isinstance(content, InteractionRequestContent):
         if content.context_id != context_id:
             return None
+        handling = await facts.request_handling(message.meta.id, content)
+        error = None if handling is None else handling.error
         return DashboardWorkActivityInteractionRequest(
             context_id=context_id,
             message_id=message.meta.id,
@@ -579,7 +581,8 @@ async def _project_interaction(
             request_kind=content.request.intent,
             title=content.request.title,
             permissions=_request_permissions(content.request),
-            current_handling=await facts.request_handling(message.meta.id, content),
+            current_handling=None if handling is None else handling.state,
+            possibly_delivered=error is not None and error.possibly_delivered,
             detail=detail,
         )
     if not isinstance(content, InteractionResponseContent):

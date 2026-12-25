@@ -42,7 +42,9 @@ def _failed(error: DeliveryError) -> InteractionRequestLifecycleView:
         state=InteractionRequestLifecycleState.DELIVERY_FAILED,
         delivery_id="send-card",
         error=InteractionDeliveryErrorView(
-            category=error.category.value, detail=error.detail
+            category=error.category.value,
+            detail=error.detail,
+            possibly_delivered=error.possibly_delivered,
         ),
     )
 

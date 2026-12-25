@@ -15470,6 +15470,11 @@
             "title": "Permissions",
             "type": "array"
           },
+          "possibly_delivered": {
+            "default": false,
+            "title": "Possibly Delivered",
+            "type": "boolean"
+          },
           "recorded_at": {
             "minimum": 0.0,
             "title": "Recorded At",
@@ -19142,6 +19147,11 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "possibly_delivered": {
+            "default": false,
+            "title": "Possibly Delivered",
+            "type": "boolean"
           }
         },
         "required": [

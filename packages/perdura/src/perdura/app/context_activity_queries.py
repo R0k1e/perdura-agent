@@ -12,7 +12,7 @@ from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import InteractionRequestLifecycleView
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
@@ -871,10 +871,8 @@ class _ScopedFacts:
 
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
-    ) -> InteractionRequestLifecycleState:
-        return (
-            await self._ask(lambda rows: card_lifecycle(rows, content, message_id))
-        ).state
+    ) -> InteractionRequestLifecycleView:
+        return await self._ask(lambda rows: card_lifecycle(rows, content, message_id))
 
     async def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition

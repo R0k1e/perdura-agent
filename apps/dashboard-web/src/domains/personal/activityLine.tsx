@@ -162,7 +162,7 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
     };
     case "result_submission": return { lead: t("personal.activityLine.delivered"), subject: item.title, meta: t("personal.resultVersion", { version: item.version }) };
     case "interaction_request": {
-      const handling = requestHandlingMeta(item.current_handling);
+      const handling = item.current_handling === "delivery_failed" && item.possibly_delivered ? t("personal.briefing.handling.delivery_unconfirmed") : requestHandlingMeta(item.current_handling);
       return item.permissions.length
         ? { lead: t("personal.activityLine.askedToAllow"), ...permissionPresentation(item.permissions), meta: handling }
         : { lead: t("personal.activityLine.asked"), subject: approvalTitle(item.title, item.permissions), meta: handling };
