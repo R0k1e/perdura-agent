@@ -12285,6 +12285,10 @@
             "title": "Injection Rule",
             "type": "string"
           },
+          "runs": {
+            "title": "Runs",
+            "type": "boolean"
+          },
           "target": {
             "title": "Target",
             "type": "string"
@@ -12293,7 +12297,8 @@
         "required": [
           "target",
           "contributor_id",
-          "injection_rule"
+          "injection_rule",
+          "runs"
         ],
         "title": "DashboardPluginMessageGuideView",
         "type": "object"

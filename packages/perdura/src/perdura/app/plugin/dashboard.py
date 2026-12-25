@@ -58,6 +58,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginAssetContent,
     ToolDirectoryCatalogView,
 )
+from perdura.kernel.context.visibility_catalog import AGENT_INPUT_NAMES
 from perdura.primitive.identities import (
     CapabilityToken,
     PluginName,
@@ -375,6 +376,7 @@ def plugin_detail(
                 target=guide.target,
                 contributor_id=guide.contributor_id,
                 injection_rule=guide.injection_rule,
+                runs=guide.target in AGENT_INPUT_NAMES,
             )
             for surface in (
                 ()

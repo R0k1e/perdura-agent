@@ -80,6 +80,7 @@ from perdura.infra.plugin.validation_rules import (
     check_python_dependencies,
 )
 from perdura.infra.runtime.process_scratch import ProcessScratch
+from perdura.kernel.context.visibility_catalog import AGENT_INPUT_NAMES
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -1099,8 +1100,35 @@ def validate_plugin_source(
         return (
             *canonical.admission_warnings,
             *result.violations,
+            *_guides_that_never_run(result.declarations),
             *dependency_violations,
         )
+
+
+def _guides_that_never_run(
+    document: PluginDeclarationDocument | None,
+) -> Iterator[Violation]:
+    """Name each guide whose Message no Agent is given; the package still loads."""
+
+    for surface in () if document is None else document.message_guides:
+        for guide in surface.contributions:
+            if guide.target in AGENT_INPUT_NAMES:
+                continue
+            yield Violation(
+                severity=RuleSeverity.WARNING,
+                rule_id=RuleId.SURFACE_GUIDE_NEVER_RUNS,
+                remediation=Remediation(
+                    problem=(
+                        f"message guide {guide.contributor_id!r} never runs: no "
+                        f"Agent is given a Message named {str(guide.target)!r}"
+                    ),
+                    fix=(
+                        "Return what the Agent should read from the Tool call, or "
+                        f"target one of {sorted(map(str, AGENT_INPUT_NAMES))}"
+                    ),
+                    location=guide.contributor.as_string(),
+                ),
+            )
 
 
 def _iter_source_members(root: Path) -> Iterator[tuple[str, Path]]:

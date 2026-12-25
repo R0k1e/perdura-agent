@@ -104,8 +104,11 @@ from their actual sends and canonical requests; provider error text
 cannot reintroduce the private card into an Agent observation.
 
 A Plugin package may declare Messages, a presentation and message guides.
-Admission stores them with the package and the Dashboard lists them; no Context
-registers them, and no prompt runs a declared presentation or guide.
+Admission stores them with the package and the Dashboard lists them. No prompt
+runs a declared presentation. A guide runs when its target is a Message an
+inference takes as input (`AGENT_INPUT_NAMES`): `infra/plugin/message_guides.py`
+calls it on a worker thread and the prompt shows its lines under the input. They
+are not stored.
 
 `AgentVisibleMessage.meta.message_id` is the sole traceability key back to the
 original durable Message.

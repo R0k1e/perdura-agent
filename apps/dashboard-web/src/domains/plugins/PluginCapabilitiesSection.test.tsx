@@ -425,6 +425,13 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       target: "acme.tool_result",
       contributor_id: "acme",
       injection_rule: "Adds the retry budget left for this download.",
+      runs: false,
+    },
+    {
+      target: "communication.message_posted",
+      contributor_id: "acme-posted",
+      injection_rule: "Adds how to answer an order.",
+      runs: true,
     },
   ],
   providers: [
@@ -814,7 +821,8 @@ describe("PluginCapabilitiesSection", () => {
 
     const messages = sectionTextFor(container, "message_guide");
     // The guide states its trigger and what it adds, never the text it produces.
-    expect(messages).toContain("Runs when acme.tool_result reaches the agent");
+    expect(messages).toContain("Never runs: no agent is given acme.tool_result");
+    expect(messages).toContain("Runs when communication.message_posted reaches the agent");
     expect(messages).toContain("Adds the retry budget left for this download.");
     expect(messages).toContain("Contributed by acme");
     // Top-level payload fields, on first render.

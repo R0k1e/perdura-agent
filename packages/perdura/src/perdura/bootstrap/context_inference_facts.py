@@ -1,7 +1,7 @@
 """Gather what one inference reads from outside its Context's own sections."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -47,6 +47,7 @@ from perdura.infra.coderun.source_checks import (
     HostFileAuthority,
     host_file_authority_held,
 )
+from perdura.infra.plugin.message_guides import GuideInputs, PluginMessageGuides
 from perdura.infra.runtime.execution.attachment_materialization import (
     HeldAttachment,
     context_attachments,
@@ -173,6 +174,7 @@ class ContextInferenceFacts:
     """Read files, permissions, memory and deliveries as they are now."""
 
     runtime: CodeHostServices
+    guides: PluginMessageGuides = field(default_factory=PluginMessageGuides)
 
     async def __call__(
         self,
@@ -227,6 +229,16 @@ class ContextInferenceFacts:
                 anchor=None if maintenance else anchor,
                 servers=servers,
                 inference_id=inference.admission.origin.operation_id,
+                guide_inputs=(
+                    ()
+                    if maintenance
+                    else (
+                        anchor,
+                        input_message_id,
+                        *inference.admission.additional_input_ids,
+                    )
+                ),
+                guides=self.guides,
             ),
         )
         initial_workspace: WorkdirListing | None = None
@@ -277,6 +289,15 @@ class ContextInferenceFacts:
             recalled=()
             if maintenance
             else await self._recalled(memory, held.text, now=now),
+            guides=()
+            if maintenance
+            else await self.guides.for_inference(
+                registry.list_plugin_packages(),
+                held.guides,
+                context=current.record,
+                tool_docs=tool_docs,
+                user_timezone=authority.configuration.settings.user_timezone,
+            ),
             media=()
             if maintenance
             else tuple(self._images(context_id, authority, held.images)),
@@ -415,6 +436,7 @@ class _HeldFacts(NamedTuple):
     text: str
     connected_ahead: tuple[str, ...]
     first_inference: bool
+    guides: GuideInputs
 
 
 def _held_facts(
@@ -424,6 +446,8 @@ def _held_facts(
     anchor: MessageId | None,
     servers: dict[str, str],
     inference_id: OperationId,
+    guide_inputs: tuple[MessageId | None, ...],
+    guides: PluginMessageGuides,
 ) -> _HeldFacts:
     messages = _input_messages(rows, input_message_id, anchor)
     return _HeldFacts(
@@ -438,6 +462,9 @@ def _held_facts(
         text=_input_text(rows, input_message_id, messages),
         connected_ahead=mcp_connected_ahead_lines(rows, servers),
         first_inference=is_first_inference(rows, inference_id),
+        guides=guides.read_inputs(rows, guide_inputs)
+        if guide_inputs
+        else GuideInputs(),
     )
 
 

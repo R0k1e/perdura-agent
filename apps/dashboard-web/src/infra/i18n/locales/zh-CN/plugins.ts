@@ -363,6 +363,7 @@ export const zhCNPlugins = {
     "supported": "支持",
     "notSupported": "不支持",
     "messageGuideTrigger": "当 {target} 到达 Agent 时触发",
+    "messageGuideNeverRuns": "不会触发：Agent 不会收到 {target}",
     "messageGuideContributor": "由 {contributor} 贡献",
     "uiIsApp": "应用",
     "portAuthMode": "鉴权方式",

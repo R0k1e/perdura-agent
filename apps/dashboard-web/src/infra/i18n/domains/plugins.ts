@@ -399,6 +399,7 @@ export const plugins = {
     supported: "Supported",
     notSupported: "Not supported",
     messageGuideTrigger: "Runs when {target} reaches the agent",
+    messageGuideNeverRuns: "Never runs: no agent is given {target}",
     messageGuideContributor: "Contributed by {contributor}",
     uiIsApp: "App",
     portAuthMode: "Authentication",

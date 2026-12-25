@@ -223,6 +223,8 @@ class InferenceFacts(BaseModel):
     initial_workspace: WorkdirListing | None = None
     # Memory found for this inference's input.
     recalled: tuple[AgentVisibleMessageMemoryHit, ...] = ()
+    # What Plugins say about the Messages of its input, each naming its Plugin.
+    guides: tuple[str, ...] = ()
     # The images its input carries.
     media: tuple[MediaRefBlock, ...] = ()
 
@@ -492,7 +494,11 @@ def render_inference_prompt(
         )
     )
     input_text = "\n".join(
-        (f"[Input]\n{current}", *render_memory_lines(facts.recalled))
+        (
+            f"[Input]\n{current}",
+            *(("# guide", *facts.guides) if facts.guides else ()),
+            *render_memory_lines(facts.recalled),
+        )
     )
     # The parts after the tail, steadiest first: each may differ at every
     # inference, and none of them is under a cache breakpoint.

@@ -561,6 +561,8 @@ class DashboardPluginMessageGuideView(BaseModel):
     target: MessageName
     contributor_id: str
     injection_rule: str
+    # False for a target that never reaches an Agent.
+    runs: bool
 
 
 class DashboardPluginProviderCapabilityView(BaseModel):

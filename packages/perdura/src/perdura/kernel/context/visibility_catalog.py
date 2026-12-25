@@ -181,6 +181,15 @@ _CORE_VISIBILITY: tuple[tuple[str, tuple[MessageName, ...], MessageVisibility], 
 )
 
 
+# The Messages an inference can take as its input.
+AGENT_INPUT_NAMES = frozenset(
+    name
+    for _, names, visibility in _CORE_VISIBILITY
+    if visibility.inbox
+    for name in names
+)
+
+
 def install_context_message_visibility(
     *,
     registry: MessageDefinitionRegistry,
@@ -199,4 +208,8 @@ def install_context_message_visibility(
             registry.register_visibility(name, owner=owner, visibility=visibility)
 
 
-__all__ = ["HANDLE_READY_VISIBILITY", "install_context_message_visibility"]
+__all__ = [
+    "AGENT_INPUT_NAMES",
+    "HANDLE_READY_VISIBILITY",
+    "install_context_message_visibility",
+]
