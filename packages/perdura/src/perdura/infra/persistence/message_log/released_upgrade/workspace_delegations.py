@@ -9,7 +9,8 @@ Operation that opened it, and the records and facts each store keeps of one:
 
 - the child holds the WorkItem the delegation asks for, already active, and
   the request posted by the creator on their channel. The released Run that
-  worked for the goal has taken that request, so it wakes nothing;
+  worked for the goal has taken that request, so it wakes nothing. Neither
+  does it wake a helper that has not begun: its opening asks for the goal;
 - the creator holds the delegation in its ledger and the fact it sent it.
 
 A child that a person opened, or whose goal had settled, is left as it was,
@@ -45,6 +46,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
@@ -140,6 +142,7 @@ class _Metadata(_Shape):
     context_id: str
     parent_context_id: str | None = None
     opened_message_id: str | None = None
+    layer: AgentRole | None = None
     goal: str | None = None
     goal_outcome: JsonValue = None
     goal_signature: _Signature | None = None
@@ -390,6 +393,8 @@ def _receive(
         request,
         LogPosition(end),
     )
+    if _opening_asks(connection, metadata):
+        return
     consumer = _goal_inference(connection, metadata)
     _append(
         connection,
@@ -407,6 +412,17 @@ def _receive(
             frame=inbox_frame(posted, context_message_version(MESSAGE_POSTED)),
         ),
         LogPosition(end),
+    )
+
+
+def _opening_asks(connection: sqlite3.Connection, metadata: _Metadata) -> bool:
+    """Whether the first Inference answers the opening, which is the same goal.
+
+    A workspace that has not begun answers the request instead.
+    """
+
+    return metadata.layer is not AgentRole.WORKSPACE and not _records(
+        connection, _ADMISSIONS
     )
 
 

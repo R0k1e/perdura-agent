@@ -32,10 +32,12 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
 from perdura.kernel.context.result_delivered import (
     CONTEXT_RESULT_DELIVERED,
     ContextResultDelivered,
 )
+from perdura.kernel.context.rows import DELEGATION
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -192,6 +194,50 @@ async def test_an_open_workspace_stays_among_the_work_under_way(
     state = first[first.index("[Current state]") :]
     for workspace in workspaces:
         assert f"[workspace:{workspace}]" in state
+
+
+async def test_a_helper_that_had_not_begun_is_given_its_task_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Host was killed before the helper's first Run started.
+    released = _RELEASED.parent / "released_open_calls_1/opened_helper"
+    root = tmp_path / "instance"
+    shutil.copytree(released / "instance", root)
+    creator = ContextId(
+        json.loads((released / "identities.json").read_text())["context_id"]
+    )
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 6) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            opened = await _reached(
+                server, context_id=creator, predicate=parked, what="the creator to open"
+            )
+            (delegation,) = opened.ask(lambda rows: rows.all(DELEGATION))
+            helper = await _reached(
+                server,
+                context_id=delegation.receiver_context_id,
+                predicate=lambda state: _was_reminded(state) and parked(state),
+                what="the helper to answer and be reminded of its open work",
+            )
+    # It answers the task, and the reminder that the work is still open.
+    assert len(_inferences(helper)) == 2
+    asked = [
+        request["messages"][-1]["content"].partition("[Input]")
+        for request in inference.received_payloads
+    ]
+    (told,) = (
+        content
+        for content, _, answers in asked
+        if delegation.request_message_id in content and "idle_reminded" not in answers
+    )
+    assert delegation.task in told
+
+
+def _was_reminded(state: ContextView) -> bool:
+    return any(
+        entry.name == WORK_IDLE_REMINDED and entry.claimed_by is not None
+        for entry in state.inputs
+    )
 
 
 def _native(state: ContextView) -> int:
