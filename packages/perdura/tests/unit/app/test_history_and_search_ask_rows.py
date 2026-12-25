@@ -7,15 +7,25 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.context_resources import (
+    ContextGrantExtent,
+    ContextResourceGrant,
+    ResourceAudience,
+    SharedContextResource,
+)
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
     parse_context_request,
 )
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.search_plane import SearchPlane
-from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    require_context_control_access,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import ContextAgentReads
 from perdura.app.context_execution_port import ContextExecutionAccess
@@ -29,8 +39,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     InferenceAdmission,
 )
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT, WORK_ITEM
 from perdura.kernel.context.work.commands import CREATE_WORK
 from perdura.kernel.context.work.models import CreateWorkItem
@@ -263,6 +275,93 @@ async def test_search_reads_code_results_and_messages(tmp_path: Path) -> None:
             arguments={},
         )
     await context.close()
+
+
+async def test_search_refuses_descendant_without_subtree_control_grant(
+    tmp_path: Path,
+) -> None:
+    """A NODE grant on a workspace does not let search read its descendant."""
+
+    context, _inference = await _opened(tmp_path)
+    try:
+        child_id = ContextId("descendant-1")
+        personal_record = ContextRecord(
+            context_id=PARENT,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Personal",
+            instructions="",
+        )
+        root_record = ContextRecord(
+            context_id=OWN,
+            parent_context_id=PARENT,
+            layer=AgentRole.WORKSPACE,
+            title="Workspace",
+            instructions="",
+            declarations=ContextDeclarations(
+                resource_grants=(
+                    ContextResourceGrant(
+                        resource=SharedContextResource.CONTEXT,
+                        audience=ResourceAudience.CONTEXT,
+                        grantee_context_id=PARENT,
+                        export_id=None,
+                        access=FileAccess.READ_ONLY,
+                        extent=ContextGrantExtent.NODE,
+                    ),
+                )
+            ),
+        )
+        child_record = ContextRecord(
+            context_id=child_id,
+            parent_context_id=OWN,
+            layer=AgentRole.CHILD,
+            title="Child",
+            instructions="",
+        )
+        lineages = {
+            OWN: ContextLineage(nodes=(personal_record, root_record)),
+            child_id: ContextLineage(
+                nodes=(personal_record, root_record, child_record)
+            ),
+        }
+
+        class _LineageCheckedAccess(_Admitted):
+            async def target(
+                self, caller: ContextCaller, context_id: ContextId, access: FileAccess
+            ) -> ContextNow:
+                require_context_control_access(
+                    lineages[context_id], caller.context_id, access
+                )
+                return await context.now()
+
+        checked = _LineageCheckedAccess(context)
+        reads = ContextAgentReads(
+            access=cast("ContextExecutionAccess", checked),
+            messages=checked,
+            coordinator=ContextAdmissionCoordinator(),
+            directory=ContextDirectory,
+        )
+
+        allowed = await reads.search(
+            CALLER,
+            context_id=OWN,
+            query="compare",
+            plane=SearchPlane.MESSAGES,
+            limit=10,
+            arguments={},
+        )
+        assert allowed["n"] == 1
+        with pytest.raises(ContextAccessDenied):
+            await reads.search(
+                CALLER,
+                context_id=child_id,
+                query="compare",
+                plane=SearchPlane.MESSAGES,
+                limit=10,
+                arguments={},
+            )
+    finally:
+        await context.close()
 
 
 async def test_a_search_goes_on_past_one_page_of_code(tmp_path: Path) -> None:

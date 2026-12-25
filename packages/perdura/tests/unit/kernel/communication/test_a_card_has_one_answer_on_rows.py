@@ -13,6 +13,7 @@ from helpers.conversation_rows import (
     running_code,
     state_facts,
 )
+from helpers.event_rows import register
 from helpers.row_commands import commit, refuse
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
@@ -24,6 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
+from perdura.abi.plugin.events import SubscriptionId, TimerEverySource
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -618,4 +620,66 @@ async def test_collected_secrets_are_bound_with_the_answer(tmp_path) -> None:
     (bound,) = await store.read(lambda rows: rows.all(SECRET_BINDING))
     assert (bound.name, bound.revision) == ("token", "r1")
     assert (await store.read(context_of)).revision == revision + 1
+    await store.log.close()
+
+
+async def test_refused_subscription_firings_while_card_waits_raise_one_card(
+    tmp_path,
+) -> None:
+    store = await _store(tmp_path)
+    sub_one = await register(
+        store, "sub-1", TimerEverySource(seconds=10.0, max_fires=5)
+    )
+    sub_two = await register(
+        store, "sub-2", TimerEverySource(seconds=10.0, max_fires=5)
+    )
+    goal = await _goal(store)
+
+    def sub_admit(
+        name: str, subscription_id: SubscriptionId, *, epoch: int = goal
+    ) -> AdmitPermissionApproval:
+        content = InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=CONTEXT,
+            run_id=None,
+            subscription_id=subscription_id,
+            request=ApprovalRequest(
+                intent=InteractionIntent.APPROVAL,
+                permissions=(
+                    PermissionRequest(
+                        requirements=(_object("outside-note"),),
+                        reason="Write the scheduled note",
+                    ),
+                ),
+                goal_epoch=epoch,
+                always_allow=(_FOLDER,),
+                waits_for_decision=True,
+            ),
+        )
+        return AdmitPermissionApproval(
+            context_id=CONTEXT,
+            post=post(name, sender=AGENT, content=content),
+            operation_id=None,
+            authorization_message_id=None,
+        )
+
+    assert await _ask(store, "fire-1", sub_admit("card-1", sub_one)) == (
+        "communication.message_posted",
+    )
+    # A second refused firing of the same subscription while its card waits
+    # reuses the open card instead of posting a second one.
+    await refuse(
+        store,
+        INTERACTION_COMMANDS,
+        ADMIT_PERMISSION_APPROVAL,
+        sub_admit("card-2", sub_one),
+        error=ContextCommandRefused,
+        match="changes nothing",
+    )
+    # Another subscription raises its own card.
+    assert await _ask(store, "other-sub", sub_admit("card-3", sub_two)) == (
+        "communication.message_posted",
+    )
+    cards = await store.read(unanswered_cards)
+    assert [card.message_id for card in cards] == ["card-1", "card-3"]
     await store.log.close()

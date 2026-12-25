@@ -1562,3 +1562,28 @@ def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() ->
     # The firing that asked takes it; the next firing asks again.
     assert fire()
     assert not fire()
+
+
+@pytest.mark.parametrize("decision", (ApprovalDecision.APPROVE, ApprovalDecision.TASK))
+def test_answer_grants_on_a_scheduled_commands_card_never_carry_to_next_goal(
+    decision: ApprovalDecision,
+) -> None:
+    requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
+    entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
+    lineage = _lineage()
+    host = HostApprovalGrants()
+    record_answer_grants(
+        host,
+        "ctx-1",
+        1,
+        message_id="card",
+        decision=decision,
+        entries=(entry,),
+    )
+
+    # The next goal epoch evicts the earlier goal's grant and asks again.
+    with bind_approval_grants(host, "ctx-1", 2):
+        assert not _decide(requirement, lineage).permits_effect
+    # Even an out-of-order check against the old epoch cannot revive it.
+    with bind_approval_grants(host, "ctx-1", 1):
+        assert not _decide(requirement, lineage).permits_effect
