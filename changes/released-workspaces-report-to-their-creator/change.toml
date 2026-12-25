@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-workspaces-report-to-their-creator"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement. A workspace an Agent opened in a released build reports to that Agent after the upgrade through the native delegation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "a496a368c58e7f9d0eb20b9c87f084f072662c9b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A workspace an Agent opened in a released build, whose goal had no outcome, becomes a native delegation of that Agent during the upgrade, so the creator is told how the work ends however it ends."
+acceptance = ["The upgrade writes the creator's delegation record and the workspace's delegated WorkItem in the shapes a native delegation stores, with ids derived from the released records.", "On a capture whose workspace stopped before publishing, the creator is told once how the delegated work ended, and a second start tells nothing again.", "A workspace whose goal had settled, or one no Agent opened, gets no delegation."]
+
+[change.contract.autonomy]
+allowed = ["Choose the derived ids and the step order before the partitions merge"]
+requires_confirmation = ["Changing product code outside the released-store conversion"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add an upgrade step that converts each open released workspace hand-off into a native delegation, and prove it on the released captures through a Host."
