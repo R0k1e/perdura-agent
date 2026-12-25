@@ -27,6 +27,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     QueuedInferenceServer,
     code_tool_turn,
@@ -215,8 +216,8 @@ def _session_shells() -> frozenset[psutil.Process]:
 
     found: dict[psutil.Process, int] = {}
     for process in psutil.Process().children(recursive=True):
+        command = command_line(process)
         try:
-            command = process.cmdline()
             parent = process.ppid()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue

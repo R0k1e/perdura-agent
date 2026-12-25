@@ -226,6 +226,32 @@ except OperationFailed as error:
     await me.dashboard.send(f"Refused: {error}")"""
 
 
+# A command id such as `mcp-oauth-access-4k2…` is no token.
+_TOKEN = re.compile(r"\b(access|refresh)-\d+\b")
+
+
+def _keep_log_lines(lines: list[str]) -> int:
+    """Take every line as the product's own sinks do, without variable values."""
+
+    return logger.add(
+        lambda line: lines.append(str(line)), level=0, backtrace=False, diagnose=False
+    )
+
+
+def _where_tokens_stand(**texts: str) -> list[str]:
+    """Each place that shows a token: the text, its last traceback frame, the field."""
+
+    places = []
+    for name, text in texts.items():
+        for found in _TOKEN.finditer(text):
+            frames = re.findall(
+                r'File "[^"]+", line \d+, in \S+', text[: found.start()]
+            )
+            around = text[max(0, found.start() - 160) : found.end() + 40]
+            places.append(f"{name}: {frames[-1:]} {_TOKEN.sub('<token>', around)!r}")
+    return places
+
+
 async def _sign_in(person: Person, server: _SignInServer, started: Json) -> Json:
     """Consent on the page of the authorization server, which returns here."""
 
@@ -393,7 +419,7 @@ async def test_the_agent_uses_the_servers_a_person_signed_in_to(
             async with open_served_lane_host(
                 store, listener=open_loopback_listener()
             ) as host:
-                sink = logger.add(lambda line: logged.append(str(line)), level=0)
+                sink = _keep_log_lines(logged)
                 person = Person(host)
                 context = await person.personal()
                 await _configure(
@@ -482,12 +508,9 @@ async def test_the_agent_uses_the_servers_a_person_signed_in_to(
                 await ask(person, context, "team-calendar/cloud", "Offsite", "Sunday")
                 shown += json.dumps(await person.messages(context))
 
-        shown += script.asked() + "".join(logged)
         assert logged
-        assert not any(
-            f"{kind}-{number}" in shown
-            for kind in ("access", "refresh")
-            for number in range(1, 6)
+        assert not _where_tokens_stand(
+            messages=shown, prompts=script.asked(), log="".join(logged)
         )
 
 
@@ -556,7 +579,7 @@ async def test_the_host_renews_a_sign_in_that_ended(
             open_served_lane_host(store, listener=open_loopback_listener()) as host,
         ):
             [server] = guards
-            sink = logger.add(lambda line: logged.append(str(line)), level=0)
+            sink = _keep_log_lines(logged)
             person = Person(host)
             context = await person.personal()
             transport = "sse" if sse else "streamable-http"
@@ -625,8 +648,9 @@ async def test_the_host_renews_a_sign_in_that_ended(
             shown = json.dumps(await person.messages(context))
             logger.remove(sink)
 
-        shown += script.asked() + "".join(logged)
-        assert not re.search(r"(access|refresh)-\d", shown)
+        assert not _where_tokens_stand(
+            messages=shown, prompts=script.asked(), log="".join(logged)
+        )
 
 
 async def _admit_and_bind(

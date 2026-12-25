@@ -13,6 +13,7 @@ import psutil
 import yaml
 from perdura.infra.config.paths import instance_config_path
 
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -112,11 +113,8 @@ def _sandbox_processes() -> tuple[psutil.Process, ...]:
 
     found: list[psutil.Process] = []
     for child in psutil.Process(os.getpid()).children(recursive=True):
-        try:
-            cmdline = child.cmdline()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-        if _is_executed_isolated_bootstrap(cmdline):
+        cmdline = command_line(child)
+        if cmdline is not None and _is_executed_isolated_bootstrap(cmdline):
             found.append(child)
     return tuple(found)
 

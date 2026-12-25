@@ -22,6 +22,7 @@ import anyio
 import psutil
 import pytest
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.process_command_lines import command_line
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.process.managed_process import ProcessRegistry
@@ -72,7 +73,7 @@ def _host_with_a_gateway(root: Path, connection: Connection, cut: str) -> None:
                 (process,) = (
                     child
                     for child in psutil.Process().children(recursive=True)
-                    if network_gateway_server.__name__ in child.cmdline()
+                    if network_gateway_server.__name__ in (command_line(child) or ())
                 )
                 evidence = {
                     "broker": process.ppid(),

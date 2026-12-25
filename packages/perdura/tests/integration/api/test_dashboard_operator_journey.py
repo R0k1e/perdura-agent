@@ -320,6 +320,9 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
             )
         ).to_be_visible()
         assert "harvest-notes.txt" in str(desk.inference.received_payloads[-1])
+        # A message sent while its code runs would end that code's window, and
+        # its end would then ask for a turn of its own.
+        await desk.turn_over("noted")
 
         # A secret is collected without ever being shown (M17).
         secret = "quince-token-5d1f09"  # pragma: allowlist secret
@@ -351,6 +354,7 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
         ]
         assert not any(secret in log for log in logs)
 
+        await desk.turn_over("ledger token is stored")
         # Refusing with a direction, allowing for good, and being told by the
         # system that something waits (M12, P5, D32).
         desk.script(_ASK_FOR_TWO_COMMANDS)

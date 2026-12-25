@@ -25,6 +25,7 @@ import psutil
 import pytest
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
@@ -158,12 +159,15 @@ def _sandboxed(pid: int) -> bool:
 def _processes_below_this_host() -> tuple[_Process, ...]:
     found = []
     for process in psutil.Process().children(recursive=True):
+        command = command_line(process)
+        if command is None:
+            continue
         try:
             found.append(
                 _Process(
                     pid=process.pid,
                     started=process.create_time(),
-                    command=tuple(process.cmdline()),
+                    command=tuple(command),
                     sandboxed=_sandboxed(process.pid),
                 )
             )

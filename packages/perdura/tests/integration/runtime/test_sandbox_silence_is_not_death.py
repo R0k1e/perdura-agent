@@ -35,6 +35,7 @@ from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.inference_phases import SETTLED_PHASES
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -294,11 +295,7 @@ def _sandbox_processes() -> tuple[psutil.Process, ...]:
 
     found: list[psutil.Process] = []
     for child in psutil.Process(os.getpid()).children(recursive=True):
-        try:
-            cmdline = " ".join(child.cmdline())
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-        if _SANDBOX_BOOTSTRAP_MODULE in cmdline:
+        if _SANDBOX_BOOTSTRAP_MODULE in " ".join(command_line(child) or ()):
             found.append(child)
     return tuple(found)
 

@@ -110,6 +110,14 @@ def test_a_host_storage_refusal_says_no_path_reaches_it(
     assert "No path or grant makes it writable" in str(protected.value)
 
 
+@pytest.fixture
+def no_importable_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete run puts the parent of the test folder `job/work` on the path."""
+
+    monkeypatch.setattr(sys, "path", [])
+    monkeypatch.delitem(sys.modules, "work", raising=False)
+
+
 class _BoundRuntimeNamespace(dict[str, object]):
     def __init__(self, runtime_names: frozenset[str]) -> None:
         super().__init__()
@@ -302,6 +310,7 @@ def test_eperm_on_unadmitted_call_names_syscall_on_that_platform_rule_table(
     assert "does not admit" in detail
 
 
+@pytest.mark.usefixtures("no_importable_work")
 @pytest.mark.parametrize(
     ("code", "expected_name"),
     (
@@ -331,6 +340,7 @@ def test_unknown_import_or_name_error_gets_no_runtime_module_hint() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("no_importable_work")
 async def test_failed_settlement_row_exposes_hint_beside_traceback(
     tmp_path: Path,
 ) -> None:

@@ -1626,7 +1626,8 @@ class QueuedInferenceServer:
             f"script does not enqueue context=requests={self.request_count}, "
             f"enqueued={self.request_count - self.exhausted_requests} "
             "expected=a run that ends within its script; assertions that pass "
-            "while the agent was cut off describe a half-run"
+            "while the agent was cut off describe a half-run\n"
+            + "\n".join(self.refused_turn_notes())
         )
 
 

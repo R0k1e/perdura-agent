@@ -35,6 +35,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
@@ -669,10 +670,7 @@ def _browser_processes() -> frozenset[psutil.Process]:
 
     found: set[psutil.Process] = set()
     for process in psutil.Process().children(recursive=True):
-        try:
-            command = " ".join(process.cmdline()).lower()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
+        command = " ".join(command_line(process) or ()).lower()
         if "playwright" in command or "chrom" in command:
             found.add(process)
     return frozenset(found)
