@@ -155,13 +155,17 @@ def _input_name(state: ContextState, admission: InferenceAdmission) -> str:
     return str(input_id)
 
 
-def _listed(state: ContextState) -> frozenset[str] | None:
-    listed = [
+def _listings(state: ContextState) -> list[str]:
+    return [
         message.content.text
         for message in state.communication.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("names: ")
     ]
+
+
+def _listed(state: ContextState) -> frozenset[str] | None:
+    listed = _listings(state)
     if not listed:
         return None
     return frozenset(json.loads(listed[-1].removeprefix("names: ")))
@@ -195,6 +199,14 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     assert read is not None, context_id
                 if state.record.lifecycle is not ContextLifecycle.OPEN:
                     continue
+                # A released Run that goes on ends first; then the Agent is asked.
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context_id,
+                    predicate=lambda current: parked(current) or current.record.paused,
+                    what=f"the Agent of {context_id} to end what it did",
+                )
+                before = len(_listings(state))
                 if state.record.paused:
                     shown = await host.http.get(
                         f"/ui-api/v1/contexts/{context_id}/state"
@@ -213,7 +225,8 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 listed = await wait_for_context_state(
                     server,
                     context_id=context_id,
-                    predicate=lambda current: _listed(current) is not None
+                    predicate=lambda current, before=before: len(_listings(current))
+                    > before
                     and parked(current),
                     what=f"the Agent of {context_id} to list its names",
                 )

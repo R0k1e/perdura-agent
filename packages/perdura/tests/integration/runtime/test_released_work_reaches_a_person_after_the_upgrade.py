@@ -47,7 +47,8 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _ASKED = "Add up the ledger."
-_UPGRADED = "The upgrade to a new version of Perdura stopped this code"
+# How the model reads a released Step the Host stopped while its code ran.
+_STOPPED_STEP = "It stopped while its code ran"
 
 
 def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId]:
@@ -114,7 +115,7 @@ async def test_a_task_that_waited_for_a_card_goes_on_once(
             assert released.continued_from is None
             # It went on with one model turn, which read why its code stopped.
             (went_on,) = inference.received_payloads
-            assert _reads(went_on, _UPGRADED)
+            assert _reads(went_on, _STOPPED_STEP)
             (stopped,) = (
                 item
                 for item in opened.code_runs.settled
@@ -248,7 +249,11 @@ async def test_code_reads_a_card_a_released_task_kept_as_unanswerable(
 
 @pytest.mark.parametrize(
     ("scenario", "interrupted"),
-    [("stopped_between_steps", False), ("killed_effect", True)],
+    [
+        ("stopped_between_steps", False),
+        ("killed_effect", False),
+        ("goal_revised", True),
+    ],
 )
 async def test_a_task_a_released_host_stopped_goes_on_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, interrupted: bool
@@ -271,4 +276,4 @@ async def test_a_task_a_released_host_stopped_goes_on_once(
     (went_on,) = _inferences(ended)
     assert _phase(went_on) is InferencePhase.SUCCEEDED
     (request,) = inference.received_payloads
-    assert _reads(request, _UPGRADED) is interrupted
+    assert _reads(request, _STOPPED_STEP) is interrupted
