@@ -263,6 +263,11 @@ class NativeRunOperationBoundary:
                     )
                 return view
 
+            def materialized_runtime(
+                self, configuration: ResolvedContext
+            ) -> InstalledView | None:
+                return self.runtime_for(configuration)
+
             async def ensure(self, configuration: ResolvedContext) -> None:
                 self.runtime_for(configuration)
 

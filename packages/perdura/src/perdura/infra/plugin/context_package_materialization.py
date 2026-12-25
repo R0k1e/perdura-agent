@@ -29,7 +29,7 @@ from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.execution.handle_recovery import ResourceAuthorityIndex
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
@@ -287,7 +287,7 @@ class ContextPluginRuntime:
                 f"Context Plugin shutdown callbacks failed; owner={owner!r} diagnostics={diagnostics!r}"
             )
 
-    def runtime_for(self, configuration: ResolvedContext) -> ContextPluginRuntimeView:
+    def runtime_for(self, configuration: BuiltContext) -> ContextPluginRuntimeView:
         if not self._active:
             raise ValueError("Context Plugin runtime requires an open Host lifetime")
         view = self._held(_ViewInputs.of(configuration))

@@ -17,6 +17,7 @@ from perdura.kernel.communication.messages import (
     delivery_provider_name,
 )
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId, PluginName
 
@@ -101,9 +102,7 @@ class ContextTransportPreparation:
             configuration = self._configurations.resident_configuration(
                 state.record.context_id
             )
-            return self._configurations.runtime_for(
-                configuration
-            ).registry.resolve_delivery_policy(provider)
+            return self._built_policy(configuration, provider)
         if owner is None:
             return self._instance_policies(provider)
         if owner.scope is OwnerScopeKind.INSTANCE:
@@ -113,5 +112,14 @@ class ContextTransportPreparation:
         configuration = self._configurations.resident_configuration(
             ContextId(owner.owner_id)
         )
-        registry = self._configurations.runtime_for(configuration).registry
-        return registry.resolve_delivery_policy(provider)
+        return self._built_policy(configuration, provider)
+
+    def _built_policy(
+        self, configuration: ResolvedContext, provider: str
+    ) -> DeliveryPolicy:
+        """The policy of a view the admission built under this same hold."""
+
+        view = self._configurations.materialized_runtime(configuration)
+        if view is None:
+            raise ContextRuntimeUnavailableError(configuration.lineage[-1].context_id)
+        return view.registry.resolve_delivery_policy(provider)

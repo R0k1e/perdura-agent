@@ -10,7 +10,7 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 
 
 class RunSandboxProfileResolver(Protocol):
@@ -18,7 +18,7 @@ class RunSandboxProfileResolver(Protocol):
         self,
         *,
         policy: CurrentFilePolicy,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         runtime_root: Path,
         environment_root: Path,

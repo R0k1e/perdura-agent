@@ -280,7 +280,11 @@ from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+    ResolvedContext,
+)
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
@@ -525,7 +529,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def source_versions(self) -> tuple[SourceRead, ...]:
         return () if self.sources is None else self.sources.versions
 
-    async def _configuration_held(self, state: ContextNow) -> ResolvedContext:
+    async def _configuration_held(self, state: ContextNow) -> BuiltContext:
         """The configuration code reads now."""
 
         self.coordinator.require_held()
@@ -1730,7 +1734,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
 
     def _provider_search_selection_held(
-        self, configuration: ResolvedContext, lineage: ContextLineage
+        self, configuration: BuiltContext, lineage: ContextLineage
     ) -> _ProviderSearchSelection:
         self.coordinator.require_held()
         queries = self.services.configurations
@@ -1769,7 +1773,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def _service_credentials_held(
         self,
         target: ServicePermissionObject,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
     ) -> SelectedServiceCredentials:
         keyed = self._configured_search_service_held(configuration, lineage)
@@ -1808,7 +1812,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     def _search_implementation_held(
         self,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
         provider_name: str | None,
     ) -> SearchImplementationPin:
@@ -1865,7 +1869,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     def _search_admission_held(
         self,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         lineage: ContextLineage,
     ) -> SearchAdmission:
         keyed = self._configured_search_service_held(configuration, lineage)
@@ -2300,7 +2304,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return _PreparedProviderSearch(actual.target, admission, invoke)
 
     def _configured_search_service_held(
-        self, configuration: ResolvedContext, lineage: ContextLineage
+        self, configuration: BuiltContext, lineage: ContextLineage
     ) -> PreparedWebSearchService | None:
         self.coordinator.require_held()
         queries = self.services.configurations
@@ -2523,12 +2527,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     disclosure=disclosure,
                 )
 
+        def built(current: ResolvedContext) -> BuiltContext:
+            # The same lineage selects the view that was built above.
+            if queries.materialized_runtime(current) is None:
+                raise PermissionError("The Context closed before its secrets were used")
+            return BuiltContext(current)
+
         def binding_configuration(current: ResolvedContext) -> ResolvedContext | None:
             if request.service is None:
                 return self._messaging_binding_configuration_held(
                     request.account, current, lineage, inheritance_units
                 )
-            selected = self._service_credentials_held(request.service, current, lineage)
+            selected = self._service_credentials_held(
+                request.service, built(current), lineage
+            )
             if selected.target.owner.scope is OwnerScopeKind.INSTANCE:
                 return None
             for index, node in enumerate(lineage.nodes):
@@ -2546,7 +2558,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             target = request.service
             if target is None:
                 return None
-            return self._service_credentials_held(target, current, lineage)
+            return self._service_credentials_held(target, built(current), lineage)
 
         return await materialize_current_secrets(
             request,

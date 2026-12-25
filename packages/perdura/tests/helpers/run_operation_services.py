@@ -22,7 +22,6 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
-    ContextSnapshotPort,
 )
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
@@ -33,7 +32,10 @@ from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
 )
-from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
+from perdura.infra.runtime.file_watch_authority import (
+    FileWatchAuthority,
+    WatchedContexts,
+)
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
@@ -178,7 +180,7 @@ class IsolatedRuntimeMaterializer:
 
 def file_watch_authority(
     *,
-    contexts: ContextSnapshotPort,
+    contexts: WatchedContexts,
     configurations: ContextRuntimeQueries,
     coordinator: ContextAdmissionCoordinator,
     directories: ContextDirectories,

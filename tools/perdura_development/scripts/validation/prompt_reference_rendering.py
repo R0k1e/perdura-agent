@@ -7,6 +7,7 @@ binds and the `me` it binds.
 
 import inspect
 import re
+import sqlite3
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -30,6 +31,10 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_capabilities,
     code_run_tool_docs,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
+from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
+    create_object_tables,
+)
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.infra.runtime.sandbox.bootstrap import (
     TaskExecutionNamespace,
@@ -45,9 +50,13 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextMetadata, ContextRecord
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+    resolve_context,
+)
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
     render_inference_prompt,
@@ -56,10 +65,12 @@ from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     StepParentBinding,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.plugins.tool.docs import ToolDocProvider
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -101,6 +112,20 @@ class RenderCase:
 MAN_TARGET = re.compile(r"\bman\([\"']([^\"'<>]+)[\"']\)")
 ROOT_GOAL = "Reference check workspace"
 CHILD_GOAL = "Reference check child"
+
+
+def _rows_of(record: ContextRecord) -> RowReader:
+    """The rows of a Context nothing has happened in yet."""
+
+    connection = sqlite3.connect(":memory:")
+    create_object_tables(connection)
+    store = SQLiteRows(connection, LogPosition(0))
+    ContextTransaction(store, LogPosition(0)).put(
+        ContextMetadata.model_validate(
+            record.model_dump(include=set(ContextMetadata.model_fields))
+        )
+    )
+    return RowReader(store)
 
 
 # The catalog order the Host gives a CodeRun.
@@ -320,7 +345,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 sorted({*collect_paths(namespace, module_names, me), *me_paths})
             )
             inventory_seconds += time.monotonic() - inventory_started
-            state = ContextState(record=record)
+            rows = _rows_of(record)
             admission = InferenceAdmission(
                 context_id=context_id,
                 origin=ContextInferenceOrigin(
@@ -336,7 +361,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 goal_revision=0,
                 responsible_endpoint_id=context_endpoint_id(context_id),
             )
-            execution = InferenceExecution(admission, configuration)
+            execution = InferenceExecution(admission, BuiltContext(configuration))
             for index, phase in enumerate(PHASES):
                 render_started = time.monotonic()
                 # A Skill activated by the first phase's code is active after it.
@@ -357,7 +382,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                     permissions=PERMISSIONS,
                 )
                 prompt = render_inference_prompt(
-                    state,
+                    rows,
                     execution,
                     admission.origin,
                     now=OccurredAt(2) if phase == "woken" else None,

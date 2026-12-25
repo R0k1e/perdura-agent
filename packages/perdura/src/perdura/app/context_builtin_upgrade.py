@@ -44,7 +44,7 @@ from perdura.app.plugin.configuration import (
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
-from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.models import (
     ContextMetadata,
@@ -90,6 +90,14 @@ from perdura.primitive.identities import (
 UPGRADE_CONTEXT_BUILTIN_PLUGINS = CommandName("context.upgrade_builtin_plugins")
 
 
+@dataclass(frozen=True)
+class UnfinishedInference:
+    """A queued Inference as its store holds it: no view is built for it."""
+
+    admission: InferenceAdmission
+    configuration: ResolvedContext
+
+
 @dataclass(frozen=True, slots=True)
 class ContextBuiltinSnapshot:
     metadata: ContextMetadata
@@ -97,7 +105,7 @@ class ContextBuiltinSnapshot:
     bindings: tuple[PluginBinding, ...]
     configurations: tuple[ContextPluginConfiguration, ...]
     disabled_plugins: tuple[PluginName, ...]
-    unfinished_inference: InferenceExecution | None = None
+    unfinished_inference: UnfinishedInference | None = None
 
 
 def builtin_snapshot(rows: ContextRows) -> ContextBuiltinSnapshot:
@@ -112,7 +120,7 @@ def builtin_snapshot(rows: ContextRows) -> ContextBuiltinSnapshot:
         disabled_plugins=tuple(row.name for row in rows.all(PLUGIN_DISABLED)),
         unfinished_inference=None
         if active is None
-        else InferenceExecution(
+        else UnfinishedInference(
             admission=active,
             configuration=kept_configuration(rows, active.configuration_ref),
         ),
@@ -326,7 +334,7 @@ class ContextBuiltinRepin:
 
     def _inference_upgrade(
         self,
-        inference: InferenceExecution,
+        inference: UnfinishedInference,
         context_id: ContextId,
         shipped: dict[PluginName, PluginPackageRegistration],
         message_id: MessageId,

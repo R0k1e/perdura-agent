@@ -183,6 +183,11 @@ class _WebBuiltinMaterializer:
     def runtime_for(self, configuration: ResolvedContext) -> ContextPluginRuntimeView:
         return self.view
 
+    def materialized_runtime(
+        self, configuration: ResolvedContext
+    ) -> ContextPluginRuntimeView | None:
+        return self.view
+
     async def release_run(
         self, configuration: ResolvedContext, context_id: ContextId, run_id: RunId
     ) -> None:

@@ -49,7 +49,7 @@ from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.inference_admission import InferenceAdmission
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, OPERATION
 from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -133,7 +133,7 @@ async def code_run_kernel_context(
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,
     contexts: ContextOperationPort,
-    configuration: ResolvedContext,
+    configuration: BuiltContext,
     policy: CurrentFilePolicy,
     security: RequestFlags,
     filesystem: ContextFilesystemProjection,

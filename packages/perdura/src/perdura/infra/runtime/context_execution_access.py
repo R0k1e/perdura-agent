@@ -52,7 +52,10 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.lifecycle_commands import ReopenContext
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+)
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.messaging.command import Command
@@ -288,7 +291,7 @@ class LocalContextExecutionAccess:
         lifecycle_operation_id: OperationId,
         session_id: str,
         command_id: CommandId,
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Read the original admitted configuration only for a proven replay."""
         self._coordinator.require_held()
         receipt = await self.read_im_setup_continuation_receipt(

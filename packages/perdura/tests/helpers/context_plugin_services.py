@@ -360,6 +360,9 @@ class _Materializer:
     def runtime_for(self, configuration):
         return self.view
 
+    def materialized_runtime(self, configuration):
+        return self.view
+
 
 def _call(key="request"):
     return MutationCallContext(

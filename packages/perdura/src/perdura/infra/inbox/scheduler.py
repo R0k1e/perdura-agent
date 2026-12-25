@@ -138,7 +138,7 @@ from perdura.kernel.context.lane_rows import (
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads, ContextRows
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -262,7 +262,9 @@ class ExecutionConfigurations(Protocol):
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
-    async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
+    async def prepare_configuration(
+        self, configuration: ResolvedContext
+    ) -> BuiltContext: ...
 
     async def inference_execution(
         self, context_id: ContextId, inference_id: OperationId

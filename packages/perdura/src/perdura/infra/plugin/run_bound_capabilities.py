@@ -20,7 +20,7 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.primitive.identities import ContextId, PluginName
 from perdura.primitive.text import clip_cell
@@ -39,7 +39,7 @@ class RunBoundCapabilities:
     plugin_data_root: Callable[[ContextId, PluginName], Path]
 
     def package_servers_for(
-        self, configuration: ResolvedContext
+        self, configuration: BuiltContext
     ) -> tuple[PackageMcpServer, ...]:
         """The immutable package launch facts of this Context's configuration."""
 
@@ -108,7 +108,7 @@ class RunBoundCapabilities:
     def skills_for_configuration(
         self,
         *,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         pins: tuple[ExecutionSkillPin, ...],
         tool_docs: ToolDocsSnapshot | None = None,
     ) -> tuple[AgentDataPlaneSkill, ...]:

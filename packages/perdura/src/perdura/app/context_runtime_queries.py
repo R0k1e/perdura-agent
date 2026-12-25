@@ -18,7 +18,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.provider_request import SendAttempt
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission_commands import resolve_inference_configuration
-from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -30,6 +30,7 @@ from perdura.kernel.context.open_lineage import (
 )
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import (
+    BuiltContext,
     ContextLineage,
     ResolvedContext,
     resolve_context,
@@ -128,7 +129,7 @@ class ContextRuntimeView(Protocol):
 
 class ContextRuntimeMaterializer(Protocol):
     async def ensure(self, configuration: ResolvedContext) -> None: ...
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView: ...
     async def release_views(self, context_id: ContextId) -> None: ...
 
 
@@ -208,11 +209,14 @@ class ContextRuntimeQueries:
         """Wait for the admission in progress, such as a Context opening."""
         await self._coordinator.settled()
 
-    async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+    async def prepare_configuration(
+        self, configuration: ResolvedContext
+    ) -> BuiltContext:
         """Prepare an already-authorized candidate through the sole materializer."""
         await self._materializer.ensure(configuration)
+        return BuiltContext(configuration)
 
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView:
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView:
         return self._materializer.runtime_for(configuration)
 
     def materialized_runtime(
@@ -249,7 +253,7 @@ class ContextRuntimeQueries:
             current = record.parent_context_id
         return self.resolve_lineage(self._lineage_from(tuple(reversed(nodes))))
 
-    async def prepared_resident(self, context_id: ContextId) -> ResolvedContext:
+    async def prepared_resident(self, context_id: ContextId) -> BuiltContext:
         """The newest configuration of an open Context, with its view built.
 
         A stored secret or a changed setting selects another view at once, and
@@ -259,19 +263,17 @@ class ContextRuntimeQueries:
         """
 
         configuration = self.resident_configuration(context_id)
-        await self._materializer.ensure(configuration)
-        return configuration
+        return await self.prepare_configuration(configuration)
 
-    async def prepared_lineage(self, lineage: ContextLineage) -> ResolvedContext:
+    async def prepared_lineage(self, lineage: ContextLineage) -> BuiltContext:
         """`resolve_lineage`, with the view it selects built."""
 
         configuration = self.resolve_lineage(lineage)
-        await self._materializer.ensure(configuration)
-        return configuration
+        return await self.prepare_configuration(configuration)
 
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | InferenceAddress | None
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         if self._coordinator.held_by_current_task():
             return await self.configuration_for_held(
                 await self._current(context_id), run_id
@@ -401,7 +403,7 @@ class ContextRuntimeQueries:
 
     async def configuration_for(
         self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         async with self._coordinator.hold():
             return await self.configuration_for_held(state, run_id)
 
@@ -421,18 +423,17 @@ class ContextRuntimeQueries:
 
     async def configuration_for_held(
         self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
-        await self._materializer.ensure(configuration)
-        return configuration
+        return await self.prepare_configuration(configuration)
 
     async def configuration_for_admission_held(
         self,
         state: ContextNow,
         *,
         input_message_id: MessageId | None = None,
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
         configuration = await self._contexts.read(
@@ -444,8 +445,7 @@ class ContextRuntimeQueries:
                 input_message_id=input_message_id,
             ),
         )
-        await self._materializer.ensure(configuration)
-        return configuration
+        return await self.prepare_configuration(configuration)
 
     async def read_configuration(
         self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
@@ -479,18 +479,17 @@ class ContextRuntimeQueries:
     ) -> InferenceExecution:
         """Read the frozen authority of one committed Inference."""
 
-        def admitted(rows: ContextRows) -> InferenceExecution:
+        def admitted(rows: ContextRows) -> tuple[InferenceAdmission, ResolvedContext]:
             admission = rows.get(INFERENCE, str(inference_id))
             if admission is None:
                 raise LookupError("Inference does not belong to this Context")
-            return InferenceExecution(
-                admission=admission,
-                configuration=kept_configuration(rows, admission.configuration_ref),
-            )
+            return admission, kept_configuration(rows, admission.configuration_ref)
 
-        execution = await self._contexts.read(context_id, admitted)
-        await self._materializer.ensure(execution.configuration)
-        return execution
+        admission, configuration = await self._contexts.read(context_id, admitted)
+        return InferenceExecution(
+            admission=admission,
+            configuration=await self.prepare_configuration(configuration),
+        )
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():

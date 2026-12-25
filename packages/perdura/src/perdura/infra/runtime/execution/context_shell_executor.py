@@ -73,7 +73,7 @@ from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.syscall.commands import OperationEnd
@@ -241,7 +241,7 @@ class ContextShellExecutor:
         )
 
     def _resolve_driver(
-        self, configuration: ResolvedContext, context_id: ContextId
+        self, configuration: BuiltContext, context_id: ContextId
     ) -> SubscriptionShellExecutionPort:
         runtime = self._configurations.runtime_for(configuration)
         registry = runtime.registry
