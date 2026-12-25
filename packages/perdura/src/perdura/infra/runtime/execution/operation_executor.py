@@ -1290,6 +1290,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         person: str,
         account: MessagingAccountPermissionObject,
         ctx: StepKernelCtx,
+        activation_id: OperationId | None = None,
     ) -> IMActivationDelivery:
         async with self.coordinator.hold():
             await self.validate("im.activate_for_context", arguments)
@@ -1328,6 +1329,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 person=person,
                 text=greeting,
                 account=account,
+                activation_id=activation_id,
             )
 
     def setup_conversations(
@@ -1388,11 +1390,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         identity: str,
         text: str,
         account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
         async with self.coordinator.hold():
             await self._validate_source()
             return await self._communication().post_owned_message(
-                channel_id=channel_id, identity=identity, text=text, account=account
+                channel_id=channel_id,
+                identity=identity,
+                text=text,
+                account=account,
+                activation_id=activation_id,
             )
 
     async def submit_outbound_email(

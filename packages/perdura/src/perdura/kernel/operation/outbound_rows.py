@@ -14,11 +14,7 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.context.rows import OPERATION
-from perdura.kernel.delivery.models import (
-    DeliveryError,
-    GreetedActivation,
-    ProviderReceipt,
-)
+from perdura.kernel.delivery.models import DeliveryError, ProviderReceipt
 from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId, OperationId
@@ -120,7 +116,7 @@ def latest_activation(
     if not newest:
         return None
     _number, greeting = max(newest, key=lambda numbered: numbered[0])
-    return _activation(rows, _greeted(greeting))
+    return _activation(rows, greeting)
 
 
 def activation_awaiting_person(
@@ -148,8 +144,8 @@ def activation_awaiting_person(
             or target.binding.account.service_identity != account.service
         ):
             continue
-        activation = _activation(rows, _greeted(greeting))
-        if activation.outcome is None:
+        activation = _activation(rows, greeting)
+        if activation is not None and activation.outcome is None:
             return AwaitedPerson(activation.operation_id, _message_of(greeting), target)
     return None
 
@@ -182,19 +178,17 @@ def _message_of(send: NativeOperationRecord) -> MessageId:
     return send.origin.message_id
 
 
-def _greeted(send: NativeOperationRecord) -> GreetedActivation:
+def _activation(rows: RowReader, send: NativeOperationRecord) -> Activation | None:
+    """The activation a greeting names; None when it was never recorded.
+
+    The greeting is committed first, so a Host that stops between the two
+    leaves a greeting without its activation.
+    """
+
     if send.delivery is None or send.delivery.activation is None:
         raise TypeError("A greeting names the activation it belongs to")
-    return send.delivery.activation
-
-
-def _activation(rows: RowReader, greeted: GreetedActivation) -> Activation:
-    call = rows.get(OPERATION, greeted.operation_id)
-    if call is None:
-        raise LookupError(
-            f"A greeting names an unknown activation; {greeted.operation_id=!r}"
-        )
-    return Activation(call.operation_id, call.outcome)
+    call = rows.get(OPERATION, send.delivery.activation.operation_id)
+    return None if call is None else Activation(call.operation_id, call.outcome)
 
 
 __all__ = [

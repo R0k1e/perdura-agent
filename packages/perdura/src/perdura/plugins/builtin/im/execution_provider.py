@@ -414,6 +414,7 @@ class IMExecutionProvider:
                 person=prepared.setup_person,
                 account=prepared.account,
                 ctx=ctx,
+                activation_id=operation_id,
             )
             await operations.submit_handle_operation(
                 HandleOperationSubmission(
@@ -447,6 +448,7 @@ class IMExecutionProvider:
             session=prepared.session,
             account=prepared.account,
             greeting_text=request.greeting,
+            activation_id=operation_id,
         )
         if prepared.setup_person_conversation:
             result = _as_setup_person_conversation(result)
@@ -651,6 +653,7 @@ async def _attach_and_greet(
     session: IMDiscoveredSession,
     account: MessagingAccountPermissionObject,
     greeting_text: str,
+    activation_id: OperationId,
 ) -> JsonObject:
     """Attach a discovered session and post its verification greeting once."""
 
@@ -689,6 +692,7 @@ async def _attach_and_greet(
                 identity=_verification_greeting_identity(generation),
                 text=greeting_text,
                 account=account,
+                activation_id=activation_id,
             )
     except Exception as verification_error:
         return _activation_verification_failed(

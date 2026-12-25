@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 
 import pytest
+from helpers.context_store import open_context_store
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -19,9 +21,24 @@ from helpers.queued_inference import (
     configure_local_provider,
 )
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.plugin.gateway import IMChatType, IMDirectConversation, IMEvent
+from perdura.abi.plugin.gateway import (
+    IMAccountPermissionIdentity,
+    IMChatType,
+    IMDirectConversation,
+    IMEvent,
+)
+from perdura.kernel.communication.messages import (
+    ImDeliveryTarget,
+    PreparedAccountDeliveryBinding,
+)
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.operation.outbound_rows import (
+    Activation,
+    activation_awaiting_person,
+    latest_activation,
+)
+from perdura.primitive.identities import ChannelId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
@@ -101,6 +118,56 @@ async def _authorize_account(host: LaneHost, context: str) -> None:
     assert granted.status_code == 200, granted.text
 
 
+async def _incoming_messages_find_the_activation(
+    root: Path, state: ContextView
+) -> None:
+    """The rows this Host wrote answer what an incoming message asks of them."""
+
+    (activation,) = (
+        operation
+        for operation in state.operations
+        if operation.request.name == "im.activation"
+    )
+    (send,) = state.sends
+    target = send.delivery.provider_target
+    greeted = send.delivery.activation
+    assert isinstance(target, ImDeliveryTarget) and greeted is not None
+    assert isinstance(target.binding, PreparedAccountDeliveryBinding)
+    assert target.profile_id is not None and target.profile_owner is not None
+    account = target.binding.account
+    profile_id, owner = target.profile_id, target.profile_owner
+    store = await open_context_store(root / "asked.sqlite3", activation, send.operation)
+
+    awaited = await store.read(
+        lambda rows: activation_awaiting_person(
+            rows,
+            profile_id=profile_id,
+            profile_owner=owner,
+            platform=target.provider,
+            account=IMAccountPermissionIdentity(
+                principal=account.account_identity, service=account.service_identity
+            ),
+            person_id=SCANNER_OPEN_ID,
+        )
+    )
+    assert awaited is not None
+    assert awaited.operation_id == activation.operation_id
+    for channel_id, sender_id in (
+        (greeted.channel_id, "another"),
+        (ChannelId("another"), SCANNER_OPEN_ID),
+    ):
+        found = await store.read(
+            lambda rows, channel_id=channel_id, sender_id=sender_id: latest_activation(
+                rows,
+                platform=target.provider,
+                name=account.profile_name,
+                channel_id=channel_id,
+                sender_id=sender_id,
+            )
+        )
+        assert found == Activation(activation.operation_id, None)
+
+
 @pytest.mark.parametrize(
     "bot_first", [True, False], ids=["provider-accepts", "person-first"]
 )
@@ -147,6 +214,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     "the unsupported greeting to leave its activation waiting",
                 )
                 assert len(pending.code_run_ends) == 1
+                await _incoming_messages_find_the_activation(tmp_path, pending)
                 transport = next(
                     double for double in doubles if double.app_id == "cli_scanned"
                 )
