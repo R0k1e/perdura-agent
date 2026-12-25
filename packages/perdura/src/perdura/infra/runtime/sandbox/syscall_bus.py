@@ -2,12 +2,11 @@
 
 All state is held in SandboxProcessContext, not module-level globals.
 
-Wire format (JSON, PUB socket, topic = f"{task_id}:{json}"):
+Wire format, one JSON object per frame of the sandbox channel:
   {
     "type": "syscall_request",
     "operation_id": "<operation-key>",
     "step_id": "<step-id>",
-    "deadline_at": <epoch-seconds float>,
     "name": "web.request_start",
     "tool_name": "<tool-name, or null>",
     "tool_effect": "<declared effect of that tool, or null>",
@@ -15,10 +14,10 @@ Wire format (JSON, PUB socket, topic = f"{task_id}:{json}"):
     "trace_context": "<W3C traceparent, or null>"
   }
 
-Every syscall_request is built by build_syscall_request so the host-mandated
-deadline_at and trace_context are always present.
+Every syscall_request is built by build_syscall_request so trace_context is
+always present.
 
-Kernel responds via CMD_SUB with the operation's recorded outcome:
+The Host answers with the operation's recorded outcome:
   {
     "type": "syscall_result",
     "operation_id": "<operation-key>",
@@ -45,7 +44,6 @@ sends a request identified by canonical StepId plus operation ordinal.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
@@ -82,12 +80,11 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
-from perdura.infra.runtime.sandbox.blob_store import (
-    read_shm,
-)
+from perdura.infra.runtime.sandbox.sandbox_channel import encode_message
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
+from perdura.kernel.execution.namespace_generation import load_namespace
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -144,28 +141,7 @@ def write_msg(
     writer = ctx.channel_writer
     if writer is None:
         raise RuntimeError("the sandbox channel is not open")
-    message_type = msg.get("type")
-    sequenced_message = msg
-    # code_run_result settles the Host wait even when no Step identity was
-    # minted, so it is sequenced without current_step_id.
-    if message_type == "code_run_result" or (
-        ctx.current_step_id is not None
-        and message_type in {"syscall_request", "terminal_log"}
-    ):
-        sequenced_message = {
-            **msg,
-            "execution_sequence": ctx._execution_message_sequence + 1,
-        }
-    payload = json.dumps(
-        sequenced_message,
-        ensure_ascii=False,
-        default=_json_default,
-    ).encode()
-    # Consumed only once the message serialized, so a message that never left
-    # leaves no gap in the sequence the Host reads.
-    if sequenced_message is not msg:
-        ctx._execution_message_sequence += 1
-    writer.put(payload)
+    writer.put(encode_message(msg, default=_json_default))
 
 
 def build_syscall_request(
@@ -182,10 +158,9 @@ def build_syscall_request(
 ) -> dict[str, Any]:
     """Single authority for the syscall_request wire message.
 
-    Every syscall_request must carry deadline_at and trace_context. The host uses deadline_at
-    to bound its reply send, and trace_context to parent the
-    syscall span under the originating task trace, so all callers go through
-    here.
+    Every syscall_request must carry trace_context: the host parents the
+    syscall span under the originating trace with it, so all callers go
+    through here.
 
     Also carries `resolved_file_writes`: any write-capture entry
     this Step has already fully resolved but not yet surfaced to the Host
@@ -214,7 +189,6 @@ def build_syscall_request(
         "type": "syscall_request",
         "operation_id": operation_id,
         "step_id": ctx.current_step_id,
-        "deadline_at": ctx.current_deadline_at,
         "name": name,
         "tool_name": tool_name,
         "invocation_key": invocation_key,
@@ -491,16 +465,8 @@ class SandboxCtxBus:
         transfer: PythonValueTransfer,
     ) -> object:
         value = await to_thread.run_sync(
-            lambda: read_shm(
-                transfer.shared_memory_uid, namespace=self._inner.blob_namespace
-            ),
-        )
-        write_msg(
-            self._inner,
-            {
-                "type": "shm_consumed",
-                "uid": transfer.shared_memory_uid,
-            },
+            load_namespace,
+            self._inner.arrived_values.pop(transfer.shared_memory_uid),
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference

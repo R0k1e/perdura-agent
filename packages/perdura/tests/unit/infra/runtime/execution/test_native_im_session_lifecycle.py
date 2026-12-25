@@ -859,7 +859,13 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
         )
         before = runtime.context.inbox.all_entries()
 
-        async def reply(text: str, *, to: str, message_id: str) -> None:
+        async def reply(
+            text: str,
+            *,
+            to: str,
+            message_id: str,
+            account: IMAccountPermissionIdentity | None = _IDENTITY,
+        ) -> None:
             await ingress.ingest_provider_event(
                 _profile("main"),
                 IMEvent(
@@ -869,7 +875,7 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
                     text=text,
                     message_id=message_id,
                     reply_to_message_id=to,
-                    source_account_identity=_IDENTITY,
+                    source_account_identity=account,
                     raw={},
                 ),
             )
@@ -877,6 +883,12 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
         ours = f"provider-{asked.delivery.message_id}"
         # A command that answers nothing of ours is no news to anyone.
         await reply("/start", to="another-message", message_id="provider-1")
+        assert runtime.context.inbox.all_entries() == before
+        # Nor is one that an ordinary message of its kind would not get through:
+        # from an account the chat is not attached with, or from none.
+        other = _IDENTITY.model_copy(update={"principal": "another-account"})
+        await reply("/yes", to=ours, message_id="provider-3", account=other)
+        await reply("/yes", to=ours, message_id="provider-4", account=None)
         assert runtime.context.inbox.all_entries() == before
         # The provider hands the same reply over twice.
         await reply("/yes, go on", to=ours, message_id="provider-2")

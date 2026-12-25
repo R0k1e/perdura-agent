@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Sequence
-from pathlib import Path
 
 from perdura.infra.process.descriptor_tokens import descriptor_token
 from perdura.infra.runtime.sandbox.task_namespace_entry import (
@@ -13,7 +11,6 @@ from perdura.infra.runtime.sandbox.task_namespace_entry import (
     ARGV_SEPARATOR,
     CONSTRUCTOR_PATH,
     JOIN_COMMAND,
-    ORDINARY_UID,
     NamespaceCredential,
 )
 
@@ -56,10 +53,3 @@ def join_command(
         credential.value,
         *argv,
     )
-
-
-def prepare_ordinary_peer_ipc(path: Path) -> None:
-    """Admit the root Linux Host's established ordinary peer to its IPC."""
-    if sys.platform == "linux" and os.geteuid() == 0:
-        os.chown(path, -1, ORDINARY_UID)
-        path.chmod(0o660)

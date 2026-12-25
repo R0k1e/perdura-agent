@@ -627,18 +627,6 @@ class SuspendSignal(BaseException):
         self.mailbox_match = normalized_match
 
 
-class StepDeadlineExceeded(BaseException):
-    """Raised into a block's own code when its compute deadline is reached.
-
-    Derived from ``BaseException`` directly so ``except Exception`` does not
-    catch it. It is not uncatchable: code that catches it and keeps running
-    has it raised again until the code ends.
-    """
-
-    def __init__(self) -> None:
-        super().__init__("the Step's code was stopped at its compute deadline.")
-
-
 class SandboxStartProfile(BaseModel, frozen=True):
     """Host-observed timings for one sandbox process startup."""
 
