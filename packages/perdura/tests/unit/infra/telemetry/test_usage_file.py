@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from multiprocessing import get_context
 from pathlib import Path
 
 from helpers.held_contexts import HeldContext
@@ -14,6 +15,7 @@ from perdura.infra.telemetry.usage_file import (
     read_lines,
     read_outside_calls,
     read_usage_buckets,
+    rotated_path,
 )
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
 from perdura.kernel.execution.usage import ModelCall, ModelPrices
@@ -208,3 +210,41 @@ def test_the_calls_of_a_model_test_outlive_the_hours_beside_them(
 
     assert read_outside_calls(path) == tuple(made)
     assert int(_START) not in {hour for _, hour in read_usage_buckets(path)}
+
+
+def _write_calls(path: Path) -> None:
+    for number in range(400):
+        call = ModelCall(model_id="model-a", failed=True)
+        append_outside_calls(path, OutsideCalls(at=number, calls=(call,)))
+
+
+def test_calls_another_process_writes_during_compaction_are_kept(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "usage.jsonl"
+    context = _context()
+    # One bucket fills the file, so every flush compacts it.
+    ledger = _ledger(path, max_buckets=1)
+    turns = 0
+    other = get_context("spawn").Process(target=_write_calls, args=(path,))
+    other.start()
+    while other.is_alive():
+        _ends(context, _turn(turns, _START + 1))
+        turns += 1
+        _visit(ledger, context)
+        ledger.flush()
+    other.join()
+    assert other.exitcode == 0
+
+    assert sorted(made.at for made in read_outside_calls(path)) == list(range(400))
+    bucket = read_usage_buckets(path)[context.context_id, int(_START)]
+    assert bucket.model_calls == turns > 1
+
+
+def test_a_stop_during_compaction_counts_no_call_twice(tmp_path: Path) -> None:
+    path = tmp_path / "usage.jsonl"
+    made = OutsideCalls(at=1.0, calls=(ModelCall(model_id="model-a", failed=True),))
+    append_outside_calls(path, made)
+    rotated_path(path).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert read_outside_calls(path) == (made,)

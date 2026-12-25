@@ -14,12 +14,14 @@ so older lines keep the count they were written with.
 
 from __future__ import annotations
 
+import fcntl
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from threading import Lock
-from typing import NamedTuple
+from typing import IO, NamedTuple
 
 from loguru import logger
 from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
@@ -196,11 +198,24 @@ def usage_sums(calls: Iterable[ModelCall], prices: ModelPrices) -> UsageSums:
     )
 
 
+@contextmanager
+def _writing(path: Path) -> Iterator[IO[str]]:
+    """The active file, open for one writer among all processes.
+
+    Compaction empties this file and never replaces it, so every writer locks
+    the same one.
+    """
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        # Closing the file ends the lock, after the last line is written.
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield handle
+
+
 def append_outside_calls(path: Path, made: OutsideCalls) -> None:
     """Add one line; a failed write is logged and never fails the test."""
     try:
-        path.parent.mkdir(exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
+        with _writing(path) as handle:
             handle.write(made.model_dump_json() + "\n")
     except OSError as error:
         logger.error("Calls of a model test were not written: {}", error)
@@ -208,7 +223,8 @@ def append_outside_calls(path: Path, made: OutsideCalls) -> None:
 
 def read_outside_calls(path: Path) -> tuple[OutsideCalls, ...]:
     made: list[OutsideCalls] = []
-    for line in read_lines(path):
+    # A stop during compaction leaves a line in both files.
+    for line in dict.fromkeys(read_lines(path)):
         try:
             made.append(OutsideCalls.model_validate_json(line))
         except ValidationError:
@@ -311,12 +327,11 @@ class UsageLedger:
                 return
             written = self._load()
             try:
-                self._path.parent.mkdir(exist_ok=True)
-                if self._active_lines is None:
-                    self._active_lines = active_line_count(self._path)
-                if self._active_lines + len(self._pending) > self._max:
-                    self._compact(written)
-                with self._path.open("a", encoding="utf-8") as handle:
+                with _writing(self._path) as handle:
+                    if self._active_lines is None:
+                        self._active_lines = active_line_count(self._path)
+                    if self._active_lines + len(self._pending) > self._max:
+                        self._compact(written, handle)
                     handle.writelines(
                         bucket.model_dump_json() + "\n"
                         for bucket in self._pending.values()
@@ -333,7 +348,7 @@ class UsageLedger:
             self._written = read_usage_buckets(self._path)
         return self._written
 
-    def _compact(self, written: dict[BucketKey, UsageBucket]) -> None:
+    def _compact(self, written: dict[BucketKey, UsageBucket], active: IO[str]) -> None:
         kept = sorted(written.values(), key=lambda bucket: bucket.hour)[-self._max :]
         staged = self._path.with_name(f"{self._path.name}.tmp")
         staged.write_text(
@@ -344,7 +359,7 @@ class UsageLedger:
             encoding="utf-8",
         )
         os.replace(staged, rotated_path(self._path))
-        self._path.unlink(missing_ok=True)
+        active.truncate(0)
         self._active_lines = 0
         written.clear()
         written.update((bucket.key, bucket) for bucket in kept)
