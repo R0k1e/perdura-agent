@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-killed-host-leaves-no-command-running"
+
+[change.source]
+kind = "agent_direction"
+summary = "The test of a killed Host starts a plain child as a probe. No test kills a Host while an Agent's Shell job, package installation or MCP server runs, and the death of Host and process broker together is tested on macOS only."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the two proofs that a decision about the process broker needs. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c0f2fd06a58aa3f6b2cac557aa01c6f85bdb568a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Tests prove which commands of an Agent end when their Host is killed, and when Host and process broker are killed together."
+acceptance = ["A Host is killed while a Shell job, a package installation and an MCP server run, each for an Agent with and without an operating system sandbox, and every process below the Host ends.", "On Linux the Host and the process broker are killed together while a sandboxed command runs, and every process of the command ends.", "Each test proves from the process table whether the command ran inside the sandbox."]
+
+[change.contract.autonomy]
+allowed = ["Extend the helper that kills a Host"]
+requires_confirmation = ["Any change of the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Write the tests, run on macOS what can run there, and mark what needs Linux or an installation job."
