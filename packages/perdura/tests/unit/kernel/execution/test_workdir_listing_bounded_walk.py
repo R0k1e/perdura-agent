@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import pytest
-from perdura.infra.runtime.sandbox.workdir_traversal import (
-    WORKDIR_LISTING_CHILD_SCAN_CEILING,
-    WORKDIR_LISTING_ROOT_SCAN_CEILING,
-    list_workdir,
-)
+from perdura.infra.runtime.sandbox.workdir_traversal import list_workdir
 from perdura.kernel.execution.workdir_listing import (
     WORKDIR_LISTING_DIRECTORY_LIMIT,
     WORKDIR_LISTING_ENTRY_LIMIT,
+    WORKDIR_LISTING_TOP_LEVEL_LIMIT,
 )
 
 
@@ -89,12 +86,10 @@ def test_list_workdir_never_walks_huge_folders_or_deep_subtrees(
     assert resolved_nested not in scanned_paths
     assert resolved_git not in scanned_paths
     assert len(scanned_paths) <= 1 + WORKDIR_LISTING_DIRECTORY_LIMIT
-    assert (
-        entry_count[0]
-        <= WORKDIR_LISTING_ROOT_SCAN_CEILING
-        + WORKDIR_LISTING_DIRECTORY_LIMIT * WORKDIR_LISTING_CHILD_SCAN_CEILING
-    )
-    assert listing.truncated is True
+    # The workspace has 12 names, dir_00 has 501 and dir_01 to dir_07 one each.
+    assert entry_count[0] == 12 + 501 + 7
+    assert listing.truncated is False
+    assert listing.entries_not_listed == 501 - WORKDIR_LISTING_ENTRY_LIMIT
 
     paths = [entry.path for entry in listing.entries]
     assert "readme.md" in paths
@@ -106,3 +101,34 @@ def test_list_workdir_never_walks_huge_folders_or_deep_subtrees(
         path for path in paths if path.startswith("dir_00/") and path != "dir_00/"
     ]
     assert len(d00_children) == WORKDIR_LISTING_ENTRY_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("folder", "shown"),
+    [
+        ("", WORKDIR_LISTING_TOP_LEVEL_LIMIT),
+        ("data/", WORKDIR_LISTING_ENTRY_LIMIT),
+    ],
+    ids=["workspace", "folder-in-it"],
+)
+def test_a_large_folder_shows_its_first_names_by_the_alphabet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, shown: int
+) -> None:
+    (tmp_path / folder).mkdir(exist_ok=True)
+    for index in range(1_000):
+        (tmp_path / folder / f"f_{index:04d}.txt").touch()
+    real_scandir = os.scandir
+
+    @contextmanager
+    def last_names_first(path: str) -> Iterator[Iterator[os.DirEntry[str]]]:
+        with real_scandir(path) as entries:
+            yield iter(sorted(entries, key=lambda entry: entry.name, reverse=True))
+
+    monkeypatch.setattr(os, "scandir", last_names_first)
+    listing = list_workdir(str(tmp_path))
+    monkeypatch.undo()
+
+    files = [entry.path for entry in listing.entries if entry.path != folder]
+    assert files == [f"{folder}f_{index:04d}.txt" for index in range(shown)]
+    assert listing.entries_not_listed == 1_000 - shown
+    assert listing.truncated is False

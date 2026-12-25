@@ -28,11 +28,6 @@ from perdura.kernel.execution.workspace_changes import (
     WorkdirSnapshotDelta,
 )
 
-# Per-directory scandir caps for the two-level opening listing: never walk a
-# huge directory beyond what is needed to sort and display its bounded slice.
-WORKDIR_LISTING_ROOT_SCAN_CEILING = 256
-WORKDIR_LISTING_CHILD_SCAN_CEILING = 64
-
 
 @dataclass(frozen=True)
 class WorkdirSnapshot:
@@ -47,9 +42,12 @@ def _scan_one_level(
     directory: str,
     *,
     relative_prefix: str,
-    entry_ceiling: int,
 ) -> tuple[list[str], list[str], bool]:
-    """Read at most ``entry_ceiling`` entries from one directory without stat()."""
+    """The names in one directory, without stat().
+
+    A directory answers in its own order, so the first names of the alphabet
+    are known only once all are read. The ceiling is far above a usual folder.
+    """
 
     files: list[str] = []
     directories: list[str] = []
@@ -58,7 +56,7 @@ def _scan_one_level(
     try:
         with os.scandir(directory) as iterator:
             for entry in iterator:
-                if seen >= entry_ceiling:
+                if seen >= WORKDIR_TRAVERSAL_ENTRY_CEILING:
                     truncated = True
                     break
                 seen += 1
@@ -91,7 +89,6 @@ def list_workdir(root: str) -> WorkdirListing:
     top_files, top_dirs, truncated = _scan_one_level(
         resolved_root,
         relative_prefix="",
-        entry_ceiling=WORKDIR_LISTING_ROOT_SCAN_CEILING,
     )
     top_listing = bound_workdir_listing(
         files=top_files, directories=top_dirs, truncated=truncated
@@ -107,7 +104,6 @@ def list_workdir(root: str) -> WorkdirListing:
         child_files, child_dirs, child_truncated = _scan_one_level(
             os.path.join(resolved_root, directory),
             relative_prefix=directory,
-            entry_ceiling=WORKDIR_LISTING_CHILD_SCAN_CEILING,
         )
         all_files.extend(child_files)
         all_dirs.extend(child_dirs)
@@ -250,8 +246,6 @@ def workdir_snapshot_delta(
 
 
 __all__ = [
-    "WORKDIR_LISTING_CHILD_SCAN_CEILING",
-    "WORKDIR_LISTING_ROOT_SCAN_CEILING",
     "WorkdirSnapshot",
     "list_workdir",
     "walk_workdir",
