@@ -10,7 +10,7 @@ from helpers.instance_actor import open_instance_log, running_instance
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,

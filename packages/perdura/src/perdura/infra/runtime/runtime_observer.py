@@ -12,7 +12,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticSeverity,
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     ContextInferenceOrigin,

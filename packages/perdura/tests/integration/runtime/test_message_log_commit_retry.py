@@ -24,7 +24,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
 from perdura.kernel.instance.rows import InstanceTransaction

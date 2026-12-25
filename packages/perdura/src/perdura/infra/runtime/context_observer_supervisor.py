@@ -25,7 +25,7 @@ from perdura.infra.runtime.schedule_service import (
 )
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.operation.task_group_support import unwrap_lone_task_group_failure
 from perdura.primitive.identities import ContextId, OccurredAt

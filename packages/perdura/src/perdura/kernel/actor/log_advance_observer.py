@@ -1,4 +1,4 @@
-"""Private stateless mandatory domain-Command write path."""
+"""Who is told that a log advanced, and how a sink that failed is named."""
 
 from __future__ import annotations
 

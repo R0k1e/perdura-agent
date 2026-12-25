@@ -8,7 +8,7 @@ from typing import Protocol
 
 import anyio
 from loguru import logger
-from perdura.kernel.actor.domain_command import (
+from perdura.kernel.actor.log_advance_observer import (
     LogAdvanceObserver,
     ObserverPublishFailure,
 )

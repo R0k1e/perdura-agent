@@ -49,8 +49,8 @@ from perdura.infra.runtime.instance_row_reads import (
 from perdura.infra.runtime.sandbox.access_profile import confined_protected_roots
 from perdura.infra.runtime.sandbox.filesystem_facts import FilesystemFacts
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.domain_command import LogAdvanceObserver
 from perdura.kernel.actor.instance import InstanceActor
+from perdura.kernel.actor.log_advance_observer import LogAdvanceObserver
 from perdura.kernel.actor.ref import ActorRef
 from perdura.kernel.instance.definitions import (
     build_instance_message_definitions,

@@ -38,11 +38,11 @@ from perdura.infra.runtime.instance_lock import (
 )
 from perdura.infra.runtime.instance_row_reads import read_instance_rows
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.domain_command import (
+from perdura.kernel.actor.instance import InstanceActor
+from perdura.kernel.actor.log_advance_observer import (
     LogAdvanceObserver,
     ObserverPublishFailure,
 )
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorClosedError, ActorMailbox
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction

@@ -9,7 +9,7 @@ from threading import RLock
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.actor.domain_command import (
+from perdura.kernel.actor.log_advance_observer import (
     CommittedLogAdvanceObserver,
     LogAdvanceObserver,
     ObserverPublishFailure,

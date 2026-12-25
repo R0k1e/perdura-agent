@@ -123,8 +123,8 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntim
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.communication.channel_records import (
     CommunicationState,
     CommunicationTransitionError,
