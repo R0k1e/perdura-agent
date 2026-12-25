@@ -147,6 +147,14 @@ what follows; a later end is told as any other. This travels as the end of a
 delegation does and is told once per stop: a restart repeats nothing, and only
 a new input to the owner leads to another stop.
 
+An entry of the context has a bound, and the values it shows may be longer: a
+goal, the inputs and the return schema of a delegation, a message, code.
+`kernel/context/entry_text.py` builds every such entry. What fits is shown
+whole; otherwise the short parts stay whole and the long ones are shortened,
+each with how much is left out and the call that reads the record whole. One
+fact of the current state takes at most 32,000 characters, because every prompt
+repeats it.
+
 ## Scheduling
 
 Each Context has two lanes, each under a global limit:

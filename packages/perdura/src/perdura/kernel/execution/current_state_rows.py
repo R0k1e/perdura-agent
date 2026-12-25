@@ -39,6 +39,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
+from perdura.kernel.context.entry_text import entry_showing, read_whole
 from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -97,16 +98,17 @@ _PROGRESS_CHARS = 160
 # How many routed messages the routed entry names.
 _ROUTED_LATEST = 5
 _PAYLOAD_EXCERPT_CHARS = 1500
+# The most one fact of the current state takes of every prompt while it holds.
+STATE_ENTRY_CHARS = 32_000
 
 
-def _excerpt_of(text: str, record_id: object) -> str:
+def excerpt_of(
+    text: str, record_id: object, *, limit: int = _PAYLOAD_EXCERPT_CHARS
+) -> str:
     """At most the excerpt budget of one record, with its mark when cut."""
 
     return fold_text(
-        text,
-        limit=_PAYLOAD_EXCERPT_CHARS,
-        keep=Keep.START,
-        where=next_call(f"await me.history(refs=[{str(record_id)!r}])"),
+        text, limit=limit, keep=Keep.START, where=read_whole(record_id)
     ).text
 
 
@@ -237,9 +239,17 @@ class StateReading:
 
 
 def _entry(
-    entry_id: str, kind: str, text: str, sources: tuple[str, ...] = ()
+    entry_id: str,
+    kind: str,
+    text: str | tuple[str, ...],
+    sources: tuple[str, ...] = (),
 ) -> ContextEntry:
-    return ContextEntry(id=entry_id, kind=kind, text=text, sources=sources)
+    """One fact of the current state; a long part of its text is shortened."""
+
+    parts = (text,) if isinstance(text, str) else text
+    return entry_showing(
+        entry_id, kind, *parts, sources=sources, limit=STATE_ENTRY_CHARS
+    )
 
 
 def _json(value: object) -> str:
@@ -253,7 +263,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     for item in reading.rows.where(INPUT, "unclaimed", "1"):
         said = what_input_says(reading.rows, item)
         body = json.dumps(said.body, ensure_ascii=False, default=str)
-        text = f"{said.name} {item.message_id}: {_excerpt_of(body, item.message_id)}"
+        text = f"{said.name} {item.message_id}: {excerpt_of(body, item.message_id)}"
         entries.append(
             _entry(
                 f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
@@ -293,27 +303,27 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     for item in reading.rows.where(WORK_ITEM, "live", "1"):
         if item.context_id != own:
             continue
-        text = f"{item.work_item_id} [{item.phase.value}] {item.goal}"
+        text = [f"{item.work_item_id} [{item.phase.value}] ", item.goal]
         if item.done_when:
-            text += f"\n  done when: {'; '.join(item.done_when)}"
+            text += ["\n  done when: ", "; ".join(item.done_when)]
         if item.delegation is not None:
             delegator = item.delegation.delegator_context_id
-            text += (
+            text.append(
                 f"\n  delegated by {'the person' if delegator is None else delegator}"
             )
             if item.delegation.returns is not None:
-                text += f"\n  returns: {_json(item.delegation.returns)}"
+                text += ["\n  returns: ", _json(item.delegation.returns)]
             if item.delegation.inputs is not None:
-                text += f"\n  inputs: {_json(item.delegation.inputs)}"
+                text += ["\n  inputs: ", _json(item.delegation.inputs)]
         if item.progress is not None:
-            text += f"\n  progress: {item.progress}"
+            text += ["\n  progress: ", item.progress]
         if item.waiting_for is not None:
-            text += f"\n  waiting for: {item.waiting_for.model_dump_json()}"
+            text += ["\n  waiting for: ", item.waiting_for.model_dump_json()]
         entries.append(
             _entry(
                 f"work:{item.work_item_id}",
                 WORK_ITEM_KIND,
-                text,
+                tuple(text),
                 (str(item.work_item_id),),
             )
         )
@@ -359,7 +369,7 @@ def card_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         content = message.content
         if not isinstance(content, InteractionRequestContent):
             continue
-        request = _excerpt_of(
+        request = excerpt_of(
             json.dumps(content.request.model_dump(mode="json"), ensure_ascii=False),
             message.message_id,
         )

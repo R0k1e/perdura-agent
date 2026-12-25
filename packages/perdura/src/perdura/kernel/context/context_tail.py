@@ -18,6 +18,7 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     context_entry_id,
 )
+from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.execution.workspace_changes import render_workspace_changes
 
 MESSAGE_KIND = "message"
@@ -82,10 +83,10 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
 
 
 def settlement_entry(settlement: CodeRunSettlement) -> ContextEntry:
-    return ContextEntry(
-        id=fact_entry_id(SETTLEMENT_KIND, str(settlement.claim.code_run_id)),
-        kind=SETTLEMENT_KIND,
-        text=settlement_text(settlement),
+    return entry_showing(
+        fact_entry_id(SETTLEMENT_KIND, str(settlement.claim.code_run_id)),
+        SETTLEMENT_KIND,
+        settlement_text(settlement),
         sources=(str(settlement.claim.code_run_id),),
     )
 

@@ -18,8 +18,8 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
 )
-from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.context_tail import fact_entry_id
+from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.rows import (
     ENDPOINT,
     INPUT,
@@ -175,10 +175,10 @@ def tell_sender(tx: ContextTransaction, send: Send) -> None:
     kind, body = send_notice(tx, send)
     append_to_tail(
         tx,
-        ContextEntry(
-            id=fact_entry_id("delivery", str(tx.facts[-1].meta.id)),
-            kind="delivery",
-            text=f"{kind}: " + json.dumps(body, ensure_ascii=False),
+        entry_showing(
+            fact_entry_id("delivery", str(tx.facts[-1].meta.id)),
+            "delivery",
+            f"{kind}: " + json.dumps(body, ensure_ascii=False),
             sources=(str(send.message_id),),
         ),
     )

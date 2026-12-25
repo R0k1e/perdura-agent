@@ -17,6 +17,7 @@ from perdura.kernel.context.context_sections import (
     MessageEntry,
     context_entry_id,
 )
+from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.models import ContextMetadata
 from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
 from perdura.primitive.identities import EndpointId
@@ -31,10 +32,10 @@ def attachment_expression(attachment: ResourceAttachment) -> str:
     return f"me.agentdir / {path!r}"
 
 
-def message_entry(
+def said_parts(
     context: ContextMetadata, posted: PostedCommunicationMessage
-) -> ContextEntry:
-    """A Message as the model reads it in its context."""
+) -> tuple[str, str]:
+    """Who said a Message and where, and the whole of what it says."""
 
     content = posted.content
     body = (
@@ -53,10 +54,18 @@ def message_entry(
         head += ", attached " + ", ".join(
             attachment_expression(item) for item in posted.attachments
         )
-    return ContextEntry(
-        id=context_entry_id("tail", _KIND, str(posted.message_id)),
-        kind=_KIND,
-        text=f"{head}:\n{body}",
+    return f"{head}:\n", body
+
+
+def message_entry(
+    context: ContextMetadata, posted: PostedCommunicationMessage
+) -> ContextEntry:
+    """A Message as the model reads it in its context."""
+
+    return entry_showing(
+        context_entry_id("tail", _KIND, str(posted.message_id)),
+        _KIND,
+        *said_parts(context, posted),
         sources=(str(posted.message_id),),
     )
 
@@ -76,7 +85,7 @@ def _sender(context: ContextMetadata, sender: EndpointId) -> str:
 def message_reference(
     context: ContextMetadata, posted: PostedCommunicationMessage
 ) -> MessageEntry:
-    """What the tail keeps of a Message; one the model could not read is refused."""
+    """What the tail keeps of a Message, whose row holds it."""
 
     shown = message_entry(context, posted)
     return MessageEntry(
@@ -88,4 +97,5 @@ __all__ = [
     "attachment_expression",
     "message_entry",
     "message_reference",
+    "said_parts",
 ]

@@ -34,6 +34,7 @@ from perdura.kernel.context.context_sections import (
     StateOverride,
     context_entry_id,
 )
+from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.execution.agent_prompt_mailbox_protection import (
     MailboxRowProtection,
@@ -49,6 +50,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
+from perdura.primitive.text import whole_at
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_EDITED = parse_message_name("context.edited")
@@ -66,10 +68,11 @@ OUTSIDE_MAINTENANCE_NOTE = (
 
 
 def instructions_entry(context: ContextMetadata) -> ContextEntry:
-    return ContextEntry(
-        id=context_entry_id("instructions", str(context.context_id)),
-        kind=INSTRUCTIONS_KIND,
-        text=context.instructions or "(no instructions)",
+    return entry_showing(
+        context_entry_id("instructions", str(context.context_id)),
+        INSTRUCTIONS_KIND,
+        context.instructions or "(no instructions)",
+        whole=whole_at("me.instructions"),
     )
 
 

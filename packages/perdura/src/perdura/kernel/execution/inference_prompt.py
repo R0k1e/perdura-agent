@@ -49,7 +49,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
 )
 from perdura.kernel.context.context_editing import instructions_entry
-from perdura.kernel.context.context_sections import ContextEntry
+from perdura.kernel.context.context_sections import ENTRY_TEXT_CHARS, ContextEntry
 from perdura.kernel.context.context_tail import (
     MESSAGE_KIND,
     SETTLEMENT_KIND,
@@ -105,6 +105,7 @@ from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceReading,
     current_state_entries,
+    excerpt_of,
     overridden,
 )
 from perdura.kernel.execution.workdir_listing import WorkdirListing
@@ -693,7 +694,7 @@ def _idle_reminder_view(rows: RowReader, body: object) -> dict[str, object]:
             if item is None
             else {
                 "id": str(work_item_id),
-                "goal": item.goal,
+                "goal": excerpt_of(item.goal, work_item_id),
                 "phase": item.phase.value,
             }
         )
@@ -741,10 +742,13 @@ def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
     kind = str(said.name)
     if (send := ended_send(rows, said.name, body)) is not None:
         kind, body = send_notice(rows, send)
+    text = json.dumps(body, ensure_ascii=False)
     return {
         "kind": kind,
         "message_id": str(message_id),
-        "body": body,
+        "body": body
+        if len(text) <= ENTRY_TEXT_CHARS
+        else excerpt_of(text, message_id, limit=ENTRY_TEXT_CHARS),
     }
 
 

@@ -19,6 +19,7 @@ from perdura.kernel.context.context_sections import (
     StoredContextEntry,
 )
 from perdura.kernel.context.context_tail import CODE_KIND, MESSAGE_KIND, fact_entry_id
+from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.message_entry import message_entry
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -44,16 +45,17 @@ def _code_entry(code_run_id: CodeRunId, submitted: TitledCode) -> ContextEntry:
     head = str(code_run_id)
     if title is not None:
         head += f" {json.dumps(title, ensure_ascii=False)}"
-    return ContextEntry(
-        id=fact_entry_id(CODE_KIND, str(code_run_id)),
-        kind=CODE_KIND,
-        text=f"{head}\n{code}",
+    return entry_showing(
+        fact_entry_id(CODE_KIND, str(code_run_id)),
+        CODE_KIND,
+        f"{head}\n",
+        code,
         sources=(str(code_run_id),),
     )
 
 
 def code_reference(rows: RowReader, code_run_id: CodeRunId) -> CodeEntry:
-    """What the tail keeps of code; code the model could not read is refused."""
+    """What the tail keeps of code, whose row holds it."""
 
     shown = code_entry(rows, code_run_id)
     return CodeEntry(id=shown.id, code_run_id=str(code_run_id), chars=len(shown.text))
