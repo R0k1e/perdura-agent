@@ -19,6 +19,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     SchemaVersion,
 )
+from pydantic import BaseModel
 
 _FIRST = LogPosition(1)
 _SOURCE = RuntimeMessageSource(
@@ -37,8 +38,9 @@ def inbox_entry(
     position: LogPosition = _FIRST,
     claimed_by: InputClaim | None = None,
     name: str = "communication.message_posted",
+    body: BaseModel | None = None,
 ) -> InboxEntry:
-    """One input whose frame carries an empty body under `name`."""
+    """One input whose frame carries `body`, or an empty one, under `name`."""
 
     return InboxEntry(
         message_id=message_id,
@@ -56,7 +58,7 @@ def inbox_entry(
                 at=OccurredAt(int(position)),
                 source=_SOURCE,
             ),
-            payload={},
+            payload={} if body is None else body.model_dump(mode="json"),
         ),
     )
 

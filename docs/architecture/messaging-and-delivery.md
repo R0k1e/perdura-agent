@@ -220,6 +220,16 @@ Dashboard states an untitled approval from its permissions in its own locale,
 a provider uses its default title, and plain-text previews use the Agent's
 permission reasons.
 
+An approval is posted in the external conversation that asked for the work, so
+the person who wrote there answers it there; in every other case it is posted on
+the operator Channel alone. The message that opened the Inference is what asked.
+An Inference opened only by a report of the Agent's own earlier work (settled or
+still running code, a full context) goes on with that work, so the route follows
+the report back to the messages the work began with. Beside a message such a
+report asks for nothing, and the notice that a delivery ended never does.
+Messages of two conversations leave no single requester.
+`requester_approval_source` owns this rule.
+
 ## Routing
 
 Routing is two separate decisions.

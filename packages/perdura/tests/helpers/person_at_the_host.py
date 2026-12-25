@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import count
@@ -50,6 +51,9 @@ class AgentScript(QueuedInferenceServer):
     def __init__(self) -> None:
         super().__init__(())
         self._programs: dict[int, str] = {}
+        self._pause_after: str | None = None
+        self._speaks = threading.Event()
+        self._speaks.set()
 
     @local_launch_effect(
         LaunchEffect.DATA_ONLY,
@@ -60,7 +64,15 @@ class AgentScript(QueuedInferenceServer):
 
         turn = execute_python_turn("Do what was asked.", code)
         self._programs[id(turn)] = said
-        self.answer_when(said, turn, by_input=True)
+        self.answer_when(said, turn)
+
+    def pause_after(self, said: str) -> None:
+        """Say nothing more after the program for `said` until `go_on`."""
+
+        self._pause_after = said
+
+    def go_on(self) -> None:
+        self._speaks.set()
 
     def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
         return self.answer(request.payload)
@@ -68,7 +80,13 @@ class AgentScript(QueuedInferenceServer):
     def answer(self, payload: object) -> ScriptedTurn:
         """What the model says to a request, whichever protocol carried it."""
 
+        self._speaks.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
         selected = self._marked_answer(payload)
+        if isinstance(selected, ExecutePythonTurn) and (
+            self._programs[id(selected)] == self._pause_after
+        ):
+            self._pause_after = None
+            self._speaks.clear()
         if not isinstance(selected, ExecutePythonTurn):
             return NOTED if selected is None else selected
         shown = json.dumps(payload, ensure_ascii=False)
