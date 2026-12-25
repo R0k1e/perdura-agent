@@ -256,6 +256,37 @@ async def test_search_reads_code_results_and_messages(tmp_path: Path) -> None:
     assert _ids(await reads.finds("ONBOARD_vendor", SearchPlane.CODE)) == ["old"]
     assert _ids(await reads.finds("check_", SearchPlane.CODE)) == ["native"]
     assert _ids(await reads.finds("old build", SearchPlane.RESULTS)) == ["old"]
+    released_code = await reads.reads.search(
+        CALLER,
+        context_id=OWN,
+        query="ONBOARD_vendor",
+        plane=SearchPlane.CODE,
+        limit=None,
+        arguments={},
+    )
+    assert released_code["steps"] == [0]
+    assert cast("list[JsonObject]", released_code["items"])[0]["step"] == 0
+    released_results = await reads.reads.search(
+        CALLER,
+        context_id=OWN,
+        query="old build",
+        plane=SearchPlane.RESULTS,
+        limit=None,
+        arguments={},
+    )
+    assert released_results["steps"] == [0]
+    assert cast("list[JsonObject]", released_results["items"])[0]["step"] == 0
+    assert (await reads.history(step_seq=0))["items"][0]["code_run_id"] == "old"
+    native_code = await reads.reads.search(
+        CALLER,
+        context_id=OWN,
+        query="check_",
+        plane=SearchPlane.CODE,
+        limit=None,
+        arguments={},
+    )
+    assert native_code["steps"] == []
+    assert "step" not in cast("list[JsonObject]", native_code["items"])[0]
     (found,) = await reads.finds(phrase.lower(), SearchPlane.RESULTS)
     (excerpt,) = cast("list", found["observation"])
     assert phrase in excerpt["text"]

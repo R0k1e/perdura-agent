@@ -109,7 +109,11 @@ class ContextHistorySearch:
             "query": query,
             "plane": plane.value,
             "n": len(items),
-            "steps": [],
+            "steps": [
+                item["step"]
+                for item in items
+                if isinstance(item, dict) and "step" in item
+            ],
             "items": items,
         }
 
@@ -179,6 +183,7 @@ def _archived_item(
     item: JsonObject = {
         "context_id": str(context_id),
         "code_run_id": str(record.code_run_id),
+        "step": record.seq,
         "source_message_id": str(record.submitted_message_id),
         "terminal_message_id": str(ended.terminal_id),
         "intent": record.title,

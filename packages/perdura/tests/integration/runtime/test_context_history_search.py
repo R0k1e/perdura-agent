@@ -115,6 +115,8 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
                 "hits = await agent.search('SHARED_HISTORY_MARKER', plane='code')\n"
                 "assert len(hits) == 2, hits\n"
                 "assert hits[0]['code_run_id'] == 'archived-search-step', hits\n"
+                "assert hits[0]['step'] == 0, hits\n"
+                "assert 'step' not in hits[1], hits\n"
                 "assert \"'legacy'\" in hits[0]['code'], hits\n"
                 "assert 'native-code-marker' in hits[1]['code'], hits\n"
                 "assert (await agent.search('shared_history_marker', plane='code', limit=1)) == hits[:1]\n"
