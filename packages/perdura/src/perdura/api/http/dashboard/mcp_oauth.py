@@ -19,7 +19,11 @@ from perdura.contracts.dashboard.mcp_oauth import (
     McpOAuthStepUpRequest,
 )
 
-from ..deps import ApplicationServicesDep, DashboardMutationContextDep
+from ..deps import (
+    ApplicationServicesDep,
+    DashboardMutationContextDep,
+    get_server_state,
+)
 
 router = APIRouter(
     prefix="/ui-api/v1/mcp/oauth",
@@ -28,7 +32,7 @@ router = APIRouter(
 )
 
 
-@router.post("/{connect_id}/begin", response_model=McpOAuthAuthorizationStartView)
+@router.post("/{connect_id:path}/begin", response_model=McpOAuthAuthorizationStartView)
 async def begin_mcp_oauth(
     connect_id: str,
     request: Request,
@@ -49,13 +53,14 @@ async def begin_mcp_oauth(
                     client_id=body.client_id,
                     client_id_metadata_document=body.client_id_metadata_document,
                 ),
+                host_url=get_server_state(request).transport_authority.local_url,
                 operation_key=context.idempotency_key,
             )
         ),
     )
 
 
-@router.get("/{connect_id}", response_model=McpOAuthCallbackView)
+@router.get("/{connect_id:path}", response_model=McpOAuthCallbackView)
 async def mcp_oauth_status(
     connect_id: str,
     request: Request,
@@ -69,7 +74,7 @@ async def mcp_oauth_status(
     )
 
 
-@router.post("/{connect_id}/refresh", response_model=McpOAuthCallbackView)
+@router.post("/{connect_id:path}/refresh", response_model=McpOAuthCallbackView)
 async def refresh_mcp_oauth(
     connect_id: str,
     request: Request,
@@ -85,7 +90,9 @@ async def refresh_mcp_oauth(
     )
 
 
-@router.post("/{connect_id}/step-up", response_model=McpOAuthAuthorizationStartView)
+@router.post(
+    "/{connect_id:path}/step-up", response_model=McpOAuthAuthorizationStartView
+)
 async def step_up_mcp_oauth(
     connect_id: str,
     request: Request,
@@ -102,6 +109,7 @@ async def step_up_mcp_oauth(
                 services.runtime,
                 connect_id,
                 body.scopes,
+                host_url=get_server_state(request).transport_authority.local_url,
                 operation_key=context.idempotency_key,
             )
         ),

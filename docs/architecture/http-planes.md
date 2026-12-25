@@ -18,7 +18,7 @@ is the single router-membership authority:
 | Dashboard | `/ui-api/v1` | generated Dashboard client only |
 | Ingress | `/ingress/v1` | authenticated provider webhook ingress |
 | Bridge | `/bridge/v1` | capability-token Plugin ports and assets |
-| Host | `/dashboard/*`, `/health`, `/host/openapi.json` | static assets and process-facing health |
+| Host | `/dashboard/*`, `/health`, `/host/openapi.json`, `/mcp/oauth/callback` | static assets, process-facing health and the return address of an MCP sign-in |
 
 Request identity is pure ASGI middleware. It propagates or creates
 `X-Request-ID`, binds trace/log correlation, adds the header when a response
@@ -168,7 +168,9 @@ mutation and returns a short-lived browser authorization URL;
 `POST /ui-api/v1/mcp/oauth/{connect_id}/refresh` and
 `POST /ui-api/v1/mcp/oauth/{connect_id}/step-up` are the corresponding
 operator mutations for an existing grant; the callback is
-`GET /mcp/oauth/callback` on the fixed Host plane. No Public, Bridge, Agent, or
+`GET /mcp/oauth/callback` on the fixed Host plane, at the loopback address the
+Host is bound to. `connect_id` is the name of a configured server or the
+`<plugin>/<server>` name of a package server. No Public, Bridge, Agent, or
 remote mutation route starts authorization. Callback state is single-use and
 issuer-bound before the application exchanges a code.
 

@@ -44,6 +44,7 @@ from perdura.infra.plugin.package_archive import (
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -238,6 +239,7 @@ async def test_package_oauth_materializes_bearer_and_reaches_real_mcp_call(
             runtime,
             descriptor,
             OpaqueSecretRef(name="mcp.oauth.linear.access"),
+            IdempotencyKey("bind-linear"),
         )
 
         declaration = McpServerDeclaration(

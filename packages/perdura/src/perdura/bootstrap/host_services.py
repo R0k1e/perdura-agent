@@ -13,6 +13,7 @@ from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.app.app_command_ports import AppCommandDispatcher
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
+from perdura.app.mcp_oauth_use_cases import HostMcpSignIn
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -62,6 +63,7 @@ class HostServices:
     package_archive: CanonicalPluginArchiveAdapter
     marketplace: GithubMarketplaceCatalogSource
     asset_grants: SignedPluginAssetGrantAuthority
+    mcp_sign_in: HostMcpSignIn
     builtin_identities: frozenset[BuiltinPluginPackageIdentity]
 
     environment: HostExecutionSnapshot

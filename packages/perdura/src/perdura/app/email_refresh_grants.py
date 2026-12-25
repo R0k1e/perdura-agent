@@ -1,16 +1,9 @@
 """Update the exact owner-scoped secret selected by a Microsoft mailbox."""
 
 from dataclasses import dataclass
-from typing import Protocol
 from uuid import uuid4
 
 from anyio.to_thread import run_sync
-from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmissionOrigin
 from perdura.abi.plugin.email_credentials import (
     MICROSOFT_MAIL_SEND_PERMISSION,
@@ -23,8 +16,9 @@ from perdura.abi.plugin.email_credentials import (
 )
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
-from perdura.abi.plugin.security import SecretBindingMetadata, SecretLocalDecision
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_secret_writes import ContextSecretWriter, ContextSnapshots
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
@@ -32,41 +26,22 @@ from perdura.app.secret_operations import (
 )
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
-    CommandName,
     ContextId,
-    RuntimeComponentId,
     SecretRevision,
 )
 from pydantic import ValidationError
-
-
-class EmailRefreshContextRuntime(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
-
-    def new_deadline(self) -> LocalDeadline: ...
-
-
-class EmailRefreshContextWriter(Protocol):
-    async def submit_held(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt: ...
 
 
 @dataclass(frozen=True)
 class EmailRefreshGrants:
     coordinator: ContextAdmissionCoordinator
     instance: InstanceSettingsRuntime
-    contexts: EmailRefreshContextRuntime
-    writer: EmailRefreshContextWriter
+    contexts: ContextSnapshots
+    writer: ContextSecretWriter
     settings: SettingsUseCases
     backend: SecretOperationPort
 
@@ -122,8 +97,12 @@ class EmailRefreshGrants:
                     binding = (
                         sign_in_binding if replacement is None else refresh_binding
                     )
-                    await self._change_context(
-                        state, binding, replacement, CommandId(str(key))
+                    await self.writer.change_held(
+                        state,
+                        name=binding.name,
+                        binding_identity=binding.binding_identity,
+                        value=replacement,
+                        command_id=CommandId(str(key)),
                     )
                 elif replacement is None:
                     await self.settings.remove_instance_secret(
@@ -217,57 +196,3 @@ class EmailRefreshGrants:
             if value:
                 return value
         raise MicrosoftSignInRequired()
-
-    async def _change_context(
-        self,
-        state: ContextNow,
-        binding: SecretBindingMetadata,
-        replacement: str | None,
-        command_id: CommandId,
-    ) -> None:
-        context_id = state.record.context_id
-        prepared = (
-            ()
-            if replacement is None
-            else await self.settings.prepare_context_secret_batch(
-                context_id=context_id,
-                command_id=command_id,
-                fields=((str(binding.name), replacement),),
-                binding_identities=((binding.name, binding.binding_identity),),
-            )
-        )
-        await self.writer.submit_held(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=CommandName("context.change_secret"),
-                data=ChangeContextSecret(
-                    context_id=context_id,
-                    expected_revision=state.record.revision,
-                    name=binding.name,
-                    decision=SecretLocalDecision.BIND
-                    if prepared
-                    else SecretLocalDecision.DISABLE,
-                    binding=InstanceSecretBinding(
-                        name=binding.name,
-                        revision=prepared[0].revision,
-                        binding_identity=binding.binding_identity,
-                    )
-                    if prepared
-                    else None,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=self.instance.command_time(),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        component_id=RuntimeComponentId("email"),
-                        content_authority=MessageAuthority.RUNTIME,
-                    ),
-                ),
-            ),
-            deadline=self.contexts.new_deadline(),
-        )
-        if prepared:
-            settled = await self.contexts.snapshot(context_id)
-            await self.settings.finalize_secret_batch(
-                prepared, before=state.record, after=settled.record
-            )

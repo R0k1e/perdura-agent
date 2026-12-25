@@ -8,6 +8,7 @@ raw Public/Dashboard/Ingress HTTP and through the generated Remote SDK client.
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -237,13 +238,21 @@ async def open_lane_host(
 
 
 @asynccontextmanager
-async def open_served_lane_host(store_root: Path) -> AsyncIterator[LaneHost]:
-    """Open one worker-reusable Host with a real loopback HTTP authority."""
-    app = create_test_http_app(store_root)
+async def open_served_lane_host(
+    store_root: Path, *, listener: socket.socket | None = None
+) -> AsyncIterator[LaneHost]:
+    """Open one worker-reusable Host with a real loopback HTTP authority.
+
+    With `listener` the Host itself also knows the address it is served on.
+    """
+    app = create_test_http_app(
+        store_root,
+        dashboard_port=None if listener is None else listener.getsockname()[1],
+    )
     liveness = LaneHostLiveness()
     try:
         async with app.router.lifespan_context(app):
-            async with serve_http_app(app) as base_url:
+            async with serve_http_app(app, listener=listener) as base_url:
                 liveness.alive = True
                 token = InstanceApiToken(store_root).read()
                 async with served_app_client(base_url, token=token) as raw:

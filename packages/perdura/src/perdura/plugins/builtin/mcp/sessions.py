@@ -16,6 +16,7 @@ from perdura.abi.plugin.host_cli import HostCliExecutorPort
 from perdura.abi.plugin.implementation import PluginImplementationReference
 from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.mcp_runtime import ExternalToolRuntimeConfig
+from perdura.plugins.builtin.mcp.session_credentials import SessionCredentials
 from pydantic import BaseModel, ConfigDict
 
 
@@ -53,6 +54,7 @@ class ExternalToolSessionOpener(Protocol):
         *,
         host_cli_executor: HostCliExecutorPort | None = None,
         authorize: Callable[[], Awaitable[None]] | None = None,
+        credentials: SessionCredentials | None = None,
     ) -> AbstractAsyncContextManager[ExternalToolSession]: ...
 
 

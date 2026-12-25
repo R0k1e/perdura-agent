@@ -76,3 +76,28 @@ def test_a_secret_the_owner_does_not_bind_leaves_only_that_server_unauthorized()
     assert mcp_server_status(bound) is MCPServerStatus.AVAILABLE
     assert mcp_server_status(unbound) is MCPServerStatus.NEEDS_AUTHORIZATION
     assert unbound.headers == {}
+
+
+def test_a_stored_token_without_a_scheme_is_sent_as_a_bearer_token() -> None:
+    """A sign-in stores the bare token; a person may store the whole header."""
+
+    def authorization(stored: str) -> str:
+        [server] = resolve_mcp_runtime_servers(
+            (
+                MCPServerConfig(
+                    name="reviews",
+                    transport=McpTransport.STREAMABLE_HTTP,
+                    url="https://reviews.example/mcp",
+                    headers={"Authorization": OpaqueSecretRef(name="stored")},
+                    connect_timeout_ms=1000,
+                ),
+            ),
+            (),
+            (),
+            secret_resolver_from_mapping({"stored": stored}),
+        )
+        return server.headers["Authorization"]
+
+    assert authorization("token") == "Bearer token"
+    assert authorization("Bearer token") == "Bearer token"
+    assert authorization("Basic pair") == "Basic pair"

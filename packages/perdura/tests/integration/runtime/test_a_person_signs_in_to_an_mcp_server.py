@@ -12,15 +12,18 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import open_lane_host, open_served_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
@@ -31,7 +34,10 @@ from helpers.scripted_vendors import (
     VendorRequest,
     json_reply,
 )
+from helpers.served_http_app import open_loopback_listener
+from loguru import logger
 from mcp.server.fastmcp import FastMCP
+from pydantic import TypeAdapter
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -57,6 +63,17 @@ class _SignInServer:
         self.token = ""
         self.granted: list[dict[str, str]] = []
         self.challenge = ""
+        self.returns_to = ""
+        # How long each token lasts, as the token answer states it.
+        self.lasts: int | None = None
+        # The status of the token endpoint while it does not refresh.
+        self.refuses = 0
+        self.refused_calls = 0
+
+    def expire(self) -> None:
+        """End the newest token before the Host expects it."""
+
+        self.token = "expired"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -90,8 +107,17 @@ class _SignInServer:
                 if form["grant_type"] == "authorization_code":
                     digest = hashlib.sha256(form["code_verifier"].encode()).digest()
                     sent = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-                    if (form["code"], sent) != ("granted-code", self.challenge):
+                    if (form["code"], sent, form["redirect_uri"]) != (
+                        "granted-code",
+                        self.challenge,
+                        self.returns_to,
+                    ):
                         return JSONResponse({"error": "invalid_grant"}, 400)
+                elif self.refuses:
+                    return JSONResponse({"error": "invalid_grant"}, self.refuses)
+                elif form["refresh_token"] != f"refresh-{len(self.granted)}":
+                    # Each refresh token is good for one use.
+                    return JSONResponse({"error": "invalid_grant"}, 400)
                 self.granted.append(form)
                 self.token = f"access-{len(self.granted)}"
                 return JSONResponse(
@@ -99,12 +125,14 @@ class _SignInServer:
                         "access_token": self.token,
                         "refresh_token": f"refresh-{len(self.granted)}",
                         "token_type": "Bearer",
+                        **({} if self.lasts is None else {"expires_in": self.lasts}),
                     }
                 )
             case _ if (
                 not self.token
                 or request.headers.get("authorization") != f"Bearer {self.token}"
             ):
+                self.refused_calls += "authorization" in request.headers
                 metadata = f"{origin}{_RESOURCE_METADATA}{request.url.path}"
                 return Response(
                     status_code=401,
@@ -183,13 +211,19 @@ def _marketplace(url: str) -> dict[str, Vendor]:
     LaunchEffect.DATA_ONLY,
     reason="A fixed program that calls one tool of a named scripted MCP server.",
 )
-def _call(server: str) -> str:
+def _call(server: str, day: str = "Monday") -> str:
     return (
         f"server = await mcp.connect({server!r})\n"
-        "event = await server.call('next_event', day='Monday')\n"
+        f"event = await server.call('next_event', day={day!r})\n"
         "[said] = [b['text'] for b in event['content'] if b['type'] == 'text']\n"
         "await me.dashboard.send(f'Next: {said}')"
     )
+
+
+_TRY_REVIEWS = """try:
+    await mcp.connect("reviews")
+except OperationFailed as error:
+    await me.dashboard.send(f"Refused: {error}")"""
 
 
 async def _sign_in(person: Person, server: _SignInServer, started: Json) -> Json:
@@ -197,10 +231,31 @@ async def _sign_in(person: Person, server: _SignInServer, started: Json) -> Json
 
     query = parse_qs(urlsplit(str(started["authorization_url"])).query)
     server.challenge = query["code_challenge"][0]
+    server.returns_to = query["redirect_uri"][0]
+    assert server.returns_to == f"{person.host.base_url}/mcp/oauth/callback"
     issuer = str(started["authorization_url"]).partition("/authorize")[0]
-    return await person.view(
-        "/mcp/oauth/callback", state=query["state"][0], iss=issuer, code="granted-code"
-    )
+    answer = {"state": query["state"][0], "iss": issuer, "code": "granted-code"}
+
+    async def returned(**changed: str) -> httpx.Response:
+        # The browser follows a link of another site and holds no Host token.
+        async with httpx.AsyncClient() as browser:
+            return await browser.get(
+                server.returns_to,
+                params={**answer, **changed},
+                headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"},
+            )
+
+    grants = len(server.granted)
+    unknown = await returned(state="another-state")
+    assert unknown.status_code >= 400, unknown.text
+    signed_in = await returned()
+    assert signed_in.status_code == 200, signed_in.text
+    again = await returned()
+    assert again.status_code >= 400, again.text
+    assert len(server.granted) == grants + 1
+    shown = unknown.text + signed_in.text + again.text
+    assert "access-" not in shown and "refresh-" not in shown, shown
+    return TypeAdapter(dict[str, object]).validate_json(signed_in.content)
 
 
 async def _configure(person: Person, *servers: Json) -> None:
@@ -308,83 +363,270 @@ async def test_an_import_states_its_parts_and_servers_answer_the_agent(
             assert "R0k1e" in await person.allows(context, "Teams: ", "always")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Three defects: the Host refuses the address the authorization server "
-    "returns to, the sign-in address takes no '/', which the name of every server "
-    "of a package has, and no Agent sees the token a sign-in stored.",
-)
 async def test_the_agent_uses_the_servers_a_person_signed_in_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
     guards: list[_SignInServer] = []
+    logged: list[str] = []
 
     def guard(served: ASGIApp) -> ASGIApp:
         guards.append(_SignInServer(served))
         return guards[-1]
+
+    async def ask(
+        person: Person, context: str, server: str, title: str, day: str
+    ) -> None:
+        script.when(f"What is on {day}?", _call(server, day))
+        await person.write(context, f"What is on {day}?")
+        # Allowed once each time, so no standing rule answers for a later question.
+        await person.allows(context, f"Next: {title} on {day}")
 
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         async with (
             running_mcp_fixture(_calendar("Review"), wrap=guard) as configured_url,
             running_mcp_fixture(_calendar("Offsite"), wrap=guard, sse=True) as url,
-            open_lane_host(store) as host,
         ):
             [configured, packaged] = guards
+            path = "/ui-api/v1/mcp/oauth/reviews"
+            async with open_served_lane_host(
+                store, listener=open_loopback_listener()
+            ) as host:
+                sink = logger.add(lambda line: logged.append(str(line)), level=0)
+                person = Person(host)
+                context = await person.personal()
+                await _configure(
+                    person,
+                    {
+                        "name": "reviews",
+                        "transport": "streamable-http",
+                        "url": configured_url,
+                    },
+                )
+                before = await person.view(path)
+                assert before["status"] == "needs_authorization", before
+                for closed in ("/mcp/oauth", "/mcp/oauth/callback/more"):
+                    assert (await host.http.get(closed)).status_code == 404
+                begun = await person.change(
+                    "POST",
+                    f"{path}/begin",
+                    {"client_id": "perdura", "scopes": ["events:read"]},
+                )
+                signed_in = await _sign_in(person, configured, begun)
+                assert signed_in["status"] == "authorized", signed_in
+                await ask(person, context, "reviews", "Review", "Monday")
+
+                # The server accepts only the newest token from here on.
+                for number, day in ((1, "Tuesday"), (2, "Wednesday")):
+                    await person.change("POST", f"{path}/refresh")
+                    assert configured.granted[-1]["refresh_token"] == (
+                        f"refresh-{number}"
+                    )
+                    await ask(person, context, "reviews", "Review", day)
+
+                await _admit_and_bind(
+                    person, context, "team-calendar", "1.2.0", _package(url)
+                )
+                begun = await person.change(
+                    "POST",
+                    "/ui-api/v1/mcp/oauth/team-calendar%2Fcloud/begin",
+                    {"client_id": "perdura", "scopes": []},
+                )
+                await _sign_in(person, packaged, begun)
+                await ask(person, context, "team-calendar/cloud", "Offsite", "Thursday")
+
+                # A second sign-in keeps what the other server signed in with.
+                wider = await person.change(
+                    "POST", f"{path}/step-up", {"scopes": ["events:write"]}
+                )
+                asked = parse_qs(urlsplit(str(wider["authorization_url"])).query)
+                assert asked["scope"] == ["events:read events:write"]
+                signed_in = await _sign_in(person, configured, wider)
+                assert signed_in["status"] == "authorized"
+
+                # A workspace inherits the token like any secret of its parent,
+                # also without the package the other credential belongs to.
+                other = await person.workspace("Notes")
+                script.when("What is on Friday?", _call("reviews", "Friday"))
+                await person.write(other, "What is on Friday?")
+                await person.allows(other, "Next: Review on Friday")
+
+                # Disabling the name there takes it away from that workspace only.
+                settings = await person.view(f"/ui-api/v1/contexts/{context}/settings")
+                names = set(
+                    re.findall(r"mcp\.oauth\.\w+\.access", json.dumps(settings))
+                )
+                assert len(names) == 2, settings
+                for name in names:
+                    held = await person.view(f"/ui-api/v1/contexts/{other}/settings")
+                    await person.change(
+                        "PATCH",
+                        f"/ui-api/v1/contexts/{other}/secrets/{name}",
+                        {"expected_revision": held["revision"], "decision": "disable"},
+                    )
+                script.when("What is left?", _TRY_REVIEWS)
+                await person.write(other, "What is left?")
+                refused = await person.told(other, "Refused: ")
+                assert "no exact committed binding" in refused
+                await ask(person, context, "reviews", "Review", "Friday")
+                shown = json.dumps(
+                    [await person.messages(item) for item in (context, other)]
+                )
+                logger.remove(sink)
+
+            async with open_served_lane_host(store) as host:
+                person = Person(host)
+                assert (await person.view(path))["status"] == "authorized"
+                await ask(person, context, "reviews", "Review", "Saturday")
+                await ask(person, context, "team-calendar/cloud", "Offsite", "Sunday")
+                shown += json.dumps(await person.messages(context))
+
+        shown += script.asked() + "".join(logged)
+        assert logged
+        assert not any(
+            f"{kind}-{number}" in shown
+            for kind in ("access", "refresh")
+            for number in range(1, 6)
+        )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A fixed program that calls one tool twice around a pause of the test.",
+)
+def _call_twice(server: str) -> str:
+    return (
+        "import asyncio\n"
+        f"server = await mcp.connect({server!r})\n"
+        "async def ask(day):\n"
+        "    event = await server.call('next_event', day=day)\n"
+        "    [said] = [b['text'] for b in event['content'] if b['type'] == 'text']\n"
+        "    return said\n"
+        "said = [await ask('Monday')]\n"
+        "await me.dashboard.send(f'First: {said}')\n"
+        "said = await asyncio.gather(ask('Tuesday'), ask('Friday'))\n"
+        f"await mcp.connect({server!r})\n"
+        "await me.dashboard.send(f'Then: {said}')"
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A fixed program that reports how one call to a scripted server ended.",
+)
+def _try(server: str, label: str) -> str:
+    return (
+        "try:\n"
+        f"    server = await mcp.connect({server!r})\n"
+        "    await server.call('next_event', day='Sunday')\n"
+        "except OperationFailed as error:\n"
+        f"    await me.dashboard.send(f'{label}: {{error}}')"
+    )
+
+
+@pytest.mark.parametrize("sse", (False, True), ids=("streamable-http", "sse"))
+async def test_the_host_renews_a_sign_in_that_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sse: bool
+) -> None:
+    store = tmp_path / "instance"
+    guards: list[_SignInServer] = []
+    logged: list[str] = []
+    asked: list[str] = []
+
+    def guard(served: ASGIApp) -> ASGIApp:
+        guards.append(_SignInServer(served))
+        return guards[-1]
+
+    calendar = FastMCP("calendar", stateless_http=True)
+
+    @calendar.tool()
+    def next_event(day: str) -> str:
+        asked.append(day)
+        if day == "Monday":
+            # The token ends while the session that sent it stays open.
+            server.expire()
+        return f"Review on {day}"
+
+    path = "/ui-api/v1/mcp/oauth/reviews"
+    with AgentScript() as script:
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with (
+            running_mcp_fixture(calendar, wrap=guard, sse=sse) as url,
+            open_served_lane_host(store, listener=open_loopback_listener()) as host,
+        ):
+            [server] = guards
+            sink = logger.add(lambda line: logged.append(str(line)), level=0)
             person = Person(host)
             context = await person.personal()
+            transport = "sse" if sse else "streamable-http"
             await _configure(
-                person,
-                {
-                    "name": "reviews",
-                    "transport": "streamable-http",
-                    "url": configured_url,
-                },
+                person, {"name": "reviews", "transport": transport, "url": url}
             )
-            path = "/ui-api/v1/mcp/oauth/reviews"
-            before = await person.view(path)
-            assert before["status"] == "needs_authorization", before
-            begun = await person.change(
-                "POST",
-                f"{path}/begin",
-                {"client_id": "perdura", "scopes": ["events:read"]},
-            )
-            signed_in = await _sign_in(person, configured, begun)
-            assert signed_in["status"] == "authorized", signed_in
-            script.when("Which review is next?", _call("reviews"))
-            await person.write(context, "Which review is next?")
-            await person.allows(context, "Next: Review on Monday", "always")
 
-            # The server accepts only the newest token from here on.
+            async def signs_in() -> None:
+                begun = await person.change(
+                    "POST", f"{path}/begin", {"client_id": "perdura", "scopes": []}
+                )
+                assert (await _sign_in(person, server, begun))["status"] == "authorized"
+
+            await signs_in()
+
+            # Two calls find the token ended: one refresh, and each runs once.
+            script.when("Compare the days.", _call_twice("reviews"))
+            await person.write(context, "Compare the days.")
+            await person.allows(
+                context, "Then: ['Review on Tuesday', 'Review on Friday']", "always"
+            )
+            assert sorted(asked) == ["Friday", "Monday", "Tuesday"]
+            assert len(server.granted) == 2
+
+            # A token about to end is renewed before the server refuses it.
+            server.lasts = 1
             await person.change("POST", f"{path}/refresh")
-            assert configured.granted[-1]["refresh_token"] == "refresh-1"
-            wider = await person.change(
-                "POST", f"{path}/step-up", {"scopes": ["events:write"]}
-            )
-            asked = parse_qs(urlsplit(str(wider["authorization_url"])).query)
-            assert asked["scope"] == ["events:read events:write"]
-            assert (await _sign_in(person, configured, wider))["status"] == "authorized"
+            server.lasts = None
+            granted, refusals = len(server.granted), server.refused_calls
+            ends = time() + 1
 
-            await _admit_and_bind(
-                person, context, "team-calendar", "1.2.0", _package(url)
-            )
-            begun = await person.change(
-                "POST",
-                "/ui-api/v1/mcp/oauth/team-calendar%2Fcloud/begin",
-                {"client_id": "perdura", "scopes": []},
-            )
-            await _sign_in(person, packaged, begun)
-            script.when("When is the offsite?", _call("team-calendar/cloud"))
-            await person.write(context, "When is the offsite?")
-            await person.allows(context, "Next: Offsite on Monday", "always")
+            async def ended() -> bool | None:
+                return time() >= ends or None
 
-            shown = script.asked() + json.dumps(await person.messages(context))
-            assert not any(
-                f"{kind}-{number}" in shown
-                for kind in ("access", "refresh")
-                for number in (1, 2, 3)
-            )
+            await person.until(ended, "the end of the token", context=context)
+            script.when("What is on Saturday?", _call("reviews", "Saturday"))
+            await person.write(context, "What is on Saturday?")
+            await person.told(context, "Next: Review on Saturday")
+            assert len(server.granted) == granted + 1
+            assert server.refused_calls == refusals
+
+            # An authorization server that is down does not end the sign-in.
+            server.expire()
+            server.refuses = 503
+            script.when("Is it down?", _try("reviews", "Down"))
+            await person.write(context, "Is it down?")
+            told = await person.told(context, "Down: ")
+            assert "did not renew it" in told, told
+            assert (await person.view(path))["status"] == "authorized"
+
+            # A refused refresh token does, and the message says where to go.
+            server.refuses = 400
+            script.when("Is it over?", _try("reviews", "Over"))
+            await person.write(context, "Is it over?")
+            told = await person.told(context, "Over: ")
+            assert "requires operator authorization" in told, told
+            assert "entry in Dashboard Plugins" in told, told
+            assert (await person.view(path))["status"] == "needs_authorization"
+            assert "Sunday" not in asked
+
+            server.refuses = 0
+            await signs_in()
+            script.when("What is on Thursday?", _call("reviews", "Thursday"))
+            await person.write(context, "What is on Thursday?")
+            await person.told(context, "Next: Review on Thursday")
+            shown = json.dumps(await person.messages(context))
+            logger.remove(sink)
+
+        shown += script.asked() + "".join(logged)
+        assert not re.search(r"(access|refresh)-\d", shown)
 
 
 async def _admit_and_bind(

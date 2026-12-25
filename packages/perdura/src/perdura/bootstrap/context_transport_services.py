@@ -35,6 +35,7 @@ from perdura.abi.plugin.security import (
 from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.config.service import resolve_instance_secret_value
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.context_secret_writes import ContextSecretWriter
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.email_ingress_use_cases import EmailInboundService
@@ -82,7 +83,12 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.setup.service import SetupService
 from perdura.kernel.context.now import ContextNow
-from perdura.primitive.identities import ContextId, PluginName, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    PluginName,
+    RunId,
+    RuntimeComponentId,
+)
 from pydantic import TypeAdapter
 
 _SECRET_ARG = TypeAdapter(SecretArg)
@@ -162,7 +168,13 @@ def compose_email_services(
                 coordinator=context.admission,
                 instance=context.runtime,
                 contexts=context.runtime,
-                writer=context.runtime.commands,
+                writer=ContextSecretWriter(
+                    instance=context.runtime,
+                    contexts=context.runtime,
+                    commands=context.runtime.commands,
+                    settings=settings,
+                    component=RuntimeComponentId("email"),
+                ),
                 settings=settings,
                 backend=host.secret_backend,
             ).select,

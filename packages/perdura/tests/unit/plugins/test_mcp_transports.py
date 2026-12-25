@@ -86,6 +86,7 @@ async def test_sse_transport_uses_the_sse_endpoint_and_headers(
         headers: dict[str, str],
         timeout: float,
         sse_read_timeout: float,
+        auth: object,
         httpx_client_factory: object,
     ) -> AsyncIterator[tuple[str, str]]:
         captured.update(
@@ -93,6 +94,7 @@ async def test_sse_transport_uses_the_sse_endpoint_and_headers(
             headers=headers,
             timeout=timeout,
             sse_read_timeout=sse_read_timeout,
+            auth=auth,
         )
         yield "read", "write"
 
@@ -110,4 +112,5 @@ async def test_sse_transport_uses_the_sse_endpoint_and_headers(
         "headers": {"X-Client": "perdura"},
         "timeout": 0.25,
         "sse_read_timeout": 0.25,
+        "auth": None,
     }
