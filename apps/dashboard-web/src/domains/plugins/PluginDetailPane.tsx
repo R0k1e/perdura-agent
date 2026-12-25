@@ -77,26 +77,28 @@ export function PluginDetailPane({
   // succeed. A family with a built-in or otherwise pinned version shows no entry.
   const deletableFamily =
     family.versions.length > 0 && family.versions.every((version) => version.removable);
-  const deleting = busyKey === `delete-package:${family.name}`;
-
   // A stored package this build rejects is never loaded or bound: it states why
   // and offers only its removal (PLUGIN-PACKAGE-REFUSAL-001).
-  if (selectedPackage.refusal != null) {
-    const refusedVersion = selectedPackage.version;
-    return (
-      <article className="plugin-detail-pane" aria-labelledby="plugin-detail-heading">
-        <Grid as="header" columns="single" className="plugin-detail-header">
-          <PluginDetailBack onBack={onBack} />
-          <Row align="start" gap="normal" className="plugin-detail-title-row">
-            <div>
-              <h2 id="plugin-detail-heading">{family.name}</h2>
-              <Cluster as="p" align="baseline" className="perdura-text-metadata plugin-detail-facts">
-                <span className="plugin-version">{t("plugins.catalog.version", { version: refusedVersion })}</span>
-              </Cluster>
-              {selectedPackage.description ? <p className="plugin-detail-description">{localizedText(selectedPackage.display_description)}</p> : null}
-            </div>
-          </Row>
-        </Grid>
+  const refused = selectedPackage.refusal != null;
+  const deleting = busyKey === (refused ? `delete-version:${family.name}:${selectedPackage.version}` : `delete-package:${family.name}`);
+  const deleteButton = (refused ? selectedPackage.removable : deletableFamily) ? (
+    <Button
+      aria-label={t("plugins.detail.deleteAria", { name: family.name })}
+      className="plugin-package-delete"
+      disabled={busyKey !== null}
+      onClick={() => setConfirmingDelete(true)}
+      size="sm"
+      variant={refused ? "secondary" : "ghost"}
+    >
+      <Trash aria-hidden="true" size={14} />
+      {t(deleting ? "plugins.detail.deleting" : "plugins.detail.delete")}
+    </Button>
+  ) : null;
+
+  return (
+    <article className="plugin-detail-pane" aria-labelledby="plugin-detail-heading">
+      <PluginDetailHeader name={family.name} onBack={onBack} version={selectedPackage} state={refused ? null : <Text as="p" role="prose" tone="loud" className="plugin-effective-state">{describeRuntimeFact(effective)}</Text>} />
+      {refused ? (
         <Grid as="section" columns="implicit" gap="normal" className="plugin-refused" role="alert">
           <h3>{t("plugins.detail.refusedTitle")}</h3>
           <p>{t("plugins.detail.refusedBody")}</p>
@@ -104,39 +106,9 @@ export function PluginDetailPane({
             <span>{t("plugins.detail.refusedReason")}</span>{" "}
             <code>{selectedPackage.refusal}</code>
           </p>
-          {selectedPackage.removable ? (
-            <Button
-              aria-label={t("plugins.detail.deleteAria", { name: family.name })}
-              className="plugin-package-delete"
-              disabled={busyKey !== null}
-              onClick={() => setConfirmingDelete(true)}
-              size="sm"
-              variant="secondary"
-            >
-              <Trash aria-hidden="true" size={14} />
-              {busyKey === `delete-version:${family.name}:${refusedVersion}` ? t("plugins.detail.deleting") : t("plugins.detail.delete")}
-            </Button>
-          ) : null}
+          {deleteButton}
         </Grid>
-        <ConfirmDialog
-          confirmLabel={t("plugins.detail.deleteConfirm")}
-          detail={t("plugins.detail.deleteConfirmDetail", { name: family.name })}
-          onCancel={() => setConfirmingDelete(false)}
-          onConfirm={() => {
-            setConfirmingDelete(false);
-            void onDeleteVersion(refusedVersion);
-          }}
-          open={confirmingDelete}
-          title={t("plugins.detail.deleteConfirmTitle")}
-          working={busyKey !== null}
-        />
-      </article>
-    );
-  }
-
-  return (
-    <article className="plugin-detail-pane" aria-labelledby="plugin-detail-heading">
-      <PluginDetailHeader name={family.name} onBack={onBack} version={selectedPackage} state={<Text as="p" role="prose" tone="loud" className="plugin-effective-state">{describeRuntimeFact(effective)}</Text>} />
+      ) : <>
       <PluginDependencySection
         connectionId={connectionId}
         key={`${family.name}@${selectedPackage.version}`}
@@ -199,21 +171,7 @@ export function PluginDetailPane({
               <DownloadSimple aria-hidden="true" size={14} />
               {downloading ? t("plugins.detail.exporting") : t("plugins.detail.export")}
             </Button>
-            {deletableFamily ? (
-              <Button
-                aria-label={t("plugins.detail.deleteAria", { name: family.name })}
-                className="plugin-package-delete"
-                disabled={busyKey !== null}
-                onClick={() => setConfirmingDelete(true)}
-                size="sm"
-                variant="ghost"
-              >
-                <Trash aria-hidden="true" size={14} />
-                {deleting
-                  ? t("plugins.detail.deleting")
-                  : t("plugins.detail.delete")}
-              </Button>
-            ) : null}
+            {deleteButton}
           </Cluster>
         <FailureNote context={t("plugins.detail.exportFailed")} failure={exportError} />
       </DisclosurePanel>
@@ -224,17 +182,18 @@ export function PluginDetailPane({
         surfaces={selectedPackage.surfaces}
         version={selectedPackage.version}
       />
+      </>}
       <ConfirmDialog
         confirmLabel={t("plugins.detail.deleteConfirm")}
         detail={t("plugins.detail.deleteConfirmDetail", { name: family.name })}
         onCancel={() => setConfirmingDelete(false)}
         onConfirm={() => {
           setConfirmingDelete(false);
-          void onDeletePackage();
+          void (refused ? onDeleteVersion(selectedPackage.version) : onDeletePackage());
         }}
         open={confirmingDelete}
         title={t("plugins.detail.deleteConfirmTitle")}
-        working={deleting}
+        working={busyKey !== null}
       />
     </article>
   );
@@ -276,13 +235,15 @@ export function PluginDetailHeader({
               row speaks only about what needs a reader. */}
           {version === null ? null : (
             <Cluster as="p" align="baseline" className="perdura-text-metadata plugin-detail-facts">
-              <span>{name}</span>
+              {version.refusal == null ? <span>{name}</span> : null}
               <span className="plugin-version">{t("plugins.catalog.version", { version: version.version })}</span>
-              <span>{pluginArtifactLocationLabel(version.artifact_location)}</span>
-              <span>{pluginTypeLabel(pluginPrimaryType(version.surfaces))}</span>
+              {version.refusal == null ? <>
+                <span>{pluginArtifactLocationLabel(version.artifact_location)}</span>
+                <span>{pluginTypeLabel(pluginPrimaryType(version.surfaces))}</span>
+              </> : null}
             </Cluster>
           )}
-          {version === null ? null : <p className="plugin-detail-description">{localizedText(version.display_description)}</p>}
+          {!version?.description ? null : <p className="plugin-detail-description">{localizedText(version.display_description)}</p>}
         </div>
       </Row>
       {state}

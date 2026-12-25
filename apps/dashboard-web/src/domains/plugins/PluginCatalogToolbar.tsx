@@ -1,25 +1,25 @@
 import { t } from "@/infra/i18n";
 import { FilterToolbar } from "@/primitives/DashboardLayout";
 import { SearchField } from "@/primitives/SearchField";
-import { PluginCatalogFiltersControl } from "./PluginCatalogFilters";
-import type {
-  PluginCatalogFilterOptions,
-  PluginCatalogFilters,
-} from "./PluginsRouteFilterOptions";
+import { Row } from "@/primitives/StyleUtilities";
+import type { PluginCatalogFilterOption, PluginStatusFilter } from "./PluginsRouteFilterOptions";
 
-/** One search input, then the status filter on the same line. */
+/**
+ * One search input, then the status filter on the same line. Only Needs
+ * attention carries a count: it is the one number that asks the reader to act.
+ */
 export function PluginCatalogToolbar({
-  filters,
-  onFiltersChange,
+  onStatusChange,
   onSearchQueryChange,
   options,
   searchQuery,
+  status,
 }: {
-  filters: PluginCatalogFilters;
-  onFiltersChange: (filters: PluginCatalogFilters) => void;
+  onStatusChange: (status: PluginStatusFilter) => void;
   onSearchQueryChange: (query: string) => void;
-  options: PluginCatalogFilterOptions;
+  options: readonly PluginCatalogFilterOption[];
   searchQuery: string;
+  status: PluginStatusFilter;
 }) {
   return (
     <FilterToolbar className="plugin-catalog-toolbar" label={t("plugins.filters.toolbarAria")} search={(
@@ -32,11 +32,14 @@ export function PluginCatalogToolbar({
         value={searchQuery}
       />
     )}>
-      <PluginCatalogFiltersControl
-        filters={filters}
-        onFiltersChange={onFiltersChange}
-        options={options}
-      />
+      <Row gap="tight" className="plugin-status-filter" role="group" aria-label={t("plugins.filters.status")}>
+        {options.map((option) => (
+          <button aria-pressed={status === option.id} data-filter-status={option.id} key={option.id} onClick={() => onStatusChange(option.id)} type="button">
+            {option.label}
+            {option.id === "needs_attention" ? <span className="plugin-filter-count">{option.count}</span> : null}
+          </button>
+        ))}
+      </Row>
     </FilterToolbar>
   );
 }

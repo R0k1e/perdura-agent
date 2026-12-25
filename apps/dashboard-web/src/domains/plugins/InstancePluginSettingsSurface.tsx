@@ -27,9 +27,8 @@ import { PluginDetailBack, PluginDetailPane } from "./PluginDetailPane";
 import { PluginExternalImportPanel } from "./PluginExternalImportPanel";
 import {
   buildPluginCatalogFilterOptions,
-  DEFAULT_PLUGIN_CATALOG_FILTERS,
   pluginMatchesCatalogFilters,
-  type PluginCatalogFilters,
+  type PluginStatusFilter,
 } from "./PluginsRouteFilterOptions";
 import {
   describePluginFamilyRemovalRefusal,
@@ -51,9 +50,7 @@ export function InstancePluginSettingsSurface() {
   const routeApi = api;
   const connectionId = activeConnection?.id ?? "inactive";
   const query = usePluginCatalogQuery(connectionId);
-  const [filters, setFilters] = useState<PluginCatalogFilters>(
-    DEFAULT_PLUGIN_CATALOG_FILTERS,
-  );
+  const [status, setStatus] = useState<PluginStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const compactDetailOpen = selectedPluginTarget !== null;
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -68,15 +65,8 @@ export function InstancePluginSettingsSurface() {
     [bindings, packages],
   );
   const visiblePackages = useMemo(
-    () => packages.filter((family) =>
-      pluginMatchesCatalogFilters(
-        family,
-        bindings,
-        filters,
-        searchQuery,
-      ),
-    ),
-    [bindings, filters, packages, searchQuery],
+    () => packages.filter((family) => pluginMatchesCatalogFilters(family, bindings, status, searchQuery)),
+    [bindings, packages, searchQuery, status],
   );
   const selectedName = reconcilePluginSelection(visiblePackages, selectedPluginTarget);
   const selectedFamily = selectedName === null
@@ -149,11 +139,11 @@ export function InstancePluginSettingsSurface() {
     } toolbar={<>
       <Grid columns="single" gap="normal" className="plugin-catalog-head">
         <PluginCatalogToolbar
-          filters={filters}
-          onFiltersChange={setFilters}
+          onStatusChange={setStatus}
           onSearchQueryChange={setSearchQuery}
           options={options}
           searchQuery={searchQuery}
+          status={status}
         />
         {compactDetailOpen ? null : <FailureNote className="plugin-catalog-error" failure={actionError} />}
       </Grid>
@@ -165,7 +155,7 @@ export function InstancePluginSettingsSurface() {
                 action={packages.length === 0 ? <Button size="sm" onClick={() => setImportDialogOpen(true)}>{t("plugins.catalog.import")}</Button> :
                   <Button
                     onClick={() => {
-                      setFilters(DEFAULT_PLUGIN_CATALOG_FILTERS);
+                      setStatus("all");
                       setSearchQuery("");
                     }}
                     size="sm"

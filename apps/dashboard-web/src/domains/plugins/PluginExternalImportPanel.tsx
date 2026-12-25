@@ -1,5 +1,5 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   admitPluginPackageUiApiV1PluginsPackagePost,
   discoverExternalPluginCandidatesUiApiV1PluginsImportCandidatesGet,
@@ -71,50 +71,10 @@ export function PluginExternalImportPanel({
   const [loading, setLoading] = useState(false);
   const { busy: working, failure: error, run, setFailure: setError } = useAction();
   const [detail, setDetail] = useState<PluginExternalCandidateView | null>(null);
-  const [contents, setContents] = useState<ContentsState>({ phase: "idle" });
-  const latestContentsRef = useRef(0);
   // Search, source, and kind are all sent to the server; only the freshest
   // request's response may land, so a slow earlier search cannot overwrite a
   // faster later one.
   const latestRequestRef = useRef(0);
-
-  function closeDetail(): void {
-    latestContentsRef.current += 1;
-    setDetail(null);
-    setContents({ phase: "idle" });
-  }
-
-  // A second click on the open row closes its drawer, so a wide layout, where Back is
-  // hidden, still has a pointer way out.
-  function openDetail(candidate: PluginExternalCandidateView): void {
-    if (detail?.candidate_id === candidate.candidate_id) {
-      closeDetail();
-      return;
-    }
-    latestContentsRef.current += 1;
-    setDetail(candidate);
-    setContents({ phase: "idle" });
-  }
-
-  // Reads the package in scratch on the Host; nothing is imported.
-  async function checkContents(candidate: PluginExternalCandidateView): Promise<void> {
-    const requestId = ++latestContentsRef.current;
-    setContents({ phase: "loading" });
-    try {
-      const view = await inspectExternalPluginContentsUiApiV1PluginsImportContentsGet(
-        { candidate_id: candidate.candidate_id },
-        undefined,
-        routeApi.fetch,
-      );
-      if (latestContentsRef.current === requestId) {
-        setContents({ phase: "done", view });
-      }
-    } catch (nextError) {
-      if (latestContentsRef.current === requestId) {
-        setContents({ phase: "failed", error: nextError });
-      }
-    }
-  }
 
   async function loadCandidates(
     activeQuery: string,
@@ -125,7 +85,7 @@ export function PluginExternalImportPanel({
     setLoading(true);
     setError(null);
     setResultItems(null);
-    closeDetail();
+    setDetail(null);
     const filters = {
       query: activeQuery === "" ? undefined : activeQuery,
       source: activeSource === "all" ? undefined : activeSource,
@@ -201,16 +161,11 @@ export function PluginExternalImportPanel({
   }, [open, debouncedQuery, sourceFilter, kindFilter, routeApi]);
 
   const candidates = candidatesView?.candidates ?? [];
-  const readyIds = useMemo(
-    () => candidates
-      .filter(isImportable)
-      .map((candidate) => candidate.candidate_id),
-    [candidates],
-  );
+  const readyIds = candidates.filter(isImportable).map((candidate) => candidate.candidate_id);
   const sourceFilterOptions: readonly SelectOption<SourceFilter>[] = [
     { label: t("plugins.externalImport.allSources"), value: "all" },
-    { label: t("plugins.externalImport.claudeCode"), value: "claude_code" },
-    { label: t("plugins.externalImport.codex"), value: "codex" },
+    { label: sourceLabel("claude_code"), value: "claude_code" },
+    { label: sourceLabel("codex"), value: "codex" },
   ];
   const kindFilterOptions: readonly SelectOption<KindFilter>[] = [
     { label: t("plugins.externalImport.allKinds"), value: "all" },
@@ -220,32 +175,16 @@ export function PluginExternalImportPanel({
   const selectedReadyCount = readyIds.filter((id) => selectedIds.has(id)).length;
   const allReadySelected = readyIds.length > 0 && selectedReadyCount === readyIds.length;
 
-  function toggleCandidate(candidate: PluginExternalCandidateView): void {
-    if (!isImportable(candidate)) {
-      return;
-    }
-    const nextSelectedIds = new Set(selectedIds);
-    if (nextSelectedIds.has(candidate.candidate_id)) {
-      nextSelectedIds.delete(candidate.candidate_id);
-    } else {
-      nextSelectedIds.add(candidate.candidate_id);
-    }
-    setSelectedIds(nextSelectedIds);
+  function select(ids: readonly string[], chosen: boolean): void {
+    setSelectedIds((current) => new Set(chosen ? [...current, ...ids] : [...current].filter((id) => !ids.includes(id))));
   }
 
-  function toggleAllReady(): void {
-    const nextSelectedIds = new Set(selectedIds);
-    if (allReadySelected) {
-      for (const id of readyIds) {
-        nextSelectedIds.delete(id);
-      }
-    } else {
-      for (const id of readyIds) {
-        nextSelectedIds.add(id);
-      }
-    }
-    setSelectedIds(nextSelectedIds);
-  }
+  const importError = error !== null ? <FailureNote className="plugin-external-error" failure={error} /> : null;
+  const importButton = (label: string, disabled: boolean, send: () => Promise<readonly PluginExternalImportItem[]>) => (
+    <Button disabled={working || disabled} onClick={() => void admit(send)} size="sm" variant="primary">
+      {working ? t("plugins.externalImport.importing") : label}
+    </Button>
+  );
 
   function admit(send: () => Promise<readonly PluginExternalImportItem[]>): Promise<void> {
     onError(null);
@@ -265,13 +204,14 @@ export function PluginExternalImportPanel({
     return response.results;
   }
 
-  async function importZip(file: File): Promise<readonly PluginExternalImportItem[]> {
+  async function importZip(): Promise<readonly PluginExternalImportItem[]> {
+    if (zipFile === null) return [];
     const receipt = await admitPluginPackageUiApiV1PluginsPackagePost(
-      { file },
-      mutationRequestOptions(createMutationIntent({ fileName: file.name })),
+      { file: zipFile },
+      mutationRequestOptions(createMutationIntent({ fileName: zipFile.name })),
       routeApi.fetch,
     );
-    return [{ candidate_id: file.name, receipt }];
+    return [{ candidate_id: zipFile.name, receipt }];
   }
 
   function close(): void {
@@ -285,27 +225,9 @@ export function PluginExternalImportPanel({
       actions={
         <>
           <Button onClick={close} size="sm" variant="ghost">{t("plugins.externalImport.close")}</Button>
-          {mode === "search" ? (
-            <Button
-              disabled={working || selectedIds.size === 0}
-              onClick={() => void admit(importSelected)}
-              size="sm"
-              variant="primary"
-            >
-              {working
-                ? t("plugins.externalImport.importing")
-                : `${t("plugins.externalImport.importSelected")}${selectedIds.size ? ` (${selectedIds.size})` : ""}`}
-            </Button>
-          ) : (
-            <Button
-              disabled={working || zipFile === null}
-              onClick={() => { if (zipFile !== null) void admit(() => importZip(zipFile)); }}
-              size="sm"
-              variant="primary"
-            >
-              {working ? t("plugins.externalImport.importing") : t("plugins.externalImport.importZip")}
-            </Button>
-          )}
+          {mode === "search"
+            ? importButton(`${t("plugins.externalImport.importSelected")}${selectedIds.size ? ` (${selectedIds.size})` : ""}`, selectedIds.size === 0, importSelected)
+            : importButton(t("plugins.externalImport.importZip"), zipFile === null, importZip)}
         </>
       }
       bodyClassName="plugin-external-import-dialog"
@@ -317,24 +239,18 @@ export function PluginExternalImportPanel({
       title={t("plugins.externalImport.importTitle")}
     >
       <Row as="nav" gap="normal" aria-label={t("plugins.externalImport.importSource")} className="plugin-external-import-modes">
-        <Button
-          aria-current={mode === "search" ? "page" : undefined}
-          className={mode === "search" ? "is-active" : undefined}
-          onClick={() => setMode("search")}
-          size="sm"
-          variant="tab"
-        >
-          {t("plugins.externalImport.searchPlugins")}
-        </Button>
-        <Button
-          aria-current={mode === "zip" ? "page" : undefined}
-          className={mode === "zip" ? "is-active" : undefined}
-          onClick={() => setMode("zip")}
-          size="sm"
-          variant="tab"
-        >
-          {t("plugins.externalImport.uploadZip")}
-        </Button>
+        {(["search", "zip"] as const).map((choice) => (
+          <Button
+            aria-current={mode === choice ? "page" : undefined}
+            className={mode === choice ? "is-active" : undefined}
+            key={choice}
+            onClick={() => setMode(choice)}
+            size="sm"
+            variant="tab"
+          >
+            {t(choice === "search" ? "plugins.externalImport.searchPlugins" : "plugins.externalImport.uploadZip")}
+          </Button>
+        ))}
       </Row>
 
       {mode === "search" ? (
@@ -395,7 +311,7 @@ export function PluginExternalImportPanel({
               <span>{t("plugins.externalImport.selected", { count: selectedIds.size })}</span>
               <Button
                 disabled={readyIds.length === 0}
-                onClick={toggleAllReady}
+                onClick={() => select(readyIds, !allReadySelected)}
                 size="sm"
                 variant="ghost"
               >
@@ -406,7 +322,7 @@ export function PluginExternalImportPanel({
             </Row>
           </Row>
 
-          {error !== null ? <FailureNote className="plugin-external-error" failure={error} /> : null}
+          {importError}
           {loading && candidatesView === null ? (
             <p className="status-note">{t("plugins.externalImport.scanningCandidates")}</p>
           ) : null}
@@ -423,13 +339,13 @@ export function PluginExternalImportPanel({
                   aria-label={candidate.name}
                   checked={selectedIds.has(candidate.candidate_id)}
                   disabled={!isImportable(candidate)}
-                  onChange={() => toggleCandidate(candidate)}
+                  onChange={(event) => select([candidate.candidate_id], event.target.checked)}
                   type="checkbox"
                 />
                 <Grid as="button" align="center" columns="implicit" gap="normal"
                   aria-current={detail?.candidate_id === candidate.candidate_id ? "true" : undefined}
                   className="plugin-external-candidate-open"
-                  onClick={() => openDetail(candidate)}
+                  onClick={() => setDetail(detail?.candidate_id === candidate.candidate_id ? null : candidate)}
                   type="button"
                 >
                   <Grid as="span" columns="single" gap="tight" className="plugin-external-candidate-copy">
@@ -455,9 +371,7 @@ export function PluginExternalImportPanel({
                     <span className="plugin-external-candidate-kind badge">
                       {t(candidateKindLabelKey(candidate.kind))}
                     </span>
-                    <span className={`plugin-external-candidate-status badge ${candidateStatusTone(candidate.status)}`}>
-                      {t(candidateStatusLabelKey(candidate.status))}
-                    </span>
+                    <CandidateStatus status={candidate.status} />
                   </Grid>
                 </Grid>
               </Grid>
@@ -467,10 +381,10 @@ export function PluginExternalImportPanel({
         {detail === null ? null : (
           <PluginExternalDetail
             candidate={detail}
-            contents={contents}
-            onBack={closeDetail}
-            onCheck={() => void checkContents(detail)}
-            onToggle={() => toggleCandidate(detail)}
+            key={detail.candidate_id}
+            onBack={() => setDetail(null)}
+            onToggle={() => select([detail.candidate_id], !selectedIds.has(detail.candidate_id))}
+            routeApi={routeApi}
             selected={selectedIds.has(detail.candidate_id)}
           />
         )}
@@ -493,7 +407,7 @@ export function PluginExternalImportPanel({
             />
           </label>
           {zipFile !== null ? <p className="plugin-external-selected-file">{zipFile.name}</p> : null}
-          {error !== null ? <FailureNote className="plugin-external-error" failure={error} /> : null}
+          {importError}
         </Grid>
       )}
     </AppDialog>
@@ -615,37 +529,34 @@ function candidateKey(candidate: PluginExternalCandidateView): string {
   return JSON.stringify([candidate.source, candidate.kind, candidate.name, candidate.version]);
 }
 
-function candidateStatusTone(status: PluginExternalCandidateView["status"]): string {
-  return CANDIDATE_STATUS_TONES[status];
+function CandidateStatus({ status }: { status: PluginExternalCandidateView["status"] }) {
+  return <span className={`plugin-external-candidate-status badge ${CANDIDATE_STATUS_TONES[status]}`}>{t(candidateStatusLabelKey(status))}</span>;
 }
-
-type ContentsState =
-  | { phase: "idle" }
-  | { phase: "loading" }
-  | { phase: "done"; view: PluginExternalContentsView }
-  | { phase: "failed"; error: unknown };
 
 // A plugin's facts from its marketplace entry or manifest, and, on request,
 // what an import would keep. Reading the contents never imports anything.
 function PluginExternalDetail({
   candidate,
-  contents,
   onBack,
-  onCheck,
   onToggle,
+  routeApi,
   selected,
 }: {
   candidate: PluginExternalCandidateView;
-  contents: ContentsState;
   onBack: () => void;
-  onCheck: () => void;
   onToggle: () => void;
+  routeApi: ApiClient;
   selected: boolean;
 }) {
-  const title = candidate.display_name ?? candidate.name;
+  const [contents, setContents] = useState<PluginExternalContentsView | null>(null);
+  const check = useAction();
+  const checkContents = () => check.run(async () => {
+    setContents(null);
+    setContents(await inspectExternalPluginContentsUiApiV1PluginsImportContentsGet({ candidate_id: candidate.candidate_id }, undefined, routeApi.fetch));
+  });
   const canCheck = candidate.status !== "unsupported";
   // A checked-at-import candidate states no version until its package is read.
-  const knownVersion = candidate.version ?? (contents.phase === "done" ? contents.view.version : null);
+  const knownVersion = candidate.version ?? contents?.version ?? null;
   return (
     <SplitSurfacePane
       as="aside"
@@ -661,11 +572,9 @@ function PluginExternalDetail({
     >
       <Grid align="center" columns="implicit" className="plugin-external-detail-head">
         <Button onClick={onBack} size="sm" variant="ghost">{t("plugins.externalImport.detailBack")}</Button>
-        <h3>{title}</h3>
+        <h3>{candidate.display_name ?? candidate.name}</h3>
         <Grid as="span" columns="single" gap="tight" className="plugin-external-candidate-badges">
-          <span className={`plugin-external-candidate-status badge ${candidateStatusTone(candidate.status)}`}>
-            {t(candidateStatusLabelKey(candidate.status))}
-          </span>
+          <CandidateStatus status={candidate.status} />
         </Grid>
       </Grid>
       {candidate.reason === null || candidate.reason === undefined ? null : (
@@ -692,23 +601,21 @@ function PluginExternalDetail({
         <Grid as="section" columns="implicit" gap="tight" className="plugin-external-detail-contents">
           <Cluster gap="tight">
             <Button
-              disabled={contents.phase === "loading"}
-              onClick={onCheck}
+              disabled={check.busy}
+              onClick={() => void checkContents()}
               size="sm"
               variant="secondary"
             >
-              {contents.phase === "loading"
+              {check.busy
                 ? t("plugins.externalImport.checkingContents")
                 : t("plugins.externalImport.checkContents")}
             </Button>
-            {contents.phase === "idle" ? (
+            {contents === null && !check.busy && check.failure === null ? (
               <Text role="supporting">{t("plugins.externalImport.contentsHelp")}</Text>
             ) : null}
           </Cluster>
-          {contents.phase === "failed" ? (
-            <FailureNote className="plugin-external-error" failure={contents.error} />
-          ) : null}
-          {contents.phase === "done" ? <ContentsLists view={contents.view} /> : null}
+          {check.failure !== null ? <FailureNote className="plugin-external-error" failure={check.failure} /> : null}
+          {contents !== null ? <ContentsLists view={contents} /> : null}
         </Grid>
       ) : null}
       {isImportable(candidate) ? (
@@ -739,47 +646,49 @@ function DetailFact({ label, link, value }: { label: string; link?: string | nul
   );
 }
 
-function groupedByKind<Kind extends string>(
-  items: readonly { kind: Kind; label: string }[],
-): [Kind, string[]][] {
-  const groups = new Map<Kind, string[]>();
-  for (const item of items) {
-    groups.set(item.kind, [...(groups.get(item.kind) ?? []), item.label]);
-  }
-  return [...groups.entries()];
+function ContentsList<Kind extends string>({ className, empty, items, kindLabel, title }: {
+  className: string;
+  empty: string;
+  items: readonly { kind: Kind; label: string }[];
+  kindLabel: (kind: Kind) => string;
+  title: string;
+}) {
+  const kinds = [...new Set(items.map((item) => item.kind))];
+  return <>
+    <h4>{title}</h4>
+    {kinds.length === 0 ? <Text as="p" role="supporting">{empty}</Text> : (
+      <ul className={className}>
+        {kinds.map((kind) => {
+          const labels = items.filter((item) => item.kind === kind).map((item) => item.label);
+          return (
+            <li key={kind}>
+              <strong>{kindLabel(kind)} · {labels.length}</strong>
+              <span>{labels.join(", ")}</span>
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </>;
 }
 
 function ContentsLists({ view }: { view: PluginExternalContentsView }) {
-  const kept = groupedByKind(view.kept.map((component) => ({ kind: component.kind, label: component.name })));
-  const dropped = groupedByKind(view.dropped.map((component) => ({ kind: component.kind, label: component.location })));
   return (
     <Grid columns="implicit" gap="tight" className="plugin-external-contents" role="status">
-      <h4>{t("plugins.externalImport.contentsKept")}</h4>
-      {kept.length === 0 ? (
-        <Text as="p" role="supporting">{t("plugins.externalImport.contentsNothingKept")}</Text>
-      ) : (
-        <ul className="plugin-external-contents-kept">
-          {kept.map(([kind, names]) => (
-            <li key={kind}>
-              <strong>{t(keptComponentLabelKey(kind))} · {names.length}</strong>
-              <span>{names.join(", ")}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <h4>{t("plugins.externalImport.contentsDropped")}</h4>
-      {dropped.length === 0 ? (
-        <Text as="p" role="supporting">{t("plugins.externalImport.contentsNothingDropped")}</Text>
-      ) : (
-        <ul className="plugin-external-contents-dropped">
-          {dropped.map(([kind, locations]) => (
-            <li key={kind}>
-              <strong>{t(droppedComponentLabelKey(kind))} · {locations.length}</strong>
-              <span>{locations.join(", ")}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <ContentsList
+        className="plugin-external-contents-kept"
+        empty={t("plugins.externalImport.contentsNothingKept")}
+        items={view.kept.map(({ kind, name }) => ({ kind, label: name }))}
+        kindLabel={(kind) => t(keptComponentLabelKey(kind))}
+        title={t("plugins.externalImport.contentsKept")}
+      />
+      <ContentsList
+        className="plugin-external-contents-dropped"
+        empty={t("plugins.externalImport.contentsNothingDropped")}
+        items={view.dropped.map(({ kind, location }) => ({ kind, label: location }))}
+        kindLabel={(kind) => t(droppedComponentLabelKey(kind))}
+        title={t("plugins.externalImport.contentsDropped")}
+      />
     </Grid>
   );
 }

@@ -4,10 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginCatalogToolbar } from "./PluginCatalogToolbar";
-import {
-  buildPluginCatalogFilterOptions,
-  DEFAULT_PLUGIN_CATALOG_FILTERS,
-} from "./PluginsRouteFilterOptions";
+import { buildPluginCatalogFilterOptions } from "./PluginsRouteFilterOptions";
 
 const EMPTY_OPTIONS = buildPluginCatalogFilterOptions([], {
   instance: [],
@@ -18,8 +15,8 @@ async function renderToolbar(container: HTMLElement, searchQuery: string, onSear
   await act(async () => {
     root.render(
       <PluginCatalogToolbar
-        filters={DEFAULT_PLUGIN_CATALOG_FILTERS}
-        onFiltersChange={vi.fn()}
+        onStatusChange={vi.fn()}
+        status="all"
         onSearchQueryChange={onSearchQueryChange}
         options={EMPTY_OPTIONS}
         searchQuery={searchQuery}

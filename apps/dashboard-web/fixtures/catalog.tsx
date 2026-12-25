@@ -11,8 +11,7 @@ import { PendingDecisionPager } from "@/domains/personal/PendingDecisionPager";
 import { PendingDecision } from "@/domains/personal/PendingDecision";
 import { WorkPageLayout, type WorkTab } from "@/domains/personal/WorkPageLayout";
 import { PluginCatalogToolbar } from "@/domains/plugins/PluginCatalogToolbar";
-import { PluginCatalogFiltersControl } from "@/domains/plugins/PluginCatalogFilters";
-import type { PluginCatalogFilters } from "@/domains/plugins/PluginsRouteFilterOptions";
+import type { PluginStatusFilter } from "@/domains/plugins/PluginsRouteFilterOptions";
 import {
   DashboardContextResultView, DashboardWorkActivityResultSubmission,
 } from "@/generated/ui/schemas";
@@ -23,11 +22,10 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
 import { Button } from "@/primitives/Button";
 import {
-  FeedList, FeedRow, FilterToolbar, LayoutCard, LoadingState, PageHeader,
+  FeedList, FeedRow, LayoutCard, LoadingState, PageHeader,
   PageTabs, RowList, SectionHeading, StatStrip,
 } from "@/primitives/DashboardLayout";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
-import { SearchField } from "@/primitives/SearchField";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
 import { SettingsRow } from "@/primitives/settingsDisplay";
 import { SplitSurface, SplitSurfacePane } from "@/primitives/SplitSurface";
@@ -70,21 +68,16 @@ const submission = DashboardContextResultView.parse({
   resources: [{ resource_id: "comparison-report", name: "供应商报价对比.md", media_type: "text/markdown" }],
   committed_at: timestamp,
 });
-function ToolbarExample({ shared }: { shared: boolean }) {
+function ToolbarExample() {
   const [searchQuery, onSearchQueryChange] = useState("");
-  const [filters, onFiltersChange] = useState<PluginCatalogFilters>({ status: "all" });
-  const options = { statuses: [
+  const [status, onStatusChange] = useState<PluginStatusFilter>("all");
+  const options = [
     { id: "all", label: t("plugins.filters.all"), count: 12 },
     { id: "needs_attention", label: t("plugins.filters.needsAttention"), count: 2 },
     { id: "disabled", label: t("plugins.filters.disabled"), count: 3 },
-  ] } as const;
-  return shared ? <FilterToolbar label={t("plugins.filters.toolbarAria")} search={
-    <SearchField ariaLabel={t("plugins.catalog.searchAria")} clearAriaLabel={t("plugins.catalog.clearSearch")}
-      placeholder={t("plugins.catalog.searchPlaceholder")} value={searchQuery}
-      onChange={event => onSearchQueryChange(event.target.value)} onClear={() => onSearchQueryChange("")} />
-  }><PluginCatalogFiltersControl options={options} filters={filters} onFiltersChange={onFiltersChange} /></FilterToolbar>
-    : <PluginCatalogToolbar options={options} filters={filters} onFiltersChange={onFiltersChange}
-      searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />;
+  ] as const;
+  return <PluginCatalogToolbar options={options} status={status} onStatusChange={onStatusChange}
+    searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />;
 }
 
 function RequestExample() {
@@ -218,7 +211,7 @@ function LayoutCatalog() {
     <Pair title="页面标题" source="工作区与全局成果"
       original={<PageHead title={title} status={status} meta={[sourceLabel, "更新于 09:10"]} actions={open} />}
       shared={<PageHeader title={title} status={status} metadata={[sourceLabel, "更新于 09:10"]} actions={open} />} />
-    <Pair title="工具栏" source="插件目录" original={<ToolbarExample shared={false} />} shared={<ToolbarExample shared />} />
+    <Pair title="工具栏" source="插件目录" original={<ToolbarExample />} shared={<ToolbarExample />} />
     <Pair title="章节标题" source="工作区成果"
       original={<ProductSectionHeading title="近期成果" metadata="3 项" actions={open} />}
       shared={<SectionHeading title="近期成果" metadata="3 项" actions={open} />} />

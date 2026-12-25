@@ -161,7 +161,7 @@ it("offers restore and delete on an archived workspace", async () => {
   const open = await render("work", "open");
   expect(button("Delete")).toBeUndefined();
   await open.cleanup();
-  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "work", inferenceId: null } });
+  useWorkspaceStore.setState({ activeCenterKind: "settings", selectedContextTarget: { connectionId: "remote", contextId: "work", inferenceId: null } });
   const { sent, cleanup } = await render("work", "closed");
   expect(button("Restore")).toBeDefined();
   await act(async () => button("Delete")?.click());

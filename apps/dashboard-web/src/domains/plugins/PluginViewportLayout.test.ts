@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Button } from "@/primitives/Button";
 import { PluginCatalogList } from "./PluginCatalogList";
 import { PluginCatalogToolbar } from "./PluginCatalogToolbar";
-import { buildPluginCatalogFilterOptions, DEFAULT_PLUGIN_CATALOG_FILTERS } from "./PluginsRouteFilterOptions";
+import { buildPluginCatalogFilterOptions } from "./PluginsRouteFilterOptions";
 import { PluginSettingsBrowser } from "./PluginSettingsBrowser";
 import { SplitSurfacePane, SplitSurface } from "@/primitives/SplitSurface";
 import { useStyledPage } from "@/styles/testUtils";
@@ -20,8 +20,8 @@ const CATALOG_HEAD_FIXTURE = renderToStaticMarkup(createElement(PluginSettingsBr
   detailOpen: false,
   actions: createElement(Button, { className: "plugin-package-import", size: "sm", variant: "primary" }, "Browse plugins"),
   toolbar: createElement("div", { className: "plugin-catalog-head" }, createElement(PluginCatalogToolbar, {
-    filters: DEFAULT_PLUGIN_CATALOG_FILTERS,
-    onFiltersChange: () => undefined,
+    status: "all",
+    onStatusChange: () => undefined,
     onSearchQueryChange: () => undefined,
     options: buildPluginCatalogFilterOptions([{
       name: "every-type",
