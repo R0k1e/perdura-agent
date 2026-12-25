@@ -363,8 +363,13 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         identity: str,
         text: str,
         account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
-        """Post one text Message under an identity and state its delivery."""
+        """Post one text Message under an identity and state its delivery.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
         ...
 
     async def post_setup_person_greeting(
@@ -374,8 +379,13 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         person: str,
         account: MessagingAccountPermissionObject,
         ctx: StepKernelCtx,
+        activation_id: OperationId | None = None,
     ) -> IMActivationDelivery:
-        """Queue one canonical send to a verified setup recipient."""
+        """Queue one canonical send to a verified setup recipient.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
         ...
 
     def setup_conversations(

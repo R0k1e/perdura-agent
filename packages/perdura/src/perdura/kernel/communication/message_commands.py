@@ -27,6 +27,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
+from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.resource.models import ResourceState
 from perdura.primitive.identities import (
     ChannelId,
@@ -68,6 +69,10 @@ class PostCommunicationMessage(BaseModel):
     )
     # What a parent's narrower work lets the child do for it.
     request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The activation of an IM account this Message greets the person for.
+    greets_for: GreetedActivation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     receiving_run_id: RunId | None = None

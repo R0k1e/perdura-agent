@@ -132,6 +132,7 @@ from perdura.kernel.context.operation_source import (
     calling_code,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
@@ -145,6 +146,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
     ResourceId,
     RunId,
 )
@@ -652,6 +654,7 @@ class RunCommunicationOperations:
         delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
         expected_members: tuple[EndpointId, ...] | None = None,
         attachments: tuple[ResourceAttachment, ...] = (),
+        greets_for: GreetedActivation | None = None,
     ) -> PostedCommunicationMessage:
         """Commit one text Message whose identity is ``command_id``'s."""
 
@@ -676,6 +679,7 @@ class RunCommunicationOperations:
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
                     alert=alert,
+                    greets_for=greets_for,
                 ),
             ),
         )
@@ -891,6 +895,7 @@ class RunCommunicationOperations:
         person: str,
         text: str,
         account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
     ) -> IMActivationDelivery:
         descriptor = ImEndpointDescriptor(
             kind=EndpointKind.IM,
@@ -941,6 +946,7 @@ class RunCommunicationOperations:
                 command_id=self._owned_message_command_id(
                     channel_id=channel_id, identity=identity
                 ),
+                greets_for=_greeted(activation_id, account, channel_id),
                 delivery_targets=(
                     DirectDeliveryTarget(
                         endpoint_id=endpoint_id,
@@ -973,6 +979,7 @@ class RunCommunicationOperations:
         identity: str,
         text: str,
         account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
         """Post one text Message under an identity and state its delivery.
 
@@ -1028,6 +1035,7 @@ class RunCommunicationOperations:
             command_id=self._owned_message_command_id(
                 channel_id=owned_channel_id, identity=identity
             ),
+            greets_for=_greeted(activation_id, account, owned_channel_id),
         )
         return sent_message_delivery(self.context.snapshot(), posted.message_id)
 
@@ -1358,6 +1366,20 @@ def _canonical_email_addresses(
         canonical = canonical_email_mailbox(address.address)
         unique_addresses.setdefault(canonical, EmailAddress(address=canonical))
     return tuple(unique_addresses.values())
+
+
+def _greeted(
+    activation_id: OperationId | None,
+    account: MessagingAccountPermissionObject,
+    channel_id: ChannelId,
+) -> GreetedActivation | None:
+    if activation_id is None:
+        return None
+    return GreetedActivation(
+        operation_id=activation_id,
+        profile_name=account.profile_name,
+        channel_id=channel_id,
+    )
 
 
 _SEND_RECEIPT_DELIVERY_STATE = {

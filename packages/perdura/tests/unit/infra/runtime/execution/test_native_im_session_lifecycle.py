@@ -85,6 +85,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import messages_for_channel
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
+from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.delivery.sends import sends
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
@@ -518,6 +519,12 @@ async def test_a_first_activation_states_the_greeting_delivery_as_pending(
         result = await _activate_main_profile(runtime, suffix="first")
         posted = _messages_posted_by_run(runtime, result.delivery.channel_id)
         assert _greeting_deliveries(runtime, result.delivery.channel_id) == ("pending",)
+        (send,) = sends(runtime.context.operations).values()
+        assert send.delivery.activation == GreetedActivation(
+            operation_id=result.operation_id,
+            profile_name=_profile("main").connection_name,
+            channel_id=result.delivery.channel_id,
+        )
         operation = runtime.context.operations.require(result.operation_id)
         assert operation.outcome is None
         assert operation.result is None

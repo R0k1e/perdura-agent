@@ -88,7 +88,9 @@ def plan_provider_deliveries(
                     )
         return tuple(
             OutboundDelivery(
-                endpoint_id=target.endpoint_id, provider_target=target.provider_target
+                endpoint_id=target.endpoint_id,
+                provider_target=target.provider_target,
+                activation=command.greets_for,
             )
             for target in command.delivery_targets
             if not (
