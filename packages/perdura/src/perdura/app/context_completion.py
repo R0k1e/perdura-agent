@@ -1,0 +1,287 @@
+"""Tell whether a Context still has work of its own, and why it stopped.
+
+An Inference ends while its background commands, delegated work and timers go
+on, and each of them wakes the Agent again. A Context has therefore stopped
+only when nothing runs in it and nothing it started can still bring it back.
+A trigger that repeats without an end never stops doing so, and a file watch
+or a webhook waits for somebody else: these keep no one waiting and are named
+as remaining. The read decides nothing: a later message or answer
+starts the Context again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from time import monotonic
+from typing import Protocol
+
+import anyio
+from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
+from perdura.abi.plugin.events import (
+    EventSourceKind,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    RuntimeEventSourceSpec,
+    TimerCronSource,
+    TimerEverySource,
+)
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundaryError,
+    BoundaryProblem,
+    TimeoutBoundaryError,
+    boundary_result,
+)
+from perdura.app.context_use_cases import ContextResultRuntime
+from perdura.contracts.public.context_completion import (
+    ContextCompletionView,
+    ContextFailureView,
+    ContextOpenQuestion,
+    ContextRemainingTrigger,
+    ContextStop,
+)
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.communication.transform import project_agent_interaction_request
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.idle_rows import awaits_nothing
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    SUBSCRIPTION,
+    active_inference,
+    context_of,
+    last_ended_turn,
+)
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.execution.agent_projection import interaction_request_headline
+from perdura.kernel.inbox.next_inference import forgotten_work, next_inference
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.identities import ContextId
+from returns.result import Failure, Result
+
+
+class ContextCompletionApplicationService(Protocol):
+    async def observe(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        *,
+        wait: bool = False,
+        until_question: bool = False,
+    ) -> Result[ContextCompletionView, BoundaryError]: ...
+
+
+def _ends_by_itself(source: RuntimeEventSourceSpec) -> bool:
+    """Whether a trigger is used up without anybody acting on it."""
+
+    if isinstance(source, TimerEverySource | TimerCronSource):
+        return source.max_fires is not None
+    return source.kind in {EventSourceKind.TIMER, EventSourceKind.WORK_ITEM}
+
+
+def _goes_on(trigger: EventSubscription) -> bool:
+    """Whether the Context still waits for a trigger the Agent set."""
+
+    return trigger.origin is EventSubscriptionOrigin.AGENT and _ends_by_itself(
+        trigger.source
+    )
+
+
+def _remaining(rows: RowReader) -> tuple[ContextRemainingTrigger, ...]:
+    personal = context_of(rows).layer is AgentRole.PERSONAL
+    return tuple(
+        ContextRemainingTrigger(kind=trigger.source.kind, name=trigger.name)
+        for record in rows.where(SUBSCRIPTION, "live", "1")
+        if (trigger := record.subscription).origin is EventSubscriptionOrigin.AGENT
+        and (personal or not _ends_by_itself(trigger.source))
+    )
+
+
+def _holds_own_work(
+    rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether something this Context started still runs or will wake it."""
+
+    if context_of(rows).layer is AgentRole.PERSONAL:
+        # Personal serves every conversation at once: what it delegated or
+        # scheduled for another one says nothing about the turn that ended.
+        return bool(rows.page(CODE_RUN, RowPage(limit=1)))
+    return (
+        not awaits_nothing(rows, waits_for=_goes_on)
+        or forgotten_work(rows, definitions) is not None
+    )
+
+
+def _stop(
+    rows: RowReader,
+    definitions: EffectiveMessageDefinitionRegistry,
+    *,
+    question_open: bool,
+    until_question: bool,
+) -> ContextStop | None:
+    context = context_of(rows)
+    if context.lifecycle is ContextLifecycle.CLOSED:
+        return ContextStop.CLOSED
+    if context.lifecycle is not ContextLifecycle.OPEN:
+        return None
+    status = context_execution_status(rows)
+    if status is ContextExecutionStatus.PAUSED:
+        return ContextStop.PAUSED
+    latest = last_ended_turn(rows)
+    if (
+        latest is None
+        or active_inference(rows) is not None
+        or next_inference(rows, definitions) is not None
+    ):
+        return None
+    if status is ContextExecutionStatus.FAILED:
+        return ContextStop.FAILED
+    if question_open and until_question:
+        return ContextStop.AWAITING_ANSWER
+    if _phase(latest) is InferencePhase.CANCELLED:
+        return ContextStop.CANCELLED
+    return None if _holds_own_work(rows, definitions) else ContextStop.COMPLETED
+
+
+def _phase(inference: InferenceAdmission) -> InferencePhase | None:
+    return None if inference.lifecycle is None else inference.lifecycle.phase
+
+
+def _failure_view(failure: RunFailure) -> ContextFailureView:
+    model = failure.model_failure
+    return ContextFailureView(
+        category=failure.category.value,
+        message=failure.agent_sentence,
+        limit=None if failure.limit is None else failure.limit.value,
+        provider_category=None
+        if model is None or model.category is None
+        else model.category.value,
+        provider_code=None if model is None else model.code.value,
+        cause_type=None if model is None else model.cause_type,
+    )
+
+
+def _failure(rows: RowReader) -> RunFailure | None:
+    failed = last_ended_turn(rows)
+    if failed is None or failed.lifecycle is None:
+        return None
+    return failed.lifecycle.failure
+
+
+def _question(message: PostedCommunicationMessage) -> ContextOpenQuestion:
+    content = message.content
+    if not isinstance(content, InteractionRequestContent):
+        raise ValueError("A pending request is an interaction request")
+    request = content.request
+    return ContextOpenQuestion(
+        message_id=message.message_id,
+        channel_id=message.channel_id,
+        intent=request.intent,
+        title=interaction_request_headline(project_agent_interaction_request(content)),
+        body="" if isinstance(request, ApprovalRequest) else request.body,
+    )
+
+
+class ContextCompletionUseCases:
+    def __init__(
+        self,
+        runtime: ContextResultRuntime,
+        definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
+    ) -> None:
+        self._runtime = runtime
+        self._definitions = definitions
+
+    async def observe(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        *,
+        wait: bool = False,
+        until_question: bool = False,
+    ) -> Result[ContextCompletionView, BoundaryError]:
+        """Where the Context's work stands; ``wait`` returns once it stopped.
+
+        ``until_question`` also stops at an open request to the person, for a
+        caller that has nobody to answer it.
+        """
+
+        async def current() -> ContextCompletionView:
+            async with self._runtime.hold():
+                pending = await self._runtime.pending_requests(
+                    call, await self._runtime.snapshot(call, context_id)
+                )
+
+                def stands(
+                    rows: RowReader,
+                ) -> tuple[
+                    ContextStop | None,
+                    RunFailure | None,
+                    tuple[ContextRemainingTrigger, ...],
+                ]:
+                    return (
+                        _stop(
+                            rows,
+                            self._definitions(context_id),
+                            question_open=bool(pending),
+                            until_question=until_question,
+                        ),
+                        _failure(rows),
+                        _remaining(rows),
+                    )
+
+                stop, failure, remaining = await self._runtime.read(
+                    call, context_id, stands
+                )
+            if stop is not ContextStop.FAILED:
+                failure = None
+            return ContextCompletionView(
+                context_id=context_id,
+                stop=stop,
+                error=None if failure is None else _failure_view(failure),
+                question=_question(pending[0]) if pending else None,
+                remaining=remaining,
+            )
+
+        if not wait:
+            return await boundary_result(current)
+
+        async def stopped() -> ContextCompletionView:
+            # Authenticate before subscribing; subscribe before reading so a
+            # stop committed in between cannot be missed.
+            async with self._runtime.hold():
+                await self._runtime.read(call, context_id, context_of)
+                subscription = self._runtime.subscribe(context_id)
+            try:
+                while True:
+                    view = await current()
+                    if view.stop is not None:
+                        return view
+                    await subscription.receive()
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await subscription.aclose()
+
+        waited: Result[ContextCompletionView, BoundaryError] | None = None
+        deadline = self._runtime.new_deadline()
+        with anyio.move_on_after(deadline.remaining_seconds(monotonic())):
+            waited = await boundary_result(stopped)
+        if waited is None:
+            return Failure(
+                TimeoutBoundaryError(
+                    problem=BoundaryProblem(
+                        message="The Context has not stopped within the wait deadline"
+                    )
+                )
+            )
+        return waited
+
+
+__all__ = ["ContextCompletionApplicationService", "ContextCompletionUseCases"]

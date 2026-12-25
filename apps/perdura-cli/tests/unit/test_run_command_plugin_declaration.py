@@ -23,6 +23,10 @@ import typer
 from perdura.cli.commands.run import run_command
 from perdura.cli.context import CliDependencies
 from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_completion import (
+    ContextCompletionView,
+    ContextStop,
+)
 from perdura.contracts.public.context_creation import (
     ContextCreated,
     ContextCreateRequest,
@@ -60,11 +64,28 @@ def _minimal_spec_data(**overrides: object) -> dict[str, object]:
                 )
             )
 
+        async def observe(self, call, context_id, **kwargs):
+            return Success(
+                ContextCompletionView(
+                    context_id=context_id,
+                    stop=ContextStop.COMPLETED,
+                    error=None,
+                    question=None,
+                )
+            )
+
+        async def list_messages(self, *args, **kwargs):
+            return Success(SimpleNamespace(messages=()))
+
     class Factory:
         @asynccontextmanager
         async def open(self, **kwargs):
             boundary = Boundary()
-            yield SimpleNamespace(context_creation=boundary)
+            yield SimpleNamespace(
+                context_creation=boundary,
+                context_completion=boundary,
+                channels=boundary,
+            )
 
     with TemporaryDirectory() as directory:
         dependencies = CliDependencies(

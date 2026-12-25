@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.plugin.events import EventSubscription
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -75,6 +76,7 @@ from perdura.kernel.context.rows import (
     context_of,
     latest,
 )
+from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -173,19 +175,41 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     return None
 
 
-def awaits_nothing(rows: RowReader) -> bool:
+def awaits_nothing(
+    rows: RowReader, *, waits_for: Callable[[EventSubscription], bool] | None = None
+) -> bool:
     """Whether nothing an Agent started can still bring it anything.
 
     No code, call, timer or trigger of its own is open, no work it delegated,
-    and no card of it waits for the person.
+    and no card of it waits for the person. `waits_for` says of an open trigger
+    whether it counts; every one does without it.
     """
 
+    passed_over = {
+        str(record.subscription.subscription_id)
+        for record in rows.where(SUBSCRIPTION, *_UNFINISHED[SUBSCRIPTION.name])
+        if waits_for is not None and not waits_for(record.subscription)
+    }
     return not (
         rows.page(CODE_RUN, RowPage(limit=1))
-        or rows.page(PENDING_FIRING, RowPage(limit=1))
+        # A paused trigger keeps its firings until a person resumes it.
+        or any(
+            (fired := rows.get(SUBSCRIPTION, str(firing.subscription_id))) is None
+            or fired.hold is None
+            for firing in rows.all(PENDING_FIRING)
+        )
         or any(
             rows.page(kind, RowPage(lookup=_UNFINISHED[kind.name], limit=1))
-            for kind in (OPERATION, SCHEDULE, SUBSCRIPTION, DELEGATION)
+            for kind in (OPERATION, DELEGATION)
+        )
+        or any(
+            str(record.subscription.subscription_id) not in passed_over
+            for record in rows.where(SUBSCRIPTION, *_UNFINISHED[SUBSCRIPTION.name])
+        )
+        or any(
+            not isinstance(schedule.target, EventTimerTarget)
+            or str(schedule.target.subscription_id) not in passed_over
+            for schedule in rows.where(SCHEDULE, *_UNFINISHED[SCHEDULE.name])
         )
         or unanswered_requests(rows)
     )
@@ -288,4 +312,10 @@ def control_waits(rows: RowReader) -> bool:
     )
 
 
-__all__ = ["control_waits", "has_not_begun", "person_waits", "work_at_hand"]
+__all__ = [
+    "awaits_nothing",
+    "control_waits",
+    "has_not_begun",
+    "person_waits",
+    "work_at_hand",
+]

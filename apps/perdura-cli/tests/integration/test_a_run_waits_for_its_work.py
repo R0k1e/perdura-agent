@@ -1,0 +1,413 @@
+"""`perdura run --connect` waits until its Context stopped and states one result.
+
+An Inference ends while code, delegated work and timers it started go on, and
+each of them wakes the Agent again, so the run ends after the last of them. A
+question to the person, a failed model request and a person's own Agent are the
+other ways a run ends. Every run is a real `perdura` process against one
+temporary Host.
+"""
+
+from __future__ import annotations
+
+import json
+import signal
+import sys
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import anyio
+import pytest
+from anyio.abc import ByteReceiveStream
+from helpers.delegated_work import DelegatedWorkInference
+from helpers.http_app import create_test_http_app, http_app_token
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    code_tool_turn,
+    configure_local_provider,
+    execute_python_turn,
+    return_expression,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.served_http_app import serve_http_app
+from helpers.subprocess_environment import host_subprocess_environment
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.sdk import (
+    AgentRole,
+    Client,
+    ContextId,
+    InteractionIntent,
+    PublicContextControlRequest,
+)
+from perdura.sdk import IdempotencyKey as RemoteKey
+from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
+
+_PROVIDER_REJECTS_THE_REQUEST = 401
+_RESULT_KEYS = {
+    "context_id",
+    "outcome",
+    "answer",
+    "error",
+    "question",
+    "remaining",
+}
+_ASK = (
+    "asked = [{'requirements': [{'object': {'kind': 'plugin_binding', "
+    "'instance_id': 'local', 'context_id': me.context_id, "
+    "'package_name': 'email'}, 'level': 'read_write'}], "
+    "'reason': 'Control the optional connection'}]\n"
+    "await me.dashboard.request_approval(permissions=asked)"
+)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Emits a fixed message call with a repr-quoted text after fixed literal programs of this file.",
+)
+def _says(text: str, *, before: str = "") -> ExecutePythonTurn:
+    """Code that sends one message and ends its Inference."""
+
+    return execute_python_turn(
+        "Say it.",
+        f"{before}await me.dashboard.send({text!r})\n" + return_expression("None"),
+    )
+
+
+class _Cli:
+    def __init__(self, store_root: Path, base_url: str, token_file: Path) -> None:
+        self._store_root = store_root
+        self._base_url = base_url
+        self._token_file = token_file
+
+    @local_launch_effect(
+        LaunchEffect.PREPARED_RUNTIME,
+        reason="Run the prepared perdura CLI against the scratch test Host with a synthetic credential; it issues Public API operations and installs nothing.",
+    )
+    async def run(
+        self, *options: str, interrupt_at: str | None = None
+    ) -> tuple[int, dict[str, object]]:
+        """Run to the end, or to a Ctrl-C once the Agent wrote a file."""
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            process = await anyio.open_process(
+                [
+                    sys.executable,
+                    "-m",
+                    "perdura",
+                    "run",
+                    "Do the task",
+                    "--model",
+                    SCRIPTED_MODEL_ID,
+                    "--mcp-servers",
+                    "[]",
+                    *options,
+                    "--connect",
+                    self._base_url,
+                    "--api-token-file",
+                    str(self._token_file),
+                ],
+                env=host_subprocess_environment(
+                    PERDURA_INSTANCE_DIR=str(self._store_root)
+                ),
+            )
+            received: dict[str, bytes] = {}
+
+            async def drain(name: str, stream: ByteReceiveStream | None) -> None:
+                assert stream is not None
+                received[name] = b"".join([part async for part in stream])
+
+            async with process, anyio.create_task_group() as reading:
+                reading.start_soon(drain, "stdout", process.stdout)
+                reading.start_soon(drain, "stderr", process.stderr)
+                if interrupt_at is not None:
+                    while not any(
+                        self._store_root.glob(f"contexts/*/shared/{interrupt_at}")
+                    ):
+                        await anyio.sleep(0.1)
+                    process.send_signal(signal.SIGINT)
+                status = await process.wait()
+        assert received["stdout"], received["stderr"].decode("utf-8")[-4000:]
+        result = json.loads(received["stdout"])
+        assert set(result) == _RESULT_KEYS
+        return status, result
+
+
+@asynccontextmanager
+async def _host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inference: QueuedInferenceServer
+) -> AsyncIterator[tuple[_Cli, Client]]:
+    store_root = tmp_path / "instance"
+    with inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        app = create_test_http_app(store_root)
+        async with app.router.lifespan_context(app):
+            token = http_app_token(app)
+            token_file = tmp_path / "api-token"
+            token_file.write_text(token)
+            token_file.chmod(0o600)
+            async with (
+                serve_http_app(app) as base_url,
+                Client.connect(base_url, token=token) as sdk,
+            ):
+                yield _Cli(store_root, base_url, token_file), sdk
+
+
+@pytest.mark.parametrize(
+    ("turns", "answer"),
+    (
+        ((_says("Working."), "Nothing more."), "Working."),
+        (
+            (
+                _says(
+                    "Waiting.",
+                    before="await events.subscribe(events.source.timer.after(1.0))\n",
+                ),
+                _says("The timer fired."),
+            ),
+            "The timer fired.",
+        ),
+        (
+            (
+                _says(
+                    "Waiting.",
+                    before="await events.subscribe("
+                    "events.source.timer.every(1.0, max_fires=2))\n",
+                ),
+                _says("Once."),
+                _says("Twice."),
+            ),
+            "Twice.",
+        ),
+        (
+            (
+                code_tool_turn(
+                    "Build.",
+                    "await me.dashboard.send('Building.')\n"
+                    "await shell.spawn(['sleep', '2'])",
+                    background=True,
+                ),
+                "The build goes on.",
+                _says("The build is done."),
+            ),
+            "The build is done.",
+        ),
+    ),
+    ids=("nothing-left", "timer", "bounded-timer", "background-command"),
+)
+async def test_a_run_ends_after_the_last_thing_its_agent_waits_for(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    turns: Sequence[ScriptedTurn],
+    answer: str,
+) -> None:
+    async with _host(tmp_path, monkeypatch, QueuedInferenceServer(turns)) as (cli, _):
+        status, result = await cli.run("--idempotency-key", "once")
+        repeated = await cli.run("--idempotency-key", "once")
+    assert (status, result["outcome"], result["answer"]) == (0, "completed", answer)
+    assert result["error"] is None
+    assert result["question"] is None
+    assert result["remaining"] == []
+    assert repeated == (status, result)
+
+
+async def test_a_trigger_without_an_end_is_named_and_holds_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (
+            _says(
+                "Watching.",
+                before="await events.subscribe("
+                "events.source.timer.every(3600), name='Hourly check')\n",
+            ),
+        )
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+        status, result = await cli.run()
+    assert (status, result["outcome"], result["answer"]) == (
+        0,
+        "completed",
+        "Watching.",
+    )
+    assert result["remaining"] == [
+        {"kind": "timer", "name": "Hourly check", "stops_with_run": False}
+    ]
+
+
+async def test_an_interrupted_run_states_the_answer_so_far_and_leaves_the_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (
+            code_tool_turn(
+                "Serve.",
+                "await me.dashboard.send('Serving.')\n"
+                "(me.agentdir / 'serving').write_text('')\n"
+                "await shell.spawn(['sleep', '3600'])",
+                background=True,
+            ),
+            "The server runs.",
+        )
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        status, result = await cli.run(interrupt_at="serving")
+        left = await sdk.contexts.completion(ContextId(str(result["context_id"])))
+    assert (status, result["outcome"], result["answer"]) == (
+        3,
+        "interrupted",
+        "Serving.",
+    )
+    assert isinstance(left, Success), left
+    assert left.unwrap().stop is None
+
+
+async def test_a_run_ends_after_the_work_its_agent_delegated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = DelegatedWorkInference(
+        execute_python_turn(
+            "Delegate it.",
+            "child = await agents.create('Write reports')\n"
+            "task = await child.delegate('write-' + 'report')\n"
+            + return_expression("None"),
+        ),
+        *("Noted.",) * 8,
+        tasks={"write-report": "await item.complete(result='Written')"},
+    )
+    inference.answer_when(str(DELEGATION_SETTLED), _says("The report is written."))
+    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+        status, result = await cli.run()
+    assert (status, result["outcome"], result["answer"]) == (
+        0,
+        "completed",
+        "The report is written.",
+    )
+
+
+@pytest.mark.parametrize(
+    "before",
+    (
+        (),
+        (
+            code_tool_turn(
+                "Build.", "await shell.spawn(['sleep', '3600'])", background=True
+            ),
+        ),
+    ),
+    ids=("alone", "with-a-command-running"),
+)
+async def test_a_failed_model_request_ends_the_run_with_a_failure_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: Sequence[ScriptedTurn]
+) -> None:
+    inference = QueuedInferenceServer((*before, _PROVIDER_REJECTS_THE_REQUEST))
+    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+        status, result = await cli.run()
+    assert (status, result["outcome"], result["answer"]) == (1, "failed", None)
+    error = result["error"]
+    assert isinstance(error, dict)
+    assert error["message"]
+    assert error["provider_category"] == "authentication"
+    assert error["provider_code"] == "authentication_failed"
+
+
+async def test_an_unattended_run_ends_at_a_question_it_cannot_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (code_tool_turn("Ask.", _ASK, background=True), "Waiting for the approval.")
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        status, result = await cli.run("--non-interactive")
+        # Without that flag the question is something the run waits for.
+        attended = await sdk.contexts.completion(ContextId(str(result["context_id"])))
+    assert (status, result["outcome"]) == (3, "awaiting_answer")
+    question = result["question"]
+    assert isinstance(question, dict)
+    assert question["intent"] == InteractionIntent.APPROVAL.value
+    assert question["title"]
+    assert isinstance(attended, Success), attended
+    assert attended.unwrap().stop is None
+    assert attended.unwrap().question is not None
+
+
+async def test_an_unattended_run_confirms_a_plain_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (
+            execute_python_turn(
+                "Confirm the booking.",
+                "answer = await me.dashboard.request_confirmation("
+                "'Confirm booking', body='Book the selected room.')\n"
+                "await me.dashboard.send(str(answer['confirmed']))\n"
+                + return_expression("None"),
+            ),
+        )
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+        status, result = await cli.run("--non-interactive")
+    assert (status, result["outcome"], result["answer"]) == (0, "completed", "True")
+    assert result["question"] is None
+
+
+async def test_a_paused_context_ends_the_run_before_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer((_says("Never sent."),))
+    inference.hold_first_response()
+    ended: list[tuple[int, dict[str, object]]] = []
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+
+        async def run() -> None:
+            ended.append(await cli.run())
+
+        async with anyio.create_task_group() as running:
+            running.start_soon(run)
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait,
+                RUNTIME_OBSERVATION_BUDGET_SECONDS,
+            )
+            listed = (await sdk.contexts.list()).unwrap()
+            (context_id,) = (
+                item.context_id
+                for item in listed.items
+                if item.layer is AgentRole.WORKSPACE
+            )
+            state = (await sdk.contexts.state(ContextId(context_id))).unwrap()
+            paused = await sdk.contexts.pause(
+                ContextId(context_id),
+                PublicContextControlRequest(expected_revision=state.control_revision),
+                idempotency_key=RemoteKey("pause-it"),
+            )
+            assert isinstance(paused, Success), paused
+        inference.release_first_response()
+    ((status, result),) = ended
+    assert (status, result["outcome"], result["answer"]) == (3, "paused", None)
+
+
+async def test_a_run_hands_its_task_to_personal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer((_says("Hello."), _says("Hello again.")))
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        before = (await sdk.contexts.list()).unwrap()
+        first = await cli.run("--in", "personal")
+        second = await cli.run("--in", "personal")
+        after = (await sdk.contexts.list()).unwrap()
+    (personal,) = (item for item in before.items if item.layer is AgentRole.PERSONAL)
+    assert [(status, result["answer"]) for status, result in (first, second)] == [
+        (0, "Hello."),
+        (0, "Hello again."),
+    ]
+    assert first[1]["context_id"] == second[1]["context_id"] == personal.context_id
+    assert after == before

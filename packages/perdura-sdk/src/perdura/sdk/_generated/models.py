@@ -658,6 +658,24 @@ class ContextExecutionStatus(StrEnum):
     FAILED = "failed"
 
 
+class ContextFailureView(BaseModel):
+    """
+    Why the latest Inference failed; the provider fields are its own refusal.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    category: Annotated[str, Field(title="Category")]
+    cause_type: Annotated[str | None, Field(title="Cause Type")] = None
+    limit: Annotated[str | None, Field(title="Limit")] = None
+    message: Annotated[str, Field(min_length=1, title="Message")]
+    provider_category: Annotated[str | None, Field(title="Provider Category")] = None
+    provider_code: Annotated[str | None, Field(title="Provider Code")] = None
+
+
 class ContextLifecycle(StrEnum):
     OPEN = "open"
     CLOSING = "closing"
@@ -694,6 +712,19 @@ class ContextPermissionObject(BaseModel):
     kind: Annotated[Literal[PermissionObjectKind.CONTEXT], Field(title="Kind")] = (
         PermissionObjectKind.CONTEXT
     )
+
+
+class ContextStop(StrEnum):
+    """
+    Why a Context does nothing more by itself.
+    """
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CLOSED = "closed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+    AWAITING_ANSWER = "awaiting_answer"
 
 
 class ContextTitleSource(StrEnum):
@@ -2172,6 +2203,37 @@ class ContextMetadataView(BaseModel):
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
 
 
+class ContextOpenQuestion(BaseModel):
+    """
+    The oldest request to the person that nobody answered yet.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    body: Annotated[str, Field(title="Body")] = ""
+    channel_id: Annotated[str, Field(min_length=1, title="Channel Id")]
+    intent: InteractionIntent
+    message_id: Annotated[str, Field(min_length=1, title="Message Id")]
+    title: Annotated[str, Field(title="Title")]
+
+
+class ContextRemainingTrigger(BaseModel):
+    """
+    A trigger the Agent left that can start the Context again.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    kind: EventSourceKind
+    name: Annotated[str | None, Field(title="Name")] = None
+
+
 class EventCancellation(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2664,6 +2726,28 @@ class CommandAction(BaseModel):
     runs_as: CommandRunsAs
     script: CommandScript | None = None
     stdin_secret: Annotated[StdinSecret | None, Field(title="Stdin Secret")] = None
+
+
+class ContextCompletionView(BaseModel):
+    """
+    ``stop`` is absent while the Context runs or waits for its own work.
+
+    ``remaining`` names the triggers that hold nothing up: they have no end, or
+    wait for somebody else.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    error: ContextFailureView | None = None
+    question: ContextOpenQuestion | None = None
+    remaining: Annotated[
+        list[ContextRemainingTrigger], Field(title="Remaining", validate_default=True)
+    ] = Field(default_factory=list)
+    stop: ContextStop | None = None
 
 
 class EventFiredView(BaseModel):

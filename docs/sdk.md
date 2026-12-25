@@ -126,14 +126,42 @@ A Context whose latest execution is a retained Run also reads `waiting` while
 that Run waits for input or an event. Replies, files and
 results arrive through its Channel and files.
 
+`client.contexts.completion(context_id, wait=True)` answers when the Context
+has stopped, or with a timeout problem at the Host's wait limit, after which it
+can be asked again. `stop` says how it stopped, and is `null` while something
+still runs or can still wake the Agent: running code or commands, a timer,
+delegated work, a delivery on its way, input not yet read, or a question to a
+person. Only a timer that ends by itself counts: one set for an instant or with
+`max_fires`. `until_question=True` also ends the wait at an open question. A timer
+without an end and a file or webhook watch do not hold a Context; `remaining`
+lists the `kind` and `name` of each one left.
+
 Missing usage counts are `null`, never zero, and time spent waiting for a person is not compute time.
 
 ## `perdura run`
 
-`perdura run "<instructions>"`, local or with `--connect`, creates a workspace
-and prints its creation receipt (`context_id`, `channel_id`,
-`message_cursor`) as JSON on standard output. It does not wait for the work.
-It exits 0 once the workspace exists and 2 when it could not be created.
+`perdura run "<task>"`, local or with `--connect`, creates a workspace for the
+task, waits until the workspace has stopped as defined above, and prints one
+JSON result on standard output: `context_id`, `outcome`, `answer` (the text of
+the Agent's last message in the run's conversation, or `null`), `error`,
+`question` and `remaining`. Each entry of `remaining` is a trigger that can still
+start the Agent, with `kind`, `name` and `stops_with_run`: true for a local run,
+whose Host closes with it, and false with `--connect`. Waiting notices and refusals go to standard error.
+
+| Exit status | `outcome` |
+| --- | --- |
+| 0 | `completed` |
+| 1 | `failed`, `closed` |
+| 2 | no result: the Context could not be created or read |
+| 3 | `awaiting_answer` (only with `--non-interactive`), `paused`, `cancelled`, `interrupted` |
+
+Without `--non-interactive` an open question is waited for until a person
+answers it. A command that never ends keeps the run waiting. Ctrl-C or SIGTERM
+ends the run and prints the result with the answer so far: a local run cancels
+its work and reports `cancelled`; with `--connect` the work goes on and the
+outcome is `interrupted`. `--in personal` sends
+the task to Personal as a message and waits for Personal to stop, without
+creating a workspace; Personal's timers and delegated work do not hold it.
 
 ## Messaging
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from perdura.sdk._generated.client_types import ClientCallOptions, IdempotencyKey
 from perdura.sdk._generated.models import (
+    ContextCompletionView,
     ContextCreated,
     ContextCreateRequest,
     ContextId,
@@ -47,6 +48,24 @@ class ContextAPI:
     ) -> Result[PublicContextSchedulingView, RemoteFailure]:
         return await self._backend.get_context_state(
             context_id, call_options=stamped_options(self._options)
+        )
+
+    async def completion(
+        self,
+        context_id: ContextId,
+        *,
+        wait: bool = False,
+        until_question: bool = False,
+    ) -> Result[ContextCompletionView, RemoteFailure]:
+        """Why the Context stopped; ``wait`` returns once it did.
+
+        ``until_question`` also stops at an open request to the person.
+        """
+        return await self._backend.get_context_completion(
+            context_id,
+            wait=wait,
+            until_question=until_question,
+            call_options=stamped_options(self._options),
         )
 
     async def pause(

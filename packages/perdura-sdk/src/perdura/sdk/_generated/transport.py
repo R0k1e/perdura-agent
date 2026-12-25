@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: e679d6b149c0af2df2f6bde86ad85ef59a8101104ddefb395dd04f417e879b72
+# Public OpenAPI SHA256: 494154b1bfeee7bced584f6a4bd4375b8eb93ffecfaff721b519d7fe39213a82
 from __future__ import annotations
 
 import re
@@ -31,6 +31,7 @@ from perdura.sdk._generated.models import (
     ChannelMessageView,
     ChannelReplyThreadPage,
     ChannelSeen,
+    ContextCompletionView,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
@@ -386,6 +387,25 @@ class GeneratedPublicTransport:
             decode=TypeAdapter(PublicContextSchedulingView).validate_json,
             call_options=call_options,
             body=request.model_dump(mode="json"),
+        )
+
+    async def get_context_completion(
+        self,
+        context_id: ContextId,
+        *,
+        wait: bool = False,
+        until_question: bool = False,
+        call_options: ClientCallOptions,
+    ) -> Result[ContextCompletionView, RemoteFailure]:
+        return await self._request(
+            operations.CONTEXTS_COMPLETION,
+            path_parameters=_context_path(context_id),
+            decode=TypeAdapter(ContextCompletionView).validate_json,
+            call_options=call_options,
+            params={
+                "wait": str(wait).lower(),
+                "until_question": str(until_question).lower(),
+            },
         )
 
     async def delegate_work_item(
