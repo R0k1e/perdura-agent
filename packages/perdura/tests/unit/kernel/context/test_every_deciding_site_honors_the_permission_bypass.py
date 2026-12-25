@@ -6,10 +6,12 @@ an external shell, or network while the network switch is off. An unavailable
 OS sandbox keeps the confined boundary: the run continues and isolation stays.
 """
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.permission_call import check_call_permissions
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryDegradation,
@@ -21,6 +23,7 @@ from perdura.abi.execution.process_boundary import (
 )
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     ContextPermissionObject,
@@ -30,7 +33,6 @@ from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     NetworkNamespace,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionDeniedError,
     PermissionLevel,
     PermissionObject,
@@ -42,8 +44,14 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import OperationId
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import ContextId
 
 # The sandbox temporary root is writable in every sandbox mode; the other
 # file lies outside every writable root, so only full-access writes it.
@@ -52,7 +60,7 @@ _OUTSIDE_SANDBOX_FILE = Path("/srv/perdura-outside/report.md")
 
 
 def _target(
-    kind: str, boundary: NativeRunOperationBoundary, file: Path = _IN_SANDBOX_FILE
+    kind: str, owner: ContextId, file: Path = _IN_SANDBOX_FILE
 ) -> PermissionObject:
     if kind == "file":
         return FilesystemPermissionObject(
@@ -71,40 +79,11 @@ def _target(
     if kind == "environment":
         return ExecutionEnvironmentPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
-            context_id=boundary.state.record.context_id,
+            context_id=owner,
             boundary=ExecutionEnvironmentBoundary.SANDBOX,
             principal_identity="context-principal",
         )
-    return ContextPermissionObject(
-        instance_id=LOCAL_INSTANCE_ID, context_id=boundary.state.record.context_id
-    )
-
-
-def _set_rules(
-    boundary: NativeRunOperationBoundary, *rules: ObjectPermissionRule
-) -> None:
-    record = boundary.state.record
-    boundary.state = boundary.state.model_copy(
-        update={
-            "record": record.model_copy(
-                update={
-                    "declarations": record.declarations.model_copy(
-                        update={"permissions": PermissionConfiguration(rules=rules)}
-                    )
-                }
-            )
-        }
-    )
-
-
-def _set_execution(boundary: NativeRunOperationBoundary, **settings: object) -> None:
-    run = boundary.state.runs[-1]
-    configuration = run.configuration.model_copy(
-        update={"settings": run.configuration.settings.model_copy(update=settings)}
-    )
-    boundary.state = boundary.state.with_execution(
-        run.model_copy(update={"configuration": configuration})
-    )
+    return ContextPermissionObject(instance_id=LOCAL_INSTANCE_ID, context_id=owner)
 
 
 def _rule(owner, target, level, identity: str) -> ObjectPermissionRule:
@@ -118,18 +97,38 @@ def _rule(owner, target, level, identity: str) -> ObjectPermissionRule:
     )
 
 
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    held = await open_lived_context(tmp_path / "domain.db")
+    try:
+        yield held
+    finally:
+        await held.close()
+
+
+async def _calling(context: LivedContext) -> NativeOperationRecord:
+    return await context.calls(
+        await context.runs("code"),
+        "file.write",
+        {},
+        phase=OperationPhase.REQUEST_COMMITTED,
+    )
+
+
+async def _messages(context: LivedContext) -> tuple[PostedCommunicationMessage, ...]:
+    return await context.store.read(lambda rows: tuple(rows.all(MESSAGE)))
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ("file", "network", "environment", "context"))
 @pytest.mark.parametrize("owned", (False, True))
 async def test_stored_rules_do_not_decide_an_in_sandbox_requirement(
-    tmp_path: Path, kind: str, owned: bool
+    context: LivedContext, kind: str, owned: bool
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    target = _target(kind, boundary)
+    owner = context.store.context_id
+    target = _target(kind, owner)
     requirement = PermissionRequirement(object=target, level=PermissionLevel.READ_WRITE)
-    owner = boundary.state.record.context_id
-    _set_rules(
-        boundary,
+    await context.permits(
         _rule(
             owner,
             AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
@@ -138,29 +137,22 @@ async def test_stored_rules_do_not_decide_an_in_sandbox_requirement(
         ),
         _rule(owner, target, PermissionLevel.NONE, "target-none"),
     )
-    messages_before = boundary.state.communication.all_messages()
-    await boundary.executor(
-        "fixture.effect", {}, operation_id=OperationId("allowed")
-    ).require_permissions(
-        (requirement,),
-        reason="Requested fixture effect",
+    call = await _calling(context)
+    messages_before = await _messages(context)
+    await check_call_permissions(
+        context,
+        call,
+        requirement,
         ownership=(requirement,) if owned else (),
     )
-    assert boundary.state.communication.all_messages() == messages_before
+    assert await _messages(context) == messages_before
 
 
 @pytest.mark.anyio
 async def test_full_access_does_not_grant_plugin_shell_or_network_off(
-    tmp_path: Path,
+    context: LivedContext,
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _set_execution(
-        boundary,
-        sandbox=SandboxMode.FULL_ACCESS,
-        approval=ApprovalPolicy.NEVER,
-        network=False,
-    )
-    owner = boundary.state.record.context_id
+    owner = context.store.context_id
     plugin = PermissionRequirement(
         object=PluginBindingPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
@@ -179,39 +171,41 @@ async def test_full_access_does_not_grant_plugin_shell_or_network_off(
         level=PermissionLevel.READ_WRITE,
     )
     network = PermissionRequirement(
-        object=NetworkEndpointPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID,
-            namespace=NetworkNamespace.TASK,
-            host="example.test",
-            port=443,
-        ),
-        level=PermissionLevel.READ,
+        object=_target("network", owner), level=PermissionLevel.READ
     )
-    messages_before = boundary.state.communication.all_messages()
+    call = await _calling(context)
+    messages_before = await _messages(context)
+
+    async def needs(requirement: PermissionRequirement) -> None:
+        await check_call_permissions(
+            context,
+            call,
+            requirement,
+            sandbox=SandboxMode.FULL_ACCESS,
+            approval=ApprovalPolicy.NEVER,
+            network=False,
+        )
+
     for requirement in (plugin, external, network):
         with pytest.raises(PermissionDeniedError) as refused:
-            await boundary.executor(
-                "fixture.effect",
-                {},
-                operation_id=OperationId(f"refused-{id(requirement)}"),
-            ).require_permissions((requirement,), reason="Requested fixture effect")
+            await needs(requirement)
         assert refused.value.requirements == (requirement,)
-    file_requirement = PermissionRequirement(
-        object=_target("file", boundary, _OUTSIDE_SANDBOX_FILE),
-        level=PermissionLevel.READ_WRITE,
+    await needs(
+        PermissionRequirement(
+            object=_target("file", owner, _OUTSIDE_SANDBOX_FILE),
+            level=PermissionLevel.READ_WRITE,
+        )
     )
-    await boundary.executor(
-        "fixture.effect", {}, operation_id=OperationId("file-allowed")
-    ).require_permissions((file_requirement,), reason="Requested fixture effect")
     explanations = [
-        item
-        for item in boundary.state.communication.all_messages()
+        item.content.request
+        for item in await _messages(context)
         if item not in messages_before
+        and isinstance(item.content, InteractionRequestContent)
     ]
     assert len(explanations) == 3
-    assert all(not item.content.request.waits_for_decision for item in explanations)
+    assert all(not request.waits_for_decision for request in explanations)
     assert tuple(
-        item.content.request.permissions[0].requirements[0] for item in explanations
+        request.permissions[0].requirements[0] for request in explanations
     ) == (plugin, external, network)
 
 

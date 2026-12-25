@@ -1,13 +1,12 @@
 """A call that needs more than its Context allows asks a person, once."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
-from helpers.stored_context import StoredContext
+from helpers.permission_call import check_call_permissions as _needs
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
@@ -26,33 +25,20 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableError,
     PluginBindingPermissionObject,
 )
-from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.infra.runtime.execution.run_interaction_operations import (
-    RunInteractionOperations,
-)
-from perdura.kernel.communication.card_queries import allowed_once_for_call
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.operation_source import CodeRunOperationSource
 from perdura.kernel.context.permissions import (
-    HostApprovalGrants,
-    bind_approval_grants,
-    note_allow_once,
     resolve_context_permissions,
 )
-from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.rows import MESSAGE, context_record
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -76,56 +62,6 @@ def _outside(path: str) -> PermissionRequirement:
 _ONE, _TWO = _outside("/srv/one.txt"), _outside("/srv/two.txt")
 
 
-class _Call:
-    """What one call of running code reaches of its Context."""
-
-    user_timezone = "UTC"
-
-    def __init__(self, held: LivedContext, call: NativeOperationRecord) -> None:
-        self._held, self._call = held, call
-        self.context_id = held.store.context_id
-
-    async def read[AnswerT](
-        self, question: Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        return await self._held.store.read(question)
-
-    def read_at_once[AnswerT](
-        self, question: Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        raise AssertionError("A permission is decided where the call can wait")
-
-    def clock(self) -> OccurredAt:
-        return OccurredAt(self._held.time)
-
-    def command_id(self, operation: str) -> CommandId:
-        return CommandId(f"{self._call.operation_id}:{operation}")
-
-    async def submit(self, command: Command) -> AppendReceipt:
-        return await StoredContext.submit(self._held, command)
-
-
-class _Lineage:
-    def __init__(self, held: LivedContext, approval: ApprovalPolicy) -> None:
-        self._held, self._approval = held, approval
-
-    async def lineage(self, context_id: ContextId) -> ContextLineage:
-        assert context_id == self._held.store.context_id
-        return ContextLineage(
-            nodes=(await self._held.store.read(context_record),),
-            sandbox=SandboxMode.WORKSPACE_WRITE,
-            approval=self._approval,
-            network=True,
-        )
-
-
-class _Unused:
-    """A seam no permission of a Dashboard conversation reaches."""
-
-    def __getattr__(self, name: str) -> object:
-        raise AssertionError(f"Unexpected use of {name}")
-
-
 @pytest.fixture
 async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
     held = await open_lived_context(tmp_path / "domain.db")
@@ -133,42 +69,6 @@ async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
         yield held
     finally:
         await held.close()
-
-
-async def _needs(
-    context: LivedContext,
-    call: NativeOperationRecord,
-    *requirements: PermissionRequirement,
-    approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST,
-) -> None:
-    """Check what one attempt of a call needs, with the answers it already has."""
-
-    held, once = await context.store.read(
-        lambda rows: (
-            context_record(rows),
-            allowed_once_for_call(rows, call.operation_id),
-        )
-    )
-    operations = RunInteractionOperations(
-        context=_Call(context, call),
-        source=CodeRunOperationSource(
-            context_id=held.context_id,
-            claim_message_id=call.origin.claim_message_id,
-            operation_id=call.operation_id,
-            goal_epoch=held.permission_goal_epoch,
-        ),
-        communication=_Unused(),
-        interaction_support=_Unused(),
-        live_permissions=ContextLivePermissions(
-            held.context_id, _Lineage(context, approval)
-        ),
-        requester_targets=_Unused(),
-    )
-    with bind_approval_grants(
-        HostApprovalGrants(), str(held.context_id), held.permission_goal_epoch
-    ):
-        note_allow_once(once)
-        await operations.require_permissions(requirements, reason="Write the release")
 
 
 async def _asks(
