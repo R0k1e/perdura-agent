@@ -195,22 +195,15 @@ COMPARED_DIRECTORY_ENTRY_LIMIT: Final = 1000
 # written in the 20 ms before the registration, never a missing one.
 _REGISTRATION_SLACK_NS: Final = 20_000_000
 
-# How many entries the notification census authorizes under one acquisition
-# before it yields the event loop. Each entry is decided by the full file
-# policy, which measured about 1 ms on the machine this was decided on, so a
-# page keeps the loop's longest turn in the tens of milliseconds however large
-# a directory is; a directory is never read under one acquisition with another.
-_CENSUS_PAGE: Final = 32
-
 # How often the census starts a directory's listing again because the directory
 # was replaced between two of its pages, before it reads that directory as
 # unreadable this time. A replacement is a change, so a notification follows.
 _CENSUS_RESTARTS: Final = 3
 
-# How many directories or entries the kernel notifications acquire under one
-# acquisition before they yield the event loop. Each is acquired by the full
-# file policy, which measured a few milliseconds on the machine this was decided
-# on, so the up to 512 a Host holds are acquired a page at a time.
+# How many directories the kernel notifications acquire under one admission
+# before they yield the event loop. Each is acquired by the full file policy,
+# which measured a few milliseconds on the machine this was decided on, so the
+# up to 512 a Host holds are acquired a page at a time.
 _KERNEL_PAGE: Final = 8
 
 _WILDCARDS: Final = frozenset("*?[")
@@ -349,7 +342,7 @@ class _OverLimit:
 type _DirectoryObservation = Mapping[str, _Present] | _OverLimit
 
 
-def _observe_directory(
+async def _observe_directory(
     source: AuthorizedFileWatchSource, compared: _ComparedDirectory
 ) -> _DirectoryObservation:
     """Read the entries one compared directory's patterns name, without descending."""
@@ -368,7 +361,7 @@ def _observe_directory(
         }
     entries: dict[str, _Present] = {}
     try:
-        listing = source.list_directory(
+        listing = await source.list_directory(
             compared.directory, limit=COMPARED_DIRECTORY_ENTRY_LIMIT + 1
         )
     except (FileNotFoundError, NotADirectoryError):
@@ -1275,7 +1268,7 @@ class _Binding:
                 async with self._file_sources.hold(state, target.record) as source:
                     if source is None:
                         continue
-                    current = _observe_directory(source, compared)
+                    current = await _observe_directory(source, compared)
                 self._directories_observed[slot] = current
                 if isinstance(current, _OverLimit):
                     if not isinstance(previous, _OverLimit):
@@ -1535,55 +1528,37 @@ class _Binding:
                             except (FileNotFoundError, NotADirectoryError):
                                 census_paths.discard(path)
             for subscription_id, target in self._agent_targets.items():
-                wanted: list[tuple[str, Path]] = []
                 async with self._file_sources.hold(state, target.record) as source:
                     if source is None:
                         continue
-                    token = source.notification_root.token
+                    root = Path(source.notification_root.token)
                     for compared in target.directories:
-                        directory = Path(token) / compared.directory
-                        if directory not in directories:
-                            continue
+                        directory = root / compared.directory
                         reading = self._directories_observed.get(
                             (subscription_id, compared.directory)
                         )
                         if (
-                            FileChangeKind.MODIFIED not in target.changes
-                            or reading is None
+                            directory not in directories
+                            or FileChangeKind.MODIFIED not in target.changes
                             or isinstance(reading, _OverLimit)
+                            or not reading
                         ):
                             continue
-                        wanted.extend(
-                            (
-                                f"{compared.directory}/{name}"
-                                if compared.directory
-                                else name,
-                                directory / name,
+                        try:
+                            opened_entries = await source.duplicate_entries(
+                                compared.directory,
+                                reading,
+                                limit=max(
+                                    0, capacity - len(subdirectories) - len(entries)
+                                ),
+                                release=release,
                             )
-                            for name in reading
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        entries.update(
+                            (directory / name, descriptor)
+                            for name, descriptor in opened_entries.items()
                         )
-                for start in range(0, len(wanted), _KERNEL_PAGE):
-                    if len(entries) >= capacity - len(subdirectories):
-                        break
-                    # Never retain current authority across this cooperative
-                    # yield: each page of entries is acquired afresh.
-                    await checkpoint()
-                    async with self._file_sources.hold(state, target.record) as source:
-                        if source is None or source.notification_root.token != token:
-                            break
-                        for relative, path in wanted[start : start + _KERNEL_PAGE]:
-                            if len(entries) >= capacity - len(subdirectories):
-                                break
-                            try:
-                                metadata = source.observe(relative)
-                                if metadata is None or metadata.is_symlink:
-                                    continue
-                                with source.borrow_entry(relative) as held:
-                                    descriptor = os.dup(held)
-                                    release.callback(os.close, descriptor)
-                                    entries[path] = descriptor
-                            except (FileNotFoundError, NotADirectoryError):
-                                continue
             self._census_paths = frozenset(census_paths)
             opened, opened_subdirectories = kernel.watch(
                 directories, subdirectories, entries, self.context_id
@@ -2038,15 +2013,14 @@ class _Binding:
                                 tree.readings.pop(key, None)
                             else:
                                 tree.readings[key] = _reading(itself)
-                        page = source.notification_page(
+                        page = await source.notification_page(
                             directory,
                             watch_directory=partial(
                                 notifier.watch_directory, tree.token, directory
                             ),
-                            limit=_CENSUS_PAGE,
                         )
                     else:
-                        page = source.notification_page_after(rest, limit=_CENSUS_PAGE)
+                        page = await source.notification_page_after(rest)
                 except PermissionError:
                     return None
                 except OSError as error:

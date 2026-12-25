@@ -1,5 +1,6 @@
 """Current File policy source for transient native execution artifacts."""
 
+from collections.abc import Iterable
 from pathlib import Path, PurePath
 from typing import Self
 
@@ -25,6 +26,17 @@ from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def names_leading_to(directory: PurePath, paths: Iterable[PurePath]) -> frozenset[str]:
+    """The entries of a directory that are, or hold, one of these paths."""
+
+    depth = len(directory.parts)
+    return frozenset(
+        path.parts[depth]
+        for path in paths
+        if len(path.parts) > depth and path.parts[:depth] == directory.parts
+    )
 
 
 class CurrentFilePolicy(BaseModel):
@@ -91,6 +103,15 @@ class CurrentFilePolicy(BaseModel):
     def protects_nothing_in(self, directory: PurePath) -> bool:
         """Whether no protected path is, holds or lies in this directory."""
 
+        return self.protected_names_in(directory) == frozenset()
+
+    def protected_names_in(self, directory: PurePath) -> frozenset[str] | None:
+        """The entries of a directory that are, or lead to, a protected path.
+
+        `None` when the directory is itself inside a protected path, so every
+        entry is. Any other entry is read as its directory is.
+        """
+
         private = self.lineage.instance_private_root
         roots = (
             *protected_path_roots(
@@ -98,10 +119,9 @@ class CurrentFilePolicy(BaseModel):
             ),
             *(PurePath(root) for root in self.lineage.protected_read_roots),
         )
-        return not any(
-            root.is_relative_to(directory) or directory.is_relative_to(root)
-            for root in roots
-        )
+        if any(directory.is_relative_to(root) for root in roots):
+            return None
+        return names_leading_to(directory, roots)
 
     def resolve(
         self,

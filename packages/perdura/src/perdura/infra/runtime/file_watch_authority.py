@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+import time
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    asynccontextmanager,
+    contextmanager,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path, PurePosixPath
-from typing import Protocol
+from itertools import islice
+from pathlib import Path, PurePath, PurePosixPath
+from typing import Final, Protocol
 from uuid import uuid4
 
 import anyio
@@ -144,6 +151,24 @@ class FileWatchEntry(FileWatchObservation):
     name: str
 
 
+def _observed(descriptor: int) -> FileWatchObservation:
+    information = os.fstat(descriptor)
+    return FileWatchObservation(
+        size=information.st_size,
+        mtime_ns=information.st_mtime_ns,
+        ctime_ns=information.st_ctime_ns,
+        is_directory=stat.S_ISDIR(information.st_mode),
+        is_symlink=stat.S_ISLNK(information.st_mode),
+    )
+
+
+# How long the notification census reads one directory under one acquisition.
+# Admission waits for that long, never the event loop, which a worker thread
+# leaves free. A page holds about 32 entries when each is decided on its own
+# and some thousands when their directory answers for them.
+_PAGE_SECONDS: Final = 0.05
+
+
 @dataclass(frozen=True)
 class FileWatchListing:
     """One census directory's names, and how many were read, across a yield.
@@ -174,20 +199,23 @@ class AuthorizedFileWatchSource(Protocol):
     @property
     def notification_root(self) -> NativeNotificationRoot: ...
     def observe(self, relative: str) -> FileWatchObservation | None: ...
-    def list_directory(
+    async def list_directory(
         self, relative: str, *, limit: int
     ) -> tuple[FileWatchEntry, ...]: ...
-    def borrow_directory(self, relative: str = "") -> AbstractContextManager[int]: ...
-    def borrow_entry(self, relative: str) -> AbstractContextManager[int]: ...
-    def notification_page(
+    async def duplicate_entries(
         self,
         relative: str,
+        names: Iterable[str],
         *,
-        watch_directory: Callable[[int], None],
-        limit: int | None,
+        limit: int,
+        release: ExitStack,
+    ) -> dict[str, int]: ...
+    def borrow_directory(self, relative: str = "") -> AbstractContextManager[int]: ...
+    async def notification_page(
+        self, relative: str, *, watch_directory: Callable[[int], None]
     ) -> FileWatchPage: ...
-    def notification_page_after(
-        self, listing: FileWatchListing, *, limit: int | None
+    async def notification_page_after(
+        self, listing: FileWatchListing
     ) -> FileWatchPage | None: ...
     def notification_observe(self, relative: str) -> FileWatchObservation | None: ...
     @property
@@ -231,6 +259,20 @@ class _WatchResource:
     storage_profile: SandboxProfile
     token: str = field(default_factory=lambda: uuid4().hex)
     directories: dict[str, FilesystemTargetPort] = field(default_factory=dict)
+    # While an observation holds this source, a worker thread may read through
+    # it, so a release meanwhile closes it only when the observation ends.
+    held: bool = False
+    released: bool = False
+
+    def release(self) -> None:
+        self.released = True
+        if not self.held:
+            self.close()
+
+    def end_observation(self) -> None:
+        self.held = False
+        if self.released:
+            self.close()
 
     def close(self) -> None:
         for directory in self.directories.values():
@@ -294,7 +336,6 @@ class _AuthorizedWatch:
     resource: _WatchResource
     policy: CurrentFilePolicy
     ownership: tuple[PermissionRequirement, ...]
-    coordinator: ContextAdmissionCoordinator
     active: bool = True
 
     @property
@@ -320,9 +361,10 @@ class _AuthorizedWatch:
         )
 
     def _current(self) -> None:
+        # `active` ends with the admission hold this source was authorized
+        # under. A worker thread reads for the task that holds it.
         if not self.active:
             raise PermissionError("File watch observation scope has ended")
-        self.coordinator.require_held()
         self.resource.lease.require_current()
 
     @contextmanager
@@ -402,6 +444,20 @@ class _AuthorizedWatch:
         finally:
             target.close()
 
+    @staticmethod
+    @contextmanager
+    def _readable(target: FilesystemTargetPort, route: VerifiedRoute) -> Iterator[int]:
+        # The borrowed descriptor is locked for this thread, and a worker
+        # thread reads beneath it, so only the opening happens under the lock.
+        with target.borrow_descriptor(route) as descriptor:
+            readable = os.open(
+                ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=descriptor
+            )
+        try:
+            yield readable
+        finally:
+            os.close(readable)
+
     @contextmanager
     def _notification_directory(
         self, relative: str
@@ -410,50 +466,38 @@ class _AuthorizedWatch:
             target,
             route,
         ):
-            with target.borrow_descriptor(route) as descriptor:
-                if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
-                    raise NotADirectoryError(relative)
-                readable = os.open(
-                    ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=descriptor
-                )
-                try:
-                    yield target, readable
-                finally:
-                    os.close(readable)
+            with self._readable(target, route) as readable:
+                yield target, readable
 
-    def notification_page(
-        self,
-        relative: str,
-        *,
-        watch_directory: Callable[[int], None],
-        limit: int | None,
+    async def notification_page(
+        self, relative: str, *, watch_directory: Callable[[int], None]
     ) -> FileWatchPage:
-        """The first `limit` authorized entries of one directory, and the rest.
+        """The first authorized entries of one directory, and what is left.
 
         The directory is fully acquired, its route, lease and storage boundary
-        checked, and armed before its names are listed; its first `limit`
-        entries are read, and the acquisition is checked again after the last,
-        any failure of that closing check discarding the page. Inside it each
-        entry is read beneath the held directory and decided afresh. With no
-        limit the page holds the whole listing.
+        checked, and armed before its names are listed. A worker thread reads
+        its entries for one `_PAGE_SECONDS`, and the acquisition is checked
+        again after the last, any failure of that closing check discarding the
+        page.
         """
         with self._notification_directory(relative) as (parent, descriptor):
             watch_directory(descriptor)
-            information = os.fstat(descriptor)
-            with os.scandir(descriptor) as listing:
-                names = tuple(entry.name for entry in listing)
-            return self._notification_names(
-                parent,
-                FileWatchListing(
-                    relative=relative,
-                    identity=(information.st_dev, information.st_ino),
-                    names=names,
-                ),
-                limit,
-            )
 
-    def notification_page_after(
-        self, listing: FileWatchListing, *, limit: int | None
+            def read() -> FileWatchPage:
+                information = os.fstat(descriptor)
+                return self._notification_names(
+                    parent,
+                    FileWatchListing(
+                        relative=relative,
+                        identity=(information.st_dev, information.st_ino),
+                        names=tuple(os.listdir(descriptor)),
+                    ),
+                )
+
+            return await run_sync(read)
+
+    async def notification_page_after(
+        self, listing: FileWatchListing
     ) -> FileWatchPage | None:
         """The next page of a listing, under a fresh acquisition of its directory.
 
@@ -464,164 +508,117 @@ class _AuthorizedWatch:
             information = os.fstat(descriptor)
             if (information.st_dev, information.st_ino) != listing.identity:
                 return None
-            return self._notification_names(parent, listing, limit)
+            return await run_sync(self._notification_names, parent, listing)
 
     def _notification_names(
-        self,
-        parent: FilesystemTargetPort,
-        listing: FileWatchListing,
-        limit: int | None,
+        self, parent: FilesystemTargetPort, listing: FileWatchListing
     ) -> FileWatchPage:
-        end = len(listing.names) if limit is None else listing.start + limit
-        names = listing.names[listing.start : end]
         entries: list[FileWatchEntry] = []
-        for name in names:
+        started = time.monotonic()
+        read = listing.start
+        apart = self._names_apart(parent, listing.relative)
+        for name in listing.names[listing.start :]:
             try:
-                observed = self._notification_child(parent, listing.relative, name)
+                observed = self._read_child(
+                    parent, listing.relative, name, apart, _observed, notification=True
+                )
             except (
                 PermissionError,
                 PermissionDeniedError,
                 PermissionUnavailableError,
             ):
-                continue
+                observed = None
             if observed is not None:
                 entries.append(FileWatchEntry(name=name, **observed.model_dump()))
+            read += 1
+            if time.monotonic() - started >= _PAGE_SECONDS:
+                break
         return FileWatchPage(
             entries=tuple(entries),
-            rest=replace(listing, start=end) if end < len(listing.names) else None,
+            rest=replace(listing, start=read) if read < len(listing.names) else None,
         )
 
-    def _notification_child(
-        self, parent: FilesystemTargetPort, relative: str, name: str
-    ) -> FileWatchObservation | None:
-        """One census entry, decided now from a read beneath its held directory.
+    def _names_apart(
+        self, parent: FilesystemTargetPort, relative: str
+    ) -> frozenset[str] | None:
+        """The entries of a held directory to decide on their own, `None` for all.
 
-        The same decision the full acquisition makes, in its order: the
-        requested object's deny, the storage boundary, then READ on the entry
-        itself with its aliases. Only the route walk is replaced, by the
-        directory the caller holds and re-proves after the listing. A link, or
-        a source that cannot read beneath a held directory, takes the full
-        acquisition.
+        The directory was acquired and decided under this policy, and a file
+        read is refused only by a protected path or a storage boundary. An
+        entry that leads to neither, nor to another source, is decided with it.
         """
-        child = str(PurePosixPath(relative) / name)
         lease = self.resource.lease
         if not isinstance(lease, RetainedFilesystemDirectory) or not isinstance(
             parent, HeldFilesystemTarget
         ):
-            return self._observe(child, notification=True)
-        if not self.active:
-            raise PermissionError("File watch observation scope has ended")
-        self.coordinator.require_held()
-        aliases = tuple(
-            _object(alias, FilesystemObjectExtent.EXACT)
-            for alias in self.resource.proof.aliases
+            return None
+        apart = lease.names_apart(
+            parent, relative, storage_profile=self.resource.storage_profile
         )
+        if apart is None:
+            return None
+        requested = lease.requested_child_identity(parent._path.canonical_path)
+        for path in (parent.identity.path, requested.path):
+            protected = self.policy.protected_names_in(PurePath(path))
+            if protected is None:
+                return None
+            apart |= protected
+        return apart
 
-        def veto(identity: FilesystemIdentity) -> None:
-            requirement = PermissionRequirement(
-                object=_object(identity, FilesystemObjectExtent.EXACT),
-                level=PermissionLevel.READ,
-            )
-            decision = self.policy.resolve(
-                (requirement,),
-                ownership=self.ownership,
-                refusal_aliases=((requirement, aliases),),
-            )
-            if decision.denied:
-                raise PermissionDeniedError(
-                    decision.denied,
-                    writable_roots_only=decision.writable_roots_only,
-                    refusal=decision.refusal,
-                )
+    def _read_child[T](
+        self,
+        parent: FilesystemTargetPort,
+        relative: str,
+        name: str,
+        apart: frozenset[str] | None,
+        read: Callable[[int], T],
+        *,
+        notification: bool = False,
+    ) -> T | None:
+        """Read one entry of a held directory, `None` when it is gone.
 
+        The caller proves the directory again after the last entry. An entry
+        `apart` names, and every link, takes a full acquisition of its own.
+        """
+        lease = self.resource.lease
         try:
-            held = lease.held_child(
-                parent,
-                relative,
-                name,
-                storage_profile=self.resource.storage_profile,
-                proposal_veto=veto,
-            )
+            if (
+                apart is not None
+                and name not in apart
+                and isinstance(lease, RetainedFilesystemDirectory)
+                and isinstance(parent, HeldFilesystemTarget)
+            ):
+                opened = lease.open_child(parent, name)
+                if opened is not None:
+                    try:
+                        return read(opened)
+                    finally:
+                        os.close(opened)
+            with self._target(
+                str(PurePosixPath(relative) / name), notification=notification
+            ) as (target, route):
+                with target.borrow_descriptor(route) as descriptor:
+                    return read(descriptor)
         except (FileNotFoundError, NotADirectoryError):
             return None
-        if (
-            held.information is None
-            or held.identity is None
-            or held.requested_identity is None
-        ):
-            return self._observe(child, notification=True)
-        requirement = PermissionRequirement(
-            object=_object(held.identity, FilesystemObjectExtent.EXACT),
-            level=PermissionLevel.READ,
-        )
-        decision = self.policy.resolve(
-            (requirement,),
-            ownership=self.ownership,
-            refusal_aliases=(
-                (
-                    requirement,
-                    tuple(
-                        dict.fromkeys(
-                            (
-                                _object(
-                                    held.requested_identity,
-                                    FilesystemObjectExtent.EXACT,
-                                ),
-                                *(
-                                    _object(identity, FilesystemObjectExtent.EXACT)
-                                    for identity in lease.alias_identities
-                                ),
-                            )
-                        )
-                    ),
-                ),
-            ),
-        )
-        if decision.denied:
-            raise PermissionDeniedError(
-                decision.denied,
-                writable_roots_only=decision.writable_roots_only,
-                refusal=decision.refusal,
-            )
-        if decision.missing:
-            raise PermissionUnavailableError(decision.missing)
-        information = held.information
-        return FileWatchObservation(
-            size=information.st_size,
-            mtime_ns=information.st_mtime_ns,
-            ctime_ns=information.st_ctime_ns,
-            is_directory=stat.S_ISDIR(information.st_mode),
-            is_symlink=False,
-        )
 
     def notification_observe(self, relative: str) -> FileWatchObservation | None:
         return self._observe(relative, notification=True)
 
     @contextmanager
     def borrow_directory(self, relative: str = "") -> Iterator[int]:
+        with self._directory(relative) as (_, readable):
+            yield readable
+
+    @contextmanager
+    def _directory(self, relative: str) -> Iterator[tuple[FilesystemTargetPort, int]]:
         self._proposal(relative, FilesystemObjectExtent.DIRECTORY)
         target = self.resource.directory(relative)
         with self._admit(target, FilesystemObjectExtent.DIRECTORY) as route:
-            with target.borrow_descriptor(route) as descriptor:
-                readable = os.open(
-                    ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=descriptor
-                )
-                try:
-                    yield readable
-                finally:
-                    os.close(readable)
+            with self._readable(target, route) as readable:
+                yield target, readable
             target.observe_route()
             self._current()
-
-    @contextmanager
-    def borrow_entry(self, relative: str) -> Iterator[int]:
-        with self._target(relative) as (target, route):
-            with target.borrow_descriptor(route) as descriptor:
-                if stat.S_ISLNK(os.fstat(descriptor).st_mode):
-                    raise PermissionError(
-                        "File watch entries do not follow symbolic links"
-                    )
-                yield descriptor
 
     def _observe(
         self, relative: str, *, notification: bool = False
@@ -632,38 +629,69 @@ class _AuthorizedWatch:
                 route,
             ):
                 with target.borrow_descriptor(route) as descriptor:
-                    observed = os.fstat(descriptor)
-                    return FileWatchObservation(
-                        size=observed.st_size,
-                        mtime_ns=observed.st_mtime_ns,
-                        ctime_ns=observed.st_ctime_ns,
-                        is_directory=stat.S_ISDIR(observed.st_mode),
-                        is_symlink=stat.S_ISLNK(observed.st_mode),
-                    )
+                    return _observed(descriptor)
         except (FileNotFoundError, NotADirectoryError):
             return None
 
     def observe(self, relative: str) -> FileWatchObservation | None:
         return self._observe(relative)
 
-    def list_directory(
+    async def list_directory(
         self, relative: str, *, limit: int
     ) -> tuple[FileWatchEntry, ...]:
+        """At most `limit` + 1 entries of one directory, read in a worker thread."""
         if limit < 0:
             raise ValueError("File watch listing limit must be nonnegative")
-        entries: list[FileWatchEntry] = []
-        with self.borrow_directory(relative) as descriptor:
-            with os.scandir(descriptor) as listing:
-                for entry in listing:
-                    child = str(PurePosixPath(relative) / entry.name)
-                    observed = self.observe(child)
-                    if observed is not None:
-                        entries.append(
-                            FileWatchEntry(name=entry.name, **observed.model_dump())
-                        )
-                    if len(entries) > limit:
-                        break
-        return tuple(entries)
+        with self._directory(relative) as (parent, descriptor):
+
+            def read() -> tuple[FileWatchEntry, ...]:
+                with os.scandir(descriptor) as listing:
+                    observed = self._children(
+                        parent, relative, (entry.name for entry in listing), _observed
+                    )
+                    return tuple(
+                        FileWatchEntry(name=name, **entry.model_dump())
+                        for name, entry in islice(observed, limit + 1)
+                    )
+
+            return await run_sync(read)
+
+    async def duplicate_entries(
+        self,
+        relative: str,
+        names: Iterable[str],
+        *,
+        limit: int,
+        release: ExitStack,
+    ) -> dict[str, int]:
+        """A descriptor of each named entry but links, at most `limit` of them.
+
+        `release` closes every descriptor this opens.
+        """
+
+        def duplicate(descriptor: int) -> int | None:
+            if stat.S_ISLNK(os.fstat(descriptor).st_mode):
+                return None
+            duplicated = os.dup(descriptor)
+            release.callback(os.close, duplicated)
+            return duplicated
+
+        with self._directory(relative) as (parent, _):
+            opened = self._children(parent, relative, names, duplicate)
+            return await run_sync(lambda: dict(islice(opened, limit)))
+
+    def _children[T](
+        self,
+        parent: FilesystemTargetPort,
+        relative: str,
+        names: Iterable[str],
+        read: Callable[[int], T | None],
+    ) -> Iterator[tuple[str, T]]:
+        apart = self._names_apart(parent, relative)
+        for name in names:
+            value = self._read_child(parent, relative, name, apart, read)
+            if value is not None:
+                yield name, value
 
 
 @dataclass
@@ -1106,7 +1134,7 @@ class FileWatchAuthority:
             refusal_aliases=((requirement, aliases),),
         )
         return (
-            _AuthorizedWatch(resource, policy, ownership, self.coordinator)
+            _AuthorizedWatch(resource, policy, ownership)
             if decision.permits_effect
             else None
         )
@@ -1166,6 +1194,7 @@ class FileWatchAuthority:
                             ),
                         )
                         if source is not None:
+                            source.resource.held = True
                             selected[subscription_id] = source
                     except (OSError, ValueError):
                         continue
@@ -1173,6 +1202,7 @@ class FileWatchAuthority:
             finally:
                 for source in selected.values():
                     source.active = False
+                    source.resource.end_observation()
 
     async def _with_flags_of(
         self, state: ContextState, run_id: RunId | None
@@ -1263,7 +1293,7 @@ class FileWatchAuthority:
     def release(self, context_id: ContextId, subscription_id: SubscriptionId) -> None:
         resource = self._resources.pop((context_id, subscription_id), None)
         if resource is not None:
-            resource.close()
+            resource.release()
 
     def close_context(self, context_id: ContextId) -> None:
         for key in tuple(self._resources):
