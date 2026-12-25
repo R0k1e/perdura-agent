@@ -374,7 +374,9 @@ async def test_checking_contents_lists_kept_and_dropped_parts_without_importing(
 
     contents = (
         await use_cases.dashboard_inspect_external_plugin(
-            boundary_context(), candidate_id=candidates["review-tools"].candidate_id
+            boundary_context(),
+            runtime,
+            candidate_id=candidates["review-tools"].candidate_id,
         )
     ).unwrap()
 
@@ -404,7 +406,7 @@ async def test_checking_contents_of_an_unsupported_candidate_is_refused(
     candidates = await _candidates(use_cases, runtime)
 
     contents = await use_cases.dashboard_inspect_external_plugin(
-        boundary_context(), candidate_id=candidates["from-npm"].candidate_id
+        boundary_context(), runtime, candidate_id=candidates["from-npm"].candidate_id
     )
 
     assert isinstance(contents, Failure)

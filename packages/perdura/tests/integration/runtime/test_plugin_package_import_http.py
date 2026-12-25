@@ -13,6 +13,7 @@ import shlex
 import shutil
 import socket
 import zipfile
+from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -522,11 +523,21 @@ def test_foreign_layouts_are_normalized_and_admitted_with_warning_projection(
         assert _catalog_versions(client, "sample-claude") == ("1.0.0",)
 
 
-def _put_fake_codex_cli_on_path(tmp_path: Path, monkeypatch) -> None:
-    """Fake `claude`/`codex` CLIs: Codex lists one installed `sample-codex`."""
+def _put_fake_codex_cli_on_path(
+    tmp_path: Path, monkeypatch, *, native: dict[str, str] | None = None
+) -> None:
+    """Fake `claude`/`codex` CLIs: Codex lists one installed `sample-codex`.
+
+    With `native` its directory holds those files instead of a Codex layout.
+    """
 
     source = tmp_path / "sources" / "installed-codex"
-    _foreign_codex_package_bytes(source)
+    if native is None:
+        _foreign_codex_package_bytes(source)
+    for relative, content in (native or {}).items():
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
     bin_root = tmp_path / "bin"
     _write_cli_json(bin_root, "claude", [])
     _write_cli_json(
@@ -621,6 +632,109 @@ def test_installed_external_candidates_can_be_selected_and_imported(
         assert result[0]["receipt"]["name"] == "sample-codex"
         assert result[0]["receipt"]["status"] == PluginAdmissionStatus.INSTALLED.value
         assert _catalog_versions(client, "sample-codex") == ("1.0.0",)
+
+
+def _native_manifest(**extension: object) -> str:
+    return json.dumps(
+        {
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "sample-codex",
+            "version": "1.0.0",
+            "description": "A package in the format of this Host.",
+            "extensions": {"dev.perdura": {"abi": 1, **extension}},
+        }
+    )
+
+
+_SKILL = "---\nname: lint\ndescription: Lint the change.\n---\nRun the linter.\n"
+
+
+def _previewed_and_imported(
+    client: TestClient, after_preview: Callable[[], None] = lambda: None
+) -> tuple[httpx.Response, dict[str, object]]:
+    found = client.get(
+        "/ui-api/v1/plugins/import/candidates",
+        params={"query": "sample-codex", "kind": "installed"},
+    )
+    [candidate] = found.json()["candidates"]
+    chosen = candidate["candidate_id"]
+    preview = client.get(
+        "/ui-api/v1/plugins/import/contents", params={"candidate_id": chosen}
+    )
+    after_preview()
+    assert _catalog_versions(client, "sample-codex") == ()
+    imported = client.post(
+        "/ui-api/v1/plugins/import/selected",
+        json={"candidate_ids": [chosen]},
+        headers={"Idempotency-Key": "import-native"},
+    )
+    assert imported.status_code == 200, imported.text
+    [result] = imported.json()["results"]
+    return preview, result
+
+
+@pytest.mark.parametrize(
+    "extra", ["dashboard/index.html", "commands/list.md"], ids=["page", "command"]
+)
+def test_a_preview_states_the_refusal_of_the_import(
+    tmp_path: Path, monkeypatch, extra: str
+) -> None:
+    """A native package names its App; files of one without it are refused."""
+
+    _put_fake_codex_cli_on_path(
+        tmp_path,
+        monkeypatch,
+        native={
+            "plugin.json": _native_manifest(),
+            "skills/lint/SKILL.md": _SKILL,
+            extra: "Extra",
+        },
+    )
+    with open_test_http_sync_client(
+        create_test_http_app(tmp_path / "instance")
+    ) as client:
+        preview, result = _previewed_and_imported(client)
+        assert preview.status_code == 400, preview.text
+        stated = preview.json()["detail"]["message"]
+        assert "App assets require a UI declaration." in stated
+        assert result["receipt"] is None
+        assert result["error"] == stated
+        assert _catalog_versions(client, "sample-codex") == ()
+
+
+def test_a_preview_of_an_importable_package_runs_none_of_its_code(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ran = tmp_path / "ran"
+    _put_fake_codex_cli_on_path(
+        tmp_path,
+        monkeypatch,
+        native={
+            "plugin.json": _native_manifest(
+                entrypoint="dev.perdura/plugin.py:register"
+            ),
+            "skills/lint/SKILL.md": _SKILL,
+            "dev.perdura/plugin.py": (
+                "from pathlib import Path\n\n"
+                f"Path({str(ran)!r}).touch()\n\n\n"
+                "def register(ctx):\n    return None\n"
+            ),
+        },
+    )
+    with open_test_http_sync_client(
+        create_test_http_app(tmp_path / "instance")
+    ) as client:
+
+        def nothing_ran() -> None:
+            assert not ran.exists()
+
+        preview, result = _previewed_and_imported(client, nothing_ran)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["kept"] == [{"kind": "skill", "name": "lint"}]
+        assert result["error"] is None, result
+        assert _catalog_versions(client, "sample-codex") == ("1.0.0",)
+        # Only the admission of the import ran the package.
+        assert ran.exists()
 
 
 def test_the_candidate_route_reports_exactly_the_installed_and_marketplace_sources(

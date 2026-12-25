@@ -253,7 +253,7 @@ async def inspect_external_plugin_contents(
     return await invoke_application(
         request,
         services.plugins.dashboard_inspect_external_plugin(
-            context, candidate_id=candidate_id
+            context, services.runtime, candidate_id=candidate_id
         ),
     )
 
