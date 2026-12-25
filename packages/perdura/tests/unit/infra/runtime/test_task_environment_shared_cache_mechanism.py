@@ -436,6 +436,9 @@ def test_a_build_its_stopping_host_cancels_goes_to_the_waiter(tmp_path: Path) ->
             raise AssertionError("a cancelled build went on")
 
         async def complete() -> Path:
+            # Under the lock the stopped build gave up, before this one publishes
+            # into the directory both caches share.
+            assert not caches["stopped"].entry(identity).exists()
             staging = caches["waiting"].open_staging(identity)
             staging.mkdir()
             return caches["waiting"].publish(staging, identity)
@@ -446,7 +449,6 @@ def test_a_build_its_stopping_host_cancels_goes_to_the_waiter(tmp_path: Path) ->
                 pytest.raises(TaskEnvironmentUnavailable, match="Host stopped"),
             ):
                 await shared_build(caches["stopped"], identity, held)
-            assert not caches["stopped"].entry(identity).exists()
 
         async def waiting() -> None:
             published.append(await shared_build(caches["waiting"], identity, complete))
