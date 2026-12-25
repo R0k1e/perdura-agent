@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
@@ -199,12 +200,13 @@ def _conversation(context_id: ContextId) -> tuple[BaseModel, ...]:
 
 
 async def _runtime(folder: Path, context_id: str) -> _IngressRuntime:
-    return await open_ingress(
+    opened = await open_ingress(
         folder,
         _gateway_profile(),
         {ContextId(context_id): _conversation(ContextId(context_id))},
         runtime=_IngressRuntime,
     )
+    return cast(_IngressRuntime, opened)
 
 
 async def _webhook_runtime_and_message(

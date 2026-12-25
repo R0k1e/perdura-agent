@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import anyio
 import httpx
@@ -291,7 +292,7 @@ class _RecordedResources(ResourceApplicationService):
         owner: ResourceApplicationService,
         registered: list[tuple[IdempotencyKey, bytes, MediaType, ResourceId]],
     ) -> None:
-        self._owner, self._registered = owner, registered
+        self._owner, self._recorded = owner, registered
 
     async def register(
         self,
@@ -307,7 +308,7 @@ class _RecordedResources(ResourceApplicationService):
             media_type=media_type,
             occurred_at=occurred_at,
         )
-        self._registered.append((idempotency_key, data, media_type, resource_id))
+        self._recorded.append((idempotency_key, data, media_type, resource_id))
         return resource_id
 
 
@@ -368,7 +369,10 @@ async def _closes_contexts():
 async def _runtime(
     folder: Path, contexts: dict[ContextId, tuple[BaseModel, ...]]
 ) -> _GatewayRuntime:
-    runtime = await open_ingress(folder, _profile(), contexts, runtime=_GatewayRuntime)
+    runtime = cast(
+        _GatewayRuntime,
+        await open_ingress(folder, _profile(), contexts, runtime=_GatewayRuntime),
+    )
     _OPENED.append(runtime)
     return runtime
 
