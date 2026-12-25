@@ -317,6 +317,19 @@ async function readerScrollsUpUntil(container: HTMLElement, selector: string): P
   throw new Error(`No row matching ${selector} came into view`);
 }
 
+/** Gives each row its box in the viewport, below a bar of `barHeight` over the rows. */
+function placeRows(barHeight = 0) {
+  return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const viewport = this.closest<HTMLElement>(".agent-thread-viewport");
+    const row = this.closest<HTMLElement>("[data-index]");
+    const offset = row?.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
+    const placed = offset === undefined ? 0 : Number(offset) - (viewport?.scrollTop ?? 0);
+    const top = this.classList.contains("chat-flow-window") ? barHeight : placed;
+    const height = isViewport(this) ? measuredViewportHeight : isMeasuredRow(this) ? declaredRowHeight(this) : 0;
+    return { top, bottom: top + height, left: 0, right: VIEWPORT_WIDTH, width: VIEWPORT_WIDTH, height, x: 0, y: top, toJSON: () => ({}) };
+  });
+}
+
 // Where a row sits relative to the viewport's top edge: the offset its
 // positioned box was given, less how far the viewport is scrolled.
 function rowTop(container: HTMLElement, element: Element): number {
@@ -797,6 +810,109 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await unmount(harness);
   });
 
+  it("reaches a located message below rows taller than estimated and a late bar above them", async () => {
+    // The bar over the rows gets its height in the commit that locates.
+    const geometry = placeRows(45);
+    const above = messages("above-target", 40, 1);
+    for (const event of above) {
+      declaredMessageHeights.set(event.messageId, VIEWPORT_HEIGHT);
+    }
+    const onMessageLocated = vi.fn();
+    const harness = await mount(surfaceProps({
+      events: [...above, ...messages("late-bar", 40, 100)],
+      onMessageLocated,
+      scrollToMessageId: "late-bar-10",
+    }));
+    const target = requireMessageRow(harness.container, "late-bar-10");
+    expect(isFullyVisible(harness.container, target)).toBe(true);
+    expect(target.classList.contains("is-jump-target")).toBe(true);
+    expect(onMessageLocated).toHaveBeenCalledWith("late-bar-10");
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
+  // One render of a link whose target lies below rows taller than estimated:
+  // the first scroll has ended short and the row is not there yet.
+  async function halfWayToALinkedMessage(prefix: string) {
+    const geometry = placeRows(45);
+    const above = messages(`${prefix}-above`, 40, 1);
+    for (const event of above) {
+      declaredMessageHeights.set(event.messageId, VIEWPORT_HEIGHT);
+    }
+    const onMessageLocated = vi.fn();
+    const events = [...above, ...messages(prefix, 40, 1_000)];
+    const props = (overrides: Partial<SurfaceProps>) =>
+      surfaceProps({ events, onMessageLocated, resetKey: prefix, ...overrides });
+    const harness = await mount(props({}));
+    await readerScrollsTo(harness.container, 0);
+    await act(async () => {
+      harness.root.render(<ChannelChatSurface {...props({ scrollToMessageId: `${prefix}-10` })} />);
+    });
+    expect(messageRow(harness.container, `${prefix}-10`)).toBeNull();
+    expect(onMessageLocated).not.toHaveBeenCalled();
+    return { events, geometry, harness, onMessageLocated, props };
+  }
+
+  it.each(["wheel", "touchstart", "pointerdown", "keydown"])(
+    "lets the reader's %s win over a linked message still on its way",
+    async (input) => {
+      const { events, geometry, harness, onMessageLocated, props } = await halfWayToALinkedMessage(`reader-${input}`);
+      const { container } = harness;
+      const viewport = viewportOf(container);
+      await act(async () => {
+        viewport.dispatchEvent(new Event(input, { bubbles: true }));
+      });
+      await readerScrollsTo(container, 700);
+      const kept = firstVisibleMessage(container).dataset.chatMessageId ?? "";
+      const top = rowTop(container, requireMessageRow(container, kept));
+
+      // Neither the link nor the newest message takes the position back.
+      await rerender(harness, props({
+        events: [...events, messageEvent(`reader-${input}-arrived`, 50_000)],
+        scrollToMessageId: `reader-${input}-10`,
+      }));
+      expect(rowTop(container, requireMessageRow(container, kept))).toBe(top);
+      expect(container.querySelector(".is-jump-target")).toBeNull();
+      expect(onMessageLocated).toHaveBeenCalledTimes(1);
+      await unmount(harness);
+      geometry.mockRestore();
+    },
+  );
+
+  it("gives up a linked message whose row leaves the conversation on the way", async () => {
+    const { events, geometry, harness, onMessageLocated, props } = await halfWayToALinkedMessage("leaves");
+    const { container } = harness;
+    const scrollToMessageId = "leaves-10";
+    const remaining = events.filter((event) => event.messageId !== scrollToMessageId);
+    await rerender(harness, props({ events: remaining, scrollToMessageId }));
+    expect(onMessageLocated).toHaveBeenCalledTimes(1);
+
+    const top = viewportOf(container).scrollTop;
+    await rerender(harness, props({
+      events: [...remaining, messageEvent("leaves-arrived", 50_000)],
+      scrollToMessageId,
+    }));
+    expect(viewportOf(container).scrollTop).toBe(top);
+    await readerScrollsTo(container, 700);
+    const kept = firstVisibleMessage(container);
+    const keptTop = rowTop(container, kept);
+    await settle(container);
+    expect(rowTop(container, kept)).toBe(keptTop);
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
+  it("reaches a linked message near the foot while the rows below it grow", async () => {
+    const { geometry, harness, props } = await halfWayToALinkedMessage("foot");
+    const { container } = harness;
+    await rerender(harness, props({ scrollToMessageId: "foot-39" }));
+    const target = requireMessageRow(container, "foot-39");
+    expect(isFullyVisible(container, target)).toBe(true);
+    expect(target.classList.contains("is-jump-target")).toBe(true);
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
   it("reveals the beginning of a located message taller than its viewport", async () => {
     declaredMessageHeights.set("tall-target-40", VIEWPORT_HEIGHT + 200);
     const onMessageLocated = vi.fn();
@@ -813,14 +929,7 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
   });
 
   it("keeps a located row reachable as the viewport shrinks, until the reader scrolls", async () => {
-    const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const viewport = this.closest<HTMLElement>(".agent-thread-viewport");
-      const row = this.closest<HTMLElement>("[data-index]");
-      const offset = row?.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
-      const top = offset === undefined ? 0 : Number(offset) - (viewport?.scrollTop ?? 0);
-      const height = isViewport(this) ? measuredViewportHeight : isMeasuredRow(this) ? declaredRowHeight(this) : 0;
-      return { top, bottom: top + height, left: 0, right: VIEWPORT_WIDTH, width: VIEWPORT_WIDTH, height, x: 0, y: top, toJSON: () => ({}) };
-    });
+    const geometry = placeRows();
     const harness = await mount(surfaceProps({
       events: messages("resize-target", 100, 1),
       scrollToMessageId: "resize-target-40",

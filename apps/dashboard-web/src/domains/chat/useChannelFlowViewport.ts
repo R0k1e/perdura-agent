@@ -172,14 +172,23 @@ export function useChannelFlowViewport({
   // that write emits is not mistaken for the reader scrolling.
   const programmaticScrollTopRef = useRef<number | null>(null);
   // A row found in the conversation and scrolled to, waiting to be mounted so
-  // it can be marked and acknowledged.
+  // it can be marked and acknowledged. While it waits, it alone owns the scroll
+  // position; any input of the reader ends it. `target` is the offset it was
+  // last scrolled to.
   const revealRef = useRef<{
     itemKey: string;
     locatedMessageId: string | null;
     mark: "is-jump-target" | "is-flash";
+    target: number | null;
   } | null>(null);
   const locateHandledRef = useRef<string | null>(null);
-  const revealedItemKeyRef = useRef<string | null>(null);
+  // The row last revealed and the element that carries its mark, until the
+  // reader scrolls.
+  const revealedRef = useRef<{
+    itemKey: string;
+    mark: "is-jump-target" | "is-flash";
+    element: Element | null;
+  } | null>(null);
   const scrollToMessageIdRef = useRef(scrollToMessageId);
   scrollToMessageIdRef.current = scrollToMessageId;
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
@@ -390,6 +399,9 @@ export function useChannelFlowViewport({
       return;
     }
     heldRestoreRef.current = null;
+    revealRef.current = null;
+    revealedRef.current = null;
+    virtualizer.cancelScroll();
     writeScrollTop(viewportNode.scrollHeight);
     recordPinnedToBottom(true);
   }
@@ -406,10 +418,40 @@ export function useChannelFlowViewport({
       return;
     }
     heldRestoreRef.current = null;
+    olderScrollAnchorRef.current = null;
+    recordPinnedToBottom(false);
     virtualizer.scrollToIndex(index, { align: item.size >= viewportNode.clientHeight ? "start" : "center" });
-    recordPinnedToBottom(isPinnedToViewportBottom(viewportNode));
-    revealRef.current = { itemKey: String(item.key), ...request };
+    revealRef.current = { itemKey: String(item.key), target: null, ...request };
     setRevealTick((tick) => tick + 1);
+  }
+
+  // Ends a reveal that has not reached its row, and leaves the position where
+  // it is. A located Message counts as handled, so nothing scrolls to it later.
+  function endPendingReveal() {
+    const reveal = revealRef.current;
+    if (reveal === null) return;
+    revealRef.current = null;
+    virtualizer.cancelScroll();
+    if (viewportRef.current !== null) {
+      recordPinnedToBottom(isPinnedToViewportBottom(viewportRef.current));
+      readingAnchorRef.current = pinnedToBottomRef.current ? null : currentReadingAnchor();
+    }
+    if (reveal.locatedMessageId !== null) {
+      locateHandledRef.current = reveal.locatedMessageId;
+      onMessageLocated?.(reveal.locatedMessageId);
+    }
+  }
+
+  // A reader who scrolls, touches or types on this surface wins over a reveal
+  // still on its way, and over a request whose row is still being loaded. Their
+  // input says so, not a scroll event: rows measured on the way cause those too.
+  function handleReaderInput() {
+    if (revealRef.current !== null) {
+      endPendingReveal();
+    } else if (scrollToMessageId && locateHandledRef.current !== scrollToMessageId) {
+      locateHandledRef.current = scrollToMessageId;
+      onMessageLocated?.(scrollToMessageId);
+    }
   }
 
   function jumpToNextPending() {
@@ -433,7 +475,7 @@ export function useChannelFlowViewport({
     const ownWrite = programmaticScrollTopRef.current;
     programmaticScrollTopRef.current = null;
     if (ownWrite === null || Math.abs(viewportNode.scrollTop - ownWrite) >= 1) {
-      revealedItemKeyRef.current = null;
+      revealedRef.current = null;
       heldRestoreRef.current = null;
       recordPinnedToBottom(isPinnedToViewportBottom(viewportNode));
       if (olderScrollAnchorRef.current !== null) {
@@ -509,7 +551,7 @@ export function useChannelFlowViewport({
     // A reveal or an older-page anchor belongs to the conversation it was
     // asked in; a locate request for this one is started after this runs.
     revealRef.current = null;
-    revealedItemKeyRef.current = null;
+    revealedRef.current = null;
     locateHandledRef.current = null;
     olderScrollAnchorRef.current = null;
     heldRestoreRef.current = null;
@@ -543,7 +585,7 @@ export function useChannelFlowViewport({
     if (onScrollToLatest === undefined || loading || (viewportRef.current?.clientHeight ?? 0) === 0) return;
     pendingRestoreRef.current = null;
     revealRef.current = null;
-    revealedItemKeyRef.current = null;
+    revealedRef.current = null;
     olderScrollAnchorRef.current = null;
     scrollToBottom();
     onScrollToLatest();
@@ -601,11 +643,12 @@ export function useChannelFlowViewport({
       const viewportNode = viewportRef.current;
       if (
         viewportNode === null ||
+        revealRef.current !== null ||
         olderScrollAnchorRef.current !== null ||
         pendingRestoreRef.current !== null
       ) {
-        // An older page in flight, or a reading position still waiting for its
-        // rows, owns the scroll position until its own restore puts the reader
+        // A reveal on its way, an older page in flight, or a reading position
+        // still waiting for its rows, owns the scroll position until its own restore puts the reader
         // back.
         return;
       }
@@ -675,7 +718,8 @@ export function useChannelFlowViewport({
       return;
     }
     const viewportNode = viewportRef.current;
-    if (viewportNode !== null && !pinnedToBottomRef.current) {
+    // A reveal on its way scrolls to the row's new place itself.
+    if (viewportNode !== null && !pinnedToBottomRef.current && revealRef.current === null) {
       writeScrollTop(viewportNode.scrollTop + margin - scrollMargin);
     }
     setScrollMargin(margin);
@@ -690,47 +734,74 @@ export function useChannelFlowViewport({
       return;
     }
     const element = virtualizer.elementsCache.get(reveal.itemKey);
-    if (element === undefined || !element.isConnected) {
-      return;
-    }
     const viewport = viewportRef.current;
     const index = flowModel.indexByKey.get(reveal.itemKey);
+    if (index === undefined || viewport === null) {
+      // The row left the conversation.
+      endPendingReveal();
+      return;
+    }
+    if (element === undefined || !element.isConnected) {
+      if (viewport.clientHeight === 0) return;
+      // Rows above it measured taller than estimated, or the bar over them got
+      // its height, so the last scroll ended short: go on to where it is now.
+      // A place that no longer changes is scrolled to once; the window drawn
+      // there without the row ends the attempt.
+      const target = virtualizer.getOffsetForIndex(index, "center")?.[0] ?? null;
+      if (target !== reveal.target) {
+        reveal.target = target;
+        virtualizer.scrollToIndex(index, { align: "center" });
+      } else if (Math.abs((virtualizer.scrollOffset ?? 0) - viewport.scrollTop) < 1) {
+        endPendingReveal();
+      }
+      return;
+    }
     const item = index === undefined ? undefined : virtualizer.measurementsCache[index];
-    if (viewport === null || viewport.clientHeight === 0 || index === undefined || item === undefined || !virtualizer.itemSizeCache.has(item.key)) {
+    if (viewport.clientHeight === 0 || item === undefined || !virtualizer.itemSizeCache.has(item.key)) {
       return;
     }
     const measuredSize = virtualizer.itemSizeCache.get(item.key) ?? item.size;
     virtualizer.scrollToIndex(index, { align: measuredSize >= viewport.clientHeight ? "start" : "center" });
-    revealedItemKeyRef.current = reveal.itemKey;
+    revealedRef.current = { itemKey: reveal.itemKey, mark: reveal.mark, element: null };
     alignRevealedElement();
     recordPinnedToBottom(isPinnedToViewportBottom(viewport));
     revealRef.current = null;
-    const target =
-      element.querySelector<HTMLElement>(
-        reveal.mark === "is-jump-target"
-          ? "[data-chat-message-id]"
-          : '[data-chat-bubble-pending="true"]',
-      ) ?? element;
-    target.classList.remove(reveal.mark);
-    // Reflow so re-triggering on the same node restarts the animation.
-    void (target as HTMLElement).offsetWidth;
-    target.classList.add(reveal.mark);
+    markRevealedElement(element);
     if (reveal.locatedMessageId !== null) {
       locateHandledRef.current = reveal.locatedMessageId;
       onMessageLocated?.(reveal.locatedMessageId);
     }
   });
 
+  // Marks the revealed row once per element: while the rows above it are
+  // measured it can leave the window and be mounted again without its mark.
+  function markRevealedElement(element: Element) {
+    const revealed = revealedRef.current;
+    if (revealed === null || revealed.element === element) return;
+    revealed.element = element;
+    const target =
+      element.querySelector<HTMLElement>(
+        revealed.mark === "is-jump-target"
+          ? "[data-chat-message-id]"
+          : '[data-chat-bubble-pending="true"]',
+      ) ?? element;
+    target.classList.remove(revealed.mark);
+    // Reflow so re-triggering on the same node restarts the animation.
+    void (target as HTMLElement).offsetWidth;
+    target.classList.add(revealed.mark);
+  }
+
   // Keep the requested row reachable while its neighbours and the viewport
   // acquire their final geometry. A reader's own scroll releases this anchor.
   function alignRevealedElement(): boolean {
-    const key = revealedItemKeyRef.current;
-    const element = key === null ? undefined : virtualizer.elementsCache.get(key);
+    const revealed = revealedRef.current;
+    const element = revealed === null ? undefined : virtualizer.elementsCache.get(revealed.itemKey);
     const viewport = viewportRef.current;
     if (element === undefined || !element.isConnected || viewport === null || viewport.clientHeight === 0) return false;
     const row = element.getBoundingClientRect();
     const box = viewport.getBoundingClientRect();
     if (row.height === 0) return false;
+    markRevealedElement(element);
     writeScrollTop(viewport.scrollTop + row.top - box.top - Math.max(0, (viewport.clientHeight - row.height) / 2));
     recordPinnedToBottom(false);
     return true;
@@ -740,6 +811,7 @@ export function useChannelFlowViewport({
     flowContentRef,
     flowRows,
     flowWindow,
+    handleReaderInput,
     handleViewportBlur,
     handleViewportFocus,
     handleViewportScroll,

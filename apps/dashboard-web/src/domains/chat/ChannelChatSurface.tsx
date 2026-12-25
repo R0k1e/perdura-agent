@@ -151,6 +151,7 @@ export function ChannelChatSurface({
     flowContentRef,
     flowRows,
     flowWindow,
+    handleReaderInput,
     handleViewportBlur,
     handleViewportFocus,
     handleViewportScroll,
@@ -251,7 +252,12 @@ export function ChannelChatSurface({
             ) : null;
 
   return (
-    <Row gap="loose" className="agent-chat-surface" data-first-use={showIntroduction} data-empty={isEmpty}>
+    <Row gap="loose" className="agent-chat-surface" data-first-use={showIntroduction} data-empty={isEmpty}
+      onWheelCapture={handleReaderInput}
+      onPointerDownCapture={handleReaderInput}
+      onTouchStartCapture={handleReaderInput}
+      onKeyDownCapture={handleReaderInput}
+    >
       <SplitSurface
         className="agent-chat-body"
         layout="conversation"
