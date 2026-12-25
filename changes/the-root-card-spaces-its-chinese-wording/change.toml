@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "the-root-card-spaces-its-chinese-wording"
+
+[change.source]
+kind = "human_direction"
+summary = "Architecture consolidation plan approved 2026-12-23/24. The coordinator scheduled this repair on 2026-12-25 under that plan: the Chinese title of an approval for a script run as root fails the Dashboard check that no Latin letter is glued onto Chinese wording."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The approved plan keeps every existing feature working; this change repairs the wording of one card and adds no feature."
+
+[change.contract]
+version = 1
+approved_base = "01e0bb0923b18a26d1d703051a027ec2cef8aee0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Chinese titles of an approval that runs as root read as natural Chinese for every place the command runs, with no Latin letter glued onto Chinese wording."
+acceptance = ["The Dashboard translation tests pass.", "The card component tests pass."]
+
+[change.contract.autonomy]
+allowed = ["Reorder or respace the Chinese wording of the approval card titles"]
+requires_confirmation = ["A change to what the card asks or grants"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Put the place before the root identity in the two Chinese titles and run the translation and card tests."
