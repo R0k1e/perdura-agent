@@ -267,19 +267,6 @@ PLAYWRIGHT_LAUNCH = PluginImplementationReference(
 _HISTORY_STEP = {"go_back": -1, "go_forward": 1}
 
 
-@runtime_checkable
-class BrowserSessionIdentity(FDResource, Protocol):
-    """Structural contract for resources returned by `BrowserDriver.open`.
-
-    The kernel-op layer above the `open`/`read`/`write`/`close` seam needs
-    only the durable `browser_id` identity; behavior tests substitute the
-    seam with fixture resources, so the layer must not demand the concrete
-    Playwright-backed `BrowserResource`.
-    """
-
-    browser_id: str
-
-
 def _require_network_egress(ctx: StepKernelCtx) -> NetworkEgressPort:
     egress = ctx.network_egress
     if egress is None:
@@ -778,23 +765,6 @@ class BrowserResource(FDResource):
         return refusal
 
 
-def _require_playwright_resource(
-    session: BrowserSessionIdentity, *, context: str
-) -> BrowserResource:
-    """Narrow a session resource to the Playwright-backed implementation.
-
-    The concrete `read`/`write`/`close` bodies drive a real Playwright page;
-    only they demand the nominal type. The seam above them stays structural
-    so tests can substitute fixture resources.
-    """
-    if not isinstance(session, BrowserResource):
-        raise TypeError(
-            f"{context}: expected BrowserResource, got "
-            f"resource_type={getattr(session, 'resource_type', None)!r}"
-        )
-    return session
-
-
 class BrowserDriver(ResourceDriver):
     """VFS driver for Playwright browser automation.
 
@@ -973,7 +943,7 @@ class BrowserDriver(ResourceDriver):
 
         async def execute(value: BrowserCreate, current: StepKernelCtx) -> JsonValue:
             resource = await self.open({}, current, prepared_config=value.config)
-            if not isinstance(resource, BrowserSessionIdentity):
+            if not isinstance(resource, BrowserResource):
                 raise TypeError("Browser create requires a session identity")
             return {"browser_id": resource.browser_id}
 
@@ -1767,7 +1737,7 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
     ) -> dict[str, object]:
         resource = await self.open(args, ctx)
-        if not isinstance(resource, BrowserSessionIdentity):
+        if not isinstance(resource, BrowserResource):
             raise TypeError(
                 "BrowserDriver.browser_create: expected browser session resource "
                 f"resource_type={getattr(resource, 'resource_type', None)!r}"
@@ -1845,11 +1815,11 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         *,
         browser_id: str,
-    ) -> BrowserSessionIdentity:
+    ) -> BrowserResource:
         if not browser_id:
             raise ValueError("browser operation: browser_id is required")
         resource = await self.open({"connect_id": browser_id}, ctx)
-        if not isinstance(resource, BrowserSessionIdentity):
+        if not isinstance(resource, BrowserResource):
             raise TypeError(
                 "BrowserDriver._resolve_identity_resource: expected browser session "
                 f"resource, got resource_type={getattr(resource, 'resource_type', None)!r}"
@@ -1869,11 +1839,8 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         args: dict[str, object],
     ) -> tuple[BrowserResource, Page, str]:
-        resource = _require_playwright_resource(
-            await self._resolve_identity_resource(
-                ctx, browser_id=str(args.get("browser_id") or "")
-            ),
-            context="BrowserDriver._resolve_page",
+        resource = await self._resolve_identity_resource(
+            ctx, browser_id=str(args.get("browser_id") or "")
         )
         page_id = str(args.get("page_id") or "")
         if not page_id:
@@ -1885,11 +1852,8 @@ class BrowserDriver(ResourceDriver):
         args: dict[str, object],
         ctx: StepKernelCtx,
     ) -> dict[str, object]:
-        resource = _require_playwright_resource(
-            await self._resolve_identity_resource(
-                ctx, browser_id=str(args.get("browser_id") or "")
-            ),
-            context="BrowserDriver.browser_new_page",
+        resource = await self._resolve_identity_resource(
+            ctx, browser_id=str(args.get("browser_id") or "")
         )
         async with resource._op_lock:
             page = await asyncio.wait_for(resource._context.new_page(), timeout=20)
@@ -2033,11 +1997,15 @@ class BrowserDriver(ResourceDriver):
     async def _remove_session(self, browser_id: str) -> None:
         self._end_session(browser_id, SessionState.CLOSED)
 
-    async def close(self, session: BrowserSessionIdentity, ctx: StepKernelCtx) -> None:
+    async def close(self, session: BrowserResource, ctx: StepKernelCtx) -> None:
         del ctx
-        resource = _require_playwright_resource(session, context="BrowserDriver.close")
-        self._end_session(resource.browser_id, SessionState.CLOSED)
-        await resource.close()
+        if not isinstance(session, BrowserResource):
+            raise TypeError(
+                "BrowserDriver.close: expected BrowserResource, got "
+                f"resource_type={getattr(session, 'resource_type', None)!r}"
+            )
+        self._end_session(session.browser_id, SessionState.CLOSED)
+        await session.close()
         return None
 
     async def _run_browser_write(
