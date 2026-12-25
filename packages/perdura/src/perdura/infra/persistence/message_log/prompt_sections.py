@@ -17,6 +17,7 @@ from perdura.abi.json import is_string_object_dict
 from perdura.kernel.context.inference_prompt_record import InferencePromptRecorded
 from perdura.primitive.json import canonical_json
 
+from .bound_rows import bound_rows
 from .payload_bytes import decode_payload_bytes, encode_payload_bytes
 
 PROMPT_SECTION_TABLE = "prompt_section"
@@ -27,6 +28,10 @@ CREATE TABLE prompt_section (
 ) WITHOUT ROWID
 """
 
+_SECTION_INSERT_SQL = (
+    "INSERT INTO prompt_section (sha256, body) VALUES {rows} "
+    "ON CONFLICT (sha256) DO NOTHING"
+)
 _SECTIONS = "$prompt_sections"
 # A shorter text stands in the row itself: its digest would be no smaller.
 _INLINE_CHARACTERS = 256
@@ -72,22 +77,20 @@ def store_prompt_sections_on(
 ) -> str:
     """Keep what is new in one request and return the row that names its sections."""
 
+    kept: dict[bytes, str] = {}
+
     def named(value: object) -> object:
         if not isinstance(value, str) or len(value) < _INLINE_CHARACTERS:
             return value
         digests: list[str] = []
         for section in _sections(value):
             digest = sha256(section.encode("utf-8"))
-            connection.execute(
-                "INSERT INTO prompt_section (sha256, body) VALUES (?, ?) "
-                "ON CONFLICT (sha256) DO NOTHING",
-                (digest.digest(), encode_payload_bytes(section)),
-            )
+            kept[digest.digest()] = section
             digests.append(digest.hexdigest())
         return {_SECTIONS: digests}
 
     payload = fact.model_dump(mode="json")
-    return canonical_json(
+    row = canonical_json(
         {
             **payload,
             "messages": _map_content(payload["messages"], named),
@@ -95,6 +98,10 @@ def store_prompt_sections_on(
             "tools": named(canonical_json(payload["tools"])),
         }
     )
+    sections = [(key, encode_payload_bytes(text)) for key, text in kept.items()]
+    for places, values, _count in bound_rows(connection, sections):
+        connection.execute(_SECTION_INSERT_SQL.format(rows=places), values)
+    return row
 
 
 def hydrate_prompt_sections_on(

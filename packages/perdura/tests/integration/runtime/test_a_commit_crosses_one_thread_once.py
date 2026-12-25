@@ -80,8 +80,23 @@ class _Note(BaseModel):
 _NOTE = RowKind("note", (_Note,), lambda note: (note.key,))
 
 
+class _Task(_Note):
+    """A row that is found by two values, both of which change with it."""
+
+
+_TASK = RowKind(
+    "task",
+    (_Task,),
+    lambda task: (task.key,),
+    lookups={
+        "value": lambda task: str(task.value),
+        "open": lambda task: None if task.value else "1",
+    },
+)
+
+
 class _Notes(Transaction):
-    kinds = KindTable(_NOTE)
+    kinds = KindTable(_NOTE, _TASK)
 
 
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
@@ -171,8 +186,9 @@ def _count_crossings(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Crossings]:
     yield crossings
 
 
-# BEGIN IMMEDIATE, one read of everything the checks need, the Message
-# insert, the row writes, and COMMIT.
+# BEGIN IMMEDIATE, the read of the log's position and an earlier receipt, one
+# read of everything the checks need, the deletes and the insert of lookup
+# values, the row writes, the Message insert, and COMMIT.
 _STATEMENTS_PER_COMMIT = 8
 # BEGIN IMMEDIATE, the read that finds the stored receipt, and ROLLBACK.
 _STATEMENTS_PER_REPLAY = 3
@@ -235,7 +251,8 @@ async def _commit(
 ) -> AppendReceipt:
     def run(store: RowStore, position: LogPosition) -> _Notes:
         tx = _Notes(store, position)
-        tx.delete(*(tx.get(_NOTE, key) for key in deletes))
+        if deletes:
+            tx.delete(*(note for note in tx.all(_NOTE) if note.key in deletes))
         tx.put(*puts)
         for message in messages:
             tx.append(message)
@@ -333,6 +350,39 @@ async def test_a_small_and_a_large_commit_cross_the_same_bounded_number_of_times
     assert replay_statements <= _STATEMENTS_PER_REPLAY
     assert small_statements <= _STATEMENTS_PER_COMMIT
     assert large_statements <= _STATEMENTS_PER_COMMIT
+
+
+@pytest.mark.anyio
+async def test_a_changed_row_costs_what_a_thousand_changed_rows_cost(
+    log_connections,
+    log: SQLiteMessageLog,
+) -> None:
+    async def statements_for(rows: int) -> list[int]:
+        """What it costs to add, to change and to repeat this many rows."""
+
+        costs: list[int] = []
+        for step, value in enumerate((0, 1, 1)):
+            statements.executed.clear()
+            await _commit(
+                log,
+                command_id=f"{rows}-{step}",
+                messages=(_message(f"{rows}-{step}", step),),
+                puts=tuple(_Task(key=f"{rows}-{i}", value=value) for i in range(rows)),
+            )
+            costs.append(len(statements.executed))
+        return costs
+
+    statements = await _trace_statements(log_connections[log])
+    one = await statements_for(1)
+    assert await statements_for(1_000) == one
+    assert max(one) <= _STATEMENTS_PER_COMMIT
+    found = await log.read_rows(
+        lambda rows, position: {
+            value: len(_Notes(rows, position).where(_TASK, *value))
+            for value in (("value", "0"), ("open", "1"), ("value", "1"))
+        }
+    )
+    assert found == {("value", "0"): 0, ("open", "1"): 0, ("value", "1"): 1_001}
 
 
 @pytest.mark.anyio

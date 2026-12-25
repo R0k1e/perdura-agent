@@ -190,7 +190,9 @@ class RowStore(Protocol):
 
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
-    ) -> None: ...
+    ) -> None:
+        """Store a row. One equal to the stored row writes nothing."""
+        ...
 
     def delete(self, kind: str, key: str) -> None: ...
 
@@ -316,10 +318,7 @@ class Transaction(RowReader):
         for row in rows:
             kind = self.kinds.of(row)
             key = kind.key(row)
-            stored = self._store.get(kind.name, key)
             body = row.model_dump_json(by_alias=True)
-            if stored is not None and stored.body == body:
-                continue
             self._store.put(kind.name, key, body, kind.lookup_values(row))
             self.changes[kind.name, key] = row
 

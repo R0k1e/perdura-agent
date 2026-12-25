@@ -12,7 +12,6 @@ from collections.abc import (
     AsyncIterator,
     Callable,
     Iterable,
-    Iterator,
     Mapping,
 )
 from contextlib import asynccontextmanager
@@ -129,6 +128,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from .bound_rows import bound_rows
 from .codec import (
     RUN_CONFIGURATION_MESSAGE_NAMES,
     StoredRow,
@@ -139,7 +139,7 @@ from .codec import (
     stored_row,
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
-from .object_rows import SQLiteRows
+from .object_rows import CommandRows, SQLiteRows
 from .operation import (
     run_on_connection_thread,
     shielded_close_after_failure,
@@ -748,13 +748,17 @@ class SQLiteMessageLog:
         def attempt(connection: sqlite3.Connection) -> _AttemptOutcome:
             ran.clear()
             connection.execute("BEGIN IMMEDIATE")
-            prior = self._prior_receipt_on(connection, command, fingerprint)
+            start, prior = self._start_on(connection, command, fingerprint)
             if prior is not None:
                 connection.rollback()
                 return _AttemptOutcome(receipt=prior, commit_pending=False)
-            start = self._high_water_on(connection)
-            tx = run(SQLiteRows(connection, LogPosition(start + 1)), start)
-            positions = self._append_facts_on(connection, command, fingerprint, tx)
+            rows = CommandRows(
+                connection, LogPosition(start + 1), owner_database=self._path
+            )
+            tx = run(rows, start)
+            positions = self._append_facts_on(
+                connection, command, fingerprint, tx, rows
+            )
             ran.append(tx)
             return _AttemptOutcome(
                 receipt=AppendReceipt(
@@ -771,15 +775,22 @@ class SQLiteMessageLog:
                 await self._truncate_wal_locked()
         return CommittedCommand(receipt, ran[0] if ran else None)
 
-    def _prior_receipt_on(
+    def _start_on(
         self,
         connection: sqlite3.Connection,
         command: Command,
         fingerprint: CommandFingerprint,
-    ) -> AppendReceipt | None:
-        prior = self._command_receipt_on(connection, command_id=command.command_id)
+    ) -> tuple[LogPosition, AppendReceipt | None]:
+        """Where the log stands, and the receipt of this Command if it committed."""
+
+        raw_rows = _fetch_all(connection, _COMMAND_START_SQL, (command.command_id,))
+        start = self._high_water_from_row(raw_rows[0])
+        prior = self._command_receipt_from_rows(
+            command.command_id,
+            tuple(tuple(row)[1:] for row in raw_rows if row[1] is not None),
+        )
         if prior is None:
-            return None
+            return start, None
         if prior.command_fingerprint != fingerprint:
             raise CommandIdReuseDetected(
                 command_id=command.command_id,
@@ -787,7 +798,7 @@ class SQLiteMessageLog:
                 stored_fingerprint=prior.command_fingerprint,
                 requested_fingerprint=fingerprint,
             )
-        return prior.receipt
+        return start, prior.receipt
 
     def _append_facts_on(
         self,
@@ -795,13 +806,14 @@ class SQLiteMessageLog:
         command: Command,
         fingerprint: CommandFingerprint,
         tx: Transaction,
+        rows: CommandRows,
     ) -> tuple[LogPosition, ...]:
-        """Append the facts of one Command at the positions it was told."""
+        """Write the rows of one Command, and its facts at the positions it was told."""
 
         messages = tuple(tx.facts)
         if tx.tombstones:
             connection.execute("PRAGMA secure_delete=ON")
-        committed = self._committed_messages_on(connection, messages)
+        committed = self._committed_messages_on(connection, rows, messages)
         self._validate_messages(messages, committed=committed)
         positions = self._insert_messages_on(
             connection,
@@ -849,7 +861,8 @@ class SQLiteMessageLog:
 
         def on_connection(connection: sqlite3.Connection) -> ReadT:
             position = self._high_water_on(connection)
-            return read(SQLiteRows(connection, position), position)
+            rows = SQLiteRows(connection, position, owner_database=self._path)
+            return read(rows, position)
 
         async with self._operation("SQLiteMessageLog.read_rows"):
             return await run_on_connection_thread(self._connection, on_connection)
@@ -1494,9 +1507,15 @@ class SQLiteMessageLog:
             )
 
     def _committed_messages_on(
-        self, connection: sqlite3.Connection, messages: tuple[Message, ...]
+        self,
+        connection: sqlite3.Connection,
+        rows: CommandRows,
+        messages: tuple[Message, ...],
     ) -> dict[str, object]:
-        """Which Messages this batch repeats or names are already committed."""
+        """Write the rows; which Messages this batch repeats or names are committed.
+
+        Both depend on what the store holds, which one read answers.
+        """
 
         wanted = {
             str(message_id): None
@@ -1508,15 +1527,7 @@ class SQLiteMessageLog:
             )
             if message_id is not None
         }
-        committed: dict[str, object] = {
-            str(row[0]): row[1]
-            for row in _fetch_all(
-                connection,
-                "SELECT message_id, command_id FROM message_log WHERE message_id IN "
-                "(SELECT value FROM json_each(?))",
-                (json.dumps(list(wanted)),),
-            )
-        }
+        committed = rows.write(wanted)
         self._add_projected_messages_on(connection, committed, wanted)
         return committed
 
@@ -1793,15 +1804,14 @@ class SQLiteMessageLog:
         # one statement consecutive `seq` values in order, so a chunk's
         # positions end at the rowid its insert reports last.
         positions: list[LogPosition] = []
-        for chunk in _row_chunks_on(connection, rows):
+        for places, values, count in bound_rows(connection, rows):
             cursor = connection.execute(
-                _MESSAGE_INSERT_SQL.format(values=_values_placeholders(chunk)),
-                _flattened(chunk),
+                _MESSAGE_INSERT_SQL.format(values=places), values
             )
             last_row_id = cursor.lastrowid
             cursor.close()
             if last_row_id is None:
-                last_index = len(positions) + len(chunk) - 1
+                last_index = len(positions) + count - 1
                 last_message = messages[last_index]
                 schema_version = self._definitions.resolve_current(
                     last_message.meta.name
@@ -1821,9 +1831,9 @@ class SQLiteMessageLog:
                         f"command_id={command_id!r} batch_index={last_index}"
                     ),
                 )
-            first_row_id = last_row_id - len(chunk) + 1
+            first_row_id = last_row_id - count + 1
             positions.extend(
-                LogPosition(first_row_id + offset) for offset in range(len(chunk))
+                LogPosition(first_row_id + offset) for offset in range(count)
             )
         return tuple(positions)
 
@@ -2064,6 +2074,15 @@ def _fetch_all(
         cursor.close()
 
 
+# The position of the latest fact, then the receipt of one Command if there is one.
+_COMMAND_START_SQL: Final[str] = """
+SELECT
+    (SELECT COALESCE(MAX(seq), 0) FROM message_log),
+    r.seq, r.command_id, r.command_fingerprint, r.batch_index, r.batch_size,
+    r.message_id
+FROM (SELECT 1) LEFT JOIN message_log AS r ON r.command_id = ?
+ORDER BY r.batch_index
+"""
 _MESSAGE_INSERT_SQL: Final[str] = """
 INSERT INTO message_log (
     command_id, command_name, command_fingerprint,
@@ -2072,32 +2091,6 @@ INSERT INTO message_log (
     schema_version, data_json
 ) VALUES {values}
 """
-
-
-def _row_chunks_on(
-    connection: sqlite3.Connection,
-    rows: list[tuple[object, ...]],
-) -> Iterator[tuple[tuple[object, ...], ...]]:
-    """Split equal-width rows into as few statements as bound values allow.
-
-    Values are bound, not inlined, so every value keeps its exact type; one
-    statement binds at most the connection's variable limit, which only a
-    batch far larger than any Command's reaches.
-    """
-
-    if not rows:
-        return iter(())
-    variable_limit = connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
-    return batched(rows, max(1, variable_limit // len(rows[0])), strict=False)
-
-
-def _values_placeholders(chunk: tuple[tuple[object, ...], ...]) -> str:
-    row = "(" + ", ".join("?" for _ in chunk[0]) + ")"
-    return ", ".join(row for _ in chunk)
-
-
-def _flattened(chunk: tuple[tuple[object, ...], ...]) -> tuple[object, ...]:
-    return tuple(value for row in chunk for value in row)
 
 
 def _validation_failed(*, reason: str, context: str) -> MessageLogValidationFailed:

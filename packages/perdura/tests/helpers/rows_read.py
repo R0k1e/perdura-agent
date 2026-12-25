@@ -36,9 +36,13 @@ def record_rows_read(monkeypatch: pytest.MonkeyPatch) -> RowsRead:
     open_rows, get, select = SQLiteRows.__init__, SQLiteRows.get, SQLiteRows.select
 
     def opened(
-        rows: SQLiteRows, connection: sqlite3.Connection, changed: LogPosition
+        rows: SQLiteRows,
+        connection: sqlite3.Connection,
+        changed: LogPosition,
+        *,
+        owner_database: Path | None = None,
     ) -> None:
-        open_rows(rows, connection, changed)
+        open_rows(rows, connection, changed, owner_database=owner_database)
         stores[rows] = next(
             Path(path)
             for _number, name, path in connection.execute("PRAGMA database_list")
