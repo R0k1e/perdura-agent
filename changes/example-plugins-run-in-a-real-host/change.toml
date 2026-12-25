@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "example-plugins-run-in-a-real-host"
+
+[change.source]
+kind = "human_direction"
+summary = "The two example Plugins that offer Tools never ran in a Host, in release 0.1.4 neither: their operations declare no preparation and one Tool is not asynchronous. And the refusal of a Plugin without its configuration does not say that a secret stored for one workspace is not read."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Approved the architecture consolidation plan. Its section 8.u requires that every existing feature works; the coordinating Agent scheduled this correction and passed the direction on."
+
+[change.contract]
+version = 1
+approved_base = "ed9d8577d12febc25ae45df660bce2e2eeaebde1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every call of the example Plugins that offer Tools answers when a Host runs them as an author's packages."
+acceptance = ["An Agent opens and closes the example session and reads both states in one CodeRun that succeeds."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The refusal of a Plugin without its configuration says which secrets are not read for it."
+acceptance = ["A Plugin whose required secret is stored for the workspace alone is refused, and is enabled after the person stored it in the Dashboard."]
+
+[change.contract.autonomy]
+allowed = ["Choose the form of the request types in the examples", "Choose the wording of the refusal"]
+requires_confirmation = ["Reading a required field from a workspace's own secrets"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Give the example operations their preparation, keep the examples as an integration test, and complete the refusal."
