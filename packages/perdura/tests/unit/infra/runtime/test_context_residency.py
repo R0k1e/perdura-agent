@@ -49,6 +49,7 @@ from perdura.kernel.context.lifecycle_commands import (
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
+    BuiltContext,
     ContextLineage,
     ResolvedContext,
     resolve_context,
