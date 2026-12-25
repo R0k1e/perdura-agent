@@ -7,6 +7,7 @@ when a Context's task starts."""
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
@@ -37,6 +38,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     event_task_argument,
 )
@@ -109,6 +111,8 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.pending_firings import EventFiringDispatchRefused
 from perdura.kernel.context.events.registration import (
     action_program,
@@ -167,6 +171,8 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
+    MessageLogPage,
+    MessageTimeKey,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -184,11 +190,13 @@ from perdura.kernel.syscall.operation_rows import calls_left_by_code, outlived_i
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     RuntimeComponentId,
 )
+from perdura.primitive.text import clip_cell
 from returns.result import Failure, Result, Success
 
 # The Agent reads this as the cause of what could not go on.
@@ -229,6 +237,15 @@ def _root_cause(error: BaseException) -> str:
 class ExecutionContexts(ContextReads, Protocol):
     async def now(self, context_id: ContextId) -> ContextNow: ...
     async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
+    async def read_named_before_time(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None,
+        limit: int,
+    ) -> MessageLogPage: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
     def subscribe_changes(self) -> ContextChangeSubscription: ...
     async def submit(
@@ -260,6 +277,9 @@ _CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 _PROCESS_STOPPED = "The CodeRun process stopped"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
+# What an interrupted action says of its event: a webhook may carry a long body.
+_EVENT_CHARS = 2_000
+_FIRING_PAGE = 64
 
 
 @dataclass
@@ -866,10 +886,12 @@ class ContextLanes:
                 and submission.origin is CodeRunOrigin.SUBSCRIPTION
             ):
                 # The model submitted no such code in its work, so only this
-                # says what the firing was to do.
+                # says what the firing was to do, and for which event.
+                event = await self._event_of(submission)
+                told = "" if event is None else f". Its event was: {event}"
                 settlement = settlement.model_copy(
                     update={
-                        "detail": f"{settlement.detail}. Its code was:\n"
+                        "detail": f"{settlement.detail}{told}. Its code was:\n"
                         f"{submission.canonical_code}"
                     }
                 )
@@ -908,6 +930,41 @@ class ContextLanes:
                 settlement.claim.code_run_id,
                 " ".join(settlement.detail.split()) or "unstated",
             )
+
+    async def _event_of(self, submission: CodeRunSubmission) -> str | None:
+        """The event an action's code was given, from the firing that started it.
+
+        The arguments in the submission are a value graph only the sandbox may
+        decode. The firing holds the same event, and names its CodeRun.
+        """
+
+        if submission.subscription_id is None:
+            return None
+        high_water = (await self._contexts.now(self.context_id)).position
+        before: MessageTimeKey | None = None
+        while True:
+            page = await self._contexts.read_named_before_time(
+                self.context_id,
+                EVENT_FIRED,
+                high_water=high_water,
+                before=before,
+                limit=_FIRING_PAGE,
+            )
+            for position, _version, message in page:
+                fired = message.data
+                if (
+                    isinstance(fired, EventFired)
+                    and fired.subscription_id == submission.subscription_id
+                    and submission.code_run_id
+                    in code_run_id_forms(event_code_command_id(message.meta.id))
+                ):
+                    event = json.dumps(
+                        event_task_argument(fired.source), ensure_ascii=False
+                    )
+                    return clip_cell(event, _EVENT_CHARS)
+                before = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
+            if len(page) < _FIRING_PAGE:
+                return None
 
     async def _claim_code_run(
         self, submission: CodeRunSubmission, limit: CodeRunLimit | None

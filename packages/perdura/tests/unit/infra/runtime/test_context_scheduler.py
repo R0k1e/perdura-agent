@@ -1,5 +1,6 @@
 """Native execution uses real Context Actor transactions and Python Actor residency."""
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ import pytest
 from helpers.context_definitions import context_message_registry, no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.native_run_execution import (
     CallbackCodeRuns,
     build_native_scheduler,
@@ -33,6 +35,23 @@ from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
+)
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    RECORD_EXTERNAL_EVENT_FIRE,
+    REGISTER_EVENT_SUBSCRIPTION,
+    EventFunctionAction,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    FileChangeKind,
+    FileEventSource,
+    FileEventValue,
+    FireEventTimer,
+    FireOrdinal,
+    RecordExternalEventFire,
+    RegisterEventSubscription,
+    SubscriptionId,
+    TimerEverySource,
 )
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -85,6 +104,7 @@ from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.definitions import (
     ADMIT_INFERENCE,
 )
+from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
@@ -143,6 +163,7 @@ from perdura.primitive.identities import (
     OperationId,
     RuntimeComponentId,
 )
+from pydantic import BaseModel
 
 _OWNER = ContextId("personal")
 _SOURCE = RuntimeMessageSource(
@@ -1143,6 +1164,106 @@ async def test_an_event_whose_process_cannot_start_still_tells_the_model_its_cod
     assert settlement.outcome is CodeRunOutcome.INTERRUPTED
     assert settlement.wakes
     assert code in settlement.detail
+
+
+async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) -> None:
+    """Two firings of one timer and a changed file, each cut off, stay apart."""
+
+    @asynccontextmanager
+    async def refuse(
+        submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[CallbackCodeRuns]:
+        del submission, file_policy
+        raise OSError("No process can start")
+        yield  # pragma: no cover
+
+    action = EventFunctionAction(
+        name="handle", code="async def handle(event):\n    print(event)"
+    )
+    timer, watch = SubscriptionId("every-minute"), SubscriptionId("reports")
+    watched = prepared_host_watch_source(tmp_path)
+    sources = {
+        timer: (TimerEverySource(seconds=60, max_fires=2), None),
+        watch: (FileEventSource(paths=("*.txt",)), watched),
+    }
+    begun = float(_now()) - 600
+    commands: list[tuple[CommandName, BaseModel]] = [
+        (
+            REGISTER_EVENT_SUBSCRIPTION,
+            RegisterEventSubscription(
+                subscription=EventSubscription(
+                    subscription_id=subscription_id,
+                    owner_context_id=_OWNER,
+                    source=source,
+                    filesystem_source=filesystem_source,
+                    action=action,
+                    origin=EventSubscriptionOrigin.AGENT,
+                ),
+                event_message_id=MessageId(f"{subscription_id}:registered"),
+                schedule_message_id=MessageId(f"{subscription_id}:timer")
+                if subscription_id == timer
+                else None,
+                occurred_at=OccurredAt(begun),
+            ),
+        )
+        for subscription_id, (source, filesystem_source) in sources.items()
+    ]
+    commands += [
+        (
+            FIRE_EVENT_TIMER,
+            FireEventTimer(
+                schedule_id=derive_event_schedule_id(timer, FireOrdinal(ordinal)),
+                fired_at=OccurredAt(begun + 60 * ordinal),
+                schedule_message_id=MessageId(f"schedule-{ordinal}"),
+                event_message_id=MessageId(f"fired-{ordinal}"),
+                next_schedule_message_id=MessageId("next") if ordinal == 1 else None,
+            ),
+        )
+        for ordinal in (1, 2)
+    ]
+    commands.append(
+        (
+            RECORD_EXTERNAL_EVENT_FIRE,
+            RecordExternalEventFire(
+                subscription_id=watch,
+                source=FileEventValue(
+                    path="report-1021.txt",
+                    change=FileChangeKind.CREATED,
+                    occurred_at=OccurredAt(begun + 200),
+                ),
+                event_message_id=MessageId("fired-file"),
+                occurred_at=OccurredAt(begun + 200),
+            ),
+        )
+    )
+    async with _context(tmp_path) as contexts:
+        for number, (name, data) in enumerate(commands):
+            await contexts.submit(
+                _OWNER,
+                Command(command_id=CommandId(f"event-{number}"), name=name, data=data),
+                deadline=create_local_deadline(2),
+            )
+        async with build_native_scheduler(
+            contexts,
+            tmp_path,
+            owner=_OWNER,
+            code_runtime_factory=refuse,
+        ) as supervisor:
+            await supervisor.start(_OWNER)
+            settled = (await _settled(contexts, 3)).settled
+    assert {item.outcome for item in settled} == {CodeRunOutcome.INTERRUPTED}
+    told = [
+        json.loads(
+            item.detail.split(". Its event was: ", 1)[1].split(". Its code", 1)[0]
+        )
+        for item in settled
+    ]
+    assert sorted(item["fire_ordinal"] for item in told if "fire_ordinal" in item) == [
+        1,
+        2,
+    ]
+    assert [item["path"] for item in told if "path" in item] == ["report-1021.txt"]
+    assert all("async def handle" in item.detail for item in settled)
 
 
 @pytest.mark.parametrize("revise_during_startup", [False, True])
