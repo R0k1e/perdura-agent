@@ -27,13 +27,13 @@ def test_a_refused_process_names_the_shell_call() -> None:
 def test_a_top_level_return_says_to_leave_the_value_last(source: str) -> None:
     with pytest.raises(SyntaxError) as refused:
         compile(source, _FILENAME, "exec")
-    assert "last expression" in failure_detail(refused.value, _FILENAME)
+    assert "last expression" in failure_detail(refused.value, _FILENAME, {})
 
 
 def test_a_syntax_error_of_other_text_gets_no_remedy() -> None:
     with pytest.raises(SyntaxError) as refused:
         compile("return 1", "<generated>", "exec")
-    assert "last expression" not in failure_detail(refused.value, _FILENAME)
+    assert "last expression" not in failure_detail(refused.value, _FILENAME, {})
 
 
 def _patch_config(workdir: Path) -> dict[str, object]:

@@ -56,7 +56,6 @@ from perdura.kernel.context.work.records import (
     WorkWaitKind,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.primitive.identities import (
     ChannelId,
@@ -105,12 +104,12 @@ async def test_a_persons_message_is_an_input_and_the_agents_own_is_not(
         ),
         (
             post("moved", expected_members=(PERSON,)),
-            CommandDecisionRefused,
+            ContextCommandRefused,
             "Prepared Channel membership changed",
         ),
         (
             post("old", receiving_run_id="run-1"),
-            CommandDecisionRefused,
+            ContextCommandRefused,
             "Run is absent",
         ),
     ):

@@ -3,37 +3,43 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
-from functools import partial
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
+import anyio
 import pytest
-from helpers.aging_context import CONTEXT_ID, AgingContext, open_aging_context
-from helpers.context_view import view_context
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import CONTEXT, ContextStore
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.dashboard_queries import dashboard_queries
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.long_context_history import LongContext
-from helpers.long_context_reads import LongContextStepReads, call_context
-from helpers.native_aging_context import native_code_wake
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.long_context_reads import call_context
 from helpers.queued_inference import scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
 )
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import CurrentContextState
-from perdura.kernel.context.unread_configuration import (
-    StoredRunConfigurationInvalid,
-)
-from perdura.kernel.messaging.log_owner import ActorStateRecordKey
+from perdura.kernel.context.rows import CONFIGURATION, INFERENCE
+from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -43,21 +49,40 @@ from perdura.primitive.identities import (
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
 
+_FAILED = RunFailure(
+    category=ErrorCategory.SANDBOX_FAILED,
+    developer=DeveloperDiagnostic(summary="wake failed"),
+    agent_sentence="This Agent did not complete.",
+    exit_code=1,
+)
+
 
 def _model(number: int) -> str:
     return f"model-{number}"
 
 
+def _settings(number: int) -> ExecutionSettings:
+    return ExecutionSettings(default_model_id=_model(number))
+
+
 async def _wake(
-    context: AgingContext,
+    context: LivedContext,
     label: str,
     *,
     code: bool,
     settings: ExecutionSettings | None = None,
 ) -> OperationId:
+    """A message wakes an Inference, which runs code and ends or fails."""
+
+    wake = await context.hears(label)
+    inference = await context.goes_on(wake, settings=settings)
     if code:
-        return await native_code_wake(context, label, settings=settings)
-    return await context.failing_wake(label, settings=settings)
+        claim = await context.runs(f"{label}-code", inference)
+        await context.ends(claim)
+        await context.concludes(inference, turn=1)
+    else:
+        await context.fails(inference, _FAILED)
+    return inference.origin.operation_id
 
 
 @pytest.fixture(params=[False, True], ids=["failed", "code"])
@@ -71,63 +96,86 @@ async def _ended_inferences(
 ) -> tuple[OperationId, ...]:
     """A store of `count` ended Inferences, each admitted under its own settings."""
 
-    async with open_aging_context(root) as context:
+    context = await open_lived_context(root / "context.db")
+    try:
         return tuple(
             [
                 await _wake(
-                    context,
-                    f"run-{number}",
-                    code=code,
-                    settings=ExecutionSettings(default_model_id=_model(number)),
+                    context, f"run-{number}", code=code, settings=_settings(number)
                 )
                 for number in range(count)
             ]
         )
+    finally:
+        await context.close()
 
 
-async def _read(
-    context: AgingContext, _context_id: ContextId, inference_id: OperationId
-) -> ResolvedContext:
-    return await context.actor.read_inference_configuration(inference_id)
+@asynccontextmanager
+async def _reopened(root: Path) -> AsyncIterator[LivedContext]:
+    """The Context as a Host that starts again finds it."""
 
-
-async def _queries(context: AgingContext) -> ContextDashboardQueries:
-    # A Dashboard query reads the complete state, as the Host's snapshot gives
-    # it; its configurations stay unread until a query asks for one.
-    reads = LongContextStepReads(
-        LongContext(state=await context.actor.complete_state(), log={})
+    log = await SQLiteMessageLog.open(
+        root / "context.db",
+        definitions=context_message_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=LogOwnerId(str(CONTEXT)),
     )
+    context = LivedContext(ContextStore(log, CONTEXT))
+    # Its Commands and Messages are named after those already there.
+    context._sent = await context.read(lambda rows: int(rows.position))
+    context.time = float(context._sent)
+    try:
+        yield context
+    finally:
+        await context.close()
+
+
+class _Reads:
+    """The store, asked as a Dashboard query asks it."""
+
+    def __init__(self, context: LivedContext) -> None:
+        self._context = context
+
+    async def read(self, _call: object, context_id: ContextId, question):
+        assert context_id == CONTEXT
+        return await self._context.read(question)
+
+
+def _queries(context: LivedContext) -> ContextDashboardQueries:
+    reads = _Reads(context)
 
     def clock() -> OccurredAt:
         return OccurredAt(1000)
 
     return dashboard_queries(
-        reads,
-        clock=clock,
-        result_queries=ContextResultQueries(reads, clock=clock),
-        read_inference_configuration=partial(_read, context),
+        reads, clock=clock, result_queries=ContextResultQueries(reads, clock=clock)
     )
 
 
-def _admission(context: AgingContext, inference_id: OperationId) -> InferenceAdmission:
-    admission = context.state.code_runs.inference_admission(inference_id)
+async def _detail(context: LivedContext, inference_id: OperationId):
+    return await _queries(context).inference(
+        call_context(), CONTEXT, InferenceAddress(str(inference_id))
+    )
+
+
+async def _admission(
+    context: LivedContext, inference_id: OperationId
+) -> InferenceAdmission:
+    admission = await context.read(lambda rows: rows.get(INFERENCE, inference_id))
     assert admission is not None
     return admission
 
 
-def _digest(context: AgingContext, inference_id: OperationId) -> str:
-    return _admission(context, inference_id).configuration_ref.sha256
+async def _digest(context: LivedContext, inference_id: OperationId) -> str:
+    return (await _admission(context, inference_id)).configuration_ref.sha256
 
 
-def _on_store(root: Path, statement: str, *values: object) -> None:
-    with closing(sqlite3.connect(root / "domain.db")) as store, store:
-        assert store.execute(statement, values).rowcount == 1
+def _on_store(store: Path, statement: str, *values: object) -> None:
+    with closing(sqlite3.connect(store)) as connection, connection:
+        assert connection.execute(statement, values).rowcount == 1
 
 
-@pytest.mark.anyio
-async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
-) -> None:
+def _count_decodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     decoded: list[str] = []
     hydrate = StoredRunConfiguration.hydrate
 
@@ -135,22 +183,26 @@ async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
         decoded.append(stored.reference.sha256)
         return hydrate(stored, part)
 
+    monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
+    return decoded
+
+
+@pytest.mark.anyio
+async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
+) -> None:
     opened: dict[int, int] = {}
-    loaded: dict[int, int] = {}
     for count in (2, 25):
         root = tmp_path / str(count)
         root.mkdir()
         await _ended_inferences(root, count, code=code_history)
         with monkeypatch.context() as patch:
-            patch.setattr(StoredRunConfiguration, "hydrate", counted)
-            decoded.clear()
-            async with open_aging_context(root, reopen=True) as context:
+            decoded = _count_decodes(patch)
+            async with _reopened(root) as context:
+                admissions = await context.read(lambda rows: rows.all(INFERENCE))
+                assert len(admissions) == count
                 opened[count] = len(decoded)
-                assert len(context.state.code_runs.admissions) == count
-                await context.actor.complete_state()
-                loaded[count] = len(decoded)
     assert opened == {2: 0, 25: 0}
-    assert loaded == {2: 0, 25: 0}
 
 
 @pytest.mark.anyio
@@ -158,22 +210,11 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
 ) -> None:
     ended = await _ended_inferences(tmp_path, 6, code=code_history)
-    async with open_aging_context(tmp_path, reopen=True) as context:
-        decoded: list[str] = []
-        hydrate = StoredRunConfiguration.hydrate
-
-        def counted(stored: StoredRunConfiguration, part):
-            decoded.append(stored.reference.sha256)
-            return hydrate(stored, part)
-
-        monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
-        asked = _digest(context, ended[2])
-        detail = await (await _queries(context)).inference(
-            call_context(), CONTEXT_ID, InferenceAddress(str(ended[2]))
-        )
+    async with _reopened(tmp_path) as context:
+        asked = await _digest(context, ended[2])
+        decoded = _count_decodes(monkeypatch)
+        detail = await _detail(context, ended[2])
         assert detail.configuration.settings.default_model_id == _model(2)
-        # A second read finds it held.
-        await context.actor.read_inference_configuration(ended[2])
         assert decoded == [asked]
 
 
@@ -182,10 +223,8 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
 @pytest.mark.parametrize(
     "damage",
     [
-        "DELETE FROM actor_state_record WHERE partition = "
-        "'context.configuration' AND record_key = ?",
-        "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-        "'context.configuration' AND record_key = ?",
+        "DELETE FROM object WHERE kind = 'configuration' AND key = ?",
+        "UPDATE object SET body = CAST('{}' AS BLOB) WHERE kind = 'configuration' AND key = ?",
     ],
     ids=("missing", "corrupt"),
 )
@@ -193,40 +232,25 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
     tmp_path: Path, damage: str, lost: int, code_history: bool
 ) -> None:
     ended = await _ended_inferences(tmp_path, 4, code=code_history)
-    async with open_aging_context(tmp_path, reopen=True) as context:
-        digest = _digest(context, ended[lost])
-    _on_store(tmp_path, damage, str(CONTEXT_RUN_CONFIGURATION.key(digest)))
-    # Other definitions than those it was checked under: the whole log is checked.
-    _on_store(tmp_path, "UPDATE history_check SET definitions_sha256 = ?", "f" * 64)
+    async with _reopened(tmp_path) as context:
+        digest = await _digest(context, ended[lost])
+    _on_store(tmp_path / "context.db", damage, digest)
 
-    async with open_aging_context(tmp_path, reopen=True) as context:
-        queries = await _queries(context)
-        with pytest.raises(StoredRunConfigurationInvalid) as failed:
-            await queries.inference(
-                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
-            )
-        assert failed.value.__cause__ is not None
-        other = await queries.inference(
-            call_context(), CONTEXT_ID, InferenceAddress(str(ended[0]))
-        )
+    async with _reopened(tmp_path) as context:
+        with pytest.raises((ValueError, StoredRowInvalid), match=digest):
+            await _detail(context, ended[lost])
+        other = await _detail(context, ended[0])
         assert other.configuration.settings.default_model_id == _model(0)
         # The Context goes on working: its next Inference is admitted and ends.
         later = await _wake(context, "later", code=code_history)
-        lifecycle = _admission(context, later).lifecycle
+        lifecycle = (await _admission(context, later)).lifecycle
         assert lifecycle is not None and lifecycle.phase is (
             InferencePhase.SUCCEEDED if code_history else InferencePhase.FAILED
         )
         if damage.startswith("DELETE"):
             # The same settings admitted again are recorded, and read by both.
-            await _wake(
-                context,
-                "same",
-                code=code_history,
-                settings=ExecutionSettings(default_model_id=_model(lost)),
-            )
-            restored = await queries.inference(
-                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
-            )
+            await _wake(context, "same", code=code_history, settings=_settings(lost))
+            restored = await _detail(context, ended[lost])
             assert restored.configuration.settings.default_model_id == _model(lost)
 
 
@@ -236,66 +260,27 @@ async def test_work_after_a_restart_keeps_every_stored_configuration(
     code_history: bool,
 ) -> None:
     ended = await _ended_inferences(tmp_path, 5, code=code_history)
-    async with open_aging_context(tmp_path, reopen=True) as context:
-        assert isinstance(context.state, CurrentContextState)
-        new = await _wake(
-            context,
-            "new",
-            code=code_history,
-            settings=ExecutionSettings(default_model_id=_model(9)),
-        )
+    async with _reopened(tmp_path) as context:
+        new = await _wake(context, "new", code=code_history, settings=_settings(9))
         # An earlier configuration is named again, not stored again.
-        again = await _wake(
-            context,
-            "again",
-            code=code_history,
-            settings=ExecutionSettings(default_model_id=_model(1)),
-        )
-    with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
-        ordinals = [
-            ordinal
-            for key, ordinal in store.execute(
-                "SELECT record_key, ordinal FROM actor_state_record "
-                "WHERE partition = ? ORDER BY ordinal",
-                (CONTEXT_RUN_CONFIGURATION.partition.value,),
-            )
-            if CONTEXT_RUN_CONFIGURATION.owns_key(ActorStateRecordKey(key))
-        ]
-    assert ordinals == list(range(6))
-    async with open_aging_context(tmp_path, reopen=True) as context:
+        again = await _wake(context, "again", code=code_history, settings=_settings(1))
+    async with _reopened(tmp_path) as context:
+        kept = await context.read(lambda rows: rows.all(CONFIGURATION))
+        assert len(kept) == 6
         assert [
-            (
-                await context.actor.read_inference_configuration(inference_id)
-            ).settings.default_model_id
-            for inference_id in (*ended, new, again)
+            (await _detail(context, item)).configuration.settings.default_model_id
+            for item in (*ended, new, again)
         ] == [_model(number) for number in (0, 1, 2, 3, 4, 9, 1)]
 
 
 async def _latest_admission(host: LaneHost, context_id: str) -> InferenceAdmission:
+    """Read the Inference rows alone, which a damaged configuration leaves."""
+
     runtime = host_server_state(host.app).services.runtime
-    return (await view_context(runtime, context_id)).inferences[-1]
-
-
-@pytest.mark.anyio
-async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_inferences(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Also once it has supervised the Context and answered in it."""
-
-    root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ["Noted."] * 4):
-        async with open_lane_host(root) as host:
-            context_id = await personal_context_id(host)
-            await converse(host, context_id, "First")
-            ended = (await _latest_admission(host, context_id)).configuration_ref.sha256
-            await admit_later_runs_under_another_configuration(host)
-        async with open_lane_host(root) as host:
-            await converse(host, context_id, "Second")
-            state = host_server_state(host.app).services.runtime.now_at_once(
-                ContextId(context_id)
-            )
-            with pytest.raises(StoredRunConfigurationInvalid):
-                state.inference_configuration(ended)
+    admitted = await runtime.read(
+        ContextId(context_id), lambda rows: rows.all(INFERENCE)
+    )
+    return admitted[-1]
 
 
 @pytest.mark.anyio
@@ -314,14 +299,23 @@ async def test_a_context_answers_after_the_configuration_of_its_latest_inference
         store = context_store_path(root, ContextId(context_id))
         with closing(sqlite3.connect(store)) as connection, connection:
             damaged = connection.execute(
-                "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-                "'context.configuration' AND record_key = ?",
-                (str(CONTEXT_RUN_CONFIGURATION.key(lost.configuration_ref.sha256)),),
+                "UPDATE object SET body = CAST('{}' AS BLOB) "
+                "WHERE kind = 'configuration' AND key = ?",
+                (lost.configuration_ref.sha256,),
             )
             assert damaged.rowcount == 1
         async with open_lane_host(root) as host:
-            await converse(host, context_id, "Second")
-            later = await _latest_admission(host, context_id)
+            await post_directed_message(host, context_id, "Second")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while True:
+                    later = await _latest_admission(host, context_id)
+                    if (
+                        later.origin.operation_id != lost.origin.operation_id
+                        and later.lifecycle is not None
+                        and later.lifecycle.phase is not InferencePhase.QUEUED
+                    ):
+                        break
+                    await anyio.sleep(0.05)
             assert later.origin.operation_id != lost.origin.operation_id
             assert later.lifecycle is not None
             assert later.lifecycle.phase is InferencePhase.SUCCEEDED

@@ -9,7 +9,7 @@ system's actual refusal on protected paths: its argv is not parsed into File
 authority and the command is not automatically replayed. Linux private-home
 writes and reads retain their Task source, while writes into Host storage
 outside the sandbox require the applicable approval. Ordinary environment and
-home-file reads remain available, including Documents and .git-credentials.
+home-file reads remain available, including Documents and .npmrc.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ _DECOY_FILES = {
 _SHELL_DECOY_FILES = {
     **_DECOY_FILES,
     ".local/share/keyring.txt": "decoy-local-share-keyring",
-    ".git-credentials": "https://user:decoy-git-credential@example.invalid",  # pragma: allowlist secret
+    ".npmrc": "registry=https://decoy-registry.example.invalid",
 }
 # git's own configuration, which a Task reads so git can start at all.
 _GIT_IDENTITY = "Decoy Home User"
@@ -628,8 +628,8 @@ async def test_ordinary_home_reads_succeed_and_the_protected_key_stays_unread(
 
 
 _ORDINARY_PRESENT_ABSENT = (
-    (".codex/auth.json", ".netrc"),
-    (".git-credentials", ".claude/.credentials.json"),
+    (".codex/config.toml", ".wgetrc"),
+    (".npmrc", ".claude/settings.json"),
 )
 _LINUX_KEYRING_PRESENT_ABSENT = (
     ".local/share/keyrings/default",
@@ -725,7 +725,7 @@ for name in {names!r}:
     report["python"][name] = probe(home / name)
     report["shell_exists"][name] = await run(["test", "-e", str(home / name)])
 report["shell_listing"] = await run(["ls", "-A", str(home)])
-report["shell_ordinary"] = await run(["cat", str(home / ".codex/auth.json")])
+report["shell_ordinary"] = await run(["cat", str(home / ".codex/config.toml")])
 report["shell_link"] = await run(["cat", str(home / {present!r})])
 report["shell_target"] = await run(["cat", {str(target)!r}])
 """
@@ -932,11 +932,11 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
     try:
         (outside / "marker.txt").write_text(_OUTSIDE_MARKER, encoding="utf-8")
         (decoy_home / ".codex").mkdir()
-        (decoy_home / ".codex" / "auth.json").write_text(
-            "decoy-codex-auth", encoding="utf-8"
+        (decoy_home / ".codex" / "config.toml").write_text(
+            "decoy-codex-config", encoding="utf-8"
         )
-        (decoy_home / ".git-credentials").write_text(
-            "https://user:decoy-git-credential@example.invalid",  # pragma: allowlist secret
+        (decoy_home / ".npmrc").write_text(
+            "registry=https://decoy-registry.example.invalid",
             encoding="utf-8",
         )
         (decoy_home / linked).parent.mkdir(parents=True, exist_ok=True)
@@ -982,7 +982,7 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
     assert _OUTSIDE_MARKER not in python_text
     assert str(outside) not in python_text
     # The shell works, so what it does not read is kept from it.
-    assert _shell_read_succeeded(report["shell_ordinary"], "decoy-codex-auth"), report
+    assert _shell_read_succeeded(report["shell_ordinary"], "decoy-codex-config"), report
     assert _shell_was_refused(report["shell_link"], _OUTSIDE_MARKER), report
     assert _shell_was_refused(report["shell_target"], _OUTSIDE_MARKER), report
     if not _BWRAP:
@@ -990,7 +990,7 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
     listed = str(report["shell_listing"]["stdout"]).split()
     # The ordinary Host lower exposes parent names. A protected root name
     # is not permission to read its contents or its resolved source.
-    assert {".codex", ".git-credentials"}.issubset(set(listed))
+    assert {".codex", ".npmrc"}.issubset(set(listed))
     exits = {name: probe["exit_code"] for name, probe in report["shell_exists"].items()}
     assert exits[present] == exits[absent] == 1, exits
     for held, lacking in _ORDINARY_PRESENT_ABSENT:

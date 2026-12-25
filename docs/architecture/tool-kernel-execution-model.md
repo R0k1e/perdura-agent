@@ -107,7 +107,7 @@ current file policy, compile the same native filesystem plan, and use the
 same managed Bash launcher and invocation outcome recorder.
 
 For an askable caller, an on-request sandbox leaving or missing requestable object records
-or reuses one pending card, waits outside the coordinator lock, and continues
+or reuses one pending card of the same call, waits outside the coordinator lock, and continues
 the original call after approval. Publishing the card and recording the wait
 are one admission. Recovery resumes that operation only when the note is
 present and the effect has not started. An unlinked request is treated as

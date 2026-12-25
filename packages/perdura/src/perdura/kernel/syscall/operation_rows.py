@@ -83,10 +83,14 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
     held = tx.get(OPERATION, str(data.operation_id))
     # A Handle stands for queued work, which leaves its queue without its code.
     has_handle = held is not None and held.returned_handle
+    # One commit may request and start a call: each stage after keeps the position.
+    requested_at = None if held is None else held.request_position
     for message, operation in operation_stages(data, held):
         position = tx.append(message)
         if held is None and operation.request.name == AWAIT_WORK_COMPLETION:
-            operation = operation.model_copy(update={"request_position": position})
+            requested_at = position
+        if requested_at is not None:
+            operation = operation.model_copy(update={"request_position": requested_at})
         tx.put(operation)
         if held is None:
             take_awaited_input(tx, operation)

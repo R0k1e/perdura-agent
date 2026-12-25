@@ -74,7 +74,6 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
@@ -300,7 +299,7 @@ async def test_only_the_agent_above_or_an_operator_delegates(tmp_path: Path) -> 
         ),
         (
             _receives(attachments=(absent,)),
-            CommandDecisionRefused,
+            ContextCommandRefused,
             "Resource is not registered",
         ),
     ):

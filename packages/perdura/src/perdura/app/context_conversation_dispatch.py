@@ -294,7 +294,7 @@ class ContextConversationDispatcher:
         self, context_id: ContextId
     ) -> None:
         async with self._coordinator.hold():
-            await self._forward_context_messages(context_id)
+            await self.forward_messages_held(context_id)
             await self._delegations.reconcile_held(context_id)
             await self._delegations.route_inputs_held(context_id)
             await self._delegations.claim_for_subscriptions_held(context_id)
@@ -466,6 +466,7 @@ class ContextConversationDispatcher:
                     refusal=decision.refusal,
                 )
             if posted is not None:
+                await self.forward_messages_held(receiver_id, only=context_id)
                 return message_id
             occurred_at = call.operation.requested_at
             await self._commands.submit_held(
@@ -495,6 +496,7 @@ class ContextConversationDispatcher:
                 ),
                 deadline=self._deadline(),
             )
+            await self.forward_messages_held(receiver_id, only=context_id)
             return message_id
 
         return await deliver_to_workspace(
@@ -788,9 +790,19 @@ class ContextConversationDispatcher:
                 deadline=self._deadline(),
             )
 
-    async def _forward_context_messages(self, source_id: ContextId) -> None:
+    async def forward_messages_held(
+        self, source_id: ContextId, only: ContextId | None = None
+    ) -> None:
+        """Hand the Contexts that share a Channel their copies, or `only` one its.
+
+        A sender gets its copy before its send answers: the next line of its
+        code may name the Message, as what its work waits for.
+        """
+
         for shared in await self._contexts.read(source_id, shared_channels):
             for receiver_id in shared.receivers:
+                if only not in (None, receiver_id):
+                    continue
                 owed = await owed_messages(
                     self._contexts,
                     source_id,

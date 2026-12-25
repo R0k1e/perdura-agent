@@ -148,9 +148,12 @@ class ContextAgentMessages:
         coordinator: ContextAdmissionCoordinator,
         resources: Callable[[ContextId], ResourceApplicationService],
         clock: Callable[[], OccurredAt],
+        hand_over: Callable[[ContextId, ContextId], Awaitable[None]],
         senders: Callable[[ContextCaller], ReclaimedWorkspaceSender] | None = None,
     ) -> None:
         self._senders = senders
+        # Gives one Context its copies of what another one's Channels hold.
+        self._hand_over = hand_over
         self._access = access
         self._coordinator = coordinator
         self._resources = resources
@@ -448,6 +451,7 @@ class ContextAgentMessages:
             )
             is not None
         ):
+            await self._hand_over(context_id, caller.context_id)
             return receipt
         flags = await self._access.read(
             caller.context_id, lambda rows: _flags_of_call(rows, caller.operation_id)
@@ -511,4 +515,5 @@ class ContextAgentMessages:
                 ),
             ),
         )
+        await self._hand_over(context_id, caller.context_id)
         return receipt

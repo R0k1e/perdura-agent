@@ -9,15 +9,16 @@ from queue import SimpleQueue
 
 import pytest
 from anyio import Lock, create_task_group, to_thread
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
+from helpers.code_call_operations import (
+    CodeCallProviderContext,
+    open_code_call_context,
 )
 from helpers.sandbox_channel import sent_message
-from perdura.abi.execution.context import StepKernelCtx
+from helpers.web_request_execution import _WebBuiltinMaterializer
+from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
@@ -25,6 +26,7 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.abi.execution.syscall import (
     OperationFailed,
+    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
@@ -41,6 +43,8 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.infra.runtime.sandbox.process import SandboxProcess
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -57,22 +61,6 @@ class EffectInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-def _apply_settings(boundary: NativeRunOperationBoundary, **values: object) -> None:
-    state = boundary.state
-    run = state.runs[-1]
-    boundary.state = state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(update=values)
-                    }
-                )
-            }
-        )
-    )
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ("allowed", "denied"))
 async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
@@ -80,8 +68,9 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    owner = boundary.state.record.context_id
+    context = await open_code_call_context(tmp_path)
+    owner = context.context_id
+    security = HostSecurity()
     if mode == "allowed":
         requirement = PermissionRequirement(
             object=ContextPermissionObject(
@@ -90,7 +79,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             level=PermissionLevel.READ_WRITE,
         )
     else:
-        _apply_settings(boundary, network=False, approval=ApprovalPolicy.NEVER)
+        security = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
         requirement = PermissionRequirement(
             object=NetworkEndpointPermissionObject(
                 instance_id=LOCAL_INSTANCE_ID,
@@ -120,16 +109,30 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         owner=(OwnerScopeKind.CONTEXT, str(owner)),
     )
 
+    queries = ContextRuntimeQueries(
+        context,
+        coordinator=context.coordinator,
+        defaults=ExecutionSettings(),
+        materializer=_WebBuiltinMaterializer(),
+        security=security,
+    )
+
     class Handler:
         async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
             arguments = _JSON_OBJECT.validate_python(request.arguments)
-            native = boundary.executor(
-                str(request.name), arguments, operation_id=request.operation_id
+            call = await context.records_call(
+                str(request.name), arguments, phase=OperationPhase.EXECUTING
+            )
+            native = context.executor(
+                call,
+                services={
+                    "configurations": queries,
+                    "live_permissions": ContextLivePermissions(owner, queries),
+                },
             )
             try:
                 result = await dispatcher.dispatch(
-                    native.snapshot().operations.require(native.operation_id).request,
-                    NativeProviderContext(native),
+                    call.request, CodeCallProviderContext(native, call.request)
                 )
                 outcome = RecordedSyscallSuccess(result=result)
             except Exception as failure:
@@ -156,15 +159,16 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         def __init__(self):
             self._runtime_identity = "fixture-runtime"
             self._context_id = owner
-            self._run_id = boundary.template.run_id
+            self._run_id = None
+            self._pending_operation_ids = set()
             self._abandoned_waits = {}
             self._code_run_ends = {}
             self._value_reply = Lock()
-            step = boundary.template.step_id
+            step = "code-step"
             self._code_run_submissions = {
-                str(step): SandboxSubmission(
+                step: SandboxSubmission(
                     kind=SandboxSubmissionKind.CODE_RESOURCE,
-                    token=SubmissionToken(str(step)),
+                    token=SubmissionToken(step),
                     ordinal=0,
                 )
             }
@@ -175,10 +179,10 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         patch={},
         workdir=str(tmp_path),
         context_id=owner,
-        run_id=boundary.template.run_id,
+        run_id=None,
         runtime_identity="fixture-runtime",
     )
-    sandbox.current_step_id = boundary.template.step_id
+    sandbox.current_step_id = StepId("code-step")
     queue: SimpleQueue[list[bytes | memoryview]] = SimpleQueue()
     sandbox.channel_writer = queue
 
@@ -206,3 +210,4 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         else:
             assert await bus.sys_call("fixture.effect", {}) == {"answer": 42}
             assert effects == ["committed effect"]
+    await context.held.close()

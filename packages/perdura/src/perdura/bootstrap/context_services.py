@@ -461,6 +461,7 @@ def compose_context_services(
         clock=runtime.command_time,
         deadline=runtime.new_deadline,
         approval_grants=host.approval_grants,
+        hand_over=library.conversations.forward_messages_held,
     )
     return ContextServices(
         open_requests=owners.open_requests,

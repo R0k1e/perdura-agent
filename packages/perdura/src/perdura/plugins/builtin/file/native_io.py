@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, ExitStack, contextmanager
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from perdura.abi.execution.context import (
     FilesystemCreationPort,
@@ -22,6 +23,10 @@ from perdura.abi.execution.file_content_capture import (
 from perdura.abi.execution.file_io import FileIOAction, FileIORequest
 from perdura.abi.execution.file_write_capture import WriteContentCaptureStatus
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
+from perdura.abi.execution.sandbox_policy import (
+    PROTECTED_HOME_FILES,
+    one_spelling,
+)
 from perdura.abi.execution.verified_route import VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonValue, validate_json_value
@@ -276,6 +281,41 @@ def _capture_handle(held: "HeldFile", descriptor: int) -> dict[str, JsonValue]:
     return _captured_bytes(raw)
 
 
+def _reads_no_credential(
+    request: FileIORequest, canonical: str, *, write: bool, missing: bool
+) -> bool:
+    """Whether a call learns of one credential file only whether it is there.
+
+    Libraries look for `~/.netrc` before every request, so the look asks
+    nobody. Reading the content of a file that is there, and any write, asks.
+    """
+
+    if write or not (
+        request.action in {FileIOAction.STAT, FileIOAction.LSTAT, FileIOAction.READLINK}
+        or (request.action is FileIOAction.OPEN and missing)
+    ):
+        return False
+    wanted = one_spelling(canonical)
+    home = Path.home()
+    return any(
+        wanted in {one_spelling(str(path)), one_spelling(os.path.realpath(path))}
+        for path in (home / name for name in PROTECTED_HOME_FILES)
+    )
+
+
+def _credential_presence(action: FileIOAction, canonical: str) -> JsonValue:
+    """What a look at one credential file finds, never its content."""
+
+    try:
+        if action is FileIOAction.READLINK:
+            return os.readlink(canonical)
+        if action is FileIOAction.OPEN:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+        return _metadata(os.lstat(canonical))
+    except OSError as error:
+        return {"errno": error.errno, "message": error.strerror}
+
+
 def _entry_identity(entry: FilesystemParentEntryPort) -> tuple[int, int] | None:
     information = entry.information()
     return None if information is None else (information.st_dev, information.st_ino)
@@ -469,6 +509,20 @@ class HostFileIO:
             )
             requirements = [admission.requirement]
             refusal_aliases = [(admission.requirement, admission.refusal_aliases)]
+            canonical = target.canonical_path
+            if held is None and _reads_no_credential(
+                request, canonical, write=write, missing=existing is None
+            ):
+
+                async def look(value: FileIORequest, _: StepKernelCtx) -> JsonValue:
+                    return _credential_presence(value.action, canonical)
+
+                return PreparedEffect(
+                    provider_input=request,
+                    _execute=look,
+                    requirements=(),
+                    _close=leases.close,
+                )
             if destination is not None:
                 destination_admission = await ctx.admit_filesystem(
                     destination, required_access=FileAccess.READ_WRITE

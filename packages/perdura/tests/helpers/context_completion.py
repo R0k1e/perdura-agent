@@ -33,7 +33,7 @@ from helpers.context_view import ContextView
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
-_POLL_SECONDS = 0.02
+_POLL_SECONDS = 0.1
 _UNFINISHED_PROGRAM = frozenset(
     {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
 )

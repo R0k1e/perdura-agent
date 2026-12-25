@@ -87,7 +87,6 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePhase,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
@@ -184,7 +183,7 @@ async def test_a_timer_fires_at_its_time_and_keeps_its_rhythm(tmp_path) -> None:
             _COMMANDS,
             FIRE_EVENT_TIMER,
             data,
-            error=CommandDecisionRefused,
+            error=ContextCommandRefused,
             match=match,
         )
     assert await _do(store, FIRE_EVENT_TIMER, _fire(113.0, renews=True), "fire-1") == (
@@ -199,7 +198,7 @@ async def test_a_timer_fires_at_its_time_and_keeps_its_rhythm(tmp_path) -> None:
         _COMMANDS,
         FIRE_EVENT_TIMER,
         _fire(121.0, renews=True),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="requires a pending schedule",
     )
     await _do(store, FIRE_EVENT_TIMER, _fire(120.0, _SECOND, renews=False), "fire-2")
@@ -228,7 +227,7 @@ async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> N
         _COMMANDS,
         RECORD_MISSED_EVENT_TIMER,
         missed(105.0),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="is not due",
     )
     assert await _do(store, RECORD_MISSED_EVENT_TIMER, missed(135.0), "missed") == (
@@ -249,7 +248,7 @@ async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> N
         _COMMANDS,
         RECORD_MISSED_EVENT_TIMER,
         missed(136.0),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="require a pending schedule",
     )
     await store.log.close()
@@ -302,7 +301,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         _COMMANDS,
         RECORD_EXTERNAL_EVENT_FIRE,
         _arrived("elsewhere", _webhook("other")),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="endpoint does not match",
     )
     for name in ("one", "two"):
@@ -342,7 +341,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         _COMMANDS,
         RESUME_EVENT_SUBSCRIPTION,
         resume,
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="is not paused",
     )
 
@@ -363,7 +362,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
             _COMMANDS,
             name,
             data,
-            error=CommandDecisionRefused,
+            error=ContextCommandRefused,
             match=match,
         )
     await store.log.close()
@@ -386,7 +385,7 @@ async def test_an_updated_timer_waits_for_its_new_time_only(tmp_path) -> None:
         _COMMANDS,
         UPDATE_EVENT_SUBSCRIPTION,
         update(None),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="requires pending timer cancellation",
     )
     assert await _do(
@@ -449,7 +448,7 @@ async def test_a_subscription_of_a_closed_context_is_closed_at_once(tmp_path) ->
         _COMMANDS,
         REGISTER_EVENT_SUBSCRIPTION,
         _registration(TimerAtSource(fire_at=110.0), timer=True),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="requires a unique subscription id",
     )
     await store.step(

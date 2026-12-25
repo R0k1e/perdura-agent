@@ -1,6 +1,6 @@
 """Compose Context syscalls from the Host's existing actor and admission authorities."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,7 +55,7 @@ from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.primitive.identities import OccurredAt, RunId
+from perdura.primitive.identities import ContextId, OccurredAt, RunId
 
 
 class WorkspaceDeletionSlot:
@@ -125,6 +125,7 @@ def compose_context_execution_authorities(
     clock: Callable[[], OccurredAt],
     deadline: Callable[[], LocalDeadline],
     approval_grants: HostApprovalGrants,
+    hand_over: Callable[[ContextId, ContextId], Awaitable[None]],
 ) -> ContextExecutionAuthorities:
     filesystems = CurrentRunFilesystem(
         contexts=contexts,
@@ -193,6 +194,7 @@ def compose_context_execution_authorities(
             coordinator=coordinator,
             resources=resources,
             clock=clock,
+            hand_over=hand_over,
             senders=agent_lifecycle.sender,
         ),
         deliveries=ContextAgentDeliveries(

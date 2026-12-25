@@ -539,8 +539,8 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
                 "bash",
                 "-c",
                 f"echo o1; {gate.wait_command}; echo e1 >&2; {gate.wait_command}; "
-                f"echo o2; {gate.wait_command}; printf 'e2\\n\\n' >&2; "
-                f"{gate.wait_command}; printf open; {gate.wait_command}",
+                f"echo o2; {gate.wait_command}; echo e2 >&2; {gate.wait_command}; "
+                f"echo >&2; {gate.wait_command}; printf open; {gate.wait_command}",
             ),
             None,
         )
@@ -548,6 +548,7 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
             ("o1", ""),
             ("o1", "e1"),
             ("o1\no2", "e1"),
+            ("o1\no2", "e1\ne2"),
             ("o1\no2", "e1\ne2\n"),
         ):
             async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -571,7 +572,9 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
             (ShellStream.STDOUT, 1),
             (ShellStream.STDERR, 1),
             (ShellStream.STDOUT, 1),
-            (ShellStream.STDERR, 2),
+            # Each entry is what one read brought, so two writes are two.
+            (ShellStream.STDERR, 1),
+            (ShellStream.STDERR, 1),
         ]
         gate.release()
         result = await asyncio.wait_for(

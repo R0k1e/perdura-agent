@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, run_steps
+from helpers.conversation_runs import converse, first_turn_ends, run_steps
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -54,7 +54,7 @@ async def test_every_call_of_the_example_plugins_answers(
     store_root = tmp_path / "instance"
     async with (
         scripted_inference(
-            store_root, monkeypatch, (_use_the_examples(), "Done.")
+            store_root, monkeypatch, ("Ready.", _use_the_examples(), "Done.")
         ) as inference,
         open_lane_host(store_root) as host,
     ):
@@ -74,9 +74,10 @@ async def test_every_call_of_the_example_plugins_answers(
                 idempotency_key=IdempotencyKey("examples"),
             )
         ).unwrap()
+        await first_turn_ends(host, str(created.context_id))
         await converse(host, str(created.context_id), "Go on.")
     # What the model reads as the result of its code.
-    told = json.loads(inference.received_payloads[1]["messages"][-1]["content"])
+    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
     assert told["outcome"] == "succeeded", told
 
 

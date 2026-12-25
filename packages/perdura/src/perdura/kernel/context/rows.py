@@ -54,6 +54,7 @@ from perdura.kernel.context.code_run_state import (
     TurnFigures,
     code_run_source,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     StoredContextEntry,
@@ -192,6 +193,13 @@ def _approval_goal(row: PostedCommunicationMessage) -> str | None:
         and isinstance(content.request, ApprovalRequest)
         else None
     )
+
+
+def _goal_of_noted_cards(row: NativeOperationRecord) -> str | None:
+    """The goal of the cards a call noted; few calls ever ask a person."""
+
+    noted = row.authorization
+    return None if noted is None else str(noted.goal_epoch)
 
 
 def _connects_to(row: NativeOperationRecord) -> str | None:
@@ -477,6 +485,7 @@ OPERATION = RowKind(
         ),
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        "noted_cards_in": _goal_of_noted_cards,
         "connects_to": _connects_to,
         "changes_work": changed_work_item,
         "figures": operation_figures,
@@ -717,6 +726,7 @@ class ContextTransaction(Transaction):
     """One Command on one Context: its rows, and the facts that say why."""
 
     kinds = CONTEXT_KINDS
+    refusal = ContextCommandRefused
 
     def __init__(
         self,

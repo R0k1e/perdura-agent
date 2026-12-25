@@ -38,6 +38,11 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+)
 from perdura.kernel.context.security_commands import ChangeContextResourceGrants
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.context.tools import AgentCreateTool
@@ -66,19 +71,30 @@ async def test_creation_refuses_an_undeclared_option_before_admission(tmp_path):
         assert scenario.opened.instance.state.contexts == before
 
 
+async def _code_of(scenario):
+    """The code of the calling Context: what was submitted, runs and ended."""
+
+    return await scenario.opened.contexts.read(
+        scenario.context_id,
+        lambda rows: tuple(
+            rows.all(kind) for kind in (CODE_RUN, CODE_RUN_CLAIM, CODE_RUN_SETTLEMENT)
+        ),
+    )
+
+
 async def test_descendant_operations_use_the_exact_authorized_context(tmp_path):
     async with _scenario(tmp_path) as scenario:
         _, receipt, _ = await scenario.invoke(scenario.requested())
-        source_before = await scenario.opened.contexts.now(scenario.context_id)
+        source_before = await _code_of(scenario)
         result = await scenario.cancel(receipt)
         target = await scenario.opened.contexts.now(receipt.context_id)
-        source_after = await scenario.opened.contexts.now(scenario.context_id)
+        source_after = await _code_of(scenario)
         assert result == {
             "context_id": receipt.context_id,
             "paused": False,
         }
         assert target.record.control_revision == 1
-        assert source_after.code_runs == source_before.code_runs
+        assert source_after == source_before
 
 
 async def test_agent_controls_commit_in_actor_order_without_an_observed_revision(

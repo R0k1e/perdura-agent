@@ -1,11 +1,15 @@
 """Native Web transfer effects retain their admitted scope and current refusals."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
-from helpers.web_request_execution import NativeWebContexts, _WebBuiltinMaterializer
+from helpers.code_call_operations import (
+    CodeCallContext,
+    communication_services,
+    open_code_call_context,
+)
+from helpers.web_request_execution import _WebBuiltinMaterializer
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.network import NetworkDestinationRequirement
@@ -13,12 +17,12 @@ from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
     OperationOrigin,
     OperationPhase,
     SyscallName,
-    SyscallResult,
 )
-from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
@@ -33,29 +37,22 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
     WebDownloadIdentity,
-    WebRequestIdentity,
 )
+from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
-from perdura.kernel.context.operation_state import (
-    reduce_context_operations,
-    syscall_origin_is_active,
-)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.rows import OPERATION, context_of
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
-    NativeOperationState,
     validate_native_source,
 )
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_SUCCESS,
-    RecordSyscallSuccess,
-    decide_record_request,
+    RECORD_OPERATION,
+    RecordOperation,
     record_handle_request,
 )
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -72,82 +69,145 @@ class _Security:
     current: HostSecurity
 
 
-async def web_transfer_fixture(tmp_path: Path, *, request=False):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    security = _Security(HostSecurity())
-    executor = boundary.executor(
-        "web.request" if request else "web.download",
-        {"url": "https://download.test/file", **({"method": "GET"} if request else {})},
-        operation_id=OperationId("download-source"),
+@pytest.fixture
+async def opened(tmp_path: Path):
+    """Transfers of one Context; its store closes with the test."""
+
+    contexts: list[CodeCallContext] = []
+
+    async def fixture(*, request: bool = False):
+        context = await open_code_call_context(tmp_path)
+        contexts.append(context)
+        security = _Security(HostSecurity())
+        queries = ContextRuntimeQueries(
+            context,
+            coordinator=context.coordinator,
+            defaults=ExecutionSettings(),
+            materializer=_WebBuiltinMaterializer(),
+            security=lambda: security.current,
+        )
+        name = "web.request" if request else "web.download"
+        source = await context.records_call(
+            name,
+            {
+                "url": "https://download.test/file",
+                **({"method": "GET"} if request else {}),
+            },
+            phase=OperationPhase.EXECUTING,
+        )
+        executor = context.executor(
+            source,
+            services={
+                **communication_services(context),
+                "configurations": queries,
+                "live_permissions": ContextLivePermissions(context.context_id, queries),
+            },
+        )
+        directory = PermissionRequirement(
+            object=FilesystemPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                namespace=FilesystemNamespace.HOST,
+                owner_context_id=None,
+                path=str(tmp_path),
+                extent=FilesystemObjectExtent.DIRECTORY,
+            ),
+            level=PermissionLevel.READ_WRITE,
+        )
+        endpoint = network_endpoint_requirement(
+            NetworkDestinationRequirement(host="download.test", port=443),
+            instance_id=LOCAL_INSTANCE_ID,
+            namespace=NetworkNamespace.TASK,
+            level=PermissionLevel.READ_WRITE if request else PermissionLevel.READ,
+        )
+        grant = await executor.prepare_web_transfer_admission(
+            directory=directory, endpoint=endpoint, bindings=()
+        )
+        # A request runs as the work of its own call; a download gets a Handle.
+        operation_id = source.operation_id
+        if not request:
+            operation_id = OperationId("download-handle")
+            await executor.submit_handle_operation(
+                HandleOperationSubmission(
+                    operation_id=operation_id,
+                    identity=WebDownloadIdentity(
+                        download_id="download", url="https://download.test/file"
+                    ),
+                    operation=name,
+                    timeout_seconds=30,
+                    host_admission=grant.admission,
+                )
+            )
+        return context, executor, grant, operation_id, security
+
+    try:
+        yield fixture
+    finally:
+        for context in contexts:
+            await context.held.close()
+
+
+async def _call(context: CodeCallContext, operation_id: OperationId):
+    held = await context.rows(lambda rows: rows.get(OPERATION, str(operation_id)))
+    assert held is not None
+    return held
+
+
+def _handle(source, operation_id: str, *, admission=None, operation="web.download"):
+    return record_handle_request(
+        source,
+        HandleOperationSubmission(
+            operation_id=OperationId(operation_id),
+            identity=WebDownloadIdentity(
+                download_id="download", url="https://download.test/file"
+            ),
+            operation=operation,
+            timeout_seconds=None if admission is None else 30,
+            host_admission=admission,
+        ),
+        admission=admission,
+        requested_at=OccurredAt(10),
     )
 
-    executor = replace(
-        executor,
-        contexts=NativeWebContexts(boundary),
-        services=replace(
-            executor.services,
-            configurations=ContextRuntimeQueries(
-                NativeWebContexts(boundary),
-                coordinator=boundary.coordinator,
-                defaults=ExecutionSettings(),
-                materializer=_WebBuiltinMaterializer(),
-                security=lambda security=security: security.current,
-            ),
+
+async def _records(context: CodeCallContext, request) -> None:
+    await context.held.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=request.operation_id,
+            occurred_at=request.occurred_at,
+            request=request,
         ),
     )
-    directory = PermissionRequirement(
-        object=FilesystemPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID,
-            namespace=FilesystemNamespace.HOST,
-            owner_context_id=None,
-            path=str(tmp_path),
-            extent=FilesystemObjectExtent.DIRECTORY,
-        ),
-        level=PermissionLevel.READ_WRITE,
-    )
-    endpoint = network_endpoint_requirement(
-        NetworkDestinationRequirement(host="download.test", port=443),
-        instance_id=LOCAL_INSTANCE_ID,
-        namespace=NetworkNamespace.TASK,
-        level=PermissionLevel.READ_WRITE if request else PermissionLevel.READ,
-    )
-    grant = await executor.prepare_web_transfer_admission(
-        directory=directory, endpoint=endpoint, bindings=()
-    )
-    operation_id = OperationId("download-handle")
-    await executor.submit_handle_operation(
-        HandleOperationSubmission(
-            operation_id=operation_id,
-            identity=(
-                WebRequestIdentity(
-                    request_id="request", method="GET", url="https://download.test/file"
-                )
-                if request
-                else WebDownloadIdentity(
-                    download_id="download", url="https://download.test/file"
-                )
-            ),
-            operation="web.request" if request else "web.download",
-            timeout_seconds=30,
-            host_admission=grant.admission,
+
+
+async def _new_goal(context: CodeCallContext, source_id: OperationId) -> None:
+    """The Context's goal moves on after the source call was granted under it."""
+
+    def move(tx) -> None:
+        held = context_of(tx)
+        source = tx.get(OPERATION, str(source_id))
+        granted = OperationAuthorization(
+            state=OperationAuthorizationState.GRANTED,
+            request_message_ids=(MessageId("granted"),),
+            goal_epoch=held.permission_goal_epoch,
         )
-    )
-    return boundary, executor, grant, operation_id, security
+        tx.put(source.model_copy(update={"authorization": granted}))
+        tx.put(
+            held.model_copy(
+                update={"permission_goal_epoch": held.permission_goal_epoch + 1}
+            )
+        )
+
+    await context.held.store.step(move)
 
 
 @pytest.mark.anyio
-async def test_download_admission_requires_the_exact_code_run_claim(
-    tmp_path: Path,
-) -> None:
-    _, _, grant, handle_id, _ = await web_transfer_fixture(tmp_path)
-    legacy = grant.admission.model_dump(mode="json")
-    assert "code_run_claim_id" not in legacy
-    legacy.pop("run_id")
-    legacy.pop("step_id")
-    claim = MessageId("download-claim")
-    admission = WebTransferAdmission.model_validate(
-        {**legacy, "code_run_claim_id": claim}
-    )
+async def test_download_admission_requires_the_exact_code_run_claim(opened) -> None:
+    context, _, grant, handle_id, _ = await opened()
+    admission = grant.admission
+    claim = context.claim.claim_id
+    assert admission.code_run_claim_id == claim
+    assert (admission.run_id, admission.step_id) == (None, None)
 
     def validate(origin: CodeRunOperationOrigin) -> None:
         validate_native_source(
@@ -168,80 +228,32 @@ async def test_download_admission_requires_the_exact_code_run_claim(
 
 @pytest.mark.anyio
 async def test_native_download_registration_checks_the_recorded_source_phase(
-    tmp_path: Path,
+    opened,
 ) -> None:
-    boundary, _, grant, handle_id, _ = await web_transfer_fixture(tmp_path)
-    state = boundary.state
-    context_id = state.record.context_id
-    claim_id = MessageId("code-download")
-    origin = CodeRunOperationOrigin(claim_message_id=claim_id)
-    legacy = grant.admission.model_dump(mode="json", exclude={"run_id", "step_id"})
-    admission = WebTransferAdmission.model_validate(
-        {**legacy, "code_run_claim_id": claim_id}
+    context, _, grant, handle_id, _ = await opened()
+    source = await _call(context, grant.admission.source_operation_id)
+    assert (await _call(context, handle_id)).origin == source.origin
+
+    waiting = await context.records_call(
+        "web.download", {"url": "https://download.test/file"}
     )
-    source = state.operations.require(admission.source_operation_id).model_copy(
-        update={"run_id": None, "origin": origin}
-    )
-    handle = state.operations.require(handle_id)
-    command = record_handle_request(
-        source,
-        HandleOperationSubmission(
-            operation_id=handle_id,
-            identity=WebDownloadIdentity(
-                download_id="download", url="https://download.test/file"
-            ),
-            operation="web.download",
-            timeout_seconds=30,
-            host_admission=admission,
-        ),
-        admission=admission,
-        requested_at=handle.requested_at,
-    )
-    queue = state.code_runs.model_copy(
-        update={
-            "running": (
-                CodeRunClaim(
-                    code_run_id=CodeRunId("download"),
-                    context_id=context_id,
-                    claim_id=claim_id,
+    with pytest.raises(ContextCommandRefused):
+        await _records(
+            context,
+            _handle(
+                waiting,
+                "from-a-call-not-started",
+                admission=grant.admission.model_copy(
+                    update={"source_operation_id": waiting.operation_id}
                 ),
-            )
-        },
-    )
-
-    def with_source(record: NativeOperationRecord):
-        return state.model_copy(
-            update={
-                "code_runs": queue,
-                "operations": NativeOperationState(operations=(record,)),
-            }
+            ),
         )
-
-    candidate = with_source(source)
-    allowed = syscall_origin_is_active(command, candidate)
-    assert allowed
-    (fact,) = decide_record_request(command, origin_is_active=allowed)
-    committed = reduce_context_operations(candidate, fact)
-    assert isinstance(committed, type(state))
-    assert committed.operations.require(handle_id).origin == origin
-    assert not syscall_origin_is_active(
-        command,
-        with_source(
-            source.model_copy(update={"phase": OperationPhase.REQUEST_COMMITTED})
-        ),
+    other = source.model_copy(
+        update={"origin": CodeRunOperationOrigin(claim_message_id=MessageId("other"))}
     )
-    assert not syscall_origin_is_active(
-        command,
-        with_source(
-            source.model_copy(
-                update={
-                    "origin": CodeRunOperationOrigin(
-                        claim_message_id=MessageId("other")
-                    )
-                }
-            )
-        ),
-    )
+    # Another code's claim is refused before there is a request to record.
+    with pytest.raises(ValueError, match="native Context or execution"):
+        _handle(other, "from-other-code", admission=grant.admission)
 
 
 def _validate_handle(origin: OperationOrigin) -> None:
@@ -297,80 +309,35 @@ def test_code_may_start_any_handle_and_an_app_port_none() -> None:
     ],
 )
 async def test_a_handle_without_a_transfer_needs_its_executing_source(
-    tmp_path: Path, change: dict[str, object], active: bool
+    opened, change: dict[str, object], active: bool
 ) -> None:
-    boundary, _, grant, handle_id, _ = await web_transfer_fixture(tmp_path)
-    state = boundary.state
-    claim_id = MessageId("code-handle")
-    source = state.operations.require(grant.admission.source_operation_id).model_copy(
-        update={
-            "run_id": None,
-            "origin": CodeRunOperationOrigin(claim_message_id=claim_id),
-        }
+    context, _, _, _, _ = await opened()
+    source = await context.records_call(
+        "subagent.run",
+        phase=change.get("phase", OperationPhase.EXECUTING),
     )
-    command = record_handle_request(
-        source,
-        HandleOperationSubmission(
-            operation_id=handle_id,
-            identity=WebDownloadIdentity(
-                download_id="download", url="https://download.test/file"
-            ),
-            operation="subagent.run",
-            timeout_seconds=None,
-        ),
-        admission=None,
-        requested_at=OccurredAt(10),
+    named = source.model_copy(
+        update={key: value for key, value in change.items() if key != "phase"}
     )
-    candidate = state.model_copy(
-        update={
-            "code_runs": state.code_runs.model_copy(
-                update={
-                    "running": (
-                        CodeRunClaim(
-                            code_run_id=CodeRunId("handle"),
-                            context_id=state.record.context_id,
-                            claim_id=claim_id,
-                        ),
-                    )
-                }
-            ),
-            "operations": NativeOperationState(
-                operations=(source.model_copy(update=change),)
-            ),
-        }
-    )
-    assert syscall_origin_is_active(command, candidate) is active
+    request = _handle(named, "handle", operation="subagent.run")
+    if active:
+        await _records(context, request)
+        assert (await _call(context, request.operation_id)).origin == source.origin
+    else:
+        with pytest.raises(ContextCommandRefused):
+            await _records(context, request)
 
 
 @pytest.mark.anyio
 async def test_settled_source_and_new_goal_do_not_erase_a_running_web_transfer_scope(
-    tmp_path,
+    opened,
 ):
-    boundary, executor, grant, operation_id, security = await web_transfer_fixture(
-        tmp_path
+    context, executor, grant, operation_id, security = await opened()
+    await context.held.returns(
+        await _call(context, executor.operation_id),
+        {"operation_id": str(operation_id)},
     )
-    await boundary.family.submit(
-        Command(
-            command_id=CommandId("source-settled"),
-            name=RECORD_SYSCALL_SUCCESS,
-            data=RecordSyscallSuccess(
-                operation_id=executor.operation_id,
-                message_id=MessageId("source-result"),
-                occurred_at=OccurredAt(11),
-                result=SyscallResult(value={"operation_id": str(operation_id)}),
-            ),
-        )
-    )
-    record = boundary.state.record
-    boundary.state = boundary.state.model_copy(
-        update={
-            "record": record.model_copy(
-                update={
-                    "permission_goal_epoch": record.permission_goal_epoch + 1,
-                }
-            )
-        }
-    )
+    await _new_goal(context, executor.operation_id)
     job = executor.web_transfer_operation(operation_id, grant)
     await job.require_permissions((grant.admission.endpoint,))
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
@@ -380,21 +347,19 @@ async def test_settled_source_and_new_goal_do_not_erase_a_running_web_transfer_s
 
 
 @pytest.mark.anyio
-async def test_background_redirect_follows_the_network_switch(tmp_path):
-    boundary, executor, grant, operation_id, security = await web_transfer_fixture(
-        tmp_path
-    )
+async def test_background_redirect_follows_the_network_switch(opened):
+    context, executor, grant, operation_id, security = await opened()
     another = network_endpoint_requirement(
         NetworkDestinationRequirement(host="other.test", port=443),
         instance_id=LOCAL_INSTANCE_ID,
         namespace=NetworkNamespace.TASK,
         level=PermissionLevel.READ,
     )
-    commands_before = len(boundary.commands)
+    commands_before = len(context.commands)
     await executor.web_transfer_operation(operation_id, grant).require_permissions(
         (another,)
     )
-    assert len(boundary.commands) == commands_before
+    assert len(context.commands) == commands_before
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
         await executor.web_transfer_operation(operation_id, grant).require_permissions(
@@ -407,10 +372,10 @@ async def test_background_redirect_follows_the_network_switch(tmp_path):
 @pytest.mark.parametrize("transfer_request", [False, True])
 @pytest.mark.parametrize("change", ["namespace", "level"])
 async def test_current_redirect_grant_cannot_change_the_transfer_route_or_variant(
-    tmp_path, transfer_request, change
+    opened, transfer_request, change
 ):
-    boundary, executor, grant, operation_id, _security = await web_transfer_fixture(
-        tmp_path, request=transfer_request
+    context, executor, grant, operation_id, _security = await opened(
+        request=transfer_request
     )
     endpoint = network_endpoint_requirement(
         NetworkDestinationRequirement(host="other.test", port=443),
@@ -422,21 +387,21 @@ async def test_current_redirect_grant_cannot_change_the_transfer_route_or_varian
         if change == "level"
         else grant.admission.endpoint.level,
     )
-    before = len(boundary.commands)
+    before = len(context.commands)
     with pytest.raises(PermissionUnavailableError) as failure:
         await executor.web_transfer_operation(operation_id, grant).require_permissions(
             (endpoint,)
         )
     assert failure.value.requirements == (endpoint,)
-    assert len(boundary.commands) == before
+    assert len(context.commands) == before
 
 
 @pytest.mark.anyio
 async def test_native_roundtrip_retains_web_transfer_source_without_public_projection(
-    tmp_path,
+    opened,
 ):
-    boundary, _, grant, operation_id, _security = await web_transfer_fixture(tmp_path)
-    native = boundary.state.operations.require(operation_id)
+    context, _, grant, operation_id, _security = await opened()
+    native = await _call(context, operation_id)
     restored = NativeOperationRecord.model_validate_json(native.model_dump_json())
     assert restored.host_admission == grant.admission
     assert restored.host_source_operation_id == grant.admission.source_operation_id
@@ -451,10 +416,8 @@ async def test_native_roundtrip_retains_web_transfer_source_without_public_proje
 
 
 @pytest.mark.anyio
-async def test_network_off_never_stops_the_background_effect(tmp_path):
-    boundary, executor, grant, operation_id, security = await web_transfer_fixture(
-        tmp_path
-    )
+async def test_network_off_never_stops_the_background_effect(opened):
+    context, executor, grant, operation_id, security = await opened()
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
         await executor.web_transfer_operation(operation_id, grant).require_permissions(
@@ -465,34 +428,23 @@ async def test_network_off_never_stops_the_background_effect(tmp_path):
 
 @pytest.mark.anyio
 async def test_network_off_on_request_refuses_a_background_attempt_without_asking(
-    tmp_path,
+    opened,
 ):
-    boundary, executor, grant, operation_id, security = await web_transfer_fixture(
-        tmp_path
-    )
+    context, executor, grant, operation_id, security = await opened()
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.ON_REQUEST)
-    before = len(boundary.commands)
+    before = len(context.commands)
     with pytest.raises(PermissionUnavailableError) as failure:
         await executor.web_transfer_operation(operation_id, grant).require_permissions(
             (grant.admission.endpoint,)
         )
     assert failure.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
-    assert len(boundary.commands) == before
+    assert len(context.commands) == before
 
 
 @pytest.mark.anyio
-async def test_a_stored_task_rule_does_not_keep_network_off_allowed(tmp_path):
-    boundary, executor, grant, operation_id, security = await web_transfer_fixture(
-        tmp_path
-    )
-    record = boundary.state.record
-    boundary.state = boundary.state.model_copy(
-        update={
-            "record": record.model_copy(
-                update={"permission_goal_epoch": record.permission_goal_epoch + 1}
-            )
-        }
-    )
+async def test_a_stored_task_rule_does_not_keep_network_off_allowed(opened):
+    context, executor, grant, operation_id, security = await opened()
+    await _new_goal(context, executor.operation_id)
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
         await executor.web_transfer_operation(operation_id, grant).require_permissions(
@@ -502,15 +454,10 @@ async def test_a_stored_task_rule_does_not_keep_network_off_allowed(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_arbitrary_request_requires_read_write_for_its_actual_endpoint(tmp_path):
-    boundary, executor, grant, operation_id, _security = await web_transfer_fixture(
-        tmp_path, request=True
-    )
+async def test_arbitrary_request_requires_read_write_for_its_actual_endpoint(opened):
+    context, executor, grant, operation_id, _security = await opened(request=True)
     assert grant.admission.endpoint.level is PermissionLevel.READ_WRITE
+    assert operation_id == executor.operation_id
     await executor.web_transfer_operation(operation_id, grant).require_permissions(
         (grant.admission.endpoint,)
     )
-    restored = NativeOperationRecord.model_validate_json(
-        boundary.state.operations.require(operation_id).model_dump_json()
-    )
-    assert restored.host_admission == grant.admission

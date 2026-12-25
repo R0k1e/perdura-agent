@@ -49,7 +49,6 @@ from perdura.kernel.context.scheduling.models import (
     ScheduleCancelReason,
     SchedulePhase,
 )
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _WATCH = SubscriptionId("watch")
@@ -119,7 +118,7 @@ async def test_only_a_webhook_that_meets_the_condition_fires(tmp_path: Path) -> 
         EVENT_COMMANDS,
         RECORD_EXTERNAL_EVENT_FIRE,
         _price("too-high", 61_000),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="changes nothing",
     )
 
@@ -207,7 +206,7 @@ async def test_a_file_fires_by_its_path_and_its_change(
             EVENT_COMMANDS,
             RECORD_EXTERNAL_EVENT_FIRE,
             changed,
-            error=CommandDecisionRefused,
+            error=ContextCommandRefused,
             match="does not match the subscription",
         )
     assert (await _record(store)).fire_count == int(fires)
@@ -318,7 +317,7 @@ async def test_a_resumed_timer_without_a_firing_left_is_over(tmp_path: Path) -> 
         EVENT_COMMANDS,
         RESUME_EVENT_SUBSCRIPTION,
         resume("rearmed"),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="must match its next time",
     )
     await store.run(

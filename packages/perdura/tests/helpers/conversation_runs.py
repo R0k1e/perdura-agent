@@ -102,6 +102,19 @@ def answered(view: ContextView, message_id: str) -> bool:
     )
 
 
+async def first_turn_ends(host: LaneHost, context_id: str) -> None:
+    """Wait for the turn that opened the Context, which answers what waits then."""
+
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda view: any(
+            fact.phase in SETTLED_PHASES for fact in view.inference_facts
+        ),
+        what="the end of the first turn",
+    )
+
+
 async def converse(host: LaneHost, context_id: str, text: str) -> str:
     """Post `text`, wait until the Run it admitted settles, and return that Run."""
 
@@ -162,6 +175,7 @@ def section_facts(section: AgentDataPlaneSection) -> dict[str, str]:
 __all__ = [
     "converse",
     "first_step_full_context",
+    "first_turn_ends",
     "personal_context_id",
     "post_directed_message",
     "recorded_sections",

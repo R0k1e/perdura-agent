@@ -103,6 +103,12 @@ CONTEXTS_CANCEL = PublicOperation(
     path="/api/v1/contexts/{context_id}:cancel",
 )
 
+CONTEXTS_COMPLETION = PublicOperation(
+    operation_id="contexts.completion",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/completion",
+)
+
 CONTEXTS_CREATE = PublicOperation(
     operation_id="contexts.create",
     method=HttpMethod.POST,
@@ -235,4 +241,4 @@ WORKSPACES_RESTORE = PublicOperation(
     path="/api/v1/workspaces/{workspace_id}:restore",
 )
 
-PUBLIC_OPERATION_COUNT = 36
+PUBLIC_OPERATION_COUNT = 37

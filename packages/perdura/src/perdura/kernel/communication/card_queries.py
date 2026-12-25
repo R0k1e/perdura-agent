@@ -183,8 +183,9 @@ def calls_waiting_on(
 ) -> tuple[NativeOperationRecord, ...]:
     """Every call that waits or waited on one card, ended ones included.
 
-    A call notes only cards that its own CodeRun posted. A card that names no
-    CodeRun is older than that, and only an open call can still wait on it.
+    A call waits only on cards that its own CodeRun posted. A card that names no
+    CodeRun is older than that, and only an open call can still wait on it. A
+    call of later code may use an answered card up: ``unspent_approval``.
     """
 
     posted = rows.get(MESSAGE, str(card_id))
@@ -252,15 +253,24 @@ def allowed_once_for_call(
 def unspent_approval(
     rows: RowReader, context: ContextMetadata, requirement: PermissionRequirement
 ) -> MessageId | None:
-    """The card code asked itself, allowed once, that no call has used yet."""
+    """The card code asked itself, allowed once, that no call has used yet.
 
-    for card in cards_of_goal(rows, context.permission_goal_epoch):
+    The call that uses it may be of later code than the one that asked.
+    """
+
+    goal = context.permission_goal_epoch
+    for card in cards_of_goal(rows, goal):
         if (
             card.content.from_code
             and card.asks_for(requirement)
             and (answer := approval_answer(rows, card.message_id)) is not None
             and answer.decision is ApprovalDecision.APPROVE
             and not code_waits_on_card(rows, card.message_id)
+            and not any(
+                call.authorization is not None
+                and card.message_id in call.authorization.request_message_ids
+                for call in rows.where(OPERATION, "noted_cards_in", str(goal))
+            )
         ):
             return card.message_id
     return None

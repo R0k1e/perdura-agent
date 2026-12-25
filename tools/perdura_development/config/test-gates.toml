@@ -15,6 +15,7 @@ performance_paths = [
   "packages/perdura/tests/integration/runtime/test_a_commit_stays_flat_with_history.py",
   "packages/perdura/tests/integration/runtime/test_a_start_stays_cheap_under_transfers.py",
   "packages/perdura/tests/integration/runtime/test_host_event_loop_liveness.py",
+  "packages/perdura/tests/integration/runtime/test_observation_stays_cheap.py",
   "packages/perdura/tests/integration/runtime/test_shell_dashboard_liveness.py",
   "packages/perdura/tests/integration/runtime/test_starting_many_downloads_does_not_hold_the_step.py",
 ]

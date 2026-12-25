@@ -2123,6 +2123,60 @@
         "title": "ConfirmationResponse",
         "type": "object"
       },
+      "ContextCompletionView": {
+        "additionalProperties": false,
+        "description": "``stop`` is absent while the Context runs or waits for its own work.\n\n``remaining`` names the triggers that hold nothing up: they have no end, or\nwait for somebody else.",
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextFailureView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOpenQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remaining": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ContextRemainingTrigger"
+            },
+            "title": "Remaining",
+            "type": "array"
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextStop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "title": "ContextCompletionView",
+        "type": "object"
+      },
       "ContextCreateRequest": {
         "additionalProperties": false,
         "description": "Create one workspace beneath Personal: its instructions and options.\n\nCreation carries no work; work reaches the workspace as delegated\nWorkItems.",
@@ -2459,6 +2513,71 @@
         "title": "ContextExecutionStatus",
         "type": "string"
       },
+      "ContextFailureView": {
+        "additionalProperties": false,
+        "description": "Why the latest Inference failed; the provider fields are its own refusal.",
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "cause_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause Type"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "provider_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Category"
+          },
+          "provider_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Code"
+          }
+        },
+        "required": [
+          "category",
+          "message"
+        ],
+        "title": "ContextFailureView",
+        "type": "object"
+      },
       "ContextLifecycle": {
         "enum": [
           "open",
@@ -2543,6 +2662,42 @@
         "title": "ContextMetadataView",
         "type": "object"
       },
+      "ContextOpenQuestion": {
+        "additionalProperties": false,
+        "description": "The oldest request to the person that nobody answered yet.",
+        "properties": {
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          },
+          "channel_id": {
+            "minLength": 1,
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/InteractionIntent"
+          },
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "channel_id",
+          "intent",
+          "title"
+        ],
+        "title": "ContextOpenQuestion",
+        "type": "object"
+      },
       "ContextPermissionObject": {
         "additionalProperties": false,
         "properties": {
@@ -2569,6 +2724,44 @@
         ],
         "title": "ContextPermissionObject",
         "type": "object"
+      },
+      "ContextRemainingTrigger": {
+        "additionalProperties": false,
+        "description": "A trigger the Agent left that can start the Context again.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EventSourceKind"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ContextRemainingTrigger",
+        "type": "object"
+      },
+      "ContextStop": {
+        "description": "Why a Context does nothing more by itself.",
+        "enum": [
+          "completed",
+          "failed",
+          "closed",
+          "cancelled",
+          "paused",
+          "awaiting_answer"
+        ],
+        "title": "ContextStop",
+        "type": "string"
       },
       "ContextTitleSource": {
         "enum": [
@@ -2826,6 +3019,17 @@
         ],
         "title": "EventScheduleOccurrenceView",
         "type": "object"
+      },
+      "EventSourceKind": {
+        "enum": [
+          "timer",
+          "webhook",
+          "file",
+          "work_item",
+          "message"
+        ],
+        "title": "EventSourceKind",
+        "type": "string"
       },
       "EventSourceRejectedView": {
         "additionalProperties": false,
@@ -3515,6 +3719,18 @@
         ],
         "title": "InteractionDeliveryErrorView",
         "type": "object"
+      },
+      "InteractionIntent": {
+        "enum": [
+          "approval",
+          "confirmation",
+          "collect_input",
+          "collect_secret",
+          "choose_one",
+          "choose_many"
+        ],
+        "title": "InteractionIntent",
+        "type": "string"
       },
       "InteractionReply": {
         "additionalProperties": false,
@@ -8105,6 +8321,158 @@
         "summary": "Mark Seen",
         "tags": [
           "channels"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/completion": {
+      "get": {
+        "operationId": "contexts.completion",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Wait",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until_question",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Until Question",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextCompletionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Get Context Completion",
+        "tags": [
+          "contexts"
         ]
       }
     },

@@ -61,6 +61,8 @@ from perdura.infra.runtime.sandbox import process_home as process_home_module
 from perdura.infra.runtime.sandbox.access_profile import (
     SandboxAccessSeed,
     base_sandbox_profile,
+    confined_protected_files,
+    confined_protected_roots,
     runtime_process_home,
 )
 from perdura.infra.runtime.sandbox.filesystem_facts import FilesystemFacts
@@ -1334,6 +1336,110 @@ async def test_home_mask_construction_never_follows_an_upper_symlink(
         assert marker.read_text() == "host-trap-evidence"
     finally:
         await lease.release()
+        await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_credential_file_is_a_file_and_a_linked_folder_stays_a_link(
+    tmp_path: Path, process_registry: ProcessRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _owned_home(tmp_path)
+    host_home = Path(home.host_home)
+    (host_home / "dotfiles").mkdir()
+    (host_home / ".docker").symlink_to(host_home / "dotfiles")
+    files = tuple(
+        str(host_home / name)
+        for name in (".netrc", ".docker/config.json", "dotfiles/config.json")
+    )
+    profile = SandboxProfile(
+        profile_id="hidden-files",
+        process_home=home,
+        file_excluded_roots=(*files, str(host_home / ".ssh")),
+        file_excluded_files=files,
+    )
+    _install_home_constructor(monkeypatch)
+    registry = ProcessHomeRegistry(process_registry)
+    lease = await registry.acquire(
+        runtime_identity="owned-home", process_home=home, profile=profile
+    )
+    try:
+        upper = Path(home.upper)
+        assert (upper / ".netrc").is_file()
+        assert (upper / "dotfiles" / "config.json").is_file()
+        assert (upper / ".docker").readlink() == host_home / "dotfiles"
+        assert (upper / ".ssh").is_dir()
+    finally:
+        await lease.release()
+        await registry.aclose()
+
+
+@pytest.mark.asyncio
+@_bwrap_required
+async def test_a_credential_file_stays_hidden_while_the_person_makes_and_replaces_it(
+    tmp_path: Path,
+) -> None:
+    host_home = tmp_path / "home"
+    store = host_home / "dotfiles"
+    store.mkdir(parents=True)
+    (host_home / ".docker").symlink_to(store)
+    (store / "config.json").write_text("invented-first")
+    (store / "daemon.json").write_text("ordinary-neighbour")
+    workdir = tmp_path / "context" / "workdir"
+    snapshot = _host_snapshot(host_home=host_home, install_root=host_home)
+    policy = HostExecutionPolicy(host_filesystem=HostFilesystemMode.READ_ONLY)
+    identity = _runtime_identity("hidden-file")
+    profile = _profile_for(
+        runtime_identity=identity, workdir=workdir, snapshot=snapshot, policy=policy
+    )
+    facts = FilesystemFacts()
+    profile = profile.model_copy(
+        update={
+            "file_excluded_roots": (
+                *profile.file_excluded_roots,
+                *confined_protected_roots(snapshot, facts, instance_private_root=None),
+            ),
+            "file_excluded_files": confined_protected_files(snapshot, facts),
+        }
+    )
+    environment = build_task_process_environment(
+        host_environment=snapshot,
+        host_execution=policy,
+        task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
+        workdir=workdir,
+        runtime={},
+    )
+    registry = _process_home_registry()
+
+    async def cat(path: Path) -> tuple[int, str]:
+        return await _run_cli(
+            registry=registry,
+            process_registry=_process_registry(),
+            runtime_identity=identity,
+            profile=profile,
+            workdir=workdir,
+            environment=environment,
+            executable="/bin/cat",
+            argument=shlex.quote(str(path)),
+        )
+
+    hidden = (
+        host_home / ".docker" / "config.json",
+        store / "config.json",
+        host_home / ".netrc",
+    )
+    try:
+        for path in hidden:
+            code, output = await cat(path)
+            assert (code != 0, "invented" in output) == (True, False), output
+        code, output = await cat(host_home / ".docker" / "daemon.json")
+        assert (code, "ordinary-neighbour" in output) == (0, True), output
+        for path in (store / "config.json", host_home / ".netrc"):
+            (path.parent / "new").write_text("invented-later")
+            os.replace(path.parent / "new", path)
+        for path in hidden:
+            code, output = await cat(path)
+            assert (code != 0, "invented" in output) == (True, False), output
+    finally:
         await registry.aclose()
 
 

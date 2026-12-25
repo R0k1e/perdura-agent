@@ -4,11 +4,12 @@ from pathlib import Path
 from time import time
 
 import pytest
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import ContextStore
 from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
-from helpers.conversation_state import conversation_of
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -16,232 +17,82 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
-from helpers.runtime_context import runtime_context
-from helpers.upgraded_history import upgraded_state, with_released_run
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_name import MessageName
-from perdura.infra.persistence.context.layout import (
-    context_store_path,
-    context_store_root,
-)
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunStatus,
 )
-from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.admission import resolve_run_configuration
-from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.current_state import plan_context_state_commit
-from perdura.kernel.context.messages import RunAdmitted
-from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOrigin,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
 )
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
 from perdura.kernel.messaging.log_owner import LogOwnerId
-from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.messages import (
-    RUN_STARTED,
-    STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    RunStarted,
-    StepExitRecorded,
-    StepStarted,
-)
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
-    CommandId,
-    CommandName,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
-    RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
-from pydantic import BaseModel
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
-async def _seed_legacy_step(
-    root: Path,
-    initial: ContextState,
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> None:
-    """Write one retained Step from the old format without executing it."""
-    context_id = initial.record.context_id
-    assert initial.record.responsible_endpoint_id is not None
-    responsible = initial.communication.endpoint(
-        initial.record.responsible_endpoint_id
-    ).endpoint.descriptor
-    assert isinstance(responsible, ContextEndpointDescriptor)
-    run_id = RunId("archived-search-run")
-    step_id = StepId("archived-search-step")
-    lineage = ContextLineage(nodes=(initial.record,))
-    now = time()
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("archived-search-fixture"),
-    )
+_ARCHIVED_STEP = CodeRunId("archived-search-step")
+_ARCHIVED_CODE = (
+    "shared_history_marker = 'legacy'\n"
+    "await me.mailbox[me.step][0].reply('Kept the first record')\n"
+    "return"
+)
 
-    def fact(name: MessageName, payload: BaseModel, key: str, offset: float) -> Message:
-        return Message(
-            meta=MessageMeta(
-                id=MessageId(key), name=name, source=source, at=OccurredAt(now + offset)
-            ),
-            data=payload,
-        )
 
-    admitted = with_released_run(
-        initial,
-        run_id,
-        configuration=resolve_run_configuration(
-            initial, lineage, defaults=ExecutionSettings(default_model_id="fake-model")
-        ),
-        phase=RunPhase.QUEUED,
-    )
-    run = run_by_id(admitted, run_id).model_copy(
-        update={
-            "started_at": None,
-            "admitted_message_id": MessageId("archived-search-admitted"),
-            "admitted_at": OccurredAt(now),
-        }
-    )
-    started = StepProjection(
+async def _keep_released_step(root: Path, context_id: ContextId) -> None:
+    """Write the rows the upgrade keeps of one Step of a released build."""
+
+    at = OccurredAt(time())
+    ended = MessageId("archived-search-step-exit")
+    claim = CodeRunClaim(
+        code_run_id=_ARCHIVED_STEP,
         context_id=context_id,
-        run_id=run_id,
-        step_id=step_id,
-        seq=StepSeq(0),
-        attempt=1,
-        started_message_id=MessageId("archived-search-step-started"),
-        started_at=OccurredAt(now + 0.002),
-        inbox_message_ids=(),
+        claim_id=MessageId("archived-search-step-started"),
     )
-    returned = FilesystemPythonValueRepository(
-        context_store_root(root, context_id)
-    ).write(
-        None,
-        producer=PythonValueProducer(
-            kind=PythonValueProducerKind.CONTEXT,
-            producer_id=PythonValueProducerId(str(context_id)),
-        ),
-        slot=PythonValueSlot.CONTEXT_RETURN_VALUE,
-        created_at=OccurredAt(now + 0.003),
-    )
-    output = StepOutput(value=returned)
-    execution = StepExecutionRecord(
-        canonical_code=(
-            "shared_history_marker = 'legacy'\n"
-            "await me.mailbox[me.step][0].reply('Kept the first record')\n"
-            "return"
-        ),
-        runtime_context=runtime_context(
-            context_id=context_id, run_id=run_id, step_id=step_id
-        ),
-        execution_result=output,
-        execution_ms=0,
-        text_output="",
-    )
-    terminal = StepTerminal(kind=StepTerminalKind.COMPLETED, output=output, error=None)
-    step = started.model_copy(
-        update={
-            "terminal": terminal,
-            "execution": execution,
-            "terminal_message_id": MessageId("archived-search-step-exit"),
-            "terminal_at": OccurredAt(now + 0.003),
-        }
-    )
-    facts = (
-        fact(RUN_ADMITTED, RunAdmitted(run=run), "archived-search-admitted", 0),
-        fact(RUN_STARTED, RunStarted(run_id=run_id), "archived-search-started", 0.001),
-        fact(
-            STEP_STARTED,
-            StepStarted(step=started),
-            "archived-search-step-started",
-            0.002,
-        ),
-        fact(
-            STEP_EXIT_RECORDED,
-            StepExitRecorded(
-                context_id=context_id,
-                run_id=run_id,
-                step_id=step_id,
-                attempt=1,
-                terminal=terminal,
-                execution=execution,
-                transition=RunReturn(value=returned),
-                phase=RunPhase.SUCCEEDED,
-            ),
-            "archived-search-step-exit",
-            0.003,
-        ),
-    )
-    finished = run.model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "attempt": 1,
-            "step_ids": (step_id,),
-            "started_at": OccurredAt(now + 0.001),
-            "settled_at": OccurredAt(now + 0.003),
-            "transition_message_id": MessageId("archived-search-step-exit"),
-            "transitioned_at": OccurredAt(now + 0.003),
-        }
-    )
-    # A store holds a released Step as the upgrade leaves it.
-    resulting = upgraded_state(
-        admitted.with_execution(finished).model_copy(
-            update={"steps": (step,), "conversation": conversation_of((step,))}
-        )
-    )
-    owner = LogOwnerId(str(context_id))
     log = await SQLiteMessageLog.open(
         context_store_path(root, context_id),
-        definitions=definitions,
+        definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=owner,
+        owner_id=LogOwnerId(str(context_id)),
         existing_only=True,
     )
     try:
-        await log.commit_batch(
-            command_id=CommandId("archived-search-fixture"),
-            command_name=CommandName("search_fixture.archived"),
-            command_fingerprint=CommandFingerprint("b" * 64),
-            messages=facts,
-            next_state=resulting,
-            state_plan=plan_context_state_commit(
-                initial,
-                resulting,
-                resulting_position=LogPosition(initial.log_position + len(facts)),
-                owner_id=owner,
-            ),
+        await ContextStore(log, context_id).step(
+            lambda tx: tx.put(
+                CodeRunRecord(
+                    seq=0,
+                    code_run_id=_ARCHIVED_STEP,
+                    submitted_message_id=claim.claim_id,
+                    submitted_at=at,
+                    origin=CodeRunOrigin.INFERENCE,
+                    claim_id=claim.claim_id,
+                    started_at=at,
+                    settled_message_id=ended,
+                    settled_at=at,
+                ),
+                CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.SUCCEEDED,
+                    wakes=False,
+                ),
+                ArchivedCodeRun(
+                    code_run_id=_ARCHIVED_STEP,
+                    status=ArchivedCodeRunStatus.SUCCEEDED,
+                    code=_ARCHIVED_CODE,
+                ),
+            )
         )
     finally:
         await log.close()
@@ -292,12 +143,7 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
-            runtime = host_server_state(host.app).services.runtime
-            initial = await runtime.now(ContextId(context))
-            definitions = runtime.contexts.artifacts_for(
-                ContextId(context)
-            ).message_definitions
-        await _seed_legacy_step(tmp_path, initial, definitions)
+        await _keep_released_step(tmp_path, ContextId(context))
 
         async with open_lane_host(tmp_path) as host:
             message_id = await post_directed_message(

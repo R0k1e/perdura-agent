@@ -739,7 +739,8 @@ grant the parent directory or silently discard the denied range.
 
 A confined Task reads ordinary files under the Host home, including ordinary
 CLI configuration. The protected paths are `~/.ssh`, `~/.aws`, `~/.gnupg`, system
-keychains and Instance `_instance` storage; their source exclusions and scoped
+keychains, Instance `_instance` storage and the credential files listed in
+[Files and workspaces](files-and-workspaces.md); their source exclusions and scoped
 storage boundaries remain in force under a broad read root. On a Linux Host
 running as root, whose Task holds the Host's uid whether ordinary or elevated,
 the system credential files that exist are also masked read-only in every Task

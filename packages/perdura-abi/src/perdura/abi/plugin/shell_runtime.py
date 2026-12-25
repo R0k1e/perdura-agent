@@ -198,6 +198,9 @@ class ShellBoundaryViolationDetector(Protocol):
         read_allowed: Callable[[str], bool] | None = None,
         withheld: Callable[[str], bool] | None = None,
         system_path: Callable[[str], bool] | None = None,
+        protected: Callable[[str], bool] | None = None,
+        credential_files: tuple[str, ...] = (),
+        stdout: str = "",
     ) -> dict[str, object] | None: ...
 
 

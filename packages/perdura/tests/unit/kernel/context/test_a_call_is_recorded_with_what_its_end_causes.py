@@ -14,7 +14,6 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import INPUT, OPERATION, WORK_ITEM
 from perdura.kernel.context.work.records import WorkWait, WorkWaitKind
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
@@ -65,7 +64,7 @@ async def test_a_call_needs_the_code_that_runs_and_ends_once(tmp_path: Path) -> 
     context = await open_lived_context(tmp_path / "domain.db")
     claim = await context.runs("code")
     call = await context.breaks(await context.calls(claim, "files.list", {}))
-    with pytest.raises(CommandDecisionRefused, match="conflicting settlement"):
+    with pytest.raises(ContextCommandRefused, match="conflicting settlement"):
         await context.returns(call)
     await context.ends(claim)
     with pytest.raises(ContextCommandRefused, match="requires the live code"):
@@ -91,7 +90,7 @@ async def test_the_answer_a_wait_returns_is_the_one_it_took(
         await _answer(context)
     taken = (await _input(context, "yes")).claimed_by
     assert taken is not None and taken.consumer_id == str(wait.operation_id)
-    with pytest.raises(CommandDecisionRefused, match="must be the input its wait took"):
+    with pytest.raises(ContextCommandRefused, match="must be the input its wait took"):
         await context.returns(wait, {"message_id": "another"})
     await context.returns(wait, {"message_id": "yes"})
     assert not (await _input(context, "yes")).ended

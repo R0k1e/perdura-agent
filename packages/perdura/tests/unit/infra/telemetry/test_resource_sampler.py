@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from functools import partial
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from time import process_time
-from types import SimpleNamespace
 
 import pytest
-from helpers.lived_context import LivedContext, open_lived_context
-from helpers.plugin_removal import held_context
-from perdura.abi.plugin.provider import UsageMetrics
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.infra.diagnostics.observability_query import resource_report
-from perdura.infra.persistence.context.layout import (
-    context_resources_root,
-    context_store_path,
+from helpers.observed_instance import (
+    BUSY_EACH_MINUTE,
+    OBSERVED_MINUTES,
+    SampledContexts,
+    observe_100_contexts_for_an_hour,
+    ready_directory,
+    sampled_context,
 )
+from helpers.sqlite_work import install_sqlite_work_meter
+from helpers.work_counters import (
+    count_os_calls,
+    count_path_calls,
+    counting_executed_lines,
+)
+from perdura.infra.diagnostics.observability_query import resource_report
 from perdura.infra.telemetry.resource_sampler import (
     ContextResourceSample,
     ResourceSample,
@@ -25,17 +29,9 @@ from perdura.infra.telemetry.resource_sampler import (
     ResourceSampler,
     read_resource_samples,
 )
-from perdura.infra.telemetry.usage_file import UsageLedger, rotated_path
-from perdura.kernel.context.code_run_state import InferenceTurnRecord
-from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import ContextTransaction
-from perdura.kernel.execution.usage import ModelPrices
-from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.infra.telemetry.usage_file import rotated_path
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
-    MessageId,
-    OperationId,
 )
 
 pytestmark = pytest.mark.anyio
@@ -79,85 +75,18 @@ def test_the_sample_file_keeps_two_bounded_generations(tmp_path: Path) -> None:
     assert len(read_resource_samples(path)) < 20
 
 
-def _turn(seq: int, at: float) -> InferenceTurnRecord:
-    return InferenceTurnRecord(
-        seq=seq,
-        message_id=MessageId(f"message-{seq}"),
-        inference_id=OperationId(f"inference-{seq}"),
-        turn=0,
-        completed_at=at,
-        finish_reason="stop",
-        usages=(UsageMetrics(input_tokens=10, output_tokens=2),),
-    )
-
-
-def _ends(turn: InferenceTurnRecord, tx: ContextTransaction) -> None:
-    tx.put(turn)
-
-
-async def _context_store(root: Path, context_id: ContextId) -> LivedContext:
-    database = context_store_path(root, context_id)
-    database.parent.mkdir(parents=True)
-    for index in range(200):
-        body = (
-            context_resources_root(root, context_id)
-            / "sha256"
-            / f"{index % 40:02x}"
-            / f"{index:064x}"
-        )
-        body.parent.mkdir(parents=True, exist_ok=True)
-        body.write_bytes(b"x" * 10)
-    context = await open_lived_context(database, context_id=context_id)
-    for index in range(5):
-        await context.hears(f"{index} " + "x" * 300)
-    return context
-
-
-class _Contexts:
-    """Open Contexts, each asked on its own store; `unreadable` do not answer."""
-
-    def __init__(self, opened: dict[ContextId, LivedContext]) -> None:
-        self.opened = opened
-        self.unreadable: set[ContextId] = set()
-        self.asked: list[ContextId] = []
-
-    def open_position(self, context_id: ContextId) -> LogPosition | None:
-        context = self.opened.get(context_id)
-        return None if context is None else context.store.position
-
-    async def read[AnswerT](
-        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        self.asked.append(context_id)
-        if context_id in self.unreadable:
-            raise ContextRuntimeUnavailableError(context_id)
-        return await self.opened[context_id].read(question)
-
-
-def _directory(*ids: ContextId) -> SimpleNamespace:
-    return SimpleNamespace(
-        entries=tuple(
-            SimpleNamespace(
-                intent=SimpleNamespace(context_id=context_id),
-                phase=ContextProvisioningPhase.READY,
-            )
-            for context_id in ids
-        )
-    )
-
-
 async def test_a_context_that_does_not_answer_costs_no_other_its_sample(
     tmp_path: Path,
 ) -> None:
     good, bad, closed = (ContextId(name) for name in ("good", "bad", "closed"))
-    contexts = _Contexts(
-        {name: await _context_store(tmp_path, name) for name in (good, bad)}
+    contexts = SampledContexts(
+        {name: await sampled_context(tmp_path, name) for name in (good, bad)}
     )
     contexts.unreadable.add(bad)
     sampler = ResourceSampler(
         instance_root=tmp_path,
         contexts=contexts,
-        directory=lambda: _directory(bad, good, closed),
+        directory=lambda: ready_directory(bad, good, closed),
         process_rss=lambda: (1, 2),
         clock=lambda: 0.0,
     )
@@ -179,49 +108,40 @@ async def test_a_context_that_does_not_answer_costs_no_other_its_sample(
         await context.close()
 
 
-async def test_observing_100_contexts_costs_less_than_a_cpu_second_an_hour(
-    tmp_path: Path,
+async def test_observing_100_contexts_works_only_for_those_that_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ids = tuple(ContextId(f"context-{index}") for index in range(100))
-    contexts = {
-        context_id: await _context_store(tmp_path, context_id) for context_id in ids
-    }
+    meter = install_sqlite_work_meter(monkeypatch)
+    files = count_os_calls(monkeypatch, "scandir", "stat")
+    opened = count_path_calls(monkeypatch, "open")
+    lines: list[int] = []
+    steps: list[int] = []
+    listed: list[int] = []
+    sized: list[int] = []
+    written: list[int] = []
 
-    directory = _directory(*ids)
-    ledger = UsageLedger(tmp_path / "usage.jsonl", max_buckets=10_000, started_at=0.0)
-    used = {context_id: held_context(context_id) for context_id in ids}
-    now = [0.0]
-    sampler = ResourceSampler(
-        instance_root=tmp_path,
-        contexts=_Contexts(contexts),
-        directory=lambda: directory,
-        process_rss=lambda: (1, 2),
-        clock=lambda: now[0],
-    )
-    first = await sampler.sample()
-    spent = 0.0
-    for minute in range(60):
-        # A busy Instance: a tenth of its Contexts commit between samples.
-        busy = ids[minute % 10 :: 10]
-        for context_id in busy:
-            await contexts[context_id].is_told(f"What to do in minute {minute}")
-            turn = _turn(minute, now[0] + 1)
-            used[context_id].write(partial(_ends, turn))
-        now[0] += 60
-        started = process_time()
-        # Usage is asked of a Context that committed, as the Host does.
-        for context_id in busy:
-            gained = used[context_id].ask(ledger.gained_since(context_id))
-            ledger.visit(context_id, gained, ModelPrices())
-        ledger.flush()
-        last = await sampler.sample()
-        spent += process_time() - started
-    for context in contexts.values():
-        await context.close()
+    @contextmanager
+    def observing() -> Iterator[None]:
+        meter.reset()
+        files.reset()
+        opened.reset()
+        with counting_executed_lines() as executed:
+            yield
+        lines.append(executed.lines)
+        steps.append(meter.steps)
+        listed.append(files.counts["scandir"])
+        sized.append(files.counts["stat"])
+        written.append(opened.total())
 
-    measured = last.contexts[ids[0]]
-    assert measured.cas_bytes == 2000
-    assert measured.records is not None and measured.records > 5
-    assert measured.context_tokens is not None and measured.context_tokens > 300
-    assert first.contexts.keys() == last.contexts.keys()
-    assert spent <= 1.0, f"an hour of observation took {spent:.2f}s of CPU"
+    contexts = await observe_100_contexts_for_an_hour(tmp_path, observing)
+
+    # Only what committed is asked, and only its content is listed.
+    assert len(contexts.asked) == OBSERVED_MINUTES * BUSY_EACH_MINUTE
+    assert max(listed) <= BUSY_EACH_MINUTE
+    # A store is three files; the Instance's own and the usage file are the rest.
+    assert max(sized) <= 3 * 100 + 5
+    # Each write opens the usage file once; the first one also reads what was kept.
+    assert sum(written) <= OBSERVED_MINUTES + 4
+    # A sample executes up to 39,000 lines and 5,100 SQLite steps.
+    assert max(lines) <= 60_000
+    assert max(steps) <= 8_000

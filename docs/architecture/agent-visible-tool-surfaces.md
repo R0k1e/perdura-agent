@@ -1040,7 +1040,8 @@ protected filesystem paths remain structural boundaries. The Task's view mounts 
 Host's system tree read-only for the ordinary Shell and `shell.sudo` alike, so
 neither installs system software: a write refused there settles as a refusal of
 kind `read_only_system_path` whose route is `shell.external`, which installs
-system packages as the Host identity.
+system packages as the Host identity. A command stopped at a protected key or
+credential path settles as kind `protected_path` with the same route.
 
 Browser observation uses `READ` on its actual held resource and endpoints;
 actions and arbitrary execution require `READ_WRITE`. The Host derives current

@@ -53,6 +53,7 @@ from .plane import HttpPlane
 from .public.authentication import router as authentication_router
 from .public.context_channels import events as context_channel_events
 from .public.context_channels import router as context_channels_router
+from .public.context_completion import router as context_completion_router
 from .public.context_events import router as context_events_router
 from .public.context_files import router as context_files_router
 from .public.context_lifecycle import router as public_context_lifecycle_router
@@ -65,6 +66,7 @@ PUBLIC_ROUTERS: tuple[APIRouter, ...] = (
     authentication_router,
     public_workspace_lifecycle_router,
     public_context_lifecycle_router,
+    context_completion_router,
     context_work_items_router,
     context_events_router,
     context_channels_router,

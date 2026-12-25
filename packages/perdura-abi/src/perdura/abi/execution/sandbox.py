@@ -23,6 +23,7 @@ from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
 from perdura.abi.execution.python_value import PythonValueTransfer
+from perdura.abi.execution.sandbox_policy import one_spelling
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
 from perdura.abi.plugin.capability import (
     AccessScope,
@@ -208,7 +209,9 @@ class SandboxProfile(BaseModel):
     ``file_excluded_roots`` are reached by no file operation, even inside a
     read or write root that holds them: a credential store an approved
     directory would otherwise expose is one. Every boundary that renders a
-    profile refuses them too.
+    profile refuses them too. ``file_excluded_files`` names those of them that
+    are one file: a boundary that can tell them apart shows whether the file
+    exists, so a program meets an absent one as absent.
 
     ``file_scoped_roots`` are private by default, including future children.
     Only ``file_scoped_grants`` derived by the Host expose paths inside them;
@@ -243,6 +246,7 @@ class SandboxProfile(BaseModel):
     protected_directory_paths: tuple[str, ...] = ()
     runtime_rw_paths: tuple[str, ...] = ()
     file_excluded_roots: tuple[str, ...] = ()
+    file_excluded_files: tuple[str, ...] = ()
     file_scoped_roots: tuple[str, ...] = ()
     file_scoped_grants: tuple[str, ...] = ()
     shared_memory_namespace: str | None = Field(
@@ -509,7 +513,10 @@ def sandbox_profile_excludes_path(
 ) -> bool:
     """Apply private storage boundaries before any runtime or permission grant."""
     normalized_path = str(Path(path))
-    if _path_within_roots(normalized_path, profile.file_excluded_roots):
+    if _path_within_roots(
+        one_spelling(normalized_path),
+        tuple(one_spelling(root) for root in profile.file_excluded_roots),
+    ):
         return True
     if _path_within_roots(normalized_path, profile.file_scoped_roots) and not (
         _path_within_roots(normalized_path, profile.file_scoped_grants)

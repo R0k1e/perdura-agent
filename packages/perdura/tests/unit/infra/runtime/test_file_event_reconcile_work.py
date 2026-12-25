@@ -61,6 +61,7 @@ async def _after_code_ran(
 
     await runtime.code_ran()
     await bindings.reconcile(_CONTEXT)
+    await runtime.settled()
 
 
 async def _closed(bindings: EventSourceBindingRuntime, runtime: WatchedContext) -> None:
@@ -240,7 +241,7 @@ async def _measure(
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await watchers.ready.wait()
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert len(watchers.asked) == 1
         assert len(watchers.asked[0]) == 1
 
@@ -248,12 +249,13 @@ async def _measure(
         for _ in range(3):
             await bindings.reconcile(_CONTEXT)
         advance_calls = counted.total()
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert len(watchers.asked) == 1
 
         counted.reset()
         changed.write_text("two, longer\n")
         await watchers.deliver(watchers.batch({(Change.modified, str(changed))}))
+        await runtime.settled()
         notification_calls = counted.total()
         monkeypatch.undo()
         await _closed(bindings, runtime)
@@ -302,7 +304,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         instructions.write_text("Revised instructions.\n")
         await _after_code_ran(bindings, runtime)
         assert watchers.asked == []
@@ -317,7 +319,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         await runtime.watches(explicit)
         await bindings.reconcile(_CONTEXT)
         await watchers.started(1)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         instructions.write_text("Explicitly observed instruction change.\n")
         await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
@@ -345,7 +347,7 @@ async def test_context_agent_watches_outlive_the_code_that_registered_them(
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
         await watchers.started(1)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert watchers.asked == [
             tuple(str(_run_folder(root, f"run-{index}")) for index in range(4))
         ]
@@ -387,7 +389,7 @@ async def test_a_workspace_created_after_its_subscription_is_watched_at_the_next
         withdrawn.rename(workspace)
         await bindings.reconcile(_CONTEXT)
         await watchers.started(1)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert watchers.asked == [(str(workspace),)]
         await _closed(bindings, runtime)
 
@@ -409,11 +411,11 @@ async def test_a_new_subscription_replaces_the_watcher_with_every_asked_root(
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
         await watchers.started(1)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         await runtime.watches(_subscription(second, root=root))
         await bindings.reconcile(_CONTEXT)
         await watchers.started(2)
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert watchers.asked == [
             (str(_run_folder(root, "run-a")),),
             (str(_run_folder(root, "run-a")), str(_run_folder(root, "run-b"))),
@@ -776,6 +778,7 @@ async def test_an_unfired_subscription_fires_once_for_an_entry_written_since_reg
         await bindings.start(_CONTEXT, task_group)
         for _ in range(3):
             await bindings.reconcile(_CONTEXT)
+        await runtime.settled()
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "inbox/since.txt", expected)
         ]
@@ -1089,7 +1092,7 @@ async def test_a_failed_notifier_costs_the_context_its_watcher_and_nothing_else(
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await attempted.wait()
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         (workdir / "inbox" / "hit.txt").write_text("a match\n")
         await _after_code_ran(bindings, runtime)
         stated = [
@@ -1125,10 +1128,10 @@ async def test_an_idle_native_watcher_performs_no_timed_filesystem_reads(
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await watchers.ready.wait()
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
         for _ in range(3):
-            await anyio.wait_all_tasks_blocked()
+            await runtime.settled()
         assert counted.total() == 0
         assert runtime.submitted == []
         (workdir / "inbox" / "hit.txt").write_text("a match\n")
@@ -1276,7 +1279,7 @@ async def _fired_once(runtime: WatchedContext) -> list[tuple[str, str, FileChang
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while not runtime.submitted:
             await anyio.sleep(0.01)
-    await anyio.wait_all_tasks_blocked()
+    await runtime.settled()
     return _fires(runtime.submitted)
 
 
@@ -1536,7 +1539,7 @@ async def test_a_hint_reads_again_only_the_directories_it_names(
         written = workdir / "tree" / "s7" / "note.txt"
         written.write_text("one\n")
         await watchers.deliver(watchers.batch({(Change.added, str(written))}))
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert listed() == {"tree/s7"}
 
         # A directory arriving with a file in it: its tree is read too.
@@ -1549,7 +1552,7 @@ async def test_a_hint_reads_again_only_the_directories_it_names(
                 {(Change.added, str(arrived.parent)), (Change.added, str(arrived))}
             )
         )
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert listed() == {"tree/s7", "tree/s7/deep"}
         assert _fires(runtime.submitted) == [
             ("event:agent-notes", "tree/s7/note.txt", FileChangeKind.CREATED),
@@ -1561,7 +1564,7 @@ async def test_a_hint_reads_again_only_the_directories_it_names(
         elsewhere = workdir / "tree" / "s2" / "other.txt"
         elsewhere.write_text("three\n")
         await watchers.deliver_hints((NativeNotificationHint(None),))
-        await anyio.wait_all_tasks_blocked()
+        await runtime.settled()
         assert listed() == (every_directory | {"tree/s7/deep"}) - {""}
         assert _fires(runtime.submitted)[-1] == (
             "event:agent-notes",

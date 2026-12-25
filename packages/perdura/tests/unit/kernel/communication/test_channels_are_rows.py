@@ -53,7 +53,6 @@ from perdura.kernel.communication.read_cursor_commands import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused, OpenContext
 from perdura.kernel.context.rows import CHANNEL, ENDPOINT, MEMBERSHIP, READ_CURSOR
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ChannelId,
@@ -114,7 +113,7 @@ async def test_an_endpoint_is_registered_once_and_leaves_its_channels(tmp_path) 
         CHANNEL_COMMANDS,
         REMOVE_ENDPOINT,
         remove("left-1"),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="expected one unique MessageId per membership removal",
     )
     assert await commit(
@@ -209,8 +208,8 @@ async def test_a_closed_channel_keeps_its_row_and_loses_its_members(tmp_path) ->
     assert not await store.read(lambda rows: rows.where(MEMBERSHIP, "channel", _TEAM))
 
     for name, data, error, match in (
-        (CLOSE_CHANNEL, close, CommandDecisionRefused, "decide_close_channel"),
-        (RENAME_CHANNEL, rename, CommandDecisionRefused, "decide_rename_channel"),
+        (CLOSE_CHANNEL, close, ContextCommandRefused, "decide_close_channel"),
+        (RENAME_CHANNEL, rename, ContextCommandRefused, "decide_rename_channel"),
         (ADD_MEMBER, join, CommunicationTransitionError, "requires open channel"),
     ):
         await refuse(store, CHANNEL_COMMANDS, name, data, error=error, match=match)

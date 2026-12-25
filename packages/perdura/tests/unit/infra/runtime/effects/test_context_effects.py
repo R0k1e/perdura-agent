@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from helpers.actor_deadline import actor_test_deadline
 from helpers.context_store import CONTEXT
 from helpers.lived_context import (
     CONTEXT_COMMANDS,
@@ -23,6 +24,8 @@ from perdura.abi.execution.handle_work import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
     RecordedSyscallCancelled,
@@ -44,10 +47,14 @@ from perdura.abi.execution.tool_outcome import (
     ToolReturned,
 )
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.notice.message import MessageAuthority
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.effects.runner import CarryOut, ContextEffects
 from perdura.infra.runtime.effects.running import RunningEffects
-from perdura.infra.runtime.effects.unrecorded import unrecorded_call
+from perdura.infra.runtime.effects.unrecorded import UnrecordedCall, unrecorded_call
+from perdura.infra.runtime.execution.pre_effect_authorization import (
+    authorization_note_command,
+)
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
 )
@@ -60,9 +67,11 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
+    RecordSyscallRequest,
 )
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     OperationId,
     StepId,
@@ -589,3 +598,60 @@ async def test_queued_work_that_is_stopped_first_never_leaves(
     else:
         # Nothing was sent, and the row still says so to whoever settles it.
         assert row.phase is OperationPhase.REQUEST_COMMITTED
+
+
+async def test_the_note_of_an_approval_stands_on_the_request_of_its_own_call(
+    contexts: _Contexts,
+) -> None:
+    unrecorded = UnrecordedCall(
+        RecordSyscallRequest(
+            host_handle_source_operation_id=None,
+            context_id=CONTEXT,
+            run_id=None,
+            operation_id=_CALL,
+            origin=contexts.origin,
+            request=SyscallRequest(
+                name=SyscallName("communication.channel.send"),
+                result_authority=MessageAuthority.RUNTIME,
+                arguments={},
+            ),
+            message_id=MessageId("o_call:requested"),
+            occurred_at=OccurredAt(8),
+            deadline_at=None,
+        )
+    )
+
+    def note(operation_id: OperationId) -> Command:
+        return authorization_note_command(
+            operation_id=operation_id,
+            authorization=OperationAuthorization(
+                state=OperationAuthorizationState.GRANTED,
+                request_message_ids=(MessageId("card"),),
+                goal_epoch=1,
+            ),
+            occurred_at=OccurredAt(9),
+        )
+
+    async def submit(context_id: ContextId, command: Command) -> AppendReceipt:
+        return await contexts.submit(
+            context_id, command, deadline=actor_test_deadline()
+        )
+
+    # What another call notes writes no request of this one.
+    await unrecorded.record_before(note(OperationId("o_other")), submit)
+    assert contexts.commands == []
+    with pytest.raises(ValueError, match="no prior request"):
+        await submit(CONTEXT, note(_CALL))
+
+    await unrecorded.record_before(note(_CALL), submit)
+    await submit(CONTEXT, note(_CALL))
+    await unrecorded.record_before(note(_CALL), submit)
+
+    assert [command.request is not None for command in contexts.commands] == [
+        True,
+        False,
+    ]
+    row = await contexts.row()
+    assert row is not None
+    assert row.authorization is not None
+    assert row.authorization.request_message_ids == (MessageId("card"),)

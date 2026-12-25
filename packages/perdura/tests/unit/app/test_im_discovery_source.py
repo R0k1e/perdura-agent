@@ -34,7 +34,6 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
     RegisterGatewayProfile,
@@ -136,7 +135,7 @@ class _Runtime:
     def state(self) -> InstanceRows:
         return self.instance.state
 
-    async def now(self, context_id: ContextId) -> ContextState:
+    async def read(self, context_id: ContextId, question: object) -> object:
         raise AssertionError("Instance-owned custody does not read a Context")
 
     async def submit_instance(self, command: Command) -> AppendReceipt:

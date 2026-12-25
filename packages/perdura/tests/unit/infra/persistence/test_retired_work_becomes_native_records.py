@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers.aging_context import aging_definitions
+from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_name import RunNameSource
@@ -75,10 +75,10 @@ from perdura.kernel.execution.usage import (
 )
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import inference_display
-from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
 from perdura.primitive.identities import InferenceAddress, OccurredAt, RunId
+from pydantic import BaseModel
 
 pytestmark = [
     pytest.mark.anyio,
@@ -241,7 +241,7 @@ def _appended(store: Path, source: Path) -> tuple[Message, ...]:
     rows = _log(store)
     before = _log(source)
     assert rows[: len(before)] == before
-    definitions = aging_definitions()
+    definitions = context_message_registry()
     return tuple(
         decode_stored_message(
             stored_row(row, path=store, scope=MessageScope.CONTEXT),
@@ -594,6 +594,13 @@ async def test_a_summary_of_earlier_steps_stays_in_the_work_history(
     ]
 
 
+class _RunNameEntry(BaseModel):
+    """The released record of one Run's name."""
+
+    run_id: RunId
+    record: RunNameRecord
+
+
 def _name_its_run(store: Path) -> str:
     """Record the name a released build's naming call gave the store's Run."""
 
@@ -614,7 +621,7 @@ def _name_its_run(store: Path) -> str:
             (
                 (
                     str(run_id),
-                    RunNameEntry(
+                    _RunNameEntry(
                         run_id=run_id,
                         record=RunNameRecord(
                             name="Add up the ledger",

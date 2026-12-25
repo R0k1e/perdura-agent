@@ -21,6 +21,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
@@ -30,7 +31,6 @@ from perdura.kernel.context.received_message import (
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.rows import INPUT, MEMBERSHIP, MESSAGE
 from perdura.kernel.inbox.frame import inbox_frame
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -125,7 +125,7 @@ async def test_a_copy_arrives_once_and_answers_the_code_that_waits(tmp_path) -> 
             RECEIVED_COMMANDS,
             RECEIVE_CONTEXT_MESSAGE,
             data,
-            error=CommandDecisionRefused,
+            error=ContextCommandRefused,
             match=match,
         )
     await store.log.close()

@@ -5,16 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.communication_state import complete_communication
+from helpers.context_store import CONTEXT
 from helpers.handle_classes import hold_handle_class
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
-from helpers.run_canonical_code import CanonicalStateReader
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
@@ -24,21 +21,18 @@ from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import HandleStates, ReferenceState, ResultState
 from perdura.abi.tool.visible_handles import ConfirmationRequestHandle
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
-    PostedCommunicationMessage,
 )
-from perdura.kernel.context.current_state import (
-    assemble_context_state,
-    plan_initial_context_state,
-)
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
     plan_handle_recovery,
@@ -58,22 +52,9 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
-from perdura.primitive.identities import (
-    LogPosition,
-    MessageId,
-    OccurredAt,
-    RunId,
-    StepId,
-)
+from perdura.primitive.identities import MessageId, OccurredAt
 
-_CONTEXT_ID = LONG_CONTEXT_ID
-_RUN_ID = RunId("run-0")
 _REQUEST_ID = MessageId("request-interaction-recovery")
 
 
@@ -84,8 +65,8 @@ class _Sandbox:
             SandboxProcessContext(
                 patch={},
                 workdir=str(root),
-                context_id=_CONTEXT_ID,
-                run_id=_RUN_ID,
+                context_id=CONTEXT,
+                run_id=None,
                 runtime_identity="interaction-recovery",
             ),
         )
@@ -108,62 +89,54 @@ class _Sandbox:
 
 
 async def _restore_recorded_generation(
-    state: ContextState, sandbox: _Sandbox, payload: bytes
+    context: LivedContext, sandbox: _Sandbox, payload: bytes
 ) -> None:
     generation = decode_generation(payload)
-    reader = CanonicalStateReader(state)
+    owner = context.store.context_id
     recovery = await plan_handle_recovery(
         generation.handle_bindings,
         handle_classes=HANDLE_CLASS_REGISTRY,
         authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, messages=reader
+            context, owner, messages=context
         ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
-        chain=contribution_owner_chain(context_lineage=(_CONTEXT_ID,)),
-        context_id=_CONTEXT_ID,
+        chain=contribution_owner_chain(context_lineage=(owner,)),
+        context_id=owner,
     )
     await sandbox.restore_namespace(
         encode_namespace_restore(generation, handles=recovery.handles)
     )
 
 
-def _state(cancel_label: str | None = None) -> ContextState:
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    return state.model_copy(
-        update={
-            "communication": complete_communication(
-                endpoints=state.communication.endpoints,
-                channels=state.communication.channels,
-                memberships=state.communication.memberships,
-                messages=(
-                    PostedCommunicationMessage(
-                        message_id=_REQUEST_ID,
-                        channel_id=operator_channel_id(_CONTEXT_ID),
-                        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-                        content=InteractionRequestContent(
-                            kind=MessageContentKind.INTERACTION_REQUEST,
-                            context_id=_CONTEXT_ID,
-                            run_id=_RUN_ID,
-                            request=ConfirmationRequest(
-                                intent=InteractionIntent.CONFIRMATION,
-                                title="Confirm",
-                                body="Continue?",
-                                cancel_label=cancel_label,
-                            ),
-                        ),
-                        attachments=(),
-                        reply_to=None,
-                        occurred_at=OccurredAt(1.0),
-                        origin=CommunicationOrigin(
-                            context_id=_CONTEXT_ID,
-                            run_id=_RUN_ID,
-                            step_id=StepId("run-0:step-0"),
-                        ),
-                    ),
+async def _asked(path: Path, cancel_label: str | None = None) -> LivedContext:
+    """A Context whose own code asked the person to confirm."""
+
+    context = await open_lived_context(path)
+    context_id = context.store.context_id
+    await context.happens(
+        POST_MESSAGE,
+        PostCommunicationMessage(
+            message_id=_REQUEST_ID,
+            channel_id=operator_channel_id(context_id),
+            sender_endpoint_id=context_endpoint_id(context_id),
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=context_id,
+                run_id=None,
+                request=ConfirmationRequest(
+                    intent=InteractionIntent.CONFIRMATION,
+                    title="Confirm",
+                    body="Continue?",
+                    cancel_label=cancel_label,
                 ),
-            )
-        }
+            ),
+            attachments=(),
+            reply_to=None,
+            occurred_at=OccurredAt(1.0),
+            origin=None,
+        ),
     )
+    return context
 
 
 @pytest.mark.anyio
@@ -197,40 +170,19 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
         ),
     )
     sandbox = _Sandbox(tmp_path)
-    initial = _state(cancel_label).model_copy(update={"log_position": LogPosition(0)})
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions = EffectiveMessageDefinitionRegistry(registry)
     path = tmp_path / "interaction.db"
-    created = await SQLiteMessageLog.create_exclusive(
-        path,
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=LogOwnerId(str(_CONTEXT_ID)),
-        initial_plan=plan_initial_context_state(initial),
-    )
-    await created.close()
-    reopened = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=LogOwnerId(str(_CONTEXT_ID)),
-    )
+    context = await (await _asked(path, cancel_label)).reopened(path)
     try:
-        recovered = assemble_context_state(await reopened.read_complete_state())
-    finally:
-        await reopened.close()
-    posted = recovered.communication.posted_message(_REQUEST_ID)
-    assert isinstance(posted.content, InteractionRequestContent)
-    assert isinstance(posted.content.request, ConfirmationRequest)
-    assert posted.content.request.cancel_label == cancel_label
-    assert recovered == initial
+        posted = await context.read(lambda rows: rows.get(MESSAGE, str(_REQUEST_ID)))
+        assert isinstance(posted.content, InteractionRequestContent)
+        assert isinstance(posted.content.request, ConfirmationRequest)
+        assert posted.content.request.cancel_label == cancel_label
 
-    await _restore_recorded_generation(
-        recovered, sandbox, encode_generation(generation)
-    )
+        await _restore_recorded_generation(
+            context, sandbox, encode_generation(generation)
+        )
+    finally:
+        await context.close()
 
     assert sandbox.restored is not None
     assert load_namespace(sandbox.restored.value_graph or b"") == {
@@ -254,7 +206,8 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
 ) -> None:
     for handle_class in (AgentHandle, ShellSessionHandle):
         hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
-    state = _state()
+    context = await _asked(tmp_path / "interaction.db")
+    context_id = str(context.store.context_id)
     generation = NamespaceGenerationPayload(
         availability=NamespaceGenerationAvailability.AVAILABLE,
         value_graph=dump_namespace({"proposal": {"path": "draft.html"}}),
@@ -262,7 +215,7 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
             NamespaceHandleBinding(
                 public_path="child",
                 handle_type="AgentHandle",
-                identity=(("context_id", str(_CONTEXT_ID)),),
+                identity=(("context_id", context_id),),
             ),
             NamespaceHandleBinding(
                 public_path="session",
@@ -275,7 +228,12 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
         ),
     )
     sandbox = _Sandbox(tmp_path)
-    await _restore_recorded_generation(state, sandbox, encode_generation(generation))
+    try:
+        await _restore_recorded_generation(
+            context, sandbox, encode_generation(generation)
+        )
+    finally:
+        await context.close()
     assert sandbox.restored is not None
     assert load_namespace(sandbox.restored.value_graph or b"") == {
         "proposal": {"path": "draft.html"}
@@ -283,7 +241,7 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
     restored = {handle.public_path: handle for handle in sandbox.restored.handles}
     assert set(restored) == {"child", "session"}
     assert restored["child"].states == HandleStates()
-    assert dict(restored["child"].data)["context_id"] == str(_CONTEXT_ID)
+    assert dict(restored["child"].data)["context_id"] == context_id
     assert restored["session"].states == HandleStates(reference=ReferenceState.UNKNOWN)
     child = sandbox.namespace["child"]
     assert isinstance(child, AgentHandle)

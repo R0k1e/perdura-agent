@@ -136,9 +136,14 @@ values override `config.yml`. Network access is allowed by default.
 | `workspace-write` (default) | Also write the workspace, Personal directory and roots owned with read-write authority |
 | `full-access` | Run without the OS sandbox or a file boundary |
 
-Protected paths are `~/.ssh`, `~/.aws`, `~/.gnupg`, system keychains and the
-instance's `_instance/` directory, which holds private data such as API tokens.
-In the first two modes, touching one needs approval.
+Protected paths are `~/.ssh`, `~/.aws`, `~/.gnupg`, system keychains, the
+instance's `_instance/` directory, which holds private data such as API tokens,
+and five credential files: `~/.netrc`, `~/.git-credentials`,
+`~/.docker/config.json`, `~/.codex/auth.json` and
+`~/.claude/.credentials.json`. In the first two modes, reading or writing one
+needs approval; the other files in those folders do not. A shell command in the
+sandbox cannot open a protected path at all, so when git, docker, codex or
+claude needs its login, the Agent asks to run that command outside the sandbox.
 
 With `on-request` (default), allowed operations run at once. Crossing the
 boundary posts an approval card on the Dashboard and on connected messaging
@@ -211,8 +216,9 @@ Override one run with `perdura run --sandbox read-only --approval on-request`.
 `perdura settings set` changes instance settings with `--sandbox`,
 `--approval` and `--network` / `--no-network`; `--subagents-enabled` /
 `--no-subagents-enabled` shows or hides the worker `agents.create` tool
-independently of them. `--non-interactive` answers plain confirmation and input
-requests but never a sandbox approval.
+independently of them. `--non-interactive` answers plain confirmations but never
+an approval: a run with an open approval ends with exit status 3. See
+[`perdura run`](sdk.md#perdura-run) for its result.
 
 If the OS sandbox is unavailable, the Host warns and continues without it;
 Perdura's own write checks stay active. Home and Permissions show the status
