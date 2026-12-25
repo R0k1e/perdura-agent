@@ -22,8 +22,10 @@ leaves open, and goes on after the start: its open Step is interrupted by the
 upgrade, which its next model turn reads; a Run with no restart left fails as
 stopped before it finished, as the released build failed it at its restart,
 with its input left for the Context to answer; an Operation that had not
-started is cancelled, and one that had started ends with its outcome unknown. The log keeps its rows; the settlement time is the latest time the
-store records.
+started is cancelled, and one that had started ends with its outcome unknown,
+but for a workspace or Agent the Step recorded as opened, which ends with that
+Step. The log keeps its rows; the settlement time is the latest time the store
+records.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
+    SyscallResult,
 )
 from perdura.abi.notice.message import (
     Message,
@@ -776,23 +779,45 @@ def _completion(operation: NativeOperationRecord) -> _Completion | None:
     return _Completion.model_validate(value) if isinstance(value, dict) else None
 
 
-# The Handles whose work another Context does: it records their end itself,
-# however the code that asked ended, as it does for a current build.
-_CONTEXT_HANDLES = frozenset(
-    (
-        ContextHostOperation.OPEN.value,
-        ContextHostOperation.CREATE.value,
-        ContextHostOperation.DELEGATE.value,
-    )
+# The calls that opened another Context. A released build ended one only when
+# the goal of that Context settled, though the Step already held its Handle.
+# The goal is a delegation now, which states its own end.
+_OPENING_CALLS = frozenset(
+    (ContextHostOperation.OPEN.value, ContextHostOperation.CREATE.value)
 )
 
 
-def _goes_on(operation: NativeOperationRecord) -> bool:
-    """Whether the Operation is a Handle another Context still works on."""
+def _as_recorded(
+    operation: NativeOperationRecord, step: _Step
+) -> NativeOperationRecord:
+    """An open call that opened a Context, ended as its Step recorded it.
 
-    return (
-        operation.phase is OperationPhase.EXECUTING
-        and operation.request.name in _CONTEXT_HANDLES
+    The Message that ended the Step states the call finished, so it ends the
+    Operation too and nothing is appended.
+    """
+
+    if (
+        operation.phase is not OperationPhase.EXECUTING
+        or operation.request.name not in _OPENING_CALLS
+        or step.execution is None
+        or step.terminal_message_id is None
+        or step.terminal_at is None
+        or not any(
+            call.invocation_key == operation.request.invocation_key
+            and call.error is None
+            for call in step.execution.tool_calls
+        )
+    ):
+        return operation
+    return NativeOperationRecord.model_validate(
+        {
+            **dict(operation),
+            "phase": OperationPhase.SETTLED,
+            "outcome": OperationOutcome.SUCCEEDED,
+            "terminal_message_id": MessageId(step.terminal_message_id),
+            "terminal_at": OccurredAt(step.terminal_at),
+            "result": SyscallResult(value=None),
+        }
     )
 
 
@@ -801,7 +826,7 @@ def _settle(
 ) -> tuple[NativeOperationRecord, tuple[Command, tuple[Message, ...]] | None]:
     """An Operation a stopped Host left open, settled as the Host would."""
 
-    if operation.phase is OperationPhase.SETTLED or _goes_on(operation):
+    if operation.phase is OperationPhase.SETTLED:
         return operation, None
     command = settle_interrupted_operation(
         operation.model_copy(update={"authorization": None}),
@@ -884,6 +909,12 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             operation = NativeOperationRecord.model_validate(payload)
             step = step_by_id.get(str(getattr(operation.origin, "step_id", "")))
             if step is None:
+                settlement = None
+                if isinstance(operation.origin, CodeRunOperationOrigin):
+                    # The command of a firing, claimed by the firing.
+                    operation, settlement = _settle(operation, at=at)
+                if settlement is not None and settlement not in settlements:
+                    settlements.append(settlement)
                 kept.append(operation)
                 continue
             if operation.request.name == _MODEL_INFER:
@@ -891,7 +922,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                 continue
             calls.setdefault(step.step_id, set()).add(str(operation.operation_id))
             rewritten, settlement = _settle(
-                operation.model_copy(
+                _as_recorded(operation, step).model_copy(
                     update={
                         "origin": CodeRunOperationOrigin(
                             claim_message_id=MessageId(step.started_message_id)

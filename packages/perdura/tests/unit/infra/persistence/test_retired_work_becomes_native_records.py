@@ -295,13 +295,94 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         assert not any(
             operation.request.name == "model.infer" for operation in after.operations
         )
-        # Every call ended, but a workspace that still works records its own.
+        # Every call ended, one that opened a workspace included.
         assert all(
             operation.outcome is not None
-            or operation.request.name == ContextHostOperation.OPEN.value
             for operation in after.operations
             if isinstance(operation.origin, CodeRunOperationOrigin)
         )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "opened"),
+    [("children_told", 3), ("child_published", 1), ("child_unpublished", 1)],
+)
+async def test_a_workspace_a_step_opened_ends_when_that_step_did(
+    tmp_path: Path, scenario: str, opened: int
+) -> None:
+    ends: list[tuple[OperationOutcome | None, bool]] = []
+    for source, store in zip(
+        _sources(_RELEASED / scenario),
+        await _upgraded(tmp_path, scenario),
+        strict=True,
+    ):
+        after = _view(store)
+        settled = {run.claim_id: run.settled_message_id for run in after.code_runs}
+        ends.extend(
+            (
+                operation.outcome,
+                isinstance(operation.origin, CodeRunOperationOrigin)
+                and operation.terminal_message_id
+                == settled[operation.origin.claim_message_id],
+            )
+            for operation in after.operations
+            if operation.request.name == ContextHostOperation.OPEN.value
+        )
+        # The Step's own end states it: no Message says it ended otherwise.
+        assert not any(
+            message.meta.name.startswith("syscall.")
+            for message in _appended(store, source)
+        )
+    assert ends == [(OperationOutcome.SUCCEEDED, True)] * opened
+
+
+def _leave_a_command_running(store: Path) -> str:
+    """Have the Host stop while the last command of a timer still ran."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        records = [
+            (partition, key, json.loads(unpack_record_payload(payload)))
+            for partition, key, payload in connection.execute(
+                "SELECT partition, record_key, payload_json FROM actor_state_record "
+                "WHERE partition IN ('context.operation', 'context.current_operation') "
+                "ORDER BY ordinal"
+            )
+        ]
+        commands = [
+            record for record in records if record[2]["origin"]["kind"] == "event"
+        ]
+        last = str(commands[-1][2]["operation_id"])
+        for partition, key, operation in commands:
+            if operation["operation_id"] != last:
+                continue
+            for ended in ("outcome", "result", "terminal_message_id", "terminal_at"):
+                operation[ended] = None
+            operation["phase"] = OperationPhase.EXECUTING.value
+            connection.execute(
+                "UPDATE actor_state_record SET payload_json = ? "
+                "WHERE partition = ? AND record_key = ?",
+                (pack_record_payload(json.dumps(operation)), partition, key),
+            )
+    return last
+
+
+async def test_a_command_running_at_the_stop_ends_in_the_upgrade(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED.parent / "released_commands_1/paused_trigger", root)
+    commands = [
+        _leave_a_command_running(source)
+        for source in _sources(root)
+        if any(call["origin"]["kind"] == "event" for call in _Released.of(source).calls)
+    ]
+    ends = [
+        (str(operation.operation_id), operation.outcome)
+        for store in await _upgraded_from(tmp_path, root)
+        for operation in _view(store).operations
+        if str(operation.operation_id) in commands
+    ]
+    assert ends == [(commands[0], OperationOutcome.OUTCOME_UNKNOWN)]
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS)

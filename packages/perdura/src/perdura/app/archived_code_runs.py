@@ -39,7 +39,6 @@ from perdura.kernel.context.rows import CODE_RUN_ARCHIVE
 from perdura.kernel.execution.observation_render import executed_line_count
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import (
-    RETIRED_ARCHIVED_CONTROL_SYSCALLS,
     NativeOperationRecord,
     is_archived_tool_operation,
 )
@@ -167,11 +166,9 @@ def archived_text(archived: ArchivedCodeRun) -> str:
 
 
 __all__ = [
-    "RETIRED_ARCHIVED_CONTROL_SYSCALLS",
     "archived_code_run",
     "archived_detail",
     "archived_error",
     "archived_operations",
     "archived_text",
-    "is_archived_tool_operation",
 ]
