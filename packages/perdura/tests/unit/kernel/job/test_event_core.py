@@ -13,7 +13,7 @@ import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.context_store import ContextStore, open_context_store
 from helpers.conversation_rows import CONVERSATION_ROWS
-from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.event_rows import EVENT_COMMANDS, register, whole_subscription
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.notice.message import Message
@@ -37,7 +37,9 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionUpdated,
+    HeldSubscription,
     derive_event_schedule_id,
+    event_action_id,
 )
 from perdura.kernel.context.rows import EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -113,7 +115,7 @@ async def test_a_firing_carries_the_action_it_was_registered_with(
     await _fire(store)
 
     occurred = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, "fired"))
-    assert occurred is not None and occurred.action == _ACTION
+    assert occurred is not None and occurred.action == event_action_id(_ACTION)
     await store.log.close()
 
 
@@ -141,9 +143,9 @@ async def test_an_updated_timer_states_the_time_it_waits_for_now(
     tmp_path: Path,
 ) -> None:
     store = await _timer(tmp_path)
-    updated = (await _record(store)).subscription.model_copy(
-        update={"source": TimerEverySource(seconds=60.0)}
-    )
+    held = (await _record(store)).subscription.subscription_id
+    whole = await store.read(lambda rows: whole_subscription(rows, held))
+    updated = whole.model_copy(update={"source": TimerEverySource(seconds=60.0)})
 
     await store.run(
         EVENT_COMMANDS,
@@ -160,7 +162,7 @@ async def test_an_updated_timer_states_the_time_it_waits_for_now(
         (await _stated(store, "updated")).data
     )
     record = await _record(store)
-    assert record.subscription == updated
+    assert record.subscription == HeldSubscription.of(updated)
     assert record.waits_until == fact.next_due_at == OccurredAt(72.0)
     await store.log.close()
 
@@ -193,7 +195,7 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
     subscription = _subscription()
     reported = {
         EventSubscriptionRecord(
-            subscription=subscription,
+            subscription=HeldSubscription.of(subscription),
             registered_message_id=MessageId("registered"),
             registered_at=OccurredAt(1.0),
             cancelled=cancelled,
@@ -203,7 +205,7 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
     }
     reported.add(
         EventSubscriptionRecord(
-            subscription=_subscription(_ACTION),
+            subscription=HeldSubscription.of(_subscription(_ACTION)),
             registered_message_id=MessageId("registered-held"),
             registered_at=OccurredAt(1.0),
             hold=SubscriptionHoldReason.CONSECUTIVE_FAILURES,

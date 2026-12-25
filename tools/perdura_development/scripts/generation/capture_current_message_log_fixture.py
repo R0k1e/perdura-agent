@@ -60,7 +60,10 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
 )
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
@@ -219,12 +222,12 @@ def _constructed_rows(workspace: Path) -> tuple[BaseModel, ...]:
                 registered_at=OccurredAt(1),
             ),
             EventSubscriptionRecord(
-                subscription=file,
+                subscription=HeldSubscription.of(file),
                 registered_message_id=MessageId("fixture-file-registered"),
                 registered_at=OccurredAt(1),
             ),
             EventSubscriptionRecord(
-                subscription=timer,
+                subscription=HeldSubscription.of(timer),
                 registered_message_id=MessageId("fixture-timer-registered"),
                 registered_at=OccurredAt(1),
             ),

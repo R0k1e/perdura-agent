@@ -354,7 +354,7 @@ def observe_event_subscription_handle(
         return None
     return DurableControlObservation(
         refresh_details=True,
-        data=subscription_handle_row(found),
+        data=subscription_handle_row(rows, found),
     )
 
 

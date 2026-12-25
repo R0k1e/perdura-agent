@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.plugin.events import EventSubscription
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -25,6 +24,7 @@ from perdura.kernel.communication.pending_requests import (
 )
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.events.firing_rows import waiting_firings
+from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -39,6 +39,7 @@ from perdura.kernel.context.rows import (
     CONTEXT_KINDS,
     DELEGATION,
     ENDPOINT,
+    EVENT_ACTION,
     EVENT_OCCURRENCE,
     GOAL_REVISION,
     GROUNDED_WRITE_VERSION,
@@ -105,6 +106,7 @@ RECORD_KINDS = frozenset(
         RECLAIM_ARCHIVE,
         GOAL_REVISION,
         SETTINGS,
+        EVENT_ACTION,
         PLUGIN_BINDING,
         PLUGIN_CONFIGURATION,
         PLUGIN_DISABLED,
@@ -188,7 +190,7 @@ def _unfinished(rows: RowReader, kind: StoredKind[BaseModel]) -> bool:
 
 
 def awaits_nothing(
-    rows: RowReader, *, waits_for: Callable[[EventSubscription], bool] | None = None
+    rows: RowReader, *, waits_for: Callable[[HeldSubscription], bool] | None = None
 ) -> bool:
     """Whether nothing an Agent started can still bring it anything.
 

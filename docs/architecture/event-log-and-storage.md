@@ -330,11 +330,10 @@ rewriting the log. The remaining transforms of `released_upgrade` are
 transforms, one module each, that run on the unpublished copy in one fixed
 order and keep every log row as it was; the order also names transforms that change
 nothing yet. It first
-(`event_occurrences`) writes an occurrence for each committed fire and
-condition-failure fact. The function of one still waits unless it was
-admitted as a CodeRun under either retained ID
-form, or belongs to a subscription registered under other instructions than the
-current ones, which earlier releases never ran. Held occurrences remain
+(`event_occurrences`) gives the function of each subscription a record of its own
+and writes an occurrence for each committed fire and condition-failure fact.
+No release ran a function, so of the past ones only a command that v0.1.4 had
+selected and not started still waits. Held occurrences remain
 available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.

@@ -31,7 +31,6 @@ from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.events import (
     EventSourceValue,
-    EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
@@ -48,6 +47,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
+    HeldSubscription,
     SubscriptionHoldReason,
 )
 from perdura.kernel.context.events.source_failure import (
@@ -143,7 +143,7 @@ def _subscribes(
     source: EventSourceValue, *, hold: SubscriptionHoldReason | None = None, **fields
 ) -> EventSubscriptionRecord:
     return EventSubscriptionRecord(
-        subscription=EventSubscription(
+        subscription=HeldSubscription(
             subscription_id=SubscriptionId("watch"),
             owner_context_id=fields.pop("owner", CONTEXT),
             origin=fields.pop("origin", EventSubscriptionOrigin.AGENT),

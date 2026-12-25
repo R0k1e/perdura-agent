@@ -18,6 +18,7 @@ from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.events import EventFunctionAction
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
@@ -75,6 +76,7 @@ from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionStatus,
+    event_action_id,
 )
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.source_failure import UnavailableSource
@@ -590,6 +592,12 @@ SUBSCRIPTION = RowKind(
 UNAVAILABLE_SOURCE = RowKind(
     "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value,)
 )
+# The function of a subscription, once for each text it ever had.
+EVENT_ACTION = RowKind(
+    "event_action",
+    (EventFunctionAction,),
+    lambda row: (event_action_id(row),),
+)
 # One row for each firing and each refused arrival, in the order they came.
 EVENT_OCCURRENCE = RowKind(
     "event_occurrence",
@@ -675,6 +683,7 @@ CONTEXT_KINDS = KindTable(
     RESULT_PUBLICATION,
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
+    EVENT_ACTION,
     EVENT_OCCURRENCE,
     RESOURCE,
     RESOURCE_EXPORT,
@@ -922,6 +931,7 @@ __all__ = [
     "CONTEXT_KINDS",
     "DELEGATION",
     "ENDPOINT",
+    "EVENT_ACTION",
     "EVENT_OCCURRENCE",
     "GOAL_REVISION",
     "GROUNDED_WRITE_VERSION",

@@ -18,6 +18,7 @@ from perdura.abi.plugin.events import (
     RESUME_EVENT_SUBSCRIPTION,
     UPDATE_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
+    EventSubscription,
     EventSubscriptionStatus,
     MessageEventSource,
     RegisterEventSubscription,
@@ -54,6 +55,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionResumed,
     EventSubscriptionUpdated,
     EventTimerMissed,
+    HeldSubscription,
 )
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
@@ -94,6 +96,14 @@ def _id(domain: str, *parts: str) -> str:
     return sha256("\x00".join((domain, *parts)).encode()).hexdigest()[:32]
 
 
+def _held(tx: ContextTransaction, subscription: EventSubscription) -> HeldSubscription:
+    """The subscription as its row holds it, and its function in a row of its own."""
+
+    if subscription.action is not None:
+        tx.put(subscription.action)
+    return HeldSubscription.of(subscription)
+
+
 def register_subscription(
     tx: ContextTransaction, data: RegisterEventSubscription
 ) -> None:
@@ -119,9 +129,10 @@ def register_subscription(
         if not ended and isinstance(source, TimerEventSource)
         else None
     )
+    held = _held(tx, subscription)
     tx.put(
         EventSubscriptionRecord(
-            subscription=subscription,
+            subscription=held,
             registered_message_id=data.event_message_id,
             registered_at=data.occurred_at,
             due_at=due,
@@ -134,7 +145,7 @@ def register_subscription(
         data.event_message_id,
         EVENT_SUBSCRIPTION_REGISTERED,
         EventSubscriptionRegistered(
-            subscription=subscription,
+            subscription=held,
             code_goal_revision=data.code_goal_revision,
             timer_armed=due is not None,
             timer_due_at=due if isinstance(source, TimerCronSource) else None,
@@ -173,15 +184,14 @@ def update_subscription(tx: ContextTransaction, data: UpdateEventSubscription) -
         if isinstance(source, TimerEventSource)
         else None
     )
-    changed = record.model_copy(update={"subscription": subscription, "due_at": due})
+    held = _held(tx, subscription)
+    changed = record.model_copy(update={"subscription": held, "due_at": due})
     tx.put(changed)
     _state(
         tx,
         data.event_message_id,
         EVENT_SUBSCRIPTION_UPDATED,
-        EventSubscriptionUpdated(
-            subscription=subscription, next_due_at=changed.waits_until
-        ),
+        EventSubscriptionUpdated(subscription=held, next_due_at=changed.waits_until),
         data.occurred_at,
     )
     drop_unowned_firings(tx)

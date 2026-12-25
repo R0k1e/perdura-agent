@@ -11,6 +11,7 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.registration import held_action
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
 from perdura.kernel.context.rows import EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.kernel.messaging.rows import RowReader
@@ -67,3 +68,16 @@ def waiting_callbacks(rows: RowReader) -> tuple[EventOccurrence, ...]:
     """The firings whose code has not been submitted, of paused ones too."""
 
     return rows.where(EVENT_OCCURRENCE, "waits", "1")
+
+
+def whole_subscription(
+    rows: RowReader, subscription_id: SubscriptionId
+) -> EventSubscription:
+    """A stored subscription as a caller gives it, with its function."""
+
+    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    assert record is not None
+    held = record.subscription
+    return EventSubscription.model_validate(
+        {**dict(held), "action": held_action(rows, held.action)}
+    )

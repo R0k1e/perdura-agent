@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import SOURCE
-from helpers.event_rows import waiting_callbacks
+from helpers.event_rows import waiting_callbacks, whole_subscription
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.events import (
@@ -45,7 +45,10 @@ from perdura.kernel.context.events.firing_rows import (
     startable_firings,
     subscription_row,
 )
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    event_action_id,
+)
 from perdura.kernel.context.events.occurrences import (
     EventFiringDispatchRefused,
     EventOccurrence,
@@ -105,7 +108,7 @@ async def _fire(
         item for item in await _pending(context) if item.message_id == identity
     )
     assert pending.source == _SOURCE_VALUE
-    assert pending.action == _ACTION
+    assert pending.action == event_action_id(_ACTION)
     return pending
 
 
@@ -114,7 +117,7 @@ async def _submit(context: LivedContext, firing: EventOccurrence) -> CodeRunClai
 
     return await context.runs(
         str(firing.code_run_id),
-        code=action_program(firing.action),
+        code=action_program(_ACTION),
         subscription_id=firing.subscription_id,
         inputs=CodeRuntimePreparation(
             args=PythonValueGraph(
@@ -184,7 +187,9 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         later = await _fire(context, "active", "fifth")
         assert await _pending(context) == (held, later)
         obsolete = await _fire(context, "replaced", "obsolete")
-        original = (await _subscribed(context, "replaced")).subscription
+        original = await context.store.read(
+            lambda rows: whole_subscription(rows, SubscriptionId("replaced"))
+        )
         for index, action in enumerate(
             (
                 EventFunctionAction(

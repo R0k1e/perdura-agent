@@ -42,7 +42,6 @@ from perdura.abi.plugin.endpoint import (
 )
 from perdura.abi.plugin.events import (
     EventSourceKind,
-    EventSubscription,
     EventSubscriptionOrigin,
     SubscriptionId,
     TimerEverySource,
@@ -84,7 +83,10 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import context_of
@@ -879,7 +881,7 @@ def test_event_subscription_identity_is_the_subscription_id_alone() -> None:
 def _subscribed(subscription_id: str) -> HeldContexts:
     return _rows(
         EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 filesystem_source=None,
                 origin=EventSubscriptionOrigin.AGENT,
                 subscription_id=SubscriptionId(subscription_id),

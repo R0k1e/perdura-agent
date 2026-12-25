@@ -6,7 +6,6 @@ from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
-    EventSubscription,
     EventSubscriptionOrigin,
     SubscriptionId,
     WorkItemEventSource,
@@ -20,7 +19,11 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+    event_action_id,
+)
 from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.context.work.models import CompleteWorkItem
@@ -117,13 +120,13 @@ def subscribes(
     """An Agent's rule on the end of one WorkItem."""
 
     return EventSubscriptionRecord(
-        subscription=EventSubscription(
+        subscription=HeldSubscription(
             subscription_id=SubscriptionId(name),
             owner_context_id=CONTEXT,
             origin=EventSubscriptionOrigin.AGENT,
             source=WorkItemEventSource(work_item_id=WorkItemId(item)),
             filesystem_source=None,
-            action=action,
+            action=None if action is None else event_action_id(action),
         ),
         registered_message_id=MessageId(f"{name}:registered"),
         registered_at=OccurredAt(1.0),

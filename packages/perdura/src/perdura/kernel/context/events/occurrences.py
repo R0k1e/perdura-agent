@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.plugin.events import (
-    EventFunctionAction,
     EventSourceValue,
     EventSubscriptionOrigin,
     FileEventValue,
@@ -21,7 +20,7 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventActionId, EventSubscriptionRecord
 from perdura.kernel.messaging.rows import row_key
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,7 +46,7 @@ class EventOccurrence(BaseModel):
     occurred_at: OccurredAt
     source: EventSourceValue
     # The function it runs; without one it wakes the model.
-    action: EventFunctionAction | None = Field(
+    action: EventActionId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # Set only on a firing of a released `spawn` action: whether its command was

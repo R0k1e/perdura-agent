@@ -34,7 +34,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
     SubscriptionId,
@@ -88,7 +87,10 @@ from perdura.kernel.context.code_run_state import (
     inference_public_id,
 )
 from perdura.kernel.context.configuration_rows import keep_configuration
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -963,7 +965,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
         def rows(self, tx):
             context_id = tx.context.context_id
             active = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("watch"),
@@ -975,7 +977,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 due_at=OccurredAt(50),
             )
             exhausted = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("spent"),
@@ -987,7 +989,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 fire_count=1,
             )
             webhook = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("webhook"),
@@ -999,7 +1001,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 fire_count=2,
             )
             watched = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("files"),
                     registered_by_run_id=RunId("file-registration"),
@@ -1011,7 +1013,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 registered_at=OccurredAt(1.0),
             )
             cancelled = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("cancelled"),
@@ -1470,7 +1472,7 @@ async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_op
             clock=WorkClock(created_at=OccurredAt(200.0), updated_at=OccurredAt(200.0)),
         )
         closed_timer = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 filesystem_source=None,
                 origin=EventSubscriptionOrigin.AGENT,
                 subscription_id=SubscriptionId("closed-timer"),

@@ -5,6 +5,7 @@ from __future__ import annotations
 from textwrap import indent
 
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     EventFunctionAction,
@@ -14,7 +15,13 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventActionId,
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
+from perdura.kernel.context.rows import EVENT_ACTION, SUBSCRIPTION
+from perdura.kernel.messaging.rows import RowReader
 
 # The one source Personal watches: the messages it receives. Timer, file,
 # webhook and WorkItem sources are continuing work, which belongs to a
@@ -34,34 +41,56 @@ def refuse_personal_source(role: AgentRole, source: RuntimeEventSourceSpec) -> N
         )
 
 
+def held_action(
+    rows: RowReader, action_id: EventActionId | None
+) -> EventFunctionAction | None:
+    """The function of a subscription or of a firing."""
+
+    if action_id is None:
+        return None
+    action = rows.get(EVENT_ACTION, action_id)
+    if action is None:
+        raise LookupError(f"This Context holds no such function; {action_id=}")
+    return action
+
+
 def subscription_row(subscription: EventSubscription) -> JsonObject:
     """What a registration returns: the subscription as it was committed."""
 
+    return _row(subscription, subscription.action)
+
+
+def _row(
+    subscription: EventSubscription | HeldSubscription,
+    action: EventFunctionAction | None,
+) -> JsonObject:
     return {
         "subscription_id": str(subscription.subscription_id),
         "source": subscription.source.model_dump(mode="json"),
-        "action": None
-        if subscription.action is None
-        else subscription.action.model_dump(mode="json"),
+        "action": None if action is None else action.model_dump(mode="json"),
         "notify": subscription.notify.value,
     }
 
 
-def subscription_handle_row(record: EventSubscriptionRecord) -> JsonObject:
+def subscription_handle_row(
+    rows: RowReader, record: EventSubscriptionRecord
+) -> JsonObject:
     """The current state of the retained subscription, through its owning snapshot."""
 
     return {
-        **subscription_row(record.subscription),
+        **_row(record.subscription, held_action(rows, record.subscription.action)),
         "status": record.status.value,
         "fire_count": record.fire_count,
     }
 
 
-def subscription_list_row(record: EventSubscriptionRecord) -> JsonObject:
+def subscription_list_row(
+    rows: RowReader, record: EventSubscriptionRecord
+) -> JsonObject:
     """One row of ``events.list_subscriptions()``."""
 
     return {
-        **subscription_handle_row(record),
+        **subscription_handle_row(rows, record),
         "origin": record.subscription.origin.value,
         "name": record.subscription.name,
     }
@@ -87,17 +116,29 @@ def action_program(action: EventFunctionAction) -> str:
 CANCELLED_COMMAND_ACTION = "perdura_cancelled_command"
 
 
+def canonical_action_program(action: EventFunctionAction) -> str:
+    """The program as the sandbox runs it and history shows it.
+
+    CodeRuns of firings name their function and are read through this, so its
+    text is part of what a store says.
+    """
+
+    program = action_program(action)
+    parsed = parse_agent_code(program)
+    return parsed.canonical_code if parsed.error is None else program
+
+
 def cancelled_commands_program(
-    subscriptions: tuple[EventSubscriptionRecord, ...],
+    rows: RowReader,
 ) -> tuple[tuple[SubscriptionId, ...], str] | None:
     """The subscriptions an upgrade cancelled, and code that names them once."""
 
     cancelled = tuple(
-        (record.subscription.subscription_id, record.subscription.action.code)
-        for record in subscriptions
+        (record.subscription.subscription_id, action.code)
+        for record in rows.all(SUBSCRIPTION)
         if record.cancelled
-        and record.subscription.action is not None
-        and record.subscription.action.name == CANCELLED_COMMAND_ACTION
+        and (action := held_action(rows, record.subscription.action)) is not None
+        and action.name == CANCELLED_COMMAND_ACTION
     )
     if not cancelled:
         return None
@@ -124,6 +165,8 @@ __all__ = [
     "PERSONAL_EVENT_SOURCES",
     "action_program",
     "cancelled_commands_program",
+    "canonical_action_program",
+    "held_action",
     "refuse_personal_source",
     "subscription_handle_row",
     "subscription_list_row",

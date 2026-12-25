@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import CONTEXT, open_context_store
-from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.event_rows import EVENT_COMMANDS, register, whole_subscription
 from helpers.stored_context import StoredContext
 from perdura.abi.plugin.events import (
     UPDATE_EVENT_SUBSCRIPTION,
+    EventSubscription,
     EventSubscriptionStatus,
     RecurringTimerEventSource,
     SubscriptionHoldReason,
@@ -99,7 +100,10 @@ async def test_a_timer_waits_for_a_time_ahead_or_for_none(
         elif act == "update" and held.status is EventSubscriptionStatus.ACTIVE:
             source = _source(chance)
             if source.max_fires is None or source.max_fires > held.fire_count:
-                await context.submit(CONTEXT, _updated(step, held, source, now))
+                whole = await store.read(
+                    lambda rows, key=timer: whole_subscription(rows, key)
+                )
+                await context.submit(CONTEXT, _updated(step, whole, source, now))
         elif act == "cancel" and held.status is EventSubscriptionStatus.ACTIVE:
             await context.submit(
                 CONTEXT, cancel_subscription_command(CommandId(f"{step}"), timer, now)
@@ -147,7 +151,7 @@ def _waits(record: EventSubscriptionRecord) -> OccurredAt | None:
 
 def _updated(
     step: int,
-    held: EventSubscriptionRecord,
+    whole: EventSubscription,
     source: RecurringTimerEventSource,
     at: OccurredAt,
 ) -> Command:
@@ -155,7 +159,7 @@ def _updated(
         command_id=CommandId(f"{step}"),
         name=UPDATE_EVENT_SUBSCRIPTION,
         data=UpdateEventSubscription(
-            subscription=held.subscription.model_copy(update={"source": source}),
+            subscription=whole.model_copy(update={"source": source}),
             event_message_id=MessageId(f"{step}-updated"),
             occurred_at=at,
         ),

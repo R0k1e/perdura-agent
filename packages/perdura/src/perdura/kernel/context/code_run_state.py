@@ -34,6 +34,7 @@ from perdura.abi.plugin.provider import (
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.events.models import EventActionId
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
@@ -295,7 +296,13 @@ class CodeRunSubmission(BaseModel):
 
     code_run_id: CodeRunId = Field(min_length=1)
     context_id: ContextId
-    canonical_code: str = Field(min_length=1)
+    # The program, or for a firing the function that its program calls.
+    canonical_code: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    event_action: EventActionId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     inputs: CodeRuntimePreparation
     goal_revision: int = Field(default=0, ge=0)
     inference_origin: ContextInferenceOrigin | None = None
@@ -330,6 +337,12 @@ class CodeRunSubmission(BaseModel):
     submitted_at: OccurredAt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="after")
+    def _require_one_program(self) -> CodeRunSubmission:
+        if (self.canonical_code is None) == (self.event_action is None):
+            raise ValueError("A CodeRun holds its program or names its function")
+        return self
 
     @property
     def origin(self) -> CodeRunOrigin:

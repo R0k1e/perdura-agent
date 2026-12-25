@@ -172,11 +172,6 @@ def _subscription(payload: JsonObject) -> JsonObject:
     return {**payload, "subscription": without_retired_action(subscription)}
 
 
-def _named_occurrence(payload: JsonObject) -> JsonObject:
-    runs_code = without_retired_action(payload).get("action") is not None
-    return {**payload, "runs_code": True} if runs_code else payload
-
-
 def _step_report(payload: JsonObject) -> JsonObject:
     error = payload.get("error")
     if not isinstance(error, dict):
@@ -289,13 +284,7 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 introduces=(("channel_id",),),
                 migrate=_named_channel,
             ),
-            _chain(
-                "event.fired",
-                ("source",),
-                ("action",),
-                introduces=(("runs_code",),),
-                migrate=_named_occurrence,
-            ),
+            _chain("event.fired", ("source",), ("action",)),
             _chain(
                 "event.source_condition_failed",
                 ("source",),
@@ -351,6 +340,5 @@ __all__ = [
     "is_retired_fact",
     "is_retired_wait_or_action",
     "may_be_retired_fact",
-    "without_retired_action",
     "without_retired_boundary",
 ]

@@ -45,7 +45,7 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
   const { api } = useConnectionApi(target.connectionId);
   const client = useQueryClient();
   const events = useContextEvents(api, target);
-  const activity = useContextEventActivity(api, target, eventId, activityId !== null);
+  const activity = useContextEventActivity(api, target, eventId, { enabled: activityId !== null });
   const [confirming, setConfirming] = useState(false);
   const resume = useResumeSubscription(api, target, eventId);
   const cancel = useMutation({ mutationFn: async () => {

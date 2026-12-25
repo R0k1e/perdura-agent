@@ -56,6 +56,7 @@ from perdura.kernel.context.events.models import (
 )
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.projections import occurrences, pause_error
+from perdura.kernel.context.events.registration import held_action
 from perdura.kernel.context.events.released_commands import (
     command_end,
     released_command,
@@ -171,7 +172,7 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
                 owner_context_id=subscription.owner_context_id,
                 origin=subscription.origin,
                 source=source_view(source, public_base_url),
-                action=subscription.action,
+                action=held_action(rows, subscription.action),
                 notify=subscription.notify,
                 status=status,
                 source_runtime=EventSourceRuntimeStatus.READY

@@ -4,14 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from hashlib import sha256
+from typing import NewType
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.plugin.events import (
+    EventFunctionAction,
     EventSubscription,
+    EventSubscriptionOrigin,
     EventSubscriptionStatus,
+    FilesystemWatchSource,
     FireOrdinal,
     RecurringTimerEventSource,
+    RuntimeEventSourceSpec,
     SubscriptionHoldReason,
     SubscriptionId,
+    SubscriptionName,
     TimerAtSource,
     TimerCronSource,
     TimerEverySource,
@@ -22,6 +30,7 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
+    RunId,
     ScheduleId,
 )
 from pydantic import (
@@ -76,9 +85,51 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
         )
 
 
+EventActionId = NewType("EventActionId", str)
+
+
+def event_action_id(action: EventFunctionAction) -> EventActionId:
+    """The name of a function by its content: another text is another function."""
+
+    digest = sha256(f"{action.name}\x00{action.code}".encode()).hexdigest()
+    return EventActionId(digest[:32])
+
+
+class HeldSubscription(BaseModel):
+    """An `EventSubscription` whose function is named; its own row holds the code."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subscription_id: SubscriptionId
+    owner_context_id: ContextId
+    registered_by_run_id: RunId | None = None
+    source: RuntimeEventSourceSpec
+    filesystem_source: FilesystemWatchSource | None
+    action: EventActionId | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
+    origin: EventSubscriptionOrigin
+    name: SubscriptionName = None
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    allowed_once: tuple[AlwaysAllowEntry, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    @classmethod
+    def of(cls, subscription: EventSubscription) -> HeldSubscription:
+        action = subscription.action
+        return cls.model_validate(
+            {
+                **dict(subscription),
+                "action": None if action is None else event_action_id(action),
+            }
+        )
+
+
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    subscription: EventSubscription
+    subscription: HeldSubscription
     code_goal_revision: int | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
@@ -88,7 +139,7 @@ class EventSubscriptionRegistered(BaseModel):
 
 class EventSubscriptionUpdated(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    subscription: EventSubscription
+    subscription: HeldSubscription
     # The time a timer waits for now; facts of v0.1.4 have it in an entry of its own.
     next_due_at: OccurredAt | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -171,7 +222,7 @@ class EventSubscriptionRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    subscription: EventSubscription
+    subscription: HeldSubscription
     registered_message_id: MessageId
     registered_at: OccurredAt
     last_fired_at: OccurredAt | None = None
@@ -291,6 +342,7 @@ if len(_RULED_STATUSES) != len(EventSubscriptionStatus) or frozenset(
 
 
 __all__ = [
+    "EventActionId",
     "EventFired",
     "EventSourceConditionFailed",
     "EventSubscription",
@@ -301,7 +353,9 @@ __all__ = [
     "EventSubscriptionResumed",
     "EventSubscriptionUpdated",
     "EventTimerMissed",
+    "HeldSubscription",
     "RuntimeSubscriptionNotCancellable",
     "WebhookEventValue",
+    "event_action_id",
     "timer_fires_once",
 ]

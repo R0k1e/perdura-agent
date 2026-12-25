@@ -74,6 +74,7 @@ from perdura.kernel.context.events.messages import (
 from perdura.kernel.context.events.models import (
     EventSubscriptionNotOwned,
     EventSubscriptionRegistered,
+    HeldSubscription,
     RuntimeSubscriptionNotCancellable,
 )
 from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
@@ -346,7 +347,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert registered.data.subscription.name == "Morning export"
     assert registered.data.subscription.action is None
     (waiting,) = await context.read(waiting_timers)
-    assert waiting.subscription == subscription
+    assert waiting.subscription == HeldSubscription.of(subscription)
     assert waiting.due_at == first_event_timer_due(
         subscription.source, command.data.occurred_at
     )

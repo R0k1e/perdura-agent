@@ -140,7 +140,7 @@ it("lists a paused function's recent runs with how each ended and the first line
     expect(runs.map((run) => run.dataset.outcome)).toEqual(["failed", "failed", "succeeded"]);
     expect(runs.map((run) => run.querySelector(".ev-outcome")?.textContent)).toEqual([t("events.fireTimeline.outcomeFailed"), t("events.fireTimeline.outcomeFailed"), t("events.fireTimeline.outcomeSucceeded")]);
     expect(runs.map((run) => run.querySelector(".event-recent-run-line")?.textContent ?? null)).toEqual(["PermissionError: 00_Inbox", "The function ran out of time.", null]);
-    expect(requests).toContain("https://events/ui-api/v1/contexts/owner/events/activity?event_id=check");
+    expect(requests).toContain("https://events/ui-api/v1/contexts/owner/events/activity?event_id=check&limit=50");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === t("events.row.stopTrigger"))).toBe(true);
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
 });

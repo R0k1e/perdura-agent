@@ -9,7 +9,12 @@ from typing import cast
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
-from helpers.event_rows import EVENT_COMMANDS, register, waiting_timers
+from helpers.event_rows import (
+    EVENT_COMMANDS,
+    register,
+    waiting_timers,
+    whole_subscription,
+)
 from helpers.stored_context import StoredContext
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -169,11 +174,14 @@ async def test_a_replacement_that_can_never_fire_waits_for_nothing(
     context.time = 5.0
     await executor.reconcile(CONTEXT)
     (timer,) = await store.read(waiting_timers)
+    whole = await store.read(
+        lambda rows: whole_subscription(rows, timer.subscription.subscription_id)
+    )
     await store.run(
         EVENT_COMMANDS,
         UPDATE_EVENT_SUBSCRIPTION,
         UpdateEventSubscription(
-            subscription=timer.subscription.model_copy(
+            subscription=whole.model_copy(
                 update={"source": TimerAtSource(fire_at=7.0)}
             ),
             event_message_id=MessageId("updated"),

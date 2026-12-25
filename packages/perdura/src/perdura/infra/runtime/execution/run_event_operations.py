@@ -533,11 +533,13 @@ class RunEventOperations:
         return record
 
     def _list_events(self) -> list[JsonValue]:
-        return [
-            subscription_list_row(record)
-            for record in self.context.read_at_once(lambda rows: rows.all(SUBSCRIPTION))
-            if record.subscription.owner_context_id == self.context.context_id
-        ]
+        return self.context.read_at_once(
+            lambda rows: [
+                subscription_list_row(rows, record)
+                for record in rows.all(SUBSCRIPTION)
+                if record.subscription.owner_context_id == self.context.context_id
+            ]
+        )
 
 
 def _holding_allow_once(command: Command, data: RegisterEventSubscription) -> Command:

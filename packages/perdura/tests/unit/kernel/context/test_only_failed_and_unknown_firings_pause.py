@@ -17,7 +17,6 @@ from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.plugin.events import (
     RESUME_EVENT_SUBSCRIPTION,
     EventFunctionAction,
-    EventSubscription,
     EventSubscriptionOrigin,
     ResumeEventSubscription,
     SubscriptionHoldReason,
@@ -36,7 +35,11 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.events.firing_rows import last_judged_firing
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+    event_action_id,
+)
 from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -53,13 +56,15 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
     """A success resets the count, a pause starts a new one, unknown pauses at once."""
 
     active = EventSubscriptionRecord(
-        subscription=EventSubscription(
+        subscription=HeldSubscription(
             subscription_id=_WATCH,
             owner_context_id=CONTEXT,
             source=TimerEverySource(seconds=1.0),
             filesystem_source=None,
-            action=EventFunctionAction(
-                name="look", code="async def look(event):\n    pass"
+            action=event_action_id(
+                EventFunctionAction(
+                    name="look", code="async def look(event):\n    pass"
+                )
             ),
             origin=EventSubscriptionOrigin.AGENT,
         ),

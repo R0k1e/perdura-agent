@@ -18,6 +18,7 @@ from perdura.abi.context_observation import (
 )
 from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.kernel.context.events.registration import held_action
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.work.records import WorkResultHead
@@ -148,7 +149,7 @@ def active_agent_subscriptions(
             ContextSubscriptionObservation(
                 subscription_id=subscription.subscription_id,
                 source=subscription.source,
-                action=subscription.action,
+                action=held_action(rows, subscription.action),
                 notify=subscription.notify,
                 origin=subscription.origin,
                 fire_count=record.fire_count,

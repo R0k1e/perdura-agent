@@ -14,7 +14,6 @@ from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     RUNTIME_INSTRUCTION_WATCH_ID_PREFIX,
-    EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
@@ -34,7 +33,10 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -59,7 +61,7 @@ _WATCHED = FilesystemWatchSource(
 def _watch(identity: str, source=None, **fields: object) -> EventSubscriptionRecord:
     is_file = source is None
     return EventSubscriptionRecord(
-        subscription=EventSubscription.model_validate(
+        subscription=HeldSubscription.model_validate(
             {
                 "subscription_id": identity,
                 "owner_context_id": CONTEXT,

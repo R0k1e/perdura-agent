@@ -7,10 +7,12 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.context_store import ContextStore
 from helpers.instance_actor import committed_rows, open_instance_log
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.events import (
+    EventFunctionAction,
     EventSubscriptionStatus,
     FileEventSource,
     TimerAtSource,
@@ -27,9 +29,13 @@ from perdura.infra.persistence.message_log.schema import (
     validate_existing_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    event_action_id,
+)
 from perdura.kernel.context.events.registration import cancelled_commands_program
 from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.generation.capture_current_message_log_fixture import (
     CONTEXT_ID,
@@ -51,6 +57,17 @@ def _subscriptions(rows) -> dict[str, EventSubscriptionRecord]:
         str(record.subscription.subscription_id): record
         for record in rows["subscription"]
     }
+
+
+def _function(rows, record: EventSubscriptionRecord) -> EventFunctionAction:
+    """The function a subscription names, from the row that holds it."""
+
+    (action,) = (
+        action
+        for action in rows["event_action"]
+        if event_action_id(action) == record.subscription.action
+    )
+    return action
 
 
 @pytest.mark.anyio
@@ -88,8 +105,7 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
         # Their retained message actions still hand the model a text.
         for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
             record = subscriptions[subscription_id]
-            assert record.subscription.action is not None
-            assert "raise NeedsDecision(" in record.subscription.action.code
+            assert "raise NeedsDecision(" in _function(restored, record).code
             assert record.status is EventSubscriptionStatus.ACTIVE
     finally:
         await log.close()
@@ -125,15 +141,16 @@ async def test_a_retained_command_still_runs_and_a_retained_program_is_cancelled
     )
     try:
         restored = await stored_rows(log)
+        named = await ContextStore(log, ContextId(CONTEXT_ID)).read(
+            cancelled_commands_program
+        )
     finally:
         await log.close()
     subscriptions = _subscriptions(restored)
     timer = subscriptions[TIMER_SUBSCRIPTION]
     assert timer.status is EventSubscriptionStatus.ACTIVE
-    assert timer.subscription.action is not None
-    assert "shell.spawn(['date']" in timer.subscription.action.code
+    assert "shell.spawn(['date']" in _function(restored, timer).code
     assert subscriptions[FILE_SUBSCRIPTION].status is EventSubscriptionStatus.CANCELLED
-    named = cancelled_commands_program(tuple(subscriptions.values()))
     assert named is not None
     subscription_ids, program = named
     assert subscription_ids == (FILE_SUBSCRIPTION,)

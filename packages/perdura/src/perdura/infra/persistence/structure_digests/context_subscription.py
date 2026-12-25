@@ -7,13 +7,16 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "subscription": PersistedStructure(
-        digest="a65a28d885e3d0ca928de7e1f75691d8119cdaddf1c96e816a50b8dd8ab5cd92"  # pragma: allowlist secret
+        digest="fea3ae623ecc72f11ea72265d412199ff9b7e2a9741a2118d34f7c9d973814b7"  # pragma: allowlist secret
     ),
     "unavailable_source": PersistedStructure(
         digest="d60148b60e555a6e8219825587de2fd6f44dad486c2681083f93742e9b416ae1"  # pragma: allowlist secret
     ),
+    "event_action": PersistedStructure(
+        digest="656800f0651fae82a9583ed3a92f33c4fa24d62b2e8db1d22408a33f0d8235ee"  # pragma: allowlist secret
+    ),
     "event_occurrence": PersistedStructure(
-        digest="a59fc794ea6b3f7e226688dce677f82daeb21ed469c5985ea32bfdefe8e87eed"  # pragma: allowlist secret
+        digest="238b85e36c278aca1efaed8764bc0900a933957ccdc1c5207994a2099ae00d66"  # pragma: allowlist secret
     ),
 }
 
@@ -40,13 +43,13 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"
     ),
     MessageName("event.subscription_registered"): PersistedStructure(
-        digest="ed6d1ea94fdb91827cf111039922000a6e0745f600c1784d05bb414eb159226f"  # pragma: allowlist secret
+        digest="6ed5d8e90b67a47ae01fcce7d320d16db189a5b9f1f1410465e0f3a995d3a869"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_resumed"): PersistedStructure(
         digest="39c1dbec30bd0e1a05a33db3bee3192a48444773f6894fe85ef59f9b1c93fc72"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_updated"): PersistedStructure(
-        digest="d72b6e443b9290539d98cd5acbd5cf70f707a3b66748678ac4215d5cb62ebc7b"  # pragma: allowlist secret
+        digest="522824b59d5bdf1aedf3a491252b26f3b6fb7a7e2c8738ccb00ea651168d76aa"  # pragma: allowlist secret
     ),
     MessageName("schedule.cancelled"): PersistedStructure(
         digest="190b4cc397e19c24a3bd3014590975e6c3fabace88a4f57d8fc18e78e6494e5b"

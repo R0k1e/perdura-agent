@@ -543,7 +543,7 @@ def _own_object(rows: RowReader, object_id: str) -> ResolvedObject | Delegation 
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",
-            fields=subscription_handle_row(subscription),
+            fields=subscription_handle_row(rows, subscription),
         )
     return next(iter(rows.where(DELEGATION, "work_item", object_id)), None)
 

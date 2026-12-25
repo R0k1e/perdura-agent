@@ -9,27 +9,43 @@ import json
 import sqlite3
 from hashlib import sha256
 from types import FunctionType, SimpleNamespace
+from typing import NamedTuple
 
 import anyio
 import pytest
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionHoldReason
+from perdura.abi.plugin.events import (
+    EventFunctionAction,
+    EventSubscription,
+    EventSubscriptionStatus,
+    SubscriptionHoldReason,
+    SubscriptionId,
+)
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.shell_arguments import bind_shell_spawn
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
+from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
+    create_object_tables,
+)
 from perdura.infra.persistence.message_log.retired_waits_and_actions_upgrade import (
     retire_waits_and_event_actions,
 )
 from perdura.kernel.context.code_run_state import NeedsDecision
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
 )
+from perdura.kernel.context.rows import ContextTransaction
+from perdura.primitive.identities import LogPosition
 from perdura.primitive.json import canonical_json
 
 _TIMER: JsonObject = {
@@ -45,6 +61,11 @@ _SPAWN: JsonObject = {
 }
 
 
+class _Upgraded(NamedTuple):
+    record: EventSubscriptionRecord
+    action: EventFunctionAction | None
+
+
 def _upgraded(
     action: JsonObject,
     source: JsonObject = _TIMER,
@@ -53,7 +74,7 @@ def _upgraded(
     operations: tuple[JsonObject, ...] = (),
     schedules: tuple[JsonObject, ...] = (),
     **facts: object,
-) -> EventSubscriptionRecord:
+) -> _Upgraded:
     """One stored subscription after the upgrade step."""
 
     record: dict[str, object] = {
@@ -127,7 +148,29 @@ def _upgraded(
             "SELECT payload_json FROM actor_state_record "
             "WHERE partition = 'context.event_subscription'"
         ).fetchall()
-    return EventSubscriptionRecord.model_validate_json(unpack_record_payload(payload))
+    body = json.loads(unpack_record_payload(payload))
+    subscription = EventSubscription.model_validate(body["subscription"])
+    held = HeldSubscription.of(subscription).model_dump(mode="json")
+    return _Upgraded(
+        EventSubscriptionRecord.model_validate({**body, "subscription": held}),
+        subscription.action,
+    )
+
+
+def _cancelled_commands(
+    upgraded: _Upgraded,
+) -> tuple[tuple[SubscriptionId, ...], str] | None:
+    """What the Agent is told of a store that holds this subscription."""
+
+    with contextlib.closing(sqlite3.connect(":memory:")) as connection:
+        create_object_tables(connection)
+        rows = ContextTransaction(
+            SQLiteRows(connection, LogPosition(1)), LogPosition(1)
+        )
+        rows.put(upgraded.record)
+        if upgraded.action is not None:
+            rows.put(upgraded.action)
+        return cancelled_commands_program(rows)
 
 
 def _payload(fact: dict[str, object]) -> bytes:
@@ -158,45 +201,45 @@ def _run(program: str, event: object = None) -> tuple[str, str, dict[str, object
     ],
 )
 def test_a_message_action_hands_over_its_text_and_the_event(text: str) -> None:
-    record = _upgraded({"kind": "msg", "text": text})
+    record, action = _upgraded({"kind": "msg", "text": text})
     assert record.status is EventSubscriptionStatus.ACTIVE
-    assert record.subscription.action is not None
-    reason, output, _ = _run(
-        action_program(record.subscription.action), {"fire_ordinal": 1}
-    )
+    assert action is not None
+    reason, output, _ = _run(action_program(action), {"fire_ordinal": 1})
     assert reason == text
     assert "'fire_ordinal': 1" in output
 
 
 def test_a_text_longer_than_a_reason_is_printed_whole() -> None:
     text = "Check every line. " * 150
-    record = _upgraded({"kind": "msg", "text": text})
-    assert record.subscription.action is not None
-    reason, output, _ = _run(action_program(record.subscription.action))
+    record, action = _upgraded({"kind": "msg", "text": text})
+    assert action is not None
+    reason, output, _ = _run(action_program(action))
     assert text.startswith(reason[:1000])
     assert text in output
 
 
 def test_a_long_webhook_delivery_stays_readable_by_name() -> None:
-    record = _upgraded({"kind": "msg", "text": "Handle the order"}, _WEBHOOK)
+    record, action = _upgraded({"kind": "msg", "text": "Handle the order"}, _WEBHOOK)
     event = {"event_name": "order", "payload": {"lines": ["x" * 40] * 500}}
-    assert record.subscription.action is not None
-    reason, output, names = _run(action_program(record.subscription.action), event)
+    assert action is not None
+    reason, output, names = _run(action_program(action), event)
     assert reason == "Handle the order"
     name = output.split(" = ", 1)[0]
     assert names[name] == event
 
 
 def test_two_texts_have_two_functions() -> None:
-    first = _upgraded({"kind": "msg", "text": "first"}).subscription.action
-    second = _upgraded({"kind": "msg", "text": "second"}).subscription.action
+    first = _upgraded({"kind": "msg", "text": "first"}).action
+    second = _upgraded({"kind": "msg", "text": "second"}).action
     assert first is not None and second is not None
     assert first.name != second.name
 
 
 def test_the_runtimes_own_watch_gets_no_function() -> None:
-    record = _upgraded({"kind": "msg", "text": "Read it again"}, origin="runtime")
-    assert record.subscription.action is None
+    record, action = _upgraded(
+        {"kind": "msg", "text": "Read it again"}, origin="runtime"
+    )
+    assert action is None
     assert record.status is EventSubscriptionStatus.ACTIVE
 
 
@@ -210,17 +253,16 @@ _CODE: JsonObject = {
 
 
 def test_a_cancelled_code_action_is_named_with_its_schedule() -> None:
-    action = _CODE
-    record = _upgraded(action, fire_count=1)
+    record, action = _upgraded(_CODE, fire_count=1)
     assert record.status is EventSubscriptionStatus.CANCELLED
-    cancelled = cancelled_commands_program((record,))
+    cancelled = _cancelled_commands(_Upgraded(record, action))
     assert cancelled is not None
     subscription_ids, program = cancelled
     assert subscription_ids == (record.subscription.subscription_id,)
     _, output, _ = _run(program)
     stated = json.loads(output)
     assert stated["source"] == _TIMER
-    assert stated["action"] == action
+    assert stated["action"] == _CODE
 
 
 @pytest.mark.parametrize("reason", list(SubscriptionHoldReason))
@@ -228,7 +270,7 @@ def test_a_paused_message_stays_paused_for_its_reason(
     reason: SubscriptionHoldReason,
 ) -> None:
     # A released subscription kept its pause when its command became a message.
-    record = _upgraded(
+    record, action = _upgraded(
         {"kind": "msg", "text": "Look at the door"}, spawn_hold=reason.value
     )
     assert record.status is EventSubscriptionStatus.PAUSED
@@ -239,13 +281,13 @@ def test_a_paused_message_stays_paused_for_its_reason(
     "facts", [{"fire_count": 2}, {"cancelled": True}], ids=["used", "cancelled"]
 )
 def test_a_finished_command_is_not_named(facts: dict[str, object]) -> None:
-    record = _upgraded(_SPAWN, **facts)
+    record, action = _upgraded(_SPAWN, **facts)
     assert record.status is not EventSubscriptionStatus.ACTIVE
-    assert cancelled_commands_program((record,)) is None
+    assert _cancelled_commands(_Upgraded(record, action)) is None
 
 
 def _fire(
-    record: EventSubscriptionRecord, exit_code: int = 0
+    action: EventFunctionAction | None, exit_code: int = 0
 ) -> tuple[list[dict[str, object]], str]:
     """Run one firing of a converted command; return its calls and output."""
 
@@ -257,8 +299,8 @@ def _fire(
         calls.append(bind_shell_spawn({"command": command, **options}).model_dump())
         return {"exit_code": exit_code, "stdout": "marked\n", "stderr": "disk full"}
 
-    assert record.subscription.action is not None
-    program = action_program(record.subscription.action)
+    assert action is not None
+    program = action_program(action)
     names: dict[str, object] = {
         "shell": SimpleNamespace(spawn=spawn),
         "args": {"event": None},
@@ -283,11 +325,11 @@ def test_a_command_runs_the_same_call_on_each_firing() -> None:
             "timeout": None,
         },
     }
-    record = _upgraded(action, fire_count=1, missed_count=2)
+    record, action = _upgraded(action, fire_count=1, missed_count=2)
     assert record.status is EventSubscriptionStatus.ACTIVE
     assert (record.fire_count, record.missed_count) == (1, 2)
-    assert cancelled_commands_program((record,)) is None
-    calls, output = _fire(record)
+    assert _cancelled_commands(_Upgraded(record, action)) is None
+    calls, output = _fire(action)
     assert calls == [
         {
             "command": ("bash", "-c", "echo x >> marks.txt"),
@@ -303,16 +345,16 @@ def test_a_command_runs_the_same_call_on_each_firing() -> None:
 
 
 def test_a_failed_command_fails_its_firing() -> None:
-    record = _upgraded(_SPAWN)
+    record, action = _upgraded(_SPAWN)
     with pytest.raises(RuntimeError, match="exited with 3: disk full"):
-        _fire(record, exit_code=3)
+        _fire(action, exit_code=3)
 
 
 @pytest.mark.parametrize("reason", list(SubscriptionHoldReason))
 def test_a_paused_command_stays_paused_for_its_reason(
     reason: SubscriptionHoldReason,
 ) -> None:
-    record = _upgraded(
+    record, action = _upgraded(
         _SPAWN,
         fire_count=5,
         spawn_failure_streak=3,
@@ -320,7 +362,7 @@ def test_a_paused_command_stays_paused_for_its_reason(
     )
     assert record.status is EventSubscriptionStatus.PAUSED
     assert record.hold is reason
-    assert record.subscription.action is not None
+    assert action is not None
 
 
 _NEXT_TIME: JsonObject = {
@@ -345,7 +387,7 @@ def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
 ) -> None:
     """A started command is of unknown outcome; one not started never ran."""
 
-    record = _upgraded(
+    record, action = _upgraded(
         _SPAWN,
         fire_count=1,
         active_spawn_operation_id="op",
@@ -370,6 +412,6 @@ def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
 
 
 def test_a_subscription_takes_its_times_from_its_facts() -> None:
-    record = _upgraded({"kind": "msg", "text": "Look."})
+    record, action = _upgraded({"kind": "msg", "text": "Look."})
 
     assert (record.registered_at, record.last_fired_at) == (10.0, 30.0)

@@ -27,7 +27,6 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
-    EventSubscription,
     EventSubscriptionOrigin,
     TimerEverySource,
 )
@@ -59,7 +58,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.conversation import RunCommunicationOrigin
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+    event_action_id,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, OPERATION
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
@@ -80,6 +83,10 @@ pytestmark = pytest.mark.anyio
 _CHANNEL = operator_channel_id(CONTEXT)
 _SIDE_CHANNEL = ChannelId("side-channel")
 _DEFAULT_COUNTS = StepNamespaceChangeCounts(variables=1, functions=0, handles=0)
+
+_ON_TICK = event_action_id(
+    EventFunctionAction(name="on_tick", code="async def on_tick(event): return None")
+)
 
 
 @asynccontextmanager
@@ -378,14 +385,12 @@ async def test_activity_scopes_code_runs_to_one_channel_and_excludes_other_chann
     async with _opened(tmp_path) as (context, channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
@@ -465,14 +470,12 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
     async with _opened(tmp_path) as (context, _channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
@@ -692,14 +695,12 @@ async def test_activity_includes_posted_timer_run_across_page_boundary_without_r
     async with _opened(tmp_path) as (context, _channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
@@ -951,14 +952,12 @@ async def test_activity_stops_code_run_scan_at_message_floor(tmp_path: Path) -> 
     async with _opened(tmp_path) as (context, channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
@@ -1063,14 +1062,12 @@ async def test_activity_bounds_code_run_scan_budget_and_preserves_border_items(
     async with _opened(tmp_path) as (context, channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),
@@ -1173,14 +1170,12 @@ async def test_activity_returns_empty_page_with_has_more_when_scan_window_has_no
     async with _opened(tmp_path) as (context, channels):
         timer_sub_id = SubscriptionId("sub-timer")
         timer_sub = EventSubscriptionRecord(
-            subscription=EventSubscription(
+            subscription=HeldSubscription(
                 subscription_id=timer_sub_id,
                 owner_context_id=CONTEXT,
                 source=TimerEverySource(seconds=60),
                 filesystem_source=None,
-                action=EventFunctionAction(
-                    name="on_tick", code="async def on_tick(event): return None"
-                ),
+                action=_ON_TICK,
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             registered_message_id=MessageId("sub-reg"),

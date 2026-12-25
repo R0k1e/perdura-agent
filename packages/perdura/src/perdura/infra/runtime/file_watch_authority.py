@@ -37,7 +37,6 @@ from perdura.abi.execution.verified_route import RouteObservation, VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
-    EventSubscription,
     FileEventSource,
     FilesystemWatchSource,
     FileWatchDirectoryMissing,
@@ -74,7 +73,10 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     RetainedFilesystemDirectory,
     retain_host_directory,
 )
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.filesystem_sources import (
@@ -1162,7 +1164,7 @@ class FileWatchAuthority:
         self,
         state: ContextNow,
         policy: CurrentFilePolicy,
-        subscription: EventSubscription,
+        subscription: HeldSubscription,
     ) -> CurrentFilePolicy:
         """The policy one subscription observes with.
 

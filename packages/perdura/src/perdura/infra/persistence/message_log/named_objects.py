@@ -17,12 +17,15 @@ from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
+    EVENT_SUBSCRIPTION_REGISTERED,
+    EVENT_SUBSCRIPTION_UPDATED,
 )
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_SETTLEMENT,
     DELEGATION,
+    EVENT_ACTION,
     EVENT_OCCURRENCE,
     MESSAGE,
     NAMESPACE_VIEW,
@@ -44,7 +47,8 @@ class _Names(NamedTuple):
     """The row a fact leaves its content to, and the version that began it."""
 
     kind: StoredKind[BaseModel]
-    key: Callable[[MessageHistoryRecord], str]
+    # None for a fact that names nothing.
+    key: Callable[[MessageHistoryRecord], str | None]
     since: int
     # For the one row that each later fact replaces: the lookup that still finds
     # it by `key`. An earlier fact is shown without it.
@@ -69,6 +73,13 @@ def _created_item(record: MessageHistoryRecord) -> str:
     return str(item.get("work_item_id")) if isinstance(item, dict) else ""
 
 
+def _its_action(record: MessageHistoryRecord) -> str | None:
+    data = record.data
+    held = data.get("subscription") if isinstance(data, dict) else None
+    action = held.get("action") if isinstance(held, dict) else None
+    return None if action is None else str(action)
+
+
 # Earlier versions of these facts repeat the object in the record itself.
 _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
     {
@@ -84,6 +95,10 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
         **dict.fromkeys(
             (EVENT_FIRED, EVENT_SOURCE_CONDITION_FAILED),
             _Names(EVENT_OCCURRENCE, _own_id, since=2),
+        ),
+        **dict.fromkeys(
+            (EVENT_SUBSCRIPTION_REGISTERED, EVENT_SUBSCRIPTION_UPDATED),
+            _Names(EVENT_ACTION, _its_action, since=2),
         ),
         CODE_RUN_SETTLED: _Names(CODE_RUN_SETTLEMENT, _field("code_run_id"), since=1),
         **dict.fromkeys(
@@ -102,7 +117,9 @@ def with_named_object(
     names = _NAMED.get(record.message_name)
     if names is None or record.schema_version < names.since:
         return record
-    identity = (names.key(record),)
+    if (name := names.key(record)) is None:
+        return record
+    identity = (name,)
     if names.latest_by is not None:
         found = rows.keys(names.kind, names.latest_by, *identity)
         if not found:

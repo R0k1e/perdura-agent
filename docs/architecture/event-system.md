@@ -416,12 +416,18 @@ WorkItem result from a CodeRun terminal. Dashboard CodeRun attribution is
 read-only evidence; Public/SDK event views expose no execution id.
 
 Each firing, and each arrival whose condition could not be checked, is one
-`event_occurrence` row. It holds the time, what occurred, the function it runs
+`event_occurrence` row. It holds the time, what occurred, the name of the function it runs
 and whether that function still waits to be submitted. The facts
 `event.fired` and `event.source_condition_failed`, and the input of a firing
 that wakes the model, name the row and do not repeat it. The row stays, and
 only the waiting ones are read for dispatch, so past firings cost a firing, a
 start or an idle Context nothing.
+
+The code of a function is one `event_action` row, named by its content. The
+subscription, its registration fact, each occurrence and each CodeRun of a
+firing name that row. An update to another text writes another row, and the
+CodeRuns of earlier firings keep the text they ran. History builds the program of
+such a CodeRun from the row as the sandbox did.
 
 Activity is read through one Context-scoped operation over those rows, newest
 first, narrowed by `event_id`, `since` and `until`. An optional `limit` reads
@@ -432,8 +438,8 @@ source readiness,
 and links to the bounded Records history. A selected activity reads that one
 record.
 
-A rule with an action is the one exception: its detail reads this walk for
-that rule and lists its five latest action CodeRuns, each with when it fired,
+A rule with an action is the one exception: its detail reads the 50 latest
+occurrences of that rule and lists its five latest action CodeRuns, each with when it fired,
 how it settled and the first line of its error.
 
 Dashboard Activity and receipts share one scheduled row per subscription in

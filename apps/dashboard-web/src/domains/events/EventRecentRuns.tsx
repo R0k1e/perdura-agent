@@ -9,6 +9,8 @@ import type { EventActivity } from "./eventsFormat";
 import { useContextEventActivity } from "./eventsQueries";
 
 const RECENT_RUN_LIMIT = 5;
+/** Occurrences read for them: an arrival its rule refused is one and ran nothing. */
+const READ_LIMIT = 50;
 
 type RecentRun = Readonly<{ id: string; at: number; outcome: OutcomeClass; label: string; line: string | null }>;
 
@@ -36,7 +38,7 @@ export function recentRuns(records: readonly EventActivity[]): RecentRun[] {
 /** The latest runs of a rule whose action runs a function, newest first. */
 export function EventRecentRuns({ target, eventId }: { target: ContextTarget; eventId: string }) {
   const { api } = useConnectionApi(target.connectionId);
-  const activity = useContextEventActivity(api, target, eventId);
+  const activity = useContextEventActivity(api, target, eventId, { limit: READ_LIMIT });
   return <section className="event-recent-runs-section">
     <h3>{t("events.recentRuns.title")}</h3>
     <ContextQueryView connectionId={target.connectionId} query={activity}>{(records) => {

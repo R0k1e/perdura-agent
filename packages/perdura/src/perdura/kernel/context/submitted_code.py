@@ -1,4 +1,4 @@
-"""The code of a CodeRun, which its row alone holds.
+"""The code of a CodeRun, which its row holds or, for a firing, names.
 
 `titled_codes` is the one reader of it. The model's answer in the log leaves the code
 out when the row says it as the model wrote it, and `whole_answer` puts it back.
@@ -6,12 +6,14 @@ out when the row says it as the model wrote it, and `whole_answer` puts it back.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
-from perdura.kernel.context.code_run_state import CodeRunId
-from perdura.kernel.context.rows import CODE_RUN
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
+from perdura.kernel.context.events.models import EventActionId
+from perdura.kernel.context.events.registration import canonical_action_program
+from perdura.kernel.context.rows import CODE_RUN, EVENT_ACTION
 from perdura.kernel.messaging.rows import RowReader
 from pydantic import JsonValue
 
@@ -39,10 +41,36 @@ def titled_codes(
 ) -> dict[CodeRunId, TitledCode]:
     """The programs of those of these CodeRuns that this Context holds."""
 
-    return {
-        CodeRunId(name): TitledCode(submission.title, submission.canonical_code)
-        for name, submission in rows.named(CODE_RUN, map(str, code_run_ids)).items()
+    submitted = rows.named(CODE_RUN, map(str, code_run_ids))
+    functions = rows.named(
+        EVENT_ACTION,
+        {
+            submission.event_action
+            for submission in submitted.values()
+            if submission.event_action is not None
+        },
+    )
+    called = {
+        EventActionId(name): canonical_action_program(action)
+        for name, action in functions.items()
     }
+    return {
+        CodeRunId(name): TitledCode(submission.title, _program(submission, called))
+        for name, submission in submitted.items()
+    }
+
+
+def _program(submission: CodeRunSubmission, called: Mapping[EventActionId, str]) -> str:
+    """The program of a CodeRun; one of a firing calls the function it names."""
+
+    if submission.canonical_code is not None:
+        return submission.canonical_code
+    if (program := called.get(submission.event_action or EventActionId(""))) is None:
+        raise LookupError(
+            "This Context holds no such function; "
+            f"event_action={submission.event_action!r}"
+        )
+    return program
 
 
 def code_of(rows: RowReader, code_run_id: CodeRunId) -> str:

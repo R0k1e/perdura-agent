@@ -43,7 +43,6 @@ from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
-    EventSubscription,
     EventSubscriptionOrigin,
     SubscriptionId,
     TimerEverySource,
@@ -117,7 +116,11 @@ from perdura.kernel.context.code_run_state import (
     NamespaceWriter,
     inference_public_id,
 )
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+    event_action_id,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.work.records import (
     WorkClock,
@@ -1143,13 +1146,15 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
                     ),
                 ),
                 EventSubscriptionRecord(
-                    subscription=EventSubscription(
+                    subscription=HeldSubscription(
                         subscription_id=sub_id,
                         owner_context_id=CONTEXT,
                         source=TimerEverySource(seconds=60.0),
                         filesystem_source=None,
-                        action=EventFunctionAction(
-                            name="tick", code="async def tick(event):\n    pass"
+                        action=event_action_id(
+                            EventFunctionAction(
+                                name="tick", code="async def tick(event):\n    pass"
+                            )
                         ),
                         origin=EventSubscriptionOrigin.AGENT,
                     ),

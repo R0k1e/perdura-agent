@@ -22,7 +22,6 @@ from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.execution.syscall import (
@@ -120,7 +119,6 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.occurrences import EventFiringDispatchRefused
 from perdura.kernel.context.events.registration import (
-    action_program,
     cancelled_commands_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -151,7 +149,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     EVENT_OCCURRENCE,
     OPERATION,
-    SUBSCRIPTION,
     active_inference,
 )
 from perdura.kernel.context.submitted_code import code_of
@@ -1127,9 +1124,7 @@ class ContextLanes:
 
         if not self._cancelled_unnamed:
             return
-        cancelled = await self._read(
-            lambda rows: cancelled_commands_program(rows.all(SUBSCRIPTION))
-        )
+        cancelled = await self._read(lambda rows: cancelled_commands_program(rows))
         if cancelled is None:
             self._cancelled_unnamed = False
             return
@@ -1191,8 +1186,6 @@ class ContextLanes:
                     "A firing that waits names no function; "
                     f"message_id={fire.message_id!r}"
                 )
-            program = action_program(fire.action)
-            parsed = parse_agent_code(program)
             arguments = {"event": event_task_argument(fire.source)}
             now = self._clock()
             message_id = derive_message_id(CommandId(str(code_run_id)), 0)
@@ -1207,9 +1200,7 @@ class ContextLanes:
                         submission=CodeRunSubmission(
                             code_run_id=code_run_id,
                             context_id=self.context_id,
-                            canonical_code=parsed.canonical_code
-                            if parsed.error is None
-                            else program,
+                            event_action=fire.action,
                             inputs=CodeRuntimePreparation(
                                 args=PythonValueGraph(payload=dump_namespace(arguments))
                             ),

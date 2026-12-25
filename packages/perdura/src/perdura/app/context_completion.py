@@ -19,7 +19,6 @@ import anyio
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.abi.plugin.events import (
     EventSourceKind,
-    EventSubscription,
     EventSubscriptionOrigin,
     RuntimeEventSourceSpec,
     TimerCronSource,
@@ -48,6 +47,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.transform import project_agent_interaction_request
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.idle_rows import awaits_nothing
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -87,7 +87,7 @@ def _ends_by_itself(source: RuntimeEventSourceSpec) -> bool:
     return source.kind in {EventSourceKind.TIMER, EventSourceKind.WORK_ITEM}
 
 
-def _goes_on(trigger: EventSubscription) -> bool:
+def _goes_on(trigger: HeldSubscription) -> bool:
     """Whether the Context still waits for a trigger the Agent set."""
 
     return trigger.origin is EventSubscriptionOrigin.AGENT and _ends_by_itself(
