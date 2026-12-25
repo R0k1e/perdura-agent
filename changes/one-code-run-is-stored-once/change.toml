@@ -4,15 +4,15 @@ id = "one-code-run-is-stored-once"
 
 [change.source]
 kind = "human_direction"
-summary = "A commit writes the code of a CodeRun, its settlement, and the arguments and results of its calls in a row and again in the log, and logs the whole namespace after every CodeRun. Eleven places put a settlement together, and runtime paths read the code from the log."
+summary = "A commit writes the code of a CodeRun, its settlement, and the arguments and results of its calls in a row and again in the log, and logs the whole namespace after every CodeRun. Eleven places put a settlement together, and runtime paths read the code from the log. A delegated task and its result are likewise written several times on each side, in several types that repeat each other's fields, and a long text in one argument of a call is refused."
 
 [change.approval]
 actor = "repository owner"
 recorded_at = 2026-12-25
-statement = "Directed on 2026-12-25 that one fact has one definition and one stored form, beginning with messages. The coordinating Agent accepted the design of this part under that direction."
+statement = "Directed on 2026-12-25 that one fact has one definition and one stored form, beginning with messages. The coordinating Agent accepted the design of this part under that direction, and the design for delegations and WorkItems. On 2026-12-26 it asked to carry the delegation work onto this change, and then this change onto the main line."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "06239f483748d5b877209ac5caa26b708d5e22a7" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -34,6 +34,26 @@ acceptance = ["Each place that settles a CodeRun states only what is particular 
 id = "REQ-004"
 outcome = "Fields, entries and identity forms that no release wrote and nothing uses are gone."
 acceptance = ["No reader of a form that only a development build wrote remains for CodeRuns.", "Stores and receipts of released builds read as before."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A call of code is recognised by its identity, so a long text in its arguments reaches the Agent it is for."
+acceptance = ["A task whose input holds one text of 48,000 characters is delegated and ends.", "A message of that length is sent and its reply is awaited."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "How a WorkItem ended is stored once, as the row of that end."
+acceptance = ["The result is in one row of the owner's store; the log entry, the item and a wait name that row.", "An end is found again after a restart, a second end does not change the first, and a damaged end is reported with its place.", "The public result of an item is its last end, with the files it delivered, and a cancelled item has no result value."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "What a delegation asks is stored once on each side: in the delegator's record and in the owner's request Message and item."
+acceptance = ["The log names the delegation, the item and the Message, and repeats none of their text.", "A Host killed between the two stores delivers the task and its end exactly once.", "Prompts, pages, the activity list and the public API show what they did before."]
+
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "One type states a delegation, one states a WorkItem, and one function performs each action on them."
+acceptance = ["The Command, the record and the views select from the same types.", "The public API schema and the Plugin interface are unchanged.", "A store of the released generation opens after its one upgrade with its work, its delegations and their ends."]
 
 [change.contract.autonomy]
 allowed = ["Choose names, modules and the stored form of the references", "Change in place the stored form of what no release wrote", "Adapt tests that name removed types without changing what they promise"]
@@ -63,3 +83,23 @@ action = "Let the entries and inputs of calls and settlements name their rows."
 id = "STEP-005"
 requirements = ["REQ-001", "REQ-003"]
 action = "Move every reader of open code to one function, then keep the code in its row and let the entries name it."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-005"]
+action = "Compare a call of code by its identity and the Agent it names."
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-006"]
+action = "Store each end of a WorkItem as one row and let the log, the item, the wait and the public result read it."
+
+[[change.execution.steps]]
+id = "STEP-008"
+requirements = ["REQ-007"]
+action = "Store the request once in the delegator's record and once in the owner's Message and item."
+
+[[change.execution.steps]]
+id = "STEP-009"
+requirements = ["REQ-008"]
+action = "Keep one function for each action and each answer, and remove the types nothing uses."
