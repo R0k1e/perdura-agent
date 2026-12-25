@@ -189,7 +189,13 @@ def _session_shells() -> frozenset[psutil.Process]:
             command = process.cmdline()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        if "--norc" in command and "--noprofile" in command:
+        # Under bubblewrap each of its own processes also names the shell it starts.
+        if (
+            command
+            and Path(command[0]).name == "bash"
+            and "--norc" in command
+            and "--noprofile" in command
+        ):
             found.add(process)
     return frozenset(found)
 

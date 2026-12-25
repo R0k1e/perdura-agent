@@ -96,8 +96,7 @@ _BUILD_A_PROJECT = execute_python_turn(
     "Creating a project environment in the workdir.",
     """import os
 session = await shell.new_session()
-built = session.spawn(["python3", "-m", "venv", ".venv"], timeout=None)
-await suspend()""",
+built = session.spawn(["python3", "-m", "venv", ".venv"], timeout=None)""",
 )
 
 _READ_THE_BUILD = execute_python_turn(
@@ -115,8 +114,7 @@ venv_present = (Path(me.workspace) / ".venv").is_dir()
 session = await shell.new_session()
 prefix_job = session.spawn(
     [".venv/bin/python", "-c", "import sys; print(sys.prefix)"], timeout=None
-)
-await suspend()""",
+)""",
 )
 
 _READ_THE_PROJECT = execute_python_turn(
@@ -194,8 +192,7 @@ async def test_a_workdir_project_environment_survives_a_new_residency(
 _UV_VERSION_IN_A_SHELL = execute_python_turn(
     "Asking the shell which uv it runs.",
     """session = await shell.new_session()
-version_job = session.spawn(["uv", "--version"], timeout=None)
-await suspend()""",
+version_job = session.spawn(["uv", "--version"], timeout=None)""",
 )
 
 _READ_THE_UV_VERSION = execute_python_turn(
@@ -282,8 +279,7 @@ home_write = session.spawn(
 library_write = session.spawn(
     ["bash", "-c", 'mkdir "$HOME/Library/{probe}"'],
     timeout=None,
-)
-await suspend()""",
+)""",
 )
 
 _READ_THE_INSTALL = execute_python_turn(

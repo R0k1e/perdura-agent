@@ -106,8 +106,7 @@ async def test_linux_without_bwrap_stays_a_managed_process(
         assert report == {"ran": True}
         context_id = ContextId(run.context_id)
         sandbox_diagnostics = collect_diagnostic_bundle_sandbox(
-            store_root=store_root,
-            context_id=str(context_id),
+            store_root=store_root, context_id=str(context_id)
         )
         profile = next(
             item.content.decode()

@@ -1,4 +1,4 @@
-"""An Agent installs from the real package index and imports in the next Step.
+"""An Agent installs from the real package index and imports in its next code.
 
 This needs the network and performs real package installation, so it runs
 only in the hosted installation selection and release acceptance.
@@ -10,25 +10,23 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
 )
+from perdura.kernel.communication.models import InteractionRequestContent
 
-# pandas depends on numpy, so one install brings both. The Run parks on the
-# install and reads its result in the Step that wakes.
+# pandas depends on numpy, so one install brings both.
 _INSTALL_PANDAS_AND_NUMPY = execute_python_turn(
     "Install pandas, with numpy, from the index.",
-    """installing = me.packages.install("pandas")
-await suspend()""",
+    'installed = await me.packages.install("pandas")',
 )
 
 _USE_THEM = execute_python_turn(
     "Import both and build a frame.",
-    """installed = await installing
-import numpy
+    """import numpy
 import pandas
 frame = pandas.DataFrame({"a": numpy.arange(3)})
 values = frame["a"].tolist()""",
@@ -38,8 +36,7 @@ values = frame["a"].tolist()""",
 # inode has: one name more than the venv's own is the uv cache's.
 _READ_NATIVE_LINKS = execute_python_turn(
     "Count the links of numpy's native libraries.",
-    """installed = await installing
-import importlib.util
+    """import importlib.util
 import os
 from pathlib import Path
 numpy_root = Path(importlib.util.find_spec("numpy").origin).parent
@@ -61,16 +58,19 @@ async def test_a_second_context_installs_from_the_instance_uv_cache(
         responses=(
             _INSTALL_PANDAS_AND_NUMPY,
             _USE_THEM,
-            execute_python_turn("Report the values.", "return values"),
+            execute_python_turn("Report the values.", return_expression("values")),
             _INSTALL_PANDAS_AND_NUMPY,
             _READ_NATIVE_LINKS,
-            execute_python_turn("Report the link counts.", "return link_counts"),
+            execute_python_turn(
+                "Report the link counts.", return_expression("link_counts")
+            ),
         ),
     ) as (client, inference):
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS * 4):
             first = await execute_agent_program(client, "install from the index")
             second = await execute_agent_program(client, "install again")
-        assert inference.request_count == 6
+        # Three programs in each Context, and the answer after the last one.
+        assert inference.request_count == 8
 
     assert first.output == [0, 1, 2]
     assert isinstance(second.output, list)
@@ -95,22 +95,21 @@ async def test_an_install_into_the_own_environment_asks_for_no_approval(
         responses=(
             execute_python_turn(
                 "Install six from the index.",
-                """installing = me.packages.install("six")
-await suspend()""",
+                'installed = await me.packages.install("six")',
             ),
-            execute_python_turn(
-                "Import six.",
-                """installed = await installing
-import six
-version = six.__version__""",
-            ),
-            execute_python_turn("Report the version.", "return version"),
+            execute_python_turn("Import six.", "import six\nversion = six.__version__"),
+            execute_python_turn("Report the version.", return_expression("version")),
         ),
     ) as (client, inference):
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS * 2):
             report = await execute_agent_program(client, "install six")
-        assert inference.request_count == 3
+        # Three programs, and the answer after the last one.
+        assert inference.request_count == 4
 
-    assert report.state.request_waiting_on_the_person is None
+    assert not [
+        message
+        for message in report.state.messages
+        if isinstance(message.content, InteractionRequestContent)
+    ]
     assert isinstance(report.output, str)
     assert report.output

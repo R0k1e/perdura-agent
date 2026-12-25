@@ -25,7 +25,6 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
     instance_resources_root,
-    instance_shared_blob_owners_root,
     instance_task_environments_root,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -44,7 +43,6 @@ from perdura.infra.runtime.execution.task_environment_cache import (
 )
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
-from perdura.infra.runtime.sandbox.blob_store import create_shared_blob_journal
 from perdura.infra.runtime.shutdown_debt import (
     ShutdownDebtPublication,
     ShutdownDebtRecord,
@@ -174,13 +172,6 @@ def _context_resources(root: Path) -> Write:
     return write
 
 
-def _shared_blob_owners(root: Path) -> Write:
-    async def write() -> object:
-        return create_shared_blob_journal(instance_shared_blob_owners_root(root))
-
-    return write
-
-
 @pytest.mark.parametrize(
     ("open_store", "failure"),
     (
@@ -193,7 +184,6 @@ def _shared_blob_owners(root: Path) -> Write:
         (_task_environment_cache, OSError),
         (_instance_resources, OSError),
         (_context_resources, OSError),
-        (_shared_blob_owners, OSError),
     ),
 )
 async def test_a_store_write_after_the_root_is_removed_fails_and_keeps_it_removed(

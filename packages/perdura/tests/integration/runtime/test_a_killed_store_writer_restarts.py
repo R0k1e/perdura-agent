@@ -33,12 +33,14 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
-from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import canonical_resource_locator
 from perdura.kernel.syscall.messages import SyscallSucceeded
@@ -272,9 +274,7 @@ def _transaction_prefix(
 ) -> tuple[int, int, tuple[tuple[int, str, str], ...], int]:
     with sqlite_transaction(path) as database:
         high_water = database.execute("SELECT MAX(seq) FROM message_log").fetchone()[0]
-        position = database.execute("SELECT position FROM actor_state_root").fetchone()[
-            0
-        ]
+        position = database.execute("SELECT MAX(changed) FROM object").fetchone()[0]
         messages = tuple(
             database.execute(
                 "SELECT seq, message_id, command_fingerprint FROM message_log WHERE command_id = ? ORDER BY seq",
@@ -295,22 +295,18 @@ def _code_run_settled(state: ContextView, claim_id: MessageId) -> bool:
 def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | None:
     for path in root.glob("contexts/*/domain.db"):
         with sqlite_transaction(path) as database:
-            row = database.execute(
-                "SELECT payload_json FROM actor_state_record "
-                "WHERE partition = 'context.operation_history' AND record_key = ?",
-                (operation_id,),
-            ).fetchone()
-        if row is not None:
-            return NativeOperationRecord.model_validate_json(
-                unpack_record_payload(row[0])
+            operation = RowReader(SQLiteRows(database, LogPosition(0))).get(
+                OPERATION, operation_id
             )
+        if operation is not None:
+            return operation
     return None
 
 
 def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
     send = process_ipc.send
 
-    def send_at_cut(process, message):
+    async def send_at_cut(process, message):
         operation = (
             _reply_operation(root, str(message["operation_id"]))
             if message["type"] == "syscall_result"
@@ -323,10 +319,10 @@ def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
             evidence = operation.model_dump_json().encode()
             if cut == "before-send":
                 hold_host_at_cut(connection, evidence)
-            send(process, message)
+            await send(process, message)
             hold_host_at_cut(connection, evidence)
         else:
-            send(process, message)
+            await send(process, message)
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:

@@ -67,7 +67,6 @@ def _python_environment(
         host_execution=policy,
         patch_config_path=workdir / "patch.json",
         runtime_identity="host-execution-parity",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=_captured_layers(shared, workdir),
         workdir=workdir,

@@ -28,7 +28,9 @@ def _write_profile(runtime_dir: Path, task_id: str, body: str) -> None:
     profile_path.write_text(body, encoding="utf-8")
 
 
-def test_sandbox_collector_reads_the_profile(tmp_path: Path) -> None:
+def test_sandbox_collector_reads_the_profile(
+    tmp_path: Path,
+) -> None:
     runtime_dir = context_runtime_artifacts_root(tmp_path, ContextId("job-1"))
     _write_profile(
         runtime_dir,
@@ -38,18 +40,19 @@ def test_sandbox_collector_reads_the_profile(tmp_path: Path) -> None:
 
     result = collect_diagnostic_bundle_sandbox(store_root=tmp_path, context_id="job-1")
 
-    assert _relative_paths(result) == {"profile", "boot_state"}
-    assert {warning.code for warning in result.warnings} == {"sandbox_boot_not_started"}
+    assert _relative_paths(result) == {"profile"}
+    assert result.warnings == ()
     profile_text = _payload(result, "profile").content.decode("utf-8")
     assert "process_boundary=bwrap" in profile_text
     assert "--ro-bind" in profile_text
 
 
-def test_sandbox_collector_warns_when_artifacts_absent(tmp_path: Path) -> None:
+def test_sandbox_collector_warns_when_artifacts_absent(
+    tmp_path: Path,
+) -> None:
     result = collect_diagnostic_bundle_sandbox(store_root=tmp_path, context_id="job-1")
 
-    assert _relative_paths(result) == {"profile", "boot_state"}
+    assert _relative_paths(result) == {"profile"}
     warning_codes = {warning.code for warning in result.warnings}
     assert "sandbox_profile_missing" in warning_codes
-    assert "sandbox_boot_not_started" in warning_codes
     assert b"No sandbox profile captured" in _payload(result, "profile").content

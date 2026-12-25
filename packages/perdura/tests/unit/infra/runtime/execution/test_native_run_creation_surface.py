@@ -51,9 +51,7 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 
 async def test_creation_refuses_an_undeclared_option_before_admission(tmp_path):
@@ -146,11 +144,7 @@ class _InputSandbox(SandboxCtxBus):
             runtime_identity=f"code:{bound_context_id}:{scenario.claim.claim_id}",
         )
         process.reports = []
-        process.begin_step_identity(
-            step_id=self.token,
-            step_index=StepSeq(0),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-        )
+        process.current_step_id = self.token
         super().__init__(process)
 
     async def sys_call(self, op: str, args=None):

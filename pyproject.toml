@@ -831,7 +831,6 @@ min_confidence = 80
 # the gate passes it on the command line. A second copy here would drift the
 # moment a package is renamed.
 exclude = [
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway_server.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py",
     "packages/perdura/src/perdura/kernel/vfs/port.py",

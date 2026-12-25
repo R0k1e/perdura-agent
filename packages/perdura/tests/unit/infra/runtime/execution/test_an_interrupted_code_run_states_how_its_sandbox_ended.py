@@ -10,9 +10,13 @@ from __future__ import annotations
 import signal
 
 from perdura.infra.runtime.execution.code_run_sandbox import (
+    code_run_death_type,
     code_run_interruption_detail,
 )
-from perdura.kernel.execution.sandbox_errors import SandboxCrashError
+from perdura.kernel.execution.sandbox_errors import (
+    SandboxComputeCeilingExceeded,
+    SandboxCrashError,
+)
 
 
 def test_a_signal_death_names_its_signal() -> None:
@@ -41,3 +45,11 @@ def test_an_unknown_ending_says_so() -> None:
     )
 
     assert "not known" in detail
+
+
+def test_a_death_is_recorded_and_a_stop_at_a_limit_is_not() -> None:
+    died = SandboxCrashError("stopped", returncode=-signal.SIGKILL)
+    ceiling = SandboxComputeCeilingExceeded("ceiling", returncode=None)
+
+    assert code_run_death_type(died) == "SandboxCrashError"
+    assert code_run_death_type(ceiling) is None

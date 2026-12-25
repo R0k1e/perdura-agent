@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import secrets
+import resource
 import threading
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -50,7 +50,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
 from perdura.primitive.operation_identity import (
     FIRST_SANDBOX_OPERATION_ORDINAL,
@@ -67,6 +66,13 @@ def _tracked_source_line(current_line: int) -> int | None:
     if current_line <= 0:
         return None
     return current_line
+
+
+def file_size_limit() -> int | None:
+    """The largest object this process can create, or None when unlimited."""
+
+    soft, _hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    return None if soft == resource.RLIM_INFINITY else int(soft)
 
 
 @dataclass(frozen=True)
@@ -126,17 +132,11 @@ class SubmissionScope:
     # What the CodeRun awaits right now, for its stop point.
     waiting_for: str | None = None
     current_step_id: StepId | None = None
-    current_step_index: StepSeq | None = None
     recent_syscalls: deque[RecordedSyscall] = field(
         default_factory=lambda: deque(maxlen=CORE_DUMP_SYSCALL_HISTORY)
     )
     """The most recent syscalls this Step issued, retained for a core dump."""
-    current_deadline_at: float | None = None
-    deadline_stop_armed: bool = False
-    """Whether the block's own code is running under its compute deadline."""
-    deadline_stop_pending: bool = False
-    """A stop that reached the runtime's own frames and waits for a safe point."""
-    _step_operation_ordinal: int = 0
+    _step_operation_ordinal: int = FIRST_SANDBOX_OPERATION_ORDINAL - 1
     _step_invocation_ordinal: int = 0
     current_output_buf: Any = None
     current_line: int = 0
@@ -210,7 +210,6 @@ class SubmissionScope:
     """
     _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
     """The (path, digest) versions the Host has not been told of yet."""
-    _current_source_code: str | None = None
 
 
 CURRENT_SUBMISSION_SCOPE: ContextVar[SubmissionScope | None] = ContextVar(
@@ -251,21 +250,19 @@ class SandboxSubprocessResources:
     context_id: ContextId
     run_id: RunId | None
     runtime_identity: str
-    blob_namespace: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     private_root: str = ""
     runtime_artifacts_root: str = ""
     media_inputs_root: str = ""
 
     channel_writer: SandboxChannelWriter | None = None
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    # The Python value attached to an answered call, until the call imports it.
+    arrived_values: dict[str, bytes] = field(default_factory=dict)
     # The owner of every running CodeRun, created on the first CodeRun.
     code_run_host: object | None = None
     # The CodeRun that settled last. A namespace commit after a settlement
     # attributes a new or changed function to it.
     last_settled_code_run: StepId | None = None
-    # One sequence for every message this process sends, across concurrent
-    # submissions, so the Host orders a result after the calls before it.
-    _execution_message_sequence: int = 0
     _tool_invocation: ContextVar[_ToolInvocation | None] = field(
         default_factory=lambda: ContextVar(
             "perdura_tool_invocation",
@@ -324,11 +321,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
 
     current_step_id = _Scoped[StepId | None]()
     code_run_id = _Scoped[str | None]()
-    current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
-    current_deadline_at = _Scoped[float | None]()
-    deadline_stop_armed = _Scoped[bool]()
-    deadline_stop_pending = _Scoped[bool]()
     _step_operation_ordinal = _Scoped[int]()
     _step_invocation_ordinal = _Scoped[int]()
     current_output_buf = _Scoped[Any]()
@@ -342,7 +335,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _step_file_reads = _Scoped[list[CapturedFileRead]]()
     _source_digests = _Scoped[dict[str, str]]()
     _unreported_reads = _Scoped[list[tuple[str, str]]]()
-    _current_source_code = _Scoped[str | None]()
 
     def submission_scope(self) -> SubmissionScope:
         """The running submission's scope, or the process's own outside one."""
@@ -363,38 +355,11 @@ class SandboxProcessContext(SandboxSubprocessResources):
         """
         _dispatch_write_msg(self, msg)
 
-    def begin_step_identity(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        first_operation_ordinal: int,
-    ) -> None:
-        if str(step_id).strip() == "":
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: expected non-empty StepId"
-            )
-        if type(step_index) is not int or step_index < 0:
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: expected a non-negative "
-                f"StepSeq; actual={step_index!r} step_id={str(step_id)!r}"
-            )
-        if (
-            type(first_operation_ordinal) is not int
-            or first_operation_ordinal != FIRST_SANDBOX_OPERATION_ORDINAL
-        ):
-            raise ValueError(
-                "SandboxProcessContext.begin_step_identity: first sandbox operation "
-                "must follow the committed decision operation; "
-                f"expected={FIRST_SANDBOX_OPERATION_ORDINAL} "
-                f"actual={first_operation_ordinal!r}"
-            )
-        self.current_step_id = step_id
-        self.current_step_index = step_index
-        self._step_operation_ordinal = first_operation_ordinal - 1
-        self._step_invocation_ordinal = 0
-        self.recent_syscalls.clear()
-        self._tool_invocation.set(None)
+    def flush_messages(self) -> None:
+        """Wait until every queued message has left this process."""
+
+        if self.channel_writer is not None:
+            self.channel_writer.flush()
 
     def record_syscall_issued(self, *, name: str, operation_id: OperationId) -> None:
         """Retain one issued syscall, oldest dropped, for the core dump."""
@@ -419,7 +384,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     def next_operation_id(self) -> OperationId:
         if self.current_step_id is None:
             raise RuntimeError(
-                "SandboxProcessContext.next_operation_id() called before begin_step_identity()"
+                "SandboxProcessContext.next_operation_id() called without a current step"
             )
         self._step_operation_ordinal += 1
         return OperationId(
@@ -432,7 +397,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     def next_invocation_key(self) -> str:
         if not self.current_step_id:
             raise RuntimeError(
-                "SandboxProcessContext.next_invocation_key() called before begin_step_identity()"
+                "SandboxProcessContext.next_invocation_key() called without a current step"
             )
         self._step_invocation_ordinal += 1
         return build_invocation_key(
@@ -493,11 +458,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         for grant in grants:
             self._grounded_write_grants.setdefault(grant.path, set()).add(grant.sha256)
         self._grounded_write_authority_configured = True
-
-    def disable_grounded_write_authority(self) -> None:
-        """Clear Task-step write grants for a non-Task code runtime."""
-        self._grounded_write_grants = {}
-        self._grounded_write_authority_configured = False
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Add one observed or written canonical byte version."""

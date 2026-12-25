@@ -58,7 +58,6 @@ from perdura.infra.process.process_liveness import (
     wait_for_process_identity_exit,
 )
 from perdura.infra.runtime.sandbox.native_seccomp import native_seccomp_launch
-from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.platform_caps import process_cwd
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.infra.runtime.sandbox.shell_output import (
@@ -314,24 +313,7 @@ class PersistentShell:
         self._namespaces.begin_network_invocation(operation_id)
 
     def refresh_network_egress(self, authority: NetworkEgressPort) -> None:
-        if not isinstance(authority, TaskEgressAuthority):
-            raise TypeError(
-                "shell.py:PersistentShell.refresh_network_egress: expected "
-                f"TaskEgressAuthority; actual={type(authority).__qualname__}"
-            )
-        # The traffic of a command that outlives the call which started it is
-        # its own: it keeps the Context's current network permission for as long
-        # as any invocation of this session still runs, whichever call or
-        # command came last.
-        route = authority.live_or_resource_background(
-            self._namespaces.has_open_network_invocation
-        )
-        if not isinstance(route, TaskEgressAuthority):
-            raise TypeError(
-                "shell.py:PersistentShell.refresh_network_egress: expected "
-                f"TaskEgressAuthority; actual={type(route).__qualname__}"
-            )
-        self._namespaces.refresh_network_egress(route)
+        self._namespaces.refresh_network_egress(authority)
 
     def close_network_invocation(
         self, operation_id: str

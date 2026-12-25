@@ -39,6 +39,7 @@ from perdura.kernel.execution.python_value import (
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
+    SandboxExecDeadlineExceeded,
     SandboxUnreachable,
     sandbox_process_ending,
 )
@@ -58,6 +59,17 @@ def code_run_interruption_detail(error: SandboxCrashError) -> str:
         "The sandbox process stopped while this CodeRun ran: "
         f"{sandbox_process_ending(error)}"
     )
+
+
+def code_run_death_type(error: SandboxCrashError) -> str | None:
+    """The crash an interrupted CodeRun records when its sandbox process died.
+
+    A process the Host stopped at a declared limit did not die on its own.
+    """
+
+    if isinstance(error, SandboxComputeCeilingExceeded | SandboxExecDeadlineExceeded):
+        return None
+    return type(error).__name__
 
 
 def code_run_peer_loss_detail(error: SandboxCrashError) -> str | None:
@@ -165,6 +177,7 @@ class ResidentCodeRunExecutor:
                 claim=claim,
                 outcome=CodeRunOutcome.INTERRUPTED,
                 detail=code_run_interruption_detail(error),
+                exception_type=code_run_death_type(error),
                 stopped_at=self._process.code_run_positions().get(token),
             )
         if on_namespace_reads is not None:

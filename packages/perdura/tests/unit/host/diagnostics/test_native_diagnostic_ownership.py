@@ -9,7 +9,6 @@ from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.infra.diagnostics.bundle import build_diagnostic_bundle
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
     collect_context_core_dumps,
-    collect_diagnostic_bundle_sandbox,
 )
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -56,20 +55,6 @@ def test_global_diagnosis_keeps_same_run_ids_in_distinct_contexts(tmp_path):
         "same-run",
         "same-run",
     ]
-
-
-def test_a_never_started_run_does_not_borrow_a_residency(tmp_path):
-    result = collect_diagnostic_bundle_sandbox(store_root=tmp_path, context_id="owner")
-    boot = json.loads(
-        next(
-            file.content for file in result.files if file.relative_path == "boot_state"
-        )
-    )
-    assert boot["available"] is False
-    assert {warning.code for warning in result.warnings} == {
-        "sandbox_profile_missing",
-        "sandbox_boot_not_started",
-    }
 
 
 def _write_dump(root: Path, identity: str, dump: CoreDump) -> None:

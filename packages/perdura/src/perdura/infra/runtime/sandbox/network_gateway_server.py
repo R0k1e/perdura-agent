@@ -664,6 +664,28 @@ async def _read_socks5_address(
     return host, port
 
 
+async def _serve_until_host_ends(gateway: TaskProcessGateway) -> None:
+    """Serve while the inherited standard input is open.
+
+    The Host writes nothing there. It closes with the Host, also when the Host
+    and its process broker are killed and nothing is left to end this process.
+    Returning ends the loop, which cancels every connection still carried.
+    """
+
+    host = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(host), sys.stdin.buffer
+    )
+    host_ended = asyncio.create_task(host.read())
+    serving = asyncio.create_task(gateway.serve())
+    try:
+        await asyncio.wait((host_ended, serving), return_when=asyncio.FIRST_COMPLETED)
+        if serving.done():
+            await serving
+    finally:
+        transport.close()
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) != 6:
         raise ValueError(
@@ -680,7 +702,7 @@ def main(arguments: list[str]) -> int:
         udp_listener=socket.socket(fileno=int(arguments[4])),
         dns_listener=socket.socket(fileno=int(arguments[5])),
     )
-    asyncio.run(gateway.serve())
+    asyncio.run(_serve_until_host_ends(gateway))
     return 0
 
 

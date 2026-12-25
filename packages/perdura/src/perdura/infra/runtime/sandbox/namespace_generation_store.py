@@ -92,17 +92,6 @@ def namespace_generation_dir(
     )
 
 
-def namespace_generation_path(
-    instance_root: Path,
-    context_id: ContextId,
-    step_terminal_message_id: str,
-) -> Path:
-    return (
-        namespace_generation_dir(instance_root, context_id, step_terminal_message_id)
-        / _MANIFEST_FILENAME
-    )
-
-
 def demoted_namespace_generation_dir(
     instance_root: Path,
     context_id: ContextId,
@@ -724,5 +713,4 @@ __all__ = [
     "context_namespace_generations_root",
     "demoted_namespace_generation_dir",
     "namespace_generation_dir",
-    "namespace_generation_path",
 ]

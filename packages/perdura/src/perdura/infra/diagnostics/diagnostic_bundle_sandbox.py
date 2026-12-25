@@ -1,8 +1,7 @@
-"""Read persisted Sandbox profile, boot-state and core-dump evidence."""
+"""Read persisted Sandbox profile and core-dump evidence."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Collection
 from pathlib import Path
 
@@ -31,19 +30,11 @@ _MAX_PROFILE_BYTES = 256 * 1024
 def collect_diagnostic_bundle_sandbox(
     *, store_root: Path, context_id: str
 ) -> ObservabilityCollectionResult:
-    """Collect the sandbox-boot section of a diagnostic bundle."""
-    runtime_artifacts_root = context_runtime_artifacts_root(
-        store_root.resolve(strict=False), ContextId(context_id)
-    )
-    profile = _collect_sandbox_profile(runtime_artifacts_root=runtime_artifacts_root)
-    # An Inference records no execution attempt of its own.
-    boot_state = _boot_state_placeholder(
-        code="sandbox_boot_not_started",
-        reason="An Inference records no sandbox boot state.",
-    )
-    return ObservabilityCollectionResult(
-        files=(*profile.files, *boot_state.files),
-        warnings=(*profile.warnings, *boot_state.warnings),
+    """Collect the sandbox profiles of one Context for a diagnostic bundle."""
+    return _collect_sandbox_profile(
+        runtime_artifacts_root=context_runtime_artifacts_root(
+            store_root.resolve(strict=False), ContextId(context_id)
+        )
     )
 
 
@@ -168,36 +159,6 @@ def _profile_placeholder(*, code: str, reason: str) -> ObservabilityCollectionRe
                 content_type=ObservabilityFileContentType.PLAIN_TEXT,
                 producer_collector_name=_SANDBOX_COLLECTOR_PRODUCER,
                 content=body.encode("utf-8"),
-            ),
-        ),
-        warnings=(ObservabilityWarning(code=code, message=reason),),
-    )
-
-
-def _boot_state_placeholder(
-    *,
-    code: str,
-    reason: str,
-) -> ObservabilityCollectionResult:
-    content = (
-        json.dumps(
-            {
-                "schema_version": 1,
-                "available": False,
-                "reason": reason,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n"
-    ).encode("utf-8")
-    return ObservabilityCollectionResult(
-        files=(
-            ObservabilityFilePayload(
-                relative_path="boot_state",
-                content_type=ObservabilityFileContentType.JSON,
-                producer_collector_name=_SANDBOX_COLLECTOR_PRODUCER,
-                content=content,
             ),
         ),
         warnings=(ObservabilityWarning(code=code, message=reason),),

@@ -29,6 +29,7 @@ from helpers.http_app import (
     open_test_http_client,
     read_test_context_state,
 )
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.execution.agent_signal import AgentSignal
@@ -130,26 +131,25 @@ _AFTER_ABORT_RETURN = execute_python_turn(
 )
 
 # An Agent-raised BaseException is an ordinary CodeRun failure, not a death: the
-# process that raised it runs the next CodeRun. The process id is compared
-# rather than trusted to the namespace alone, because a restarted runtime may
-# restore bindings but cannot keep its process.
+# process that raised it runs the next CodeRun. The process is marked rather
+# than trusted to the namespace alone, because a restarted runtime may restore
+# bindings but cannot keep its process.
 _AGENT_SYSTEM_EXIT_CODE = execute_python_turn(
     "Ending the program the way a script would.",
-    """import os
-survey_marker = "system-exit-marker"
-exiting_pid = os.getpid()
+    MARK_THIS_PROCESS
+    + """survey_marker = "system-exit-marker"
 raise SystemExit(1)""",
 )
 
 _AFTER_SYSTEM_EXIT_CODE = execute_python_turn(
     "Observing what the same process still holds.",
-    """import json
-import os
+    f"same_process = {IS_THE_MARKED_PROCESS}\n"
+    + """import json
 from pathlib import Path
 
 after_exit_report = {
     "survey_marker": survey_marker,
-    "same_process": os.getpid() == exiting_pid,
+    "same_process": same_process,
 }
 (Path(me.workspace) / "after_exit.json").write_text(
     json.dumps(after_exit_report), encoding="utf-8"

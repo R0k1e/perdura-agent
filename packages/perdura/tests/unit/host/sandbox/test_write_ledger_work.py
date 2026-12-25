@@ -18,7 +18,7 @@ from perdura.abi.execution.file_write_capture import (
     WriteContentCaptureStatus,
 )
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 _ABSENT = WriteContentCaptureStatus.ABSENT
 _CAPTURED = WriteContentCaptureStatus.CAPTURED
@@ -32,11 +32,7 @@ def _context() -> SandboxProcessContext:
         workdir="/workdir",
         runtime_identity="ledger",
     )
-    ctx.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=2,
-    )
+    ctx.current_step_id = StepId("step-1")
     return ctx
 
 

@@ -15,6 +15,7 @@ from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
@@ -48,9 +49,9 @@ def _held_by_the_host(path: Path) -> bool:
 )
 def _programs(log: Path) -> dict[str, str]:
     return {
-        "open-the-log": f"import os\nfirst_pid = os.getpid()\nlog = open({str(log)!r}, 'w')\nlog.write('one ')",
-        "write-on": "log.write('two')\nlog.flush()\nos.getpid() == first_pid",
-        "after-the-change": "os.getpid() == first_pid",
+        "open-the-log": f"{MARK_THIS_PROCESS}log = open({str(log)!r}, 'w')\nlog.write('one ')",
+        "write-on": f"log.write('two')\nlog.flush()\n{IS_THE_MARKED_PROCESS}",
+        "after-the-change": IS_THE_MARKED_PROCESS,
     }
 
 

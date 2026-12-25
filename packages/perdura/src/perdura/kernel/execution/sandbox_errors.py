@@ -114,24 +114,8 @@ class TaskEnvironmentUnavailable(RuntimeError):
     """
 
 
-# EXEC-DEADLINE-RECOVERY-001 / SANDBOX-DEATH-002: each location and summary
-# pair is read as one signature by two independent readers --
-# the no-progress limit (category+location+summary, case-folded) and
-# `task_supervision_exec_deadline_recovery` (category+location via
-# `is_dead_residency_error`) -- so they carry no dynamic content (no
-# submission token, deadline timestamp, returncode, pending-future list, or
-# spooled text output). A Step that repeats this exact failure is recognised
-# as the same observation by the first and eventually ends the Run at the
-# no-progress limit; the second discards the
-# residency the failure ran in exactly once per distinct Step regardless of
-# how many times the signature repeats.
-# A Step whose code was stopped at its compute deadline inside the live
-# process. The category and summary are the deadline kill's; the location is
-# its own, so `is_dead_residency_error` does not match it and the residency
-# that still holds the Step's namespace is not replaced.
-# SANDBOX-DEATH-002: one signature for a dead subprocess at start, prepare,
-# or execute. The no-progress limit and the dead-residency tracker both
-# read it, so it carries no returncode, pending-future list, or stderr.
+# Where the error of a CodeRun points whose sandbox process died on its own.
+SANDBOX_DEATH_STEP_ERROR_LOCATION = "LiveAgentStepExecution.run.sandbox"
 
 
 def sandbox_process_ending(crash: SandboxCrashError) -> str:
@@ -200,6 +184,7 @@ def runtime_failure_limit(error: BaseException) -> RunLimit | None:
 
 
 __all__ = [
+    "SANDBOX_DEATH_STEP_ERROR_LOCATION",
     "SandboxComputeCeilingExceeded",
     "SandboxCrashError",
     "SandboxExecDeadlineExceeded",

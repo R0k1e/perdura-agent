@@ -125,9 +125,7 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 from pydantic import BaseModel, ValidationError
 
 _OWNER_RUN = RunId("run-owner")
@@ -313,13 +311,7 @@ class _ShellSandbox(SandboxCtxBus):
         step_id = (
             boundary.template.step_id if boundary is not None else StepId("shell-step")
         )
-        process.begin_step_identity(
-            step_id=step_id,
-            step_index=StepSeq(0)
-            if boundary is None
-            else boundary.state.step(step_id).seq,
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-        )
+        process.current_step_id = step_id
         super().__init__(process)
         self._prepare = {
             registration.name: registration.prepare for registration in driver.ops()

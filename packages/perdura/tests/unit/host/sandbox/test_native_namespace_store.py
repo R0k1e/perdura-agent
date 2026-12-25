@@ -5,7 +5,7 @@ from hashlib import sha256
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
-    namespace_generation_path,
+    namespace_generation_dir,
 )
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
@@ -36,7 +36,7 @@ def test_native_owner_pair_roundtrips_without_interpreting_ids_as_paths(tmp_path
     store = FilesystemNamespaceGenerationStore(tmp_path)
     reference = store.write_generation(context_id, run_id, manifest)
     assert store.read(context_id, run_id, (reference,)) is not None
-    path = namespace_generation_path(tmp_path, context_id, terminal)
+    path = namespace_generation_dir(tmp_path, context_id, terminal) / "manifest.json"
     assert path.resolve().is_relative_to(tmp_path.resolve())
     assert store.read(ContextId("other"), run_id, (reference,)) is None
     assert store.read(context_id, RunId("other"), (reference,)) is None

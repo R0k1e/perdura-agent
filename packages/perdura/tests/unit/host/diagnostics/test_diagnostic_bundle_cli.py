@@ -21,7 +21,7 @@ from perdura.infra.diagnostics.bundle import (
     write_diagnostic_bundle,
 )
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
-    namespace_generation_path,
+    namespace_generation_dir,
 )
 from perdura.primitive.identities import ContextId
 
@@ -54,10 +54,13 @@ def test_run_diagnosis_uses_only_canonical_durable_inputs(tmp_path: Path) -> Non
     )
     locator.parent.mkdir(parents=True, exist_ok=True)
     locator.write_bytes(b"abc")
-    generation = namespace_generation_path(
-        store_root,
-        ContextId("job-1"),
-        "terminal-1",
+    generation = (
+        namespace_generation_dir(
+            store_root,
+            ContextId("job-1"),
+            "terminal-1",
+        )
+        / "manifest.json"
     )
     generation.parent.mkdir(parents=True)
     generation.write_bytes(b'{"schema_version":1}')

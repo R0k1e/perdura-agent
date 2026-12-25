@@ -175,7 +175,8 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
             ) as client:
                 run = await _execute_run(client, store_root, "fail after three markers")
                 if native_execution():
-                    assert run.status is RunOutcomeStatus.FAILED, run.error
+                    answered = run.after_failed_program()
+                    assert answered.status is RunOutcomeStatus.RETURNED, answered.error
                     final = run.state.code_run_ends[-1]
                     assert final.outcome is CodeRunOutcome.FAILED
                     assert final.exception_type == "RuntimeError"

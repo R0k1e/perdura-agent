@@ -16,6 +16,7 @@ from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     QueuedInferenceServer,
     code_tool_turn,
@@ -47,9 +48,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 
 _SIZE = 131072
 _STOPPED = "    async with asyncio.timeout(1):\n"
-_NOTE_THE_PROCESS = (
-    "import asyncio, os\nfrom pathlib import Path\nfirst_pid = os.getpid()\n"
-)
+_NOTE_THE_PROCESS = f"import asyncio\nfrom pathlib import Path\n{MARK_THIS_PROCESS}"
 
 
 @dataclass(frozen=True)
@@ -153,7 +152,7 @@ def _start(url: str, ending: str) -> str:
     )
 
 
-_READ = "import os\n(Path(await download).stat().st_size, os.getpid() == first_pid)"
+_READ = f"(Path(await download).stat().st_size, {IS_THE_MARKED_PROCESS})"
 
 
 async def test_a_download_runs_on_after_its_code_fails(
@@ -336,7 +335,7 @@ async def test_a_download_runs_on_after_its_process_is_replaced(
             await allow_instance_leavings(
                 conversation.host.http, (), idempotency_key="revoke-elsewhere"
             )
-            await conversation.ask("look-again", "import os\nos.getpid() == first_pid")
+            await conversation.ask("look-again", IS_THE_MARKED_PROCESS)
             replaced = await conversation.settled(2)
             assert replaced.value_excerpt == "False", replaced.traceback
             origin.release.set()
@@ -417,6 +416,6 @@ async def test_cancelling_code_that_waits_for_a_work_item_keeps_its_process(
         await _cancel(conversation)
         stopped = await conversation.settled(2)
         assert stopped.outcome is CodeRunOutcome.CANCELLED
-        await conversation.ask("look-again", "import os\nos.getpid() == first_pid")
+        await conversation.ask("look-again", IS_THE_MARKED_PROCESS)
         same = await conversation.settled(3)
         assert same.value_excerpt == "True", same.traceback

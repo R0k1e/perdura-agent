@@ -4,12 +4,11 @@ Every test here drives the public run API against a real instance, a real
 inference peer, and a real sandbox subprocess. The ceilings are OS resource
 limits installed inside that subprocess, so nothing about them is observable
 through a stand-in: the assertions read what the running sandbox reports about
-itself, what the failed CodeRun says, and what the persisted boot record carries.
+itself and what the failed CodeRun says.
 """
 
 from __future__ import annotations
 
-import json
 import platform
 import resource
 from pathlib import Path
@@ -29,11 +28,6 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.config.paths import instance_config_path
-from perdura.infra.persistence.context.layout import (
-    BOOT_STATE_FILENAME,
-    context_runtime_artifacts_root,
-    runtime_boot_root,
-)
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId as OwnerContextId
@@ -146,32 +140,6 @@ async def _run(client: Client, task: str):
     return result.unwrap()
 
 
-async def _boot_record_ceilings(
-    store_root: Path,
-    context_id: str,
-) -> object:
-    """The compute ceilings every sandbox the Context booted recorded.
-
-    Each code process writes its own boot record; every one of them must name
-    the same ceilings, so the set holds exactly one value.
-    """
-
-    boot_root = runtime_boot_root(
-        context_runtime_artifacts_root(store_root, OwnerContextId(context_id))
-    )
-    records = sorted(boot_root.glob(f"*/{BOOT_STATE_FILENAME}"))
-    assert records, boot_root
-    ceilings = {
-        json.dumps(
-            json.loads(path.read_text(encoding="utf-8"))["compute_ceilings"],
-            sort_keys=True,
-        )
-        for path in records
-    }
-    assert len(ceilings) == 1, ceilings
-    return json.loads(ceilings.pop())
-
-
 async def _failed_code_detail(
     store_root: Path, context_id: str, outcome: CodeRunOutcome
 ) -> str:
@@ -231,11 +199,6 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
             assert "rlimit_as_mb" in summary
             assert f"configured_value={float(_ADDRESS_SPACE_CEILING_MB)}" in summary
 
-            assert await _boot_record_ceilings(store_root, result.context_id) == {
-                "rlimit_as_mb": float(_ADDRESS_SPACE_CEILING_MB),
-                "rlimit_cpu_seconds": 0,
-            }
-
 
 @pytest.mark.anyio
 async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
@@ -268,11 +231,6 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             )
             assert "rlimit_cpu_seconds" in detail
             assert f"configured_value={_CPU_CEILING_SECONDS}" in detail
-
-            assert await _boot_record_ceilings(store_root, exhausted.context_id) == {
-                "rlimit_as_mb": 0.0,
-                "rlimit_cpu_seconds": _CPU_CEILING_SECONDS,
-            }
 
             # Only the offending Task's own sandbox died. The next Task runs normally in
             # a sandbox that boots fresh with the same ceilings in force, and reserves
@@ -316,11 +274,6 @@ async def test_shipped_defaults_install_no_address_space_ceiling_and_keep_the_cp
                 "address_space_hard": _UNLIMITED,
                 "cpu_soft": shipped.rlimit_cpu_seconds,
                 "cpu_hard": shipped.rlimit_cpu_seconds + 1,
-            }
-
-            assert await _boot_record_ceilings(store_root, result.context_id) == {
-                "rlimit_as_mb": 0.0,
-                "rlimit_cpu_seconds": shipped.rlimit_cpu_seconds,
             }
 
 

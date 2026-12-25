@@ -14,7 +14,6 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     is_context_store_directory,
     runtime_environment_root,
-    sandbox_boot_path,
     sandbox_boot_root,
     sandbox_patch_config_path,
     sandbox_profile_path,
@@ -74,9 +73,6 @@ def test_context_runtime_files_use_the_same_native_roots(tmp_path):
     boot = sandbox_boot_root(artifacts, "runtime-identity")
     assert runtime_environment_root(runtime) == runtime / ".venv"
     assert artifacts == runtime / "artifacts"
-    assert (
-        sandbox_boot_path(artifacts, "runtime-identity") == boot / "sandbox-boot.json"
-    )
     assert (
         sandbox_profile_path(artifacts, "runtime-identity")
         == boot / "sandbox-profile.txt"
