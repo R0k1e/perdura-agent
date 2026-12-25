@@ -53,7 +53,7 @@ async def test_a_call_through_a_hidden_runtime_name_names_the_repair(
     state = await host.read(read_test_context_state, ContextId(run.context_id))
     hidden, called, other = (
         settled.detail
-        for settled in state.code_runs.settled
+        for settled in state.code_run_ends
         if settled.outcome is CodeRunOutcome.FAILED
     )
     assert hidden.startswith("AttributeError:")
