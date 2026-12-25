@@ -667,6 +667,8 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             execute_python_turn(
                 "Finish after the original write.", return_expression('"resumed"')
             ),
+            # The call ends after the code that made it, which wakes the Agent.
+            "The write was not carried out.",
         )
     )
     with inference:
@@ -779,6 +781,8 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
             execute_python_turn(
                 "Finish after the original directory.", return_expression('"resumed"')
             ),
+            # The call ends after the code that made it, which wakes the Agent.
+            "The directory is made.",
         )
     )
     with inference:
