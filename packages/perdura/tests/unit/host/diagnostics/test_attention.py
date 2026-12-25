@@ -600,3 +600,6 @@ async def test_a_residency_failure_counts_until_its_context_opens(
     assert len(await history.view(failure)) == 1
     assert len(await history.view(failure, opened_at=9.0)) == 1
     assert await history.view(failure, opened_at=11.0) == ()
+    # A later Host run leaves a Context at rest closed, and had no failure of it.
+    assert await history.view(failure, host_runtime_id="application-later") == ()
+    assert len(await history.view(failure, host_runtime_id=None)) == 1

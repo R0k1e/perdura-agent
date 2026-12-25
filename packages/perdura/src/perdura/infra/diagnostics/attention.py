@@ -205,6 +205,9 @@ def _still_true(
     if record.context_id is None:
         return host_runtime_id is not None and record.host_runtime_id == host_runtime_id
     if record.code is RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED:
+        if host_runtime_id is not None and record.host_runtime_id != host_runtime_id:
+            # A later Host run may leave the Context at rest and never open it.
+            return False
         opened_at = context_opened_at(record.context_id)
         return opened_at is None or opened_at < record.occurred_at
     return True

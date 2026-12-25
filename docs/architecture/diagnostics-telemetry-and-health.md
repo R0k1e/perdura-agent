@@ -361,8 +361,9 @@ A Host's diagnostic store stamps each record with the Host run that recorded
 it, the runtime identity of the Instance lock holder. An unscoped, Host-level
 diagnostic such as `host.heartbeat_overdue` counts as attention only while
 that Host run is the one running; a reader with no running Host counts none.
-A `context.residency_failed` diagnostic counts until the running Host opens
-that Context's observers after it, a first start or a restart. Neither rule
+A `context.residency_failed` diagnostic counts only while the Host run that had
+it is running, and until that Host opens the Context's observers after it, a
+first start or a restart. Neither rule
 deletes a record: every stored diagnostic stays readable.
 Diagnostic records retain their optional Context, Inference, CodeRun and Operation
 attribution. An unscoped observation remains visible without inventing an owner.
