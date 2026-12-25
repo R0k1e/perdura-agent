@@ -24,7 +24,8 @@ from helpers.queued_inference import configure_local_provider
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from loguru import logger
 from perdura.abi.execution.syscall import OperationPhase
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.abi.plugin.events import SubscriptionId
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOutcome
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
 
@@ -346,9 +347,14 @@ async def test_an_orderly_host_stop_pauses_no_trigger(
                 predicate=lambda _: True,
                 what="the Context",
             )
-            stopped = [item for item in state.code_run_ends if item.stopped_by_host]
-            assert len(stopped) == 2
-            assert any(item.operations for item in stopped)
+            stopped = {
+                item.claim.code_run_id: item
+                for item in state.code_run_ends
+                if item.stopped_by_host
+            }
+            first = _first_firings(state)
+            assert len(first) == 2 and first <= stopped.keys()
+            assert any(stopped[name].operations for name in first)
 
 
 async def test_a_killed_host_pauses_the_trigger_whose_command_has_no_known_end(
@@ -404,16 +410,34 @@ async def _goes_on(person: Person, context: str, name: str) -> None:
     await person.until(fired, f"later firings of {name}", context=context)
 
 
-def _both_run(state: ContextView) -> bool:
-    """The setup code ended, and both firings run: one waits, one has a command.
+def _first_firings(state: ContextView) -> set[CodeRunId]:
+    """The CodeRun of the first firing of each subscription."""
 
-    Any other executing call can be the setup code's own, seen before that
-    firing asked for anything.
+    first: dict[SubscriptionId, CodeRunId] = {}
+    for run in state.code_runs:
+        if run.subscription_id is not None:
+            first.setdefault(run.subscription_id, run.code_run_id)
+    return set(first.values())
+
+
+def _both_run(state: ContextView) -> bool:
+    """The setup code ended, and both first firings run: one waits, one has a command.
+
+    Later firings may run beside them: a slow machine takes longer for one than
+    the second between two. Any other executing call can be the setup code's
+    own, seen before that firing asked for anything.
     """
 
+    running = {claim.code_run_id for claim in state.running_code}
+    first = _first_firings(state)
     return (
-        bool(state.code_run_ends)
-        and len(state.running_code) == 2
+        all(
+            state.code_run_end(run.code_run_id) is not None
+            for run in state.code_runs
+            if run.subscription_id is None
+        )
+        and len(first) == 2
+        and first <= running
         and any(
             str(operation.request.name) == "shell.spawn"
             and operation.phase is OperationPhase.EXECUTING
