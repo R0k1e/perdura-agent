@@ -445,7 +445,7 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 cut == "posted"
                 and isinstance(command.data, RecordOperation)
                 and command.data.started is not None
-                and (snapshot := ContextView(self.now_at_once(context_id)))
+                and (snapshot := self.contexts.read_at_once(context_id, ContextView.of))
                 and _send_phase(snapshot, command.data.operation_id) is not None
             ):
                 # The greeting is committed, its send is open and has not started.
@@ -455,7 +455,7 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                     or snapshot.active_inference is not None
                 ):
                     await anyio.sleep(0.01)
-                    snapshot = ContextView(self.now_at_once(context_id))
+                    snapshot = self.contexts.read_at_once(context_id, ContextView.of)
                 assert _send_phase(snapshot, command.data.operation_id) is (
                     OperationPhase.REQUEST_COMMITTED
                 )
@@ -465,7 +465,7 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
             receipt = await original(self, context_id, command, deadline=deadline)
             if (
                 cut == "acknowledged"
-                and (snapshot := ContextView(self.now_at_once(context_id)))
+                and (snapshot := self.contexts.read_at_once(context_id, ContextView.of))
                 and _activation(snapshot) is not None
                 and any(send.delivered for send in snapshot.sends)
             ):

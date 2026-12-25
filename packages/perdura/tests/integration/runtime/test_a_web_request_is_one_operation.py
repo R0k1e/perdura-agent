@@ -23,6 +23,9 @@ from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.record_payload import (
+    unpack_record_payload,
+)
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 
@@ -173,7 +176,7 @@ def _killed_around_a_commit(root: Path, connection: Connection, cut: str) -> Non
             )
         except sqlite3.OperationalError:
             rows = []
-        record = _web_request([row[0] for row in rows])
+        record = _web_request([unpack_record_payload(row[0]) for row in rows])
         reached = record is not None and record.phase is wanted
         if reached and side == "before":
             hold_host_at_cut(connection, record.model_dump_json().encode())

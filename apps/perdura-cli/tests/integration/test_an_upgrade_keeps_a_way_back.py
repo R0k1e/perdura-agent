@@ -155,6 +155,16 @@ def _damage_record(store: Path) -> None:
         assert changed.rowcount
 
 
+def _damage_unread_record(store: Path) -> None:
+    """Damage of a row that opening the Context does not read."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE object SET body = '{}' WHERE kind = 'endpoint'"
+        )
+        assert changed.rowcount
+
+
 def _damage_released_record(store: Path) -> None:
     """The same damage in a store of v0.1.4, which keeps no rows."""
 
@@ -524,7 +534,7 @@ def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
 ) -> None:
     """The new build refuses the Context for another reason than its damage."""
 
-    _damage_record(_context_store(source_fixture.instance))
+    _damage_unread_record(_context_store(source_fixture.instance))
     _commit(
         source_fixture.publisher,
         _new_build_files(NewBuild.CONTEXT_CANNOT_OPEN),

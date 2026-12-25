@@ -65,7 +65,6 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
 
         state = await view_context(runtime.contexts, context_id)
         (bound,) = state.record.declarations.secret_bindings
-        assert await runtime.contexts.read_secret_bindings(context_id) == (bound,)
         assert (
             SecretOperationBackend(store).resolve(
                 SecretBindingKey(

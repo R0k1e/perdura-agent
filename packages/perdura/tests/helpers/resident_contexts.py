@@ -166,6 +166,13 @@ class ObservedResidency:
             lambda: self.closed[context_id] >= times, f"{context_id} did not close"
         )
 
+    async def rests(self, host: LaneHost, context_id: ContextId) -> None:
+        """Wait until it has no owner, however often it closed before."""
+
+        await self._until(
+            lambda: not resident(host, context_id), f"{context_id} did not rest"
+        )
+
     async def keeps(self, context_id: ContextId) -> None:
         """Wait until it is judged once more and left open."""
 

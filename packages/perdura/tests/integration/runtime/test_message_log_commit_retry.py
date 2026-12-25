@@ -155,7 +155,7 @@ async def test_a_contended_write_replies_after_its_start_budget(
     assert first_receipt.last_position == LogPosition(1)
     assert second_receipt.first_position == LogPosition(2)
     assert observer.positions == [LogPosition(1), LogPosition(2)]
-    assert any("commit_batch retrying" in record for record in log_records)
+    assert any("commit retrying" in record for record in log_records)
 
     with sqlite_transaction(path) as connection:
         message_count = connection.execute(
@@ -195,7 +195,9 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
     sink_id = logger.add(log_records.append)
     try:
         async with running_instance(log, observer=_RecordingObserver()) as actor:
-            with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
+            with pytest.raises(
+                MessageLogOperationFailed, match=r"SQLiteMessageLog\.execute"
+            ):
                 await actor.ref.ask(
                     _command("command-1", 1), deadline=actor_test_deadline()
                 )
@@ -212,7 +214,7 @@ async def test_a_persistently_locked_store_gives_up_in_bounded_time(
     # exactly 3 attempts: 2 backoffs between them, then exhaustion.
     assert len(waits) == 2
     assert any(
-        "commit_batch retry exhausted" in record and "attempts=3" in record
+        "commit retry exhausted" in record and "attempts=3" in record
         for record in log_records
     )
 
@@ -303,7 +305,9 @@ async def test_durable_damage_is_not_retried(
     monkeypatch.setattr(_SLEEP_TARGET, record_sleep)
 
     async with running_instance(log, observer=_RecordingObserver()) as actor:
-        with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
+        with pytest.raises(
+            MessageLogOperationFailed, match=r"SQLiteMessageLog\.execute"
+        ):
             await actor.ref.ask(
                 _command("command-atomic", 1), deadline=actor_test_deadline()
             )
@@ -349,7 +353,9 @@ async def test_malformed_disk_image_is_not_retried(
     monkeypatch.setattr(_SLEEP_TARGET, record_sleep)
 
     try:
-        with pytest.raises(MessageLogOperationFailed, match="commit_batch"):
+        with pytest.raises(
+            MessageLogOperationFailed, match=r"SQLiteMessageLog\.execute"
+        ):
             await _commit(log)
     finally:
         monkeypatch.undo()

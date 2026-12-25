@@ -98,6 +98,9 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
     shutil.copytree(_RELEASED / "instance", root)
     identities = json.loads((_RELEASED / "identities.json").read_text())
     context = ContextId(identities["context_id"])
+    # Git keeps no empty directory, so the fixture lacks this one.
+    workspace = context_workspace_root(root, context)
+    workspace.mkdir()
     async with scripted_inference(root, monkeypatch, ["Read."] * 12) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
@@ -136,7 +139,6 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
             )
             assert history.status_code == 200, history.text
             asked = inference.request_count
-            workspace = context_workspace_root(root, context)
             (workspace / "order.txt").write_text("new")
             # The WorkItem the Task left may remind the Agent too, and the
             # firing waits while that Inference runs: the Agent has heard the

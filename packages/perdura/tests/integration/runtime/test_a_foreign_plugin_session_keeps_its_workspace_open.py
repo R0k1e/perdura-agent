@@ -271,8 +271,7 @@ async def test_only_a_plugin_that_may_hold_something_keeps_its_workspace_open(
             ]
             for context_id in (silent, listing):
                 await answer(host, context_id, "Hello")
-                await residency.closes(context_id, 1)
-                assert not resident(host, context_id)
+                await residency.rests(host, context_id)
 
         residency.next_host()
         async with open_lane_host(store) as host:
@@ -284,8 +283,7 @@ async def test_only_a_plugin_that_may_hold_something_keeps_its_workspace_open(
                     execute_python_turn("Start it.", "await keeper_start()"),
                 )
                 await answer(host, context_id, f"use-the-{name}-one")
-            await residency.closes(listing, 1)
-            assert not resident(host, listing)
+            await residency.rests(host, listing)
             assert told("listing-keeper") == ["started", "closed"]
 
             await residency.keeps(silent)

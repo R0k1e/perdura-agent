@@ -251,7 +251,7 @@ async def test_the_first_bytes_put_after_a_restart_are_kept(
             media_type="text/plain",
             occurred_at=OccurredAt(1.0),
         )
-        assert resources.read(resource_id) == b"the first bytes"
+        assert await resources.read(resource_id) == b"the first bytes"
         assert str(abandoned.digest) not in _stored(tmp_path, context_id)
 
 
