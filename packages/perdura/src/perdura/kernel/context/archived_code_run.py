@@ -69,6 +69,17 @@ class ArchivedContextBudget(BaseModel):
     context_window: int = Field(ge=1)
 
 
+class ArchivedToolCallFigures(BaseModel):
+    """What a sum needs of one recorded call of a released CodeRun."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str
+    name: str
+    failed: bool = False
+    duration_ms: float = 0.0
+
+
 class ArchivedCodeRunFigures(BaseModel):
     """What a sum needs of each archive, kept beside its row."""
 
@@ -76,6 +87,7 @@ class ArchivedCodeRunFigures(BaseModel):
 
     code_run_id: str
     execution_ms: float | None = None
+    tool_calls: tuple[ArchivedToolCallFigures, ...] = ()
 
 
 class ArchivedCodeRun(BaseModel):
@@ -114,4 +126,5 @@ __all__ = [
     "ArchivedCodeRunStatus",
     "ArchivedContextBudget",
     "ArchivedToolCall",
+    "ArchivedToolCallFigures",
 ]

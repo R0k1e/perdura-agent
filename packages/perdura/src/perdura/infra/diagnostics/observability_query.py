@@ -45,7 +45,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import code_ms, code_run_fact, require_code_run
+from perdura.app.code_run_facts import code_ms, code_run_fact
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
@@ -841,25 +841,25 @@ def _inference_totals(rows: RowReader, admission: InferenceAdmission) -> _Infere
         for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures)
         if run.inference_id == op_id
     )
-    claim_ids = {
-        run.claim_id
-        for run in runs
-        if run.claim_id is not None and run.code_run_id not in archived
-    }
+    claim_ids = {run.claim_id for run in runs if run.claim_id is not None}
     calls_by_claim: dict[MessageId, list[OperationFigures]] = defaultdict(list)
     if claim_ids:
         for call in rows.figures(OPERATION, OperationFigures):
             if call.claim_id in claim_ids:
                 calls_by_claim[call.claim_id].append(call)
     for run in runs:
+        archive = archived.get(run.code_run_id)
         _add_code_run(
             work,
-            code_ms(run, archived.get(run.code_run_id)),
+            code_ms(run, archive),
             failed=str(run.code_run_id) in failed,
         )
-        if run.code_run_id in archived:
+        if archive is not None:
             work.calls.extend(
-                _stated_calls(rows, require_code_run(rows, str(run.code_run_id)))
+                _archived_figured_calls(
+                    archive,
+                    () if run.claim_id is None else calls_by_claim[run.claim_id],
+                )
             )
         elif run.claim_id is not None:
             work.calls.extend(_figured_calls(calls_by_claim[run.claim_id]))
@@ -944,8 +944,7 @@ def _context_work(
 ) -> tuple[tuple[_InferenceWork, ...], _CodeWork]:
     """What every Inference did, and what code no Inference submitted did.
 
-    Sums read figures, never the rows they stand beside. The calls of a CodeRun
-    a released build ran are in its archive, which no longer grows.
+    Sums read figures, never the rows they stand beside.
     """
 
     works = {
@@ -971,14 +970,18 @@ def _context_work(
         calls[call.claim_id].append(call)
     for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures):
         work = others if run.inference_id is None else works[run.inference_id]
+        archive = archived.get(run.code_run_id)
         _add_code_run(
             work,
-            code_ms(run, archived.get(run.code_run_id)),
+            code_ms(run, archive),
             failed=str(run.code_run_id) in failed,
         )
-        if run.code_run_id in archived:
+        if archive is not None:
             work.calls.extend(
-                _stated_calls(rows, require_code_run(rows, str(run.code_run_id)))
+                _archived_figured_calls(
+                    archive,
+                    () if run.claim_id is None else calls[run.claim_id],
+                )
             )
         elif run.claim_id is not None:
             work.calls.extend(_figured_calls(calls[run.claim_id]))
@@ -1010,11 +1013,29 @@ def _stated_calls(rows: RowReader, fact: CodeRunFact) -> Iterator[_Call]:
             )
 
 
-def _figured_calls(calls: list[OperationFigures]) -> Iterator[_Call]:
+def _archived_figured_calls(
+    archive: ArchivedCodeRunFigures, calls: Iterable[OperationFigures]
+) -> Iterator[_Call]:
+    """The calls of one released CodeRun, from its archive and operation figures."""
+
+    recorded = frozenset(call.key for call in archive.tool_calls)
+    for call in archive.tool_calls:
+        yield _Call(call.name, not call.failed, call.duration_ms)
+    unattributed = [
+        call
+        for call in calls
+        if call.archived_tool
+        and (call.invocation_key is None or call.invocation_key not in recorded)
+    ]
+    yield from _figured_calls(unattributed)
+
+
+def _figured_calls(calls: Iterable[OperationFigures]) -> Iterator[_Call]:
     """The calls of one CodeRun, each once, as `stated_operations` states them."""
 
-    raised = {call.invocation_key for call in calls if not call.reports_outcome}
-    for call in calls:
+    held = tuple(calls)
+    raised = {call.invocation_key for call in held if not call.reports_outcome}
+    for call in held:
         if call.outcome is None or call.terminal_at is None:
             continue
         if call.reports_outcome and call.invocation_key in raised:

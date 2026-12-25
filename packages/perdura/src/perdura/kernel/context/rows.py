@@ -38,6 +38,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRun,
     ArchivedCodeRunFigures,
+    ArchivedToolCallFigures,
 )
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
@@ -154,6 +155,22 @@ def _text(value: object) -> str | None:
 
 def _figures(model: type[BaseModel], row: BaseModel) -> str:
     return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _archived_code_run_figures(row: ArchivedCodeRun) -> str:
+    return ArchivedCodeRunFigures(
+        code_run_id=row.code_run_id,
+        execution_ms=row.execution_ms,
+        tool_calls=tuple(
+            ArchivedToolCallFigures(
+                key=call.key,
+                name=call.name,
+                failed=call.error is not None,
+                duration_ms=call.duration_ms,
+            )
+            for call in row.tool_calls
+        ),
+    ).model_dump_json(exclude_defaults=True)
 
 
 def _naming_figures(row: InferenceAdmission) -> str | None:
@@ -475,7 +492,7 @@ CODE_RUN_ARCHIVE = RowKind(
     "code_run_archive",
     (ArchivedCodeRun,),
     lambda row: (str(row.code_run_id),),
-    lookups={"figures": lambda row: _figures(ArchivedCodeRunFigures, row)},
+    lookups={"figures": _archived_code_run_figures},
 )
 
 OPERATION = RowKind(

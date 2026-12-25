@@ -38,27 +38,18 @@ from perdura.kernel.context.archived_code_run import (
 from perdura.kernel.context.rows import CODE_RUN_ARCHIVE
 from perdura.kernel.execution.observation_render import executed_line_count
 from perdura.kernel.messaging.rows import RowReader
-from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.records import (
+    RETIRED_ARCHIVED_CONTROL_SYSCALLS,
+    NativeOperationRecord,
+    is_archived_tool_operation,
+)
 from perdura.primitive.identities import MessageId, OccurredAt
-
-# Retired v0.1.4 Step suspension syscall; it paused execution rather than
-# running an Agent tool call.
-RETIRED_ARCHIVED_CONTROL_SYSCALLS = frozenset({"run.suspend"})
 
 
 def archived_code_run(rows: RowReader, code_run_id: str) -> ArchivedCodeRun | None:
     """The archive of one CodeRun, None for one the native runtime ran."""
 
     return rows.get(CODE_RUN_ARCHIVE, code_run_id)
-
-
-def is_archived_tool_operation(operation: NativeOperationRecord) -> bool:
-    """Whether an Operation on a released CodeRun is an Agent tool call."""
-
-    return (
-        operation.request.tool_name is not None
-        and operation.request.name not in RETIRED_ARCHIVED_CONTROL_SYSCALLS
-    )
 
 
 def archived_operations(

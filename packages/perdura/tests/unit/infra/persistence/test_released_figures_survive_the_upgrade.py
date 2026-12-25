@@ -178,3 +178,68 @@ async def test_the_receipt_sums_of_released_work_read_no_archive_body(
 
     assert await upgraded.read(context_id, work_facts) == measured
     await upgraded.close()
+
+
+async def test_observability_sums_of_released_work_read_no_archive_or_operation_body(
+    tmp_path: Path,
+) -> None:
+    source = FIXTURES / "persisted/released_step_work_1/three_steps/instance"
+    upgraded = await open_upgraded(source, tmp_path / "three_steps")
+    try:
+        (context_id,) = upgraded.context_ids()
+        provider = ObservabilityQueryProvider(
+            DiagnosticReads(*upgraded.stores.values())
+        )
+        expected_context = await provider.context_summary(context_id)
+        (inference,) = expected_context.inferences
+        expected_inference = await provider.inference_series(
+            context_id, inference.inference_id, limit=1
+        )
+        first_run_id = expected_inference.turns[0].code_run_id
+        assert first_run_id is not None
+
+        (database,) = (tmp_path / "three_steps").glob("contexts/*/domain.db")
+        with closing(sqlite3.connect(database)) as connection, connection:
+            damaged_archives = connection.execute(
+                "UPDATE object SET body = '{}' "
+                "WHERE kind = 'code_run_archive' AND key != ?",
+                (str(first_run_id),),
+            )
+            assert damaged_archives.rowcount == 2
+        # Unpaged turns' totals must not decode their archive bodies.
+        after_partial = await provider.inference_series(
+            context_id, inference.inference_id, limit=1
+        )
+        assert after_partial.summary == expected_inference.summary
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(
+                "UPDATE object SET body = '{}' "
+                "WHERE kind IN ('code_run_archive', 'operation')"
+            )
+        assert await provider.context_summary(context_id) == expected_context
+    finally:
+        await upgraded.close()
+
+    interrupted_source = (
+        FIXTURES / "persisted/released_step_work_1/work_fact_before_receipt/instance"
+    )
+    interrupted = await open_upgraded(interrupted_source, tmp_path / "interrupted")
+    try:
+        provider = ObservabilityQueryProvider(
+            DiagnosticReads(*interrupted.stores.values())
+        )
+        expected_by_context = {
+            cid: await provider.context_summary(cid)
+            for cid in interrupted.context_ids()
+        }
+        for database in (tmp_path / "interrupted").glob("contexts/*/domain.db"):
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute(
+                    "UPDATE object SET body = '{}' "
+                    "WHERE kind IN ('code_run_archive', 'operation')"
+                )
+        for cid, expected in expected_by_context.items():
+            assert await provider.context_summary(cid) == expected
+    finally:
+        await interrupted.close()

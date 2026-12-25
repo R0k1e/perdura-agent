@@ -160,6 +160,20 @@ def validate_native_source(
                 )
 
 
+# Retired v0.1.4 Step suspension syscall; it paused execution rather than
+# running an Agent tool call.
+RETIRED_ARCHIVED_CONTROL_SYSCALLS = frozenset({"run.suspend"})
+
+
+def is_archived_tool_operation(row: NativeOperationRecord) -> bool:
+    """Whether an Operation on a released CodeRun is an Agent tool call."""
+
+    return (
+        row.request.tool_name is not None
+        and row.request.name not in RETIRED_ARCHIVED_CONTROL_SYSCALLS
+    )
+
+
 class OperationFigures(BaseModel):
     """What a sum over the calls of code needs of each one, kept beside its row."""
 
@@ -170,6 +184,8 @@ class OperationFigures(BaseModel):
     invocation_key: str | None = None
     # A Tool's own record of how a call went, beside what the call did.
     reports_outcome: bool = False
+    # False for internal syscalls or retired controls on released Steps.
+    archived_tool: bool = True
     requested_at: OccurredAt
     terminal_at: OccurredAt | None = None
     outcome: OperationOutcome | None = None
@@ -185,6 +201,7 @@ def operation_figures(row: NativeOperationRecord) -> str | None:
         name=str(row.request.tool_name or row.request.name),
         invocation_key=row.request.invocation_key,
         reports_outcome=row.request.name == TOOL_OUTCOME_SYSCALL,
+        archived_tool=is_archived_tool_operation(row),
         requested_at=row.requested_at,
         terminal_at=row.terminal_at,
         outcome=row.outcome,
