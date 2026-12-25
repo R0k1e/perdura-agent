@@ -18508,7 +18508,14 @@
             "title": "Next After"
           },
           "summary": {
-            "$ref": "#/components/schemas/InferenceObservabilitySummaryView"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InferenceObservabilitySummaryView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "total_turns": {
             "default": 0,
@@ -18525,9 +18532,6 @@
             "type": "array"
           }
         },
-        "required": [
-          "summary"
-        ],
         "title": "InferenceObservabilityView",
         "type": "object"
       },

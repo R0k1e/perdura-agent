@@ -30,7 +30,7 @@ import type {
 } from "@/generated/ui/schemas";
 
 function OperationStatistics({ run }: { run: InferenceObservabilityViewOutput }) {
-  const rows = run.summary.operations.by_name;
+  const rows = run.summary?.operations.by_name ?? [];
   if (rows.length === 0) {
     return (
       <Text as="p" role="supporting" className="observability-empty-note">
@@ -184,7 +184,8 @@ export function RunDetailPanel({
         <PanelBody query={runQuery}>
           {(data) => {
             const firstPage = data.pages[0];
-            if (firstPage === undefined) return null;
+            const summary = firstPage?.summary;
+            if (firstPage === undefined || summary == null) return null;
             const turns = data.pages.flatMap((page) => page.turns);
             const axisItems = turns.map(turnToAxisItem);
             const focusedTurn =
@@ -196,29 +197,29 @@ export function RunDetailPanel({
                 <Grid columns="implicit" gap="0" className="metric-grid">
                   <Metric
                     label={t("observability.runDetail.statusLabel")}
-                    value={t(`observability.executionAxis.status.${firstPage.summary.status}`)}
+                    value={t(`observability.executionAxis.status.${summary.status}`)}
                   />
                   <Metric
                     label={t("observability.runDetail.codeRunsLabel")}
-                    value={fmtNum(firstPage.summary.code_run_count)}
+                    value={fmtNum(summary.code_run_count)}
                     detail={t("observability.runDetail.failedCodeRunsDetail", {
-                      count: fmtNum(firstPage.summary.failed_code_run_count),
+                      count: fmtNum(summary.failed_code_run_count),
                     })}
                   />
                   <Metric
                     label={t("observability.runDetail.operationsLabel")}
-                    value={fmtNum(firstPage.summary.operations.call_count)}
+                    value={fmtNum(summary.operations.call_count)}
                     detail={t("observability.runDetail.failedOperationsDetail", {
-                      count: fmtNum(firstPage.summary.operations.failed_count),
+                      count: fmtNum(summary.operations.failed_count),
                     })}
                   />
                   <Metric
                     label={t("observability.runDetail.warningLabel")}
-                    value={fmtNum(firstPage.summary.warning_count)}
+                    value={fmtNum(summary.warning_count)}
                   />
                   <Metric
                     label={t("observability.runDetail.errorLabel")}
-                    value={fmtNum(firstPage.summary.error_count)}
+                    value={fmtNum(summary.error_count)}
                   />
                 </Grid>
 
@@ -251,9 +252,9 @@ export function RunDetailPanel({
                 <Grid columns="single" gap="tight" className="observability-subpanel">
                   <h3>{t("observability.runDetail.totalsTitle")}</h3>
                   <ExecutionTotals
-                    codeMs={firstPage.summary.code_ms}
-                    modelMs={firstPage.summary.model_ms}
-                    usage={firstPage.summary.usage}
+                    codeMs={summary.code_ms}
+                    modelMs={summary.model_ms}
+                    usage={summary.usage}
                   />
                 </Grid>
               </Grid>

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from bisect import bisect_right
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -90,7 +90,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import OperationFigures
 from perdura.primitive.identities import ContextId, InferenceAddress, MessageId
 
@@ -465,6 +465,14 @@ class ObservabilityQueryProvider:
                 _inference_work, inference_id=inference_id, after=after, limit=limit
             ),
         )
+        if work is None:
+            return InferenceObservabilityView(
+                summary=None,
+                diagnostics=(),
+                turns=turns,
+                total_turns=total_turns,
+                next_after=next_after,
+            )
         prices = await self._reads.model_prices()
         shown = work.inference_id
         diagnostics = (
@@ -675,9 +683,47 @@ def _observed_turn(
     )
 
 
+def _code_run_turn_detail(
+    rows: RowReader, code_run_id: str
+) -> _CodeRunTurnDetail | None:
+    record = rows.get(CODE_RUN_RECORD, code_run_id)
+    if record is None:
+        return None
+    fact = code_run_fact(rows, record)
+    calls = tuple(_stated_calls(rows, fact))
+    return _CodeRunTurnDetail(
+        code_ms=fact.execution_ms,
+        status=_CODE_RUN_TURN_STATUS[fact.status],
+        number=fact.number,
+        title=fact.title,
+        error=fact.error,
+        operation_count=len(calls),
+        failed_operation_count=sum(not call.succeeded for call in calls),
+    )
+
+
+def _turn_keys(
+    rows: RowReader, admission: InferenceAdmission
+) -> tuple[tuple[int, tuple[str, ...]], ...]:
+    identity = str(admission.origin.operation_id)
+    recorded = rows.keys(TURN, "inference", identity)
+    if admission.origin.run_id is None:
+        return recorded
+    legacy = rows.keys(TURN, "legacy_run", str(admission.origin.run_id))
+    if not legacy:
+        return recorded
+    merged: dict[tuple[str, ...], int] = {key: num for num, key in recorded}
+    for num, key in legacy:
+        merged.setdefault(key, num)
+    return tuple(
+        sorted(((num, key) for key, num in merged.items()), key=lambda e: e[0])
+    )
+
+
 def _trailing_turn(
+    rows: RowReader,
     admission: InferenceAdmission,
-    ordered_turns: tuple[InferenceTurnRecord, ...],
+    recorded: tuple[tuple[int, tuple[str, ...]], ...],
     code_runs: Mapping[str, _CodeRunTurnDetail],
 ) -> ObservedInferenceTurnView | None:
     """An active, failed or cancelled execution's unrecorded turn, when one exists."""
@@ -685,24 +731,27 @@ def _trailing_turn(
     lifecycle = admission.lifecycle
     phase = InferencePhase.QUEUED if lifecycle is None else lifecycle.phase
     if phase is InferencePhase.QUEUED:
-        if ordered_turns:
-            last = ordered_turns[-1]
-            last_code = (
-                None
-                if last.code_run_id is None
-                else code_runs.get(str(last.code_run_id))
-            )
-            if (
-                last_code is not None
-                and last_code.status is ObservedInferenceTurnStatus.RUNNING
-            ):
-                return None
-        next_turn = ordered_turns[-1].turn + 1 if ordered_turns else 0
+        if recorded:
+            last = rows.get(TURN, *recorded[-1][1])
+            if last is not None:
+                if last.code_run_id is not None:
+                    last_code = code_runs.get(
+                        str(last.code_run_id)
+                    ) or _code_run_turn_detail(rows, str(last.code_run_id))
+                    if (
+                        last_code is not None
+                        and last_code.status is ObservedInferenceTurnStatus.RUNNING
+                    ):
+                        return None
+                return ObservedInferenceTurnView(
+                    turn=last.turn + 1,
+                    status=ObservedInferenceTurnStatus.RUNNING,
+                )
         return ObservedInferenceTurnView(
-            turn=next_turn,
+            turn=0,
             status=ObservedInferenceTurnStatus.RUNNING,
         )
-    if not ordered_turns and phase in {InferencePhase.FAILED, InferencePhase.CANCELLED}:
+    if not recorded and phase in {InferencePhase.FAILED, InferencePhase.CANCELLED}:
         return ObservedInferenceTurnView(
             turn=0,
             status=(
@@ -719,14 +768,65 @@ def _trailing_turn(
     return None
 
 
+def _inference_totals(rows: RowReader, admission: InferenceAdmission) -> _InferenceWork:
+    """Sum one Inference's totals from figures without decoding every turn or CodeRun."""
+
+    op_id = admission.origin.operation_id
+    run_id = admission.origin.run_id
+    work = _InferenceWork(admission=admission)
+    for request in recorded_requests(rows, work.inference_id):
+        work.spent.add_calls(request.calls)
+    for turn in rows.figures(TURN, TurnFigures):
+        if turn.inference_id == op_id or (run_id is not None and turn.run_id == run_id):
+            _add_turns(work, (turn,))
+    failed = {
+        code_run_id
+        for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
+    }
+    archived = {
+        archive.code_run_id: archive
+        for archive in rows.figures(CODE_RUN_ARCHIVE, ArchivedCodeRunFigures)
+    }
+    runs = tuple(
+        run
+        for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+        if run.inference_id == op_id
+    )
+    claim_ids = {
+        run.claim_id
+        for run in runs
+        if run.claim_id is not None and run.code_run_id not in archived
+    }
+    calls_by_claim: dict[MessageId, list[OperationFigures]] = defaultdict(list)
+    if claim_ids:
+        for call in rows.figures(OPERATION, OperationFigures):
+            if call.claim_id in claim_ids:
+                calls_by_claim[call.claim_id].append(call)
+    for run in runs:
+        _add_code_run(
+            work,
+            code_ms(run, archived.get(run.code_run_id)),
+            failed=str(run.code_run_id) in failed,
+        )
+        if run.code_run_id in archived:
+            work.calls.extend(
+                _stated_calls(rows, require_code_run(rows, str(run.code_run_id)))
+            )
+        elif run.claim_id is not None:
+            work.calls.extend(_figured_calls(calls_by_claim[run.claim_id]))
+    return work
+
+
 def _inference_work(
     rows: ContextRows,
     *,
     inference_id: InferenceAddress,
     after: int | None,
     limit: int,
-) -> tuple[_InferenceWork, tuple[ObservedInferenceTurnView, ...], int, int | None]:
-    """What one Inference did, from the rows it is found by."""
+) -> tuple[
+    _InferenceWork | None, tuple[ObservedInferenceTurnView, ...], int, int | None
+]:
+    """Read one page of an Inference's turns; compute full totals on the first page only."""
 
     admission = addressed_inference(rows, inference_id)
     if admission is None:
@@ -734,42 +834,43 @@ def _inference_work(
             f"Inference {inference_id} is not in Context {rows.context.context_id}"
         )
     identity = str(admission.origin.operation_id)
-    work = _InferenceWork(admission=admission)
-    for request in recorded_requests(rows, work.inference_id):
-        work.spent.add_calls(request.calls)
-    found_turns: dict[MessageId, InferenceTurnRecord] = {
-        turn.message_id: turn for turn in rows.where(TURN, "inference", identity)
-    }
-    if admission.origin.run_id is not None:
-        for turn in rows.where(TURN, "legacy_run", str(admission.origin.run_id)):
-            found_turns.setdefault(turn.message_id, turn)
-    ordered_turns = tuple(
-        sorted(found_turns.values(), key=lambda turn: (turn.turn, turn.seq))
-    )
-    _add_turns(work, ordered_turns)
-    code_run_details: dict[str, _CodeRunTurnDetail] = {}
-    for record in rows.where(CODE_RUN_RECORD, "inference", identity):
-        fact = code_run_fact(rows, record)
-        _add_code_run(work, fact.execution_ms, failed=fact.failed)
-        calls = tuple(_stated_calls(rows, fact))
-        work.calls.extend(calls)
-        code_run_details[str(record.code_run_id)] = _CodeRunTurnDetail(
-            code_ms=fact.execution_ms,
-            status=_CODE_RUN_TURN_STATUS[fact.status],
-            number=fact.number,
-            title=fact.title,
-            error=fact.error,
-            operation_count=len(calls),
-            failed_operation_count=sum(not call.succeeded for call in calls),
+    recorded = _turn_keys(rows, admission)
+    if after is None:
+        start = 0
+    else:
+
+        def follows(entry: tuple[int, tuple[str, ...]]) -> bool:
+            turn = rows.get(TURN, *entry[1])
+            return turn is not None and turn.turn > after
+
+        start = bisect_left(recorded, True, key=follows)
+
+    if admission.origin.run_id is None:
+        begun = None if start == 0 else recorded[start - 1][0]
+        page_turns = tuple(
+            turn
+            for _number, turn in rows.page(
+                TURN, RowPage(lookup=("inference", identity), after=begun, limit=limit)
+            )
         )
-    trailing = _trailing_turn(admission, ordered_turns, code_run_details)
-    total_turns = len(ordered_turns) + (0 if trailing is None else 1)
-    start = (
-        0
-        if after is None
-        else bisect_right([turn.turn for turn in ordered_turns], after)
-    )
-    page_turns = ordered_turns[start : start + limit]
+    else:
+        page_turns = tuple(
+            turn
+            for _number, key in recorded[start : start + limit]
+            if (turn := rows.get(TURN, *key)) is not None
+        )
+
+    code_run_details: dict[str, _CodeRunTurnDetail] = {}
+    for turn in page_turns:
+        if turn.code_run_id is not None:
+            key = str(turn.code_run_id)
+            if key not in code_run_details:
+                detail = _code_run_turn_detail(rows, key)
+                if detail is not None:
+                    code_run_details[key] = detail
+
+    trailing = _trailing_turn(rows, admission, recorded, code_run_details)
+    total_turns = len(recorded) + (0 if trailing is None else 1)
     shown = [_observed_turn(turn, admission, code_run_details) for turn in page_turns]
     included_trailing = False
     if (
@@ -779,12 +880,13 @@ def _inference_work(
     ):
         shown.append(trailing)
         included_trailing = True
-    has_more = (start + len(page_turns) < len(ordered_turns)) or (
+    has_more = (start + len(page_turns) < len(recorded)) or (
         trailing is not None
         and not included_trailing
         and (after is None or trailing.turn > after)
     )
     next_after = shown[-1].turn if has_more and shown else None
+    work = _inference_totals(rows, admission) if after is None else None
     return work, tuple(shown), total_turns, next_after
 
 

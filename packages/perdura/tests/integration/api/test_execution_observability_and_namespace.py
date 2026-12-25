@@ -622,6 +622,8 @@ async def test_long_execution_pages_2000_turns_with_full_server_totals(
         )
         assert second_page.status_code == 200
         body2 = second_page.json()
+        assert body2["summary"] is None
+        assert body2["diagnostics"] == []
         assert len(body2["turns"]) == 200
         assert body2["turns"][0]["turn"] == 200
         assert body2["turns"][-1]["turn"] == 399
@@ -633,6 +635,7 @@ async def test_long_execution_pages_2000_turns_with_full_server_totals(
         )
         assert last_page.status_code == 200
         body_last = last_page.json()
+        assert body_last["summary"] is None
         assert len(body_last["turns"]) == 200
         assert body_last["turns"][0]["turn"] == 1_800
         assert body_last["turns"][-1]["turn"] == 1_999

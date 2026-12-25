@@ -677,7 +677,9 @@ class ObservedInferenceTurnView(BaseModel):
 class InferenceObservabilityView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    summary: InferenceObservabilitySummaryView
+    # Present on the first page (`after is None`); omitted on later pages so
+    # paging reads only the rows of that page.
+    summary: InferenceObservabilitySummaryView | None = None
     diagnostics: tuple[InferenceDiagnosticView, ...] = ()
     turns: tuple[ObservedInferenceTurnView, ...] = ()
     total_turns: int = Field(default=0, ge=0)
