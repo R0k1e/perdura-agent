@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -20,6 +25,9 @@ from perdura.abi.execution.workdir_snapshot import (
 )
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
+from perdura.infra.runtime.sandbox.code_run_flow import CodeRunHost, start_code_run
+from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
 from perdura.infra.runtime.sandbox.workdir_traversal import (
     walk_workdir,
     workdir_snapshot_delta,
@@ -38,6 +46,12 @@ from perdura.kernel.execution.inference_prompt import (
     RenderedInference,
     render_inference_prompt,
 )
+from perdura.kernel.execution.namespace_generation import dump_namespace
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
+from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.step_write_receipt import (
     WriteReceiptEntryKind,
     WriteReceiptObservationSource,
@@ -52,7 +66,13 @@ from perdura.kernel.execution.write_receipt import (
     agent_visible_receipt,
     build_code_run_write_receipt,
 )
-from perdura.primitive.identities import MessageId, OperationId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 
 def _capture(
@@ -263,7 +283,9 @@ async def test_write_receipt_reaches_settlement_row_tail_and_tool_result(
         )
         assert isinstance(stored, CodeRunSettlement)
         assert stored.write_receipt == receipt
-        assert "report.md" in settlement_text(stored)
+        tail = settlement_text(stored)
+        assert "changed while this code ran:" in tail
+        assert "report.md" in tail
 
         tool_result = render_code_tool_result(
             CodeSubmissionReceipt(
@@ -276,8 +298,11 @@ async def test_write_receipt_reaches_settlement_row_tail_and_tool_result(
         )
         assert isinstance(tool_result, str)
         payload = json.loads(tool_result)
-        assert payload["files_changed"]["counts"]["changed_total"] == 1
-        assert payload["files_changed"]["changed"][0]["path"] == "report.md"
+        assert "files_changed" not in payload
+        assert payload["changed_while_this_code_ran"]["counts"]["changed_total"] == 1
+        assert (
+            payload["changed_while_this_code_ran"]["changed"][0]["path"] == "report.md"
+        )
     finally:
         await context.close()
 
@@ -313,3 +338,218 @@ async def test_first_inference_lists_workspace_paths_and_later_inference_omits_t
         assert "[workspace_files]" not in second_state
     finally:
         await context.close()
+
+
+class _RecordingChannelWriter(SandboxChannelWriter):
+    """Capture framed sandbox results in memory for direct CodeRun flow tests."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self._waiters: dict[str, asyncio.Future[dict[str, object]]] = {}
+        self._reports: dict[str, dict[str, object]] = {}
+
+    def put(
+        self, message: list[bytes | memoryview] | tuple[bytes | memoryview, ...]
+    ) -> None:
+        header_and_json = bytes(message[0])
+        report = json.loads(header_and_json[16:].decode("utf-8"))
+        token = str(report["submission_token"])
+        self._reports[token] = report
+        waiter = self._waiters.pop(token, None)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(report)
+
+    def flush(self) -> None:
+        return None
+
+    async def wait_for(self, token: str) -> dict[str, object]:
+        if token in self._reports:
+            return self._reports[token]
+        future: asyncio.Future[dict[str, object]] = self._loop.create_future()
+        self._waiters[token] = future
+        return await asyncio.wait_for(future, timeout=5.0)
+
+
+@contextmanager
+def _sandbox_code_run_harness(
+    tmp_path: Path,
+    *,
+    workdir: Path | None = None,
+) -> Iterator[
+    tuple[
+        SandboxProcessContext,
+        _RecordingChannelWriter,
+        dict[str, object],
+        Path,
+    ]
+]:
+    loop = asyncio.get_running_loop()
+    workspace = workdir or (tmp_path / "workspace")
+    workspace.mkdir(parents=True, exist_ok=True)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    writer = _RecordingChannelWriter(loop)
+    ctx = SandboxProcessContext(
+        patch={},
+        workdir=str(workspace),
+        context_id=ContextId("ctx-flow"),
+        run_id=RunId("run-flow"),
+        runtime_identity="test-sandbox",
+        runtime_artifacts_root=str(artifacts),
+        channel_writer=writer,
+    )
+    ns: dict[str, object] = {}
+    previous_stdout = sys.stdout
+    previous_stderr = sys.stderr
+    previous_factory = loop.get_task_factory()
+    try:
+        yield ctx, writer, ns, workspace
+    finally:
+        host = ctx.code_run_host
+        if isinstance(host, CodeRunHost):
+            host.stop_monitor.set()
+            if host.monitor is not None:
+                host.monitor.join(timeout=2.0)
+            if host.stacks is not None:
+                host.stacks.close()
+        sys.stdout = previous_stdout
+        sys.stderr = previous_stderr
+        loop.set_task_factory(previous_factory)
+
+
+def _start_flow_run(
+    ctx: SandboxProcessContext,
+    ns: dict[str, object],
+    workspace: Path,
+    *,
+    token: str,
+    code: str,
+) -> None:
+    binding = CodeRunContextBinding(
+        context_id=ctx.context_id,
+        instructions="Test workspace changes",
+        workspace=workspace,
+        agentdir=workspace.parent / "agentdir",
+        userdir=workspace.parent / "userdir",
+        dashboard_channel_id=ChannelId("ch-dashboard"),
+        code_run_id=token,
+    )
+    preparation = CodeRuntimePreparation(
+        args=PythonValueGraph(payload=dump_namespace({}))
+    )
+    encoded = dump_namespace({"preparation": preparation, "context": binding})
+    start_code_run(
+        {"submission_token": token, "code": code, "attachments": [encoded]},
+        ctx,
+        ns,
+        asyncio.get_running_loop(),
+    )
+
+
+@pytest.mark.anyio
+async def test_file_written_between_code_runs_is_not_reported_by_next_run(
+    tmp_path: Path,
+) -> None:
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        _start_flow_run(ctx, ns, workspace, token="r_first", code="1\n")
+        first = await writer.wait_for("r_first")
+        assert first["exit"] == "succeeded"
+
+        # A person, child Agent, or background process writes between CodeRuns.
+        (workspace / "written_between.txt").write_text("external\n", encoding="utf-8")
+
+        _start_flow_run(ctx, ns, workspace, token="r_second", code="2\n")
+        second = await writer.wait_for("r_second")
+        assert second["exit"] == "succeeded"
+        assert second.get("write_receipt") is None
+
+
+@pytest.mark.anyio
+async def test_overlapping_code_runs_attribute_captured_writes_only_to_their_owner(
+    tmp_path: Path,
+) -> None:
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        started_a = asyncio.Event()
+        release_a = asyncio.Event()
+
+        def captured_write(name: str, text: str) -> None:
+            target = workspace / name
+            target.write_text(text, encoding="utf-8")
+            ctx.record_completed_write(
+                op_name="open_write",
+                path=str(target.resolve()),
+                before_status=WriteContentCaptureStatus.ABSENT,
+                before_text=None,
+                before_sha256=None,
+                after_status=WriteContentCaptureStatus.CAPTURED,
+                after_text=text,
+                after_sha256=f"sha-{name}",
+            )
+
+        ns.update(
+            {
+                "started_a": started_a,
+                "release_a": release_a,
+                "captured_write": captured_write,
+                "workspace_path": workspace,
+            }
+        )
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_overlap_a",
+            code=(
+                'captured_write("from_a.txt", "alpha\\n")\n'
+                "started_a.set()\n"
+                "await release_a.wait()\n"
+            ),
+        )
+        await asyncio.wait_for(started_a.wait(), timeout=5.0)
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_overlap_b",
+            code=(
+                'captured_write("from_b.txt", "beta\\n")\n'
+                '(workspace_path / "walk_only.txt").write_text("shared\\n", encoding="utf-8")\n'
+            ),
+        )
+        report_b = await writer.wait_for("r_overlap_b")
+        release_a.set()
+        report_a = await writer.wait_for("r_overlap_a")
+
+        receipt_a = report_a["write_receipt"]
+        receipt_b = report_b["write_receipt"]
+        assert isinstance(receipt_a, dict)
+        assert isinstance(receipt_b, dict)
+        paths_a = {entry["path"] for entry in receipt_a["changed"]}
+        paths_b = {entry["path"] for entry in receipt_b["changed"]}
+        assert paths_a == {"from_a.txt", "walk_only.txt"}
+        assert paths_b == {"from_b.txt", "walk_only.txt"}
+
+
+@pytest.mark.anyio
+async def test_shell_write_is_reported_under_changed_while_this_code_ran(
+    tmp_path: Path,
+) -> None:
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        ns["subprocess"] = subprocess
+        ns["workspace_str"] = str(workspace)
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_shell",
+            code=(
+                'subprocess.run(["sh", "-c", "printf \'from shell\\n\' > shell_only.txt"], '
+                "cwd=workspace_str, check=True)\n"
+            ),
+        )
+        report = await writer.wait_for("r_shell")
+        assert report["exit"] == "succeeded"
+        receipt = report["write_receipt"]
+        assert isinstance(receipt, dict)
+        paths = {entry["path"] for entry in receipt["changed"]}
+        assert paths == {"shell_only.txt"}

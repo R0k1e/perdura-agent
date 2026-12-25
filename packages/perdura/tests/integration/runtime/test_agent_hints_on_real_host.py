@@ -111,7 +111,7 @@ await shell.spawn(["sh", "-c", "printf 'from shell\\n' > shell_out.txt"])
     assert len(results) >= 2
     first = results[0]
     assert first["outcome"] == "succeeded"
-    receipt = first["files_changed"]
+    receipt = first["changed_while_this_code_ran"]
     assert isinstance(receipt, dict)
     changed = {entry["path"]: entry for entry in receipt["changed"]}
     assert set(changed) == {"py_out.txt", "to_delete.txt", "shell_out.txt"}
@@ -121,7 +121,7 @@ await shell.spawn(["sh", "-c", "printf 'from shell\\n' > shell_out.txt"])
 
     second = results[1]
     assert second["outcome"] == "succeeded"
-    delete_receipt = second["files_changed"]
+    delete_receipt = second["changed_while_this_code_ran"]
     assert isinstance(delete_receipt, dict)
     deleted = {entry["path"]: entry for entry in delete_receipt["changed"]}
     assert deleted["to_delete.txt"]["kind"] == "removed"

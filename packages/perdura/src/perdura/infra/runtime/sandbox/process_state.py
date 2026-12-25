@@ -33,7 +33,6 @@ from perdura.abi.execution.source_version import (
     bounded_reads,
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
-from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
@@ -41,11 +40,6 @@ from perdura.infra.runtime.sandbox.syscall_bus import (
     send_tool_outcome_report as _dispatch_tool_outcome_report,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import write_msg as _dispatch_write_msg
-from perdura.infra.runtime.sandbox.workdir_traversal import (
-    WorkdirSnapshot,
-    walk_workdir,
-    workdir_snapshot_delta,
-)
 from perdura.kernel.execution.termination import (
     CORE_DUMP_SYSCALL_HISTORY,
     RecordedSyscall,
@@ -217,6 +211,16 @@ class SubmissionScope:
     _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
     """The (path, digest) versions the Host has not been told of yet."""
 
+    def captured_write_count(self) -> int:
+        """How many captured Python writes this submission has ledgered so far."""
+
+        return len(self._step_file_writes)
+
+    def captured_write_paths_since(self, start: int) -> tuple[str, ...]:
+        """Paths captured by this submission from `start` onward."""
+
+        return tuple(entry.path for entry in self._step_file_writes[start:])
+
 
 CURRENT_SUBMISSION_SCOPE: ContextVar[SubmissionScope | None] = ContextVar(
     "perdura_submission_scope", default=None
@@ -264,8 +268,6 @@ class SandboxSubprocessResources:
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
     # The Python value attached to an answered call, until the call imports it.
     arrived_values: dict[str, bytes] = field(default_factory=dict)
-    # Workdir `(size, mtime_ns)` snapshot held across settlements for write receipts.
-    _workdir_snapshot: WorkdirSnapshot | None = None
     # The owner of every running CodeRun, created on the first CodeRun.
     code_run_host: object | None = None
     # The CodeRun that settled last. A namespace commit after a settlement
@@ -752,24 +754,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         """Every write this submission recorded, early-carried ones included."""
 
         return tuple(self._step_file_writes)
-
-    def ensure_workdir_baseline(self) -> None:
-        """Capture the initial workspace snapshot once before code runs."""
-
-        if self._workdir_snapshot is None and self.workdir:
-            self._workdir_snapshot = walk_workdir(self.workdir)
-
-    def resolved_step_workdir_delta(self) -> WorkdirSnapshotDelta:
-        """Compare the current workspace against the previous snapshot and advance it."""
-
-        current = walk_workdir(self.workdir)
-        delta = workdir_snapshot_delta(
-            root=self.workdir,
-            previous=self._workdir_snapshot,
-            current=current,
-        )
-        self._workdir_snapshot = current
-        return delta
 
     def take_resolved_writes_for_early_carry(self) -> list[dict[str, Any]]:
         """Already-resolved writes not yet carried out of this Step, JSON-safe.

@@ -38,6 +38,10 @@ from typing import IO, Any, Protocol, Unpack, runtime_checkable
 
 import greenback
 from loguru import logger
+from perdura.abi.execution.workdir_snapshot import (
+    WorkdirSnapshotDelta,
+    workdir_relative_path,
+)
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
@@ -71,6 +75,10 @@ from perdura.infra.runtime.sandbox.syscall_refusal import (
     explain_syscall_refusal,
     operation_at_raise_site,
     operation_named_in,
+)
+from perdura.infra.runtime.sandbox.workdir_traversal import (
+    walk_workdir,
+    workdir_snapshot_delta,
 )
 from perdura.kernel.context.code_run_state import (
     CODE_LOOP_BLOCKED_SECONDS,
@@ -201,6 +209,10 @@ class CodeRunTask(ContextHolder):
     context: CodeRunContext | None = None
     # The MCP servers it connects before its code, by the Handle name.
     connect_mcp: Mapping[str, str] = field(default_factory=dict)
+    # Captured-write ledger offsets of sibling runs already active at start.
+    other_start_write_counts: dict[str, int] = field(default_factory=dict)
+    # Paths written via captured Python calls by overlapping sibling runs.
+    sibling_captured_paths: set[str] = field(default_factory=set)
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -795,7 +807,12 @@ async def _run(
     }
     ctx.in_agent_exec = True
     ctx.begin_step_file_ledger()
-    ctx.ensure_workdir_baseline()
+    run.other_start_write_counts = {
+        other_token: other_scope.captured_write_count()
+        for other_token, other_scope in tuple(_SCOPES.items())
+        if other_token != run.token
+    }
+    workdir_before = walk_workdir(ctx.workdir)
     try:
         try:
             # The configured MCP servers connect as calls of this CodeRun. One
@@ -868,16 +885,54 @@ async def _run(
         scope = CURRENT_SUBMISSION_SCOPE.get()
         report["namespace_reads"] = sorted(scope.namespace_reads) if scope else []
         ctx.in_agent_exec = False
-        host.runs.pop(run.token, None)
-        _SCOPES.pop(run.token, None)
     try:
         bind_submitted_handles(ns)
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
-        workdir_delta = ctx.resolved_step_workdir_delta()
-        receipt = build_code_run_write_receipt(
-            ctx.all_resolved_step_file_writes(), workdir_delta
+        own_writes = ctx.all_resolved_step_file_writes()
+        for other_token, other_run in tuple(host.runs.items()):
+            if other_token == run.token:
+                continue
+            start_index = other_run.other_start_write_counts.get(run.token, 0)
+            for entry in own_writes[start_index:]:
+                other_run.sibling_captured_paths.add(entry.path)
+        sibling_paths = set(run.sibling_captured_paths)
+        for other_token, other_scope in tuple(_SCOPES.items()):
+            if other_token == run.token:
+                continue
+            start_index = run.other_start_write_counts.get(other_token, 0)
+            sibling_paths.update(other_scope.captured_write_paths_since(start_index))
+        workdir_after = walk_workdir(ctx.workdir)
+        raw_delta = workdir_snapshot_delta(
+            root=ctx.workdir,
+            previous=workdir_before,
+            current=workdir_after,
         )
+        own_relative = {
+            rel
+            for entry in own_writes
+            if (rel := workdir_relative_path(ctx.workdir, entry.path)) is not None
+        }
+        excluded_relative = {
+            rel
+            for path in sibling_paths
+            if (rel := workdir_relative_path(ctx.workdir, path)) is not None
+        } - own_relative
+        workdir_delta = (
+            WorkdirSnapshotDelta(
+                root=raw_delta.root,
+                available=raw_delta.available,
+                truncated=raw_delta.truncated,
+                changes=tuple(
+                    change
+                    for change in raw_delta.changes
+                    if change.relative_path not in excluded_relative
+                ),
+            )
+            if excluded_relative
+            else raw_delta
+        )
+        receipt = build_code_run_write_receipt(own_writes, workdir_delta)
         report["write_receipt"] = (
             None if receipt is None else receipt.model_dump(mode="json")
         )
@@ -888,6 +943,9 @@ async def _run(
     except Exception as error:
         logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
         report["file_writes"] = []
+    finally:
+        host.runs.pop(run.token, None)
+        _SCOPES.pop(run.token, None)
     if run.context is not None:
         try:
             report["context_edit"] = run.context.edit()

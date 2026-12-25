@@ -378,7 +378,9 @@ def render_code_tool_result(
     if settlement.decision is not None:
         body["needs_decision"] = settlement.decision.reason
     if settlement.write_receipt is not None:
-        body["files_changed"] = agent_visible_receipt(settlement.write_receipt)
+        body["changed_while_this_code_ran"] = agent_visible_receipt(
+            settlement.write_receipt
+        )
     if settlement.context_notes:
         body["context"] = list(settlement.context_notes)
     if settlement.stopped_at is not None:

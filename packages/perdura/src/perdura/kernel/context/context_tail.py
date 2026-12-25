@@ -90,7 +90,7 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
         lines.append(f"operation {operation.name}: {outcome}")
     if settlement.write_receipt is not None:
         lines.append(
-            "files changed: "
+            "changed while this code ran: "
             + json.dumps(
                 agent_visible_receipt(settlement.write_receipt),
                 ensure_ascii=False,
