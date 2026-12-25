@@ -1,7 +1,7 @@
 """An answer that allows for good is in Settings before it is recorded.
 
-A command outside the sandbox writes one line into a Host file, so the file
-says how often it ran.
+A command outside the sandbox leaves one Host file per run, so the files say how
+often it ran.
 """
 
 from __future__ import annotations
@@ -145,7 +145,8 @@ async def test_a_host_killed_while_it_stores_the_answer_still_runs_the_call(
                 return calls if calls and all(call[1] for call in calls) else None
 
             calls = await person.until(ended, "the command to end")
-    assert [call[1] for call in calls] == ["succeeded"], calls
+    # The call and the command it started.
+    assert {call[1] for call in calls} == {"succeeded"}, calls
     assert _runs(host_files) == 1
 
 
