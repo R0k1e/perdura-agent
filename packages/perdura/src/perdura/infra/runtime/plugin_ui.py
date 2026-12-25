@@ -44,7 +44,7 @@ from perdura.infra.persistence.fs.path_guard import (
 )
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
 from perdura.infra.resource.plugin_ui_assets import plugin_ui_asset
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -61,11 +61,11 @@ _AUTHORIZE = Callable[[ContextId, PluginName, PermissionLevel], Awaitable[None]]
 
 
 class ContextPluginConfiguration(Protocol):
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView: ...
 
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | None
-    ) -> ResolvedContext: ...
+    ) -> BuiltContext: ...
 
 
 class DashboardPluginUi:
@@ -89,7 +89,7 @@ class DashboardPluginUi:
         self._assets = dashboard_assets
 
     def _applications(
-        self, context_id: ContextId, configuration: ResolvedContext
+        self, context_id: ContextId, configuration: BuiltContext
     ) -> tuple[ContextApplication, ...]:
         return effective_context_applications(
             self._query.runtime_for(configuration).registry,

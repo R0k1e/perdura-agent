@@ -113,7 +113,7 @@ from perdura.kernel.context.plugin_commands import (
     ReleaseContextPlugin,
     apply_context_plugin_edit,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.security_commands import ContextSecretChanged
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
@@ -195,7 +195,7 @@ class ContextPluginAgentAccess(Protocol):
         lifecycle_operation_id: OperationId,
         session_id: str,
         command_id: CommandId,
-    ) -> ResolvedContext: ...
+    ) -> BuiltContext: ...
     async def im_setup_continuation_replay_profile_name(
         self,
         context_id: ContextId,
@@ -362,7 +362,7 @@ class ContextPluginUseCases:
 
         return await boundary_result(operation)
 
-    def _selection(self, configuration: ResolvedContext, name: PluginName):
+    def _selection(self, configuration: BuiltContext, name: PluginName):
         selected = next(
             (item for item in configuration.plugins if item.name == name), None
         )
@@ -427,8 +427,8 @@ class ContextPluginUseCases:
         lineage = await self._queries.lineage_for_held(state)
         # Closure can release materialized views while this read awaits the
         # lineage. Prepare the view immediately before the synchronous projection.
-        await self._queries.prepare_configuration(configuration)
-        selected, registry, owner, package = self._selection(configuration, name)
+        built = await self._queries.prepare_configuration(configuration)
+        selected, registry, owner, package = self._selection(built, name)
         units = registry.plugin_config_inheritance_units(name)
         effective = effective_context_plugin_configuration(
             configuration, name, inheritance_units=units
@@ -804,7 +804,7 @@ class ContextPluginUseCases:
         self,
         admission: OperatorIMSetupAdmission,
         state: ContextState,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         values: Mapping[str, JsonValue],
     ) -> None:
         authorize_operator_call(admission.call.call)
@@ -1050,7 +1050,7 @@ class ContextPluginUseCases:
         plugin_name: str,
         command_id: CommandId,
         receipt: CommandCommitReceipt,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         profile_name: str,
         values: Mapping[str, JsonValue],
         authenticated_profile: VerifiedMessagingProfile | None,
@@ -1255,7 +1255,7 @@ class ContextPluginUseCases:
     async def _write_held(
         self,
         state: ContextState,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         name: PluginName,
         request: ContextPluginConfigPatchRequest,
         key: IdempotencyKey,
@@ -1613,7 +1613,7 @@ class ContextPluginUseCases:
     async def _binding_held(
         self,
         state: ContextState,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         name: PluginName,
         request: ContextPluginBindingRequest,
         key: IdempotencyKey,

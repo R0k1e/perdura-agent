@@ -49,7 +49,7 @@ from perdura.infra.runtime.source_reconciliation import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.kernel.context.source_basis import entry_reads, maintained_entries
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import ChangedSource
@@ -129,7 +129,7 @@ class HostFileAuthority:
     """What this Context's code may reach, as its calls are checked."""
 
     policy: CurrentFilePolicy
-    configuration: ResolvedContext
+    configuration: BuiltContext
     filesystem: ContextFilesystemProjection
     boundary: ResolvedProcessBoundary
     compiled: CompiledRunSandboxProfile

@@ -157,6 +157,7 @@ def _acquire(
 ) -> CompiledRunSandboxProfile:
     return resolver(
         activation=activation,
+        configuration=activation.run.configuration,
         projection=_projection(tmp_path),
         runtime_root=tmp_path / "runtime",
         environment_root=tmp_path / "runtime",
