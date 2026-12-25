@@ -58,9 +58,15 @@ from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.context_tail import (
     MESSAGE_KIND,
     SETTLEMENT_KIND,
+    attachment_expression,
     fact_entry_id,
 )
-from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    WORK_IDLE_REMINDED,
+    DelegationSettled,
+    WorkIdleReminded,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -202,6 +208,8 @@ class InferenceFacts(BaseModel):
     # beyond it while this Host runs.
     permissions: tuple[str, ...] = ()
     granted: tuple[str, ...] = ()
+    # Each installed Skill that is not active, and when to use it.
+    inactive_skills: tuple[str, ...] = ()
     # Each MCP Handle the first code connects ahead, with its server and state.
     mcp_connected_ahead: tuple[str, ...] = ()
     # Memory found for this inference's input.
@@ -262,20 +270,28 @@ def _agent_section(state: ContextState, facts: InferenceFacts) -> str:
     """This Agent: its role, what ``me`` holds and what its code may do."""
 
     record = state.record
+    calls = {
+        f"{module.name}.{call.name}"
+        for module in facts.capabilities
+        for call in module.members
+    }
     text = f"[Agent]\nContext {record.context_id}, role {record.layer.value}."
     if record.layer is AgentRole.PERSONAL:
         text += _PERSONAL_PROTOCOL
-    elif any(
-        member.name == "agents.create"
-        for capability in facts.capabilities
-        for member in capability.members
-    ):
+    elif "agents.create" in calls:
         text += _HELPER_PROTOCOL
     parts = [text]
     if facts.plane is not None:
         parts.append("[Me]\n" + "\n".join(me_binding_lines(facts.plane)))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
+    if facts.inactive_skills and "skill.activate" in calls:
+        parts.append(
+            "[Skills not active]\n"
+            "Before work that one of these covers, call "
+            "`await skill.activate(name)` and read its instructions.\n"
+            + "\n".join(facts.inactive_skills)
+        )
     if facts.mcp_connected_ahead:
         parts.append(
             "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)
@@ -617,6 +633,17 @@ def _idle_reminder_view(state: ContextState, body: object) -> dict[str, object]:
     return {"idle_with_open_work": items}
 
 
+def _delegation_view(settled: DelegationSettled) -> dict[str, object]:
+    """The end of a delegated task, with the files it delivered as code opens them."""
+
+    view = settled.model_dump(mode="json")
+    if settled.outcome.attachments:
+        view["outcome"]["attachments"] = [
+            attachment_expression(item) for item in settled.outcome.attachments
+        ]
+    return view
+
+
 def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
@@ -639,6 +666,8 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
             "message_id": str(message_id),
             "body": _idle_reminder_view(state, body),
         }
+    if said.name == DELEGATION_SETTLED:
+        body = _delegation_view(DelegationSettled.model_validate(body))
     if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         payload_type = (
             DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned

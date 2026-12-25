@@ -1,0 +1,33 @@
+[change]
+schema_version = 2
+id = "two-tests-stop-waiting-out-the-clock"
+
+[change.source]
+kind = "human_direction"
+summary = "Found while shortening the local gate within the architecture consolidation plan approved 2026-12-23/24: one test waited out the whole Host stop bound and one slept twenty seconds to outlast a sibling."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized, as part of the approved architecture consolidation work, having slow tests wait for the event they check or a bound they set, without weakening what they prove."
+
+[change.contract]
+version = 1
+approved_base = "2bd3741600f8cbe449352b0bcc477fe1a5d027b4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Both tests prove what they proved with less waiting by the clock."
+acceptance = [
+  "The close still releases the Plugin view only after the held read ends, past the observer's bound.",
+  "The session holder uses its session only after its sibling has settled.",
+]
+
+[change.contract.autonomy]
+allowed = ["Change the two tests"]
+requires_confirmation = ["A change of a product bound"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Set the observer test's own stop bound and release the session holder by a file."

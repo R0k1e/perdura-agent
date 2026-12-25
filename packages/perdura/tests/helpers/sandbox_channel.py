@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
-from collections.abc import Callable
+import struct
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import anyio
@@ -12,10 +14,21 @@ import pytest
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     SANDBOX_CONNECTED,
     SANDBOX_READY,
+    AttachmentLimit,
     SandboxChannel,
 )
 
 type SandboxMessage = dict[str, Any]
+
+
+def sent_message(parts: Sequence[bytes | memoryview]) -> SandboxMessage:
+    """The message a sandbox queued on its writer, its attachments as bytes."""
+
+    payload_size, _attached = struct.unpack_from(">QQ", parts[0])
+    message = json.loads(bytes(parts[0])[16 : 16 + payload_size])
+    if len(parts) > 1:
+        message["attachments"] = [bytes(part) for part in parts[1:]]
+    return message
 
 
 class _ObservedReady(asyncio.Future[SandboxMessage]):
@@ -59,9 +72,10 @@ class StandInChannel:
         endpoint: socket.socket,
         *,
         on_message: Callable[[SandboxMessage], None],
-        on_end: Callable[[], None],
+        on_end: Callable[[Exception | None], None],
+        attachment_limits: Mapping[str, AttachmentLimit],
     ) -> StandInChannel:
-        del on_end
+        del on_end, attachment_limits
         self._endpoint = endpoint
         self.deliver = on_message
         loop = asyncio.get_running_loop()
@@ -76,7 +90,7 @@ class StandInChannel:
         self.opened.set()
         return self
 
-    def send(self, msg: SandboxMessage) -> None:
+    async def send(self, msg: SandboxMessage) -> None:
         self.sent.append(msg)
         self._sent_event.set()
         reply = None if self._responder is None else self._responder(msg)
@@ -99,4 +113,4 @@ class StandInChannel:
         return self.messages_of_type(message_type)[0]
 
 
-__all__ = ["SandboxMessage", "StandInChannel"]
+__all__ = ["SandboxMessage", "StandInChannel", "sent_message"]

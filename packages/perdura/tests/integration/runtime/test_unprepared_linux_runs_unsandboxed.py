@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from helpers.http_app import read_test_context_steps
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -106,13 +105,8 @@ async def test_linux_without_bwrap_stays_a_managed_process(
         )
         assert report == {"ran": True}
         context_id = ContextId(run.context_id)
-        steps = await read_test_context_steps(store_root, context_id)
-        run_id = steps[0].run_id
         sandbox_diagnostics = collect_diagnostic_bundle_sandbox(
-            store_root=store_root,
-            context_id=str(context_id),
-            run_id=str(run_id),
-            attempt=1,
+            store_root=store_root, context_id=str(context_id)
         )
         profile = next(
             item.content.decode()

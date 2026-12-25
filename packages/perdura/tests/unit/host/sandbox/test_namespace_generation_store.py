@@ -18,7 +18,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
     demoted_namespace_generation_dir,
     namespace_generation_dir,
-    namespace_generation_path,
 )
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_REVISION,
@@ -113,7 +112,10 @@ def test_code_generation_checks_claim_ownership_without_aliasing_legacy_runs(
     )
 
     legacy_manifest = json.loads(
-        namespace_generation_path(tmp_path, _CONTEXT_ID, "step-terminal").read_bytes()
+        (
+            namespace_generation_dir(tmp_path, _CONTEXT_ID, "step-terminal")
+            / "manifest.json"
+        ).read_bytes()
     )
     assert legacy_manifest["run_id"] == _RUN_ID
     assert "code_run_claim_id" not in legacy_manifest
@@ -204,8 +206,12 @@ def test_generations_are_immutable_and_selected_only_by_committed_references(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-2", b"two")
     )
 
-    assert namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-1").is_file()
-    assert namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-2").is_file()
+    assert (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-1") / "manifest.json"
+    ).is_file()
+    assert (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-2") / "manifest.json"
+    ).is_file()
     selected = _payload(store, (first,))
 
     assert selected is not None
@@ -226,9 +232,9 @@ def test_invalid_newest_manifest_falls_back_without_mixing_its_lanes(
     newer = store.write_generation(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-2", b"newer")
     )
-    namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-2").write_text(
-        "{}", encoding="utf-8"
-    )
+    (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-2") / "manifest.json"
+    ).write_text("{}", encoding="utf-8")
 
     selected = store.read(_CONTEXT_ID, _RUN_ID, (newer, older))
 
@@ -434,7 +440,9 @@ def test_unknown_reference_is_a_non_mutating_miss(tmp_path: Path) -> None:
     reference = store.write_generation(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-1", b"one")
     )
-    manifest_path = namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-1")
+    manifest_path = (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-1") / "manifest.json"
+    )
     before = manifest_path.read_bytes()
     wrong = reference.model_copy(
         update={"manifest_sha256": NamespaceManifestChecksum("0" * 64)}
@@ -458,7 +466,7 @@ def test_store_confines_opaque_context_and_run_identities(
     reference = store.write_generation(
         context_id, run_id, _manifest("terminal", b"value")
     )
-    path = namespace_generation_path(tmp_path, context_id, "terminal")
+    path = namespace_generation_dir(tmp_path, context_id, "terminal") / "manifest.json"
 
     assert tmp_path.resolve() in path.resolve().parents
     assert path.is_file()

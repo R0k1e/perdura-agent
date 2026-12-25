@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "sandbox-file-checks-cover-every-form"
+
+[change.source]
+kind = "human_direction"
+summary = "Member D11 (runtime internals: sandbox file calls) of the architecture consolidation plan approved 2026-12-23/24, in the sandbox line the plan records on 2026-12-25. Both interception layers stay. A probe of their calls found forms that neither checks: the C module behind `io`, hard links by ordinary code and named pipes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change and without a weaker isolation, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "c5ec4967d219e2094d7800c55c2f9ebd77b354ce" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "`_io.open`, `_io.FileIO`, `_io.open_code`, `os.link` and `os.mkfifo` meet the same check as the public form of the call, through the tables that exist."
+acceptance = ["Agent code, a library thread and a CodeRun narrower than its process cannot use these calls on a refused path.", "The import system reads modules as before and its reads are not recorded as the Agent's."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A test shows that the OS sandbox itself holds these calls and their C library forms inside its roots, in read-only and in workspace-write."
+acceptance = ["No attempt reads a protected home file or a private Host file, or changes a folder outside the roots."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The documentation says that a check inside the Python process is guidance and that the OS sandbox is the boundary."
+acceptance = ["The text about a CodeRun with narrower permissions names this limit."]
+
+[change.contract.autonomy]
+allowed = ["Restore the added names in the test helper that preserves the file functions"]
+requires_confirmation = ["Any lost feature", "Any wider access for Agent code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Route the unchecked forms through the existing checks, add the escape tests and correct the documentation."

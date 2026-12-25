@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
+from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.work.records import WorkParentRef, WorkPhase
 from perdura.primitive.identities import (
@@ -22,6 +23,10 @@ class DelegationOutcome(BaseModel):
     terminal_message_id: MessageId
     phase: WorkPhase
     cancellation: WorkCancellationOutcome | None = None
+    # The delivered files, in the delegator's own resources.
+    attachments: tuple[ResourceAttachment, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class DelegationRecord(BaseModel):

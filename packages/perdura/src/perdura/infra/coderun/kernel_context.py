@@ -8,6 +8,11 @@ from typing import Never
 from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import NetworkEgressPort
+from perdura.abi.execution.process_boundary import (
+    ProcessBoundaryKind,
+    ResolvedProcessBoundary,
+    SandboxMode,
+)
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import SyscallRequest
 from perdura.abi.execution.workdir import FileAccess
@@ -130,9 +135,12 @@ async def code_run_kernel_context(
     chain = contribution_owner_chain(
         context_lineage=tuple(node.context_id for node in configuration.lineage)
     )
-    boundary = resolve_boundary_for_mode(
-        runtime.process_boundary, policy.lineage.sandbox
-    )
+
+    def boundary_under(sandbox: SandboxMode) -> ResolvedProcessBoundary:
+        # A call may wait for a person before it starts its process, which runs
+        # in the sandbox in force then.
+        return resolve_boundary_for_mode(runtime.process_boundary, sandbox)
+
     runtime_root = context_runtime_root(root, context_id)
     environment_root = context_environment_root(root, context_id)
     media_inputs_root = context_media_inputs_root(root, context_id)
@@ -158,6 +166,13 @@ async def code_run_kernel_context(
     def compiled(
         policy: CurrentFilePolicy, *, publication_only: bool = False
     ) -> CompiledRunSandboxProfile:
+        boundary = boundary_under(policy.lineage.sandbox)
+        # A command joins the private home and temporary directory of its
+        # Context, as the code process does.
+        private_view = (
+            boundary.kind is ProcessBoundaryKind.BWRAP
+            and not boundary.isolation_released
+        )
         return runtime.profile.compile_for_owner(
             policy=policy,
             configuration=configuration,
@@ -165,11 +180,11 @@ async def code_run_kernel_context(
             runtime_root=runtime_root,
             environment_root=environment_root,
             media_inputs_root=media_inputs_root,
-            constructor_private_tmp=False,
+            constructor_private_tmp=private_view and not publication_only,
             runtime_ipc_root=None,
-            isolation_released=boundary.isolation_released and not publication_only,
+            isolation_released=not publication_only and boundary.isolation_released,
             publication_only=publication_only,
-            constructs_process_home=publication_only,
+            constructs_process_home=publication_only or private_view,
         )
 
     async def runtime_config(plugin_name: str) -> ToolRuntimeConfigServicePort:
@@ -215,7 +230,9 @@ async def code_run_kernel_context(
         shared_dir=filesystem.shared_root,
         settings=configuration.settings,
         effective_sandbox_profile=operations.services.sandbox_profile,
-        process_boundary=boundary,
+        process_boundary_resolver=lambda: boundary_under(
+            security.sandbox or runtime.configurations.security.sandbox
+        ),
         pending_signals=frozenset(),
         runtime_config_resolver=runtime_config,
         package_mcp_server_resolver=package_mcp_servers,

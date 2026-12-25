@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator
 
 import httpx
+from perdura.api.http.boundary import serialize_channel_events
+from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.channels import views
 from perdura.sdk import (
     Channel,
     ChannelEventKind,
@@ -86,6 +90,43 @@ async def test_event_schedule_query_uses_the_half_open_window() -> None:
     assert dict(requests[0].url.params) == {"since": "10.0", "until": "20.0"}
 
 
+async def test_a_quiet_channel_stream_delivers_its_next_message() -> None:
+    """The keepalives come from the serializer the Host answers with."""
+
+    message = views.ChannelMessageView.model_validate(_MESSAGE_PAYLOAD)
+
+    async def channel() -> AsyncGenerator[views.ChannelEvent]:
+        keepalive = views.ChannelEvent(kind=views.ChannelEventKind.KEEPALIVE)
+        yield keepalive
+        for cursor in ("cursor-1", "cursor-2"):
+            yield views.ChannelEvent(
+                kind=views.ChannelEventKind.MESSAGE,
+                data=message,
+                cursor=MessageLogCursor(cursor),
+            )
+            yield keepalive
+            yield keepalive
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        body = "".join([frame async for frame in serialize_channel_events(channel())])
+        return httpx.Response(
+            200, text=body, headers={"Content-Type": "text/event-stream"}
+        )
+
+    async with Client.connect(
+        "http://sdk.example", transport=httpx.MockTransport(handler)
+    ) as client:
+        opened = await client.channels.open_stream(
+            ContextId("ctx-1"), ChannelId("channel-1")
+        )
+        received = [event async for event in opened.unwrap()]
+
+    assert [(event.kind, event.cursor) for event in received] == [
+        (ChannelEventKind.MESSAGE, "cursor-1"),
+        (ChannelEventKind.MESSAGE, "cursor-2"),
+    ]
+
+
 async def test_connected_channel_and_event_capabilities_use_canonical_routes() -> None:
     requests: list[httpx.Request] = []
 
@@ -99,7 +140,6 @@ async def test_connected_channel_and_event_capabilities_use_canonical_routes() -
                     [
                         ("message", _MESSAGE_PAYLOAD),
                         ("message_updated", _UPDATED_MESSAGE_PAYLOAD),
-                        ("keepalive", None),
                     ]
                 )
             )
@@ -174,13 +214,10 @@ async def test_connected_channel_and_event_capabilities_use_canonical_routes() -
         for kind, payload in [
             (ChannelEventKind.MESSAGE, _MESSAGE_PAYLOAD),
             (ChannelEventKind.MESSAGE_UPDATED, _UPDATED_MESSAGE_PAYLOAD),
-            (ChannelEventKind.KEEPALIVE, None),
         ]:
             event = await anext(stream)
             assert event.kind is kind
-            assert event.data == (
-                None if payload is None else ChannelMessageView.model_validate(payload)
-            )
+            assert event.data == ChannelMessageView.model_validate(payload)
         await stream.aclose()
         assert await client.channels.mark_channel_seen(
             ctx,

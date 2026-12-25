@@ -637,7 +637,7 @@ directory, identity and reason, a file with its path and access, a web
 request with its method and URL, or a file watch with its folder and what
 Allow once covers for it. It offers Allow once, allow for this workspace,
 allow and never ask again, and deny with a message to the Agent; the two
-lasting choices carry a scope picker, and a command run as root offers only
+lasting choices carry a scope picker, and a `shell.sudo` command offers only
 Allow once and deny. Unanswered leavings of one CodeRun gather on the first card as
 a checklist whose unticked items are denied. Always allow keeps a file, network,
 plugin, or execution leaving on this machine until an operator revokes it, and

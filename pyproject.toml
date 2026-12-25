@@ -421,6 +421,9 @@ known-third-party = ["litellm"]
 # interpolation.
 "scripts/task_api_live_smoke.py" = ["S603"]
 ".github/ci/release/_release/distribution_isolation.py" = ["S603"]
+# generate_icons.py runs the workspace's Tauri CLI through npm with fixed
+# arguments and scratch paths it created itself.
+"apps/dashboard-desktop/scripts/generate_icons.py" = ["S603", "S607"]
 # Release tooling executes only fixed npm/uv commands and manifest-verified
 # absolute wheel paths; subprocesses are the public artifact proof boundary.
 ".github/ci/release/python_release.py" = ["S603", "S607"]
@@ -830,7 +833,6 @@ min_confidence = 80
 # the gate passes it on the command line. A second copy here would drift the
 # moment a package is renamed.
 exclude = [
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway_server.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py",
     "packages/perdura/src/perdura/kernel/vfs/port.py",

@@ -16,6 +16,7 @@ the next patched entrypoint a one-line change rather than three that can drift.
 
 from __future__ import annotations
 
+import _io
 import builtins
 import io
 import os
@@ -62,6 +63,11 @@ def snapshot_file_surface():
         getattr(os, "chflags", None),
         os.path.realpath,
         os.fchmod,
+        os.link,
+        os.mkfifo,
+        _io.open,
+        _io.FileIO,
+        _io.open_code,
     )
 
 
@@ -97,6 +103,11 @@ def restore_file_surface(originals) -> None:
         real_chflags,
         real_realpath,
         real_fchmod,
+        real_link,
+        real_mkfifo,
+        real_c_open,
+        real_c_fileio,
+        real_c_open_code,
     ) = originals
     builtins.open = real_open
     io.open = real_io_open
@@ -127,5 +138,10 @@ def restore_file_surface(originals) -> None:
     os.symlink = real_symlink
     os.path.realpath = real_realpath
     os.fchmod = real_fchmod
+    os.link = real_link
+    os.mkfifo = real_mkfifo
+    _io.open = real_c_open
+    _io.FileIO = real_c_fileio
+    _io.open_code = real_c_open_code
     if real_chflags is not None:
         os.__dict__["chflags"] = real_chflags

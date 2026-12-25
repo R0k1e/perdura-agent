@@ -251,7 +251,11 @@ from perdura.infra.runtime.instance_lifecycle import (
     InstanceLifecycle,
     _open_validated_instance_lifecycle,
 )
-from perdura.infra.runtime.instance_lock import InstanceLockHolder
+from perdura.infra.runtime.instance_lock import (
+    InstanceLockHolder,
+    declare_instance_stopping,
+    instance_lock_path,
+)
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.message_history import LocalMessageHistoryReads
 from perdura.infra.runtime.permission_rule_migration import (
@@ -365,11 +369,21 @@ class ShutdownClock:
         self._unwind_started_at: float | None = None
         self._provider_stop = ProviderStop()
         self._restart: HostRestart | None = None
+        self._on_stop: Callable[[], None] | None = None
+
+    def on_stop(self, declare: Callable[[], None]) -> None:
+        """Call ``declare`` once, when a stop without a new Host begins."""
+
+        self._on_stop = declare
+        if self._marked_at is not None and self._restart is None:
+            declare()
 
     def mark(self) -> None:
         self._provider_stop.set()
         if self._marked_at is None:
             self._marked_at = monotonic()
+            if self._on_stop is not None and self._restart is None:
+                self._on_stop()
 
     def stop_to_restart(self, reason: HostRestartReason, detail: str) -> None:
         """Stop this Host so a new one takes over; the first reason is kept.
@@ -675,6 +689,13 @@ async def _open_composed_application(
                 holder=holder,
             ) as inspection:
                 store_open.stop()
+                opening.shutdown_clock.on_stop(
+                    partial(
+                        declare_instance_stopping,
+                        instance_lock_path(paths.instance_dir),
+                        holder,
+                    )
+                )
                 async with _open_host_processes(
                     _ValidatedHost(
                         opening=opening,

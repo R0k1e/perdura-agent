@@ -529,7 +529,7 @@ class InteractionUseCases:
                     str(context_id),
                     content.request.goal_epoch,
                     message_id=str(reply.reply_to_message_id),
-                    once=reply.response.decision is ApprovalDecision.APPROVE,
+                    decision=reply.response.decision,
                     entries=sandbox_entries,
                 )
             if (

@@ -27,16 +27,16 @@ summary or expanded method description when used frequently and needed to avoid 
 secret collection, webhook, plugin authoring and Agent control flows retain a
 short purpose summary and callable names; their details live in manuals.
 Rare exceptions
-carry a guide at the point they apply, even if the explanation repeats on every
-occurrence of that exception. It states the case and applicable options without
+are explained by the text that reports them, even if the explanation repeats on
+every occurrence of that exception. It states the case and applicable options without
 choosing for the Agent. Manuals provide depth, complete parameters and examples;
 they are not the sole location of a prerequisite for correct use.
 
 A callable remains discoverable before its exact name is known because its
 capability family is named by a visible module and each module lists the exact
 Handle types reachable through its effective Tool, Handle-method return and declared pure Handle-attribute edges.
-Guide cannot be the sole discovery route for a callable that may be the first
-action. Capabilities, Guide, and `man()` all reuse the same effective
+A hint in a result cannot be the sole discovery route for a callable that may be
+the first action. Capabilities and `man()` both reuse the same effective
 `ToolDocsSnapshot`; none owns a copied signature or return schema.
 
 Every call these surfaces teach resolves against what the sandbox actually
@@ -149,7 +149,7 @@ available child needs it.
 
 The fixed order is primitives, me bindings, then the declared module order
 with alphabetic fallback and children. Reachability follows declared method and
-attribute return edges. Runtime guides and result/notice state remain separate
+attribute return edges. Result and notice state remain separate
 surfaces. Tests protect membership, the folded structure and `man()` signatures;
 prose stays editable. This names the available surface before code is written
 while keeping signatures and long instructions out of the static index.
@@ -487,8 +487,8 @@ every wait but a Page condition.
 a Page or Locator, `locator.wait_for`, `wait_for_url` and
 `wait_for_load_state` -- set by one check the Host makes of the wait's own
 condition inside the factory call, before the wait starts, and null for
-`wait_for_event`; a delivered result whose `held_at_start` is true carries one
-guide sentence saying the wake is not a new event. No live Playwright event,
+`wait_for_event`; a delivered result whose `held_at_start` is true was no new
+event, which `man()` says. No live Playwright event,
 element, JSHandle, or callback crosses the Agent boundary.
 
 The Page and the session are the same mechanism applied to Playwright's `Page`
@@ -641,20 +641,13 @@ and that is the only reshaping the projection or the presentation applies.
 A result Handle states the digest of its awaited value once, as
 `ResultCapability.result_digest`; the row of an awaited result and an Operation
 settlement delivered to the Inbox both state `result_gist` of the same value.
-The notice owner decides which state-bound next operation, if any, is attached
-as a guide. A tool-result notice for a terminal success has an empty guide; a
-delivered settlement of a succeeded Handle states the gist its awaited value
-declares and has no guide, and only one whose value is another Handle names
-it, by its bare type name and no more, because the Handle type's methods were
-taught when it first reached the Agent. An answered interaction's reply states
-the answer as the value awaiting its request Handle returns, and its guide
-names no read call; every interaction request,
+No advice is attached beside a result: a call's return value and the text of its
+error are all the Agent reads of it. An answered interaction's reply states
+the answer as the value awaiting its request Handle returns; every interaction
+request,
 browser wait factory, `spawn`, `shell.sudo` and `shell.external` declares
 `ToolReturnKind.ASYNC_HANDLE`, which `ContractRegistry` accepts only for a
 target whose `HandleSpec.result_read_later` registration derived.
-That first-reach guide is not minted for a Handle type whose every method the
-static catalog already names, which is read from projection membership
-(`static_catalog_named_handle_methods`), not by comparing rendered text.
 A successful call whose fact another Agent-visible item already carries is not
 admitted as a second notice: the registration narrows admission (`admit=`) and
 the tool-result fact is still minted and recorded. A successful `show` of an
@@ -709,16 +702,14 @@ its Handle's state and this notice's `gist` adds `content_chars`, the body's
 length after the call. Only an `OBSERVE` callable or a `SUPPRESS` Tool may
 return `None`.
 A projection returns data only; the common
-MessageTransformPipeline attaches the canonical envelope meta and renders the
-guide. `meta.at` is converted from the canonical timestamp exactly once using
+MessageTransformPipeline attaches the canonical envelope meta. `meta.at` is converted from the canonical timestamp exactly once using
 the recorded timezone policy.
 
 The full projection — how a canonical Message becomes agent-visible through
-the registered `guide → project` transform, the `meta`/`data`/`guide`
-boundary definitions, and the exactly-one-owner rule per tool — is owned by
+the registered projection, the `meta`/`data` boundary definitions, and the exactly-one-owner rule per tool — is owned by
 [`fact-to-mailbox-notice-pipeline.md`](fact-to-mailbox-notice-pipeline.md). In
-short: `meta` is kernel-owned envelope/routing state, `data` is owner-projected
-payload, and `guide` is owner-projected next-action prose. The callable
+short: `meta` is kernel-owned envelope/routing state and `data` is
+owner-projected payload. The callable
 contract derives the public tool identity and binds the owner at registration;
 startup validation probes each producer through the same transform. Rendering
 is the downstream LLM-adapter boundary and is not a Transform stage.
@@ -881,11 +872,9 @@ or a pydantic rendering.
   its CodeRun failure is built. An exception in the Agent's own code keeps its
   line, type and message.
 - An outcome-unknown result says the call may or may not have taken effect and
-  to check before retrying. Effect settlement on projects that status, its
-  sentence, and the unknown-outcome guide. Effect settlement off omits those
-  three. The recorded outcome stays `outcome_unknown`, a later result read
+  to check before retrying. The recorded outcome stays `outcome_unknown`, a later result read
   still raises `OperationOutcomeUnknown`, and an operation that never began
-  still reports that it did not start. Timed-out and failed guides stay.
+  still reports that it did not start.
 
 Secret values still pass exact redaction, but a value shorter than
 `MINIMUM_SUBSTRING_REDACTION_LENGTH` replaces only a whole text, never a
@@ -985,8 +974,8 @@ protected storage; a host for every port; or a leading argv of at least two
 arguments matched by whole arguments in the same directory. A command item
 includes the digest of its standard input, so a grant of one piped script does
 not cover another. A program that runs any code it is given is allowed once or
-for that exact command and input within the workspace. A command run as root is
-allowed only once.
+for that exact command and input within the workspace. A `shell.sudo`
+command is allowed only once.
 Requests that arrive while a card of the same CodeRun is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.
@@ -1037,7 +1026,9 @@ not plaintext export.
 working directory, frozen dotenv input, credential selection and secret
 bindings. They require `READ_WRITE` on the real environment plus the independent
 file, endpoint and secret requirements their effect reaches. `shell.sudo` uses
-the Task's filesystem and network namespaces with elevated credentials;
+the Task's filesystem and network boundary, or none under `full-access`, as the
+Host's account: on a root Host that is root, without the capabilities that would
+undo the boundary, and on any other Host it adds no right;
 `shell.external` runs as the Host identity, root on a root Host, through the
 ProcessBroker, outside the Task's Seatbelt or bwrap boundary and namespaces, in its admitted
 working directory, so the command may establish its own sandbox. Its required
@@ -1366,8 +1357,8 @@ waits for its terminal state. `complete(result=None, files=[], title=None)`
 completes active work and records the exact result version of each file it
 publishes. With no files it records fulfilment alone. Its result state has
 version, title, result, files, at and attachment selectors. A delegator that
-awaited the item reads the file names there without the selectors: its receipt
-already carries the files.
+awaited the item reads there, in place of the selectors, the path of its own
+copy of each file.
 The waiting CodeRun receives the first terminal fact after its recorded
 request position, or the already-terminal WorkItem's current result. Waiting
 on another Agent's WorkItem uses its owner's Context position. A delegator's
@@ -1418,6 +1409,9 @@ terminal state is delivered back once, keyed by the delegation identity and
 the terminal identity across Host restarts: a coroutine awaiting `item`
 receives it; otherwise the delegator is woken (Personal for a person's
 request), and the Dashboard shows the receipt under the original request.
+The delegator's ledger records its own copy of each delivered file with that
+state, so code opens the files whatever the task was delegated for, and the
+input that wakes the delegator names their paths.
 Follow-ups on the reply chain from the anchor reach the owning workspace
 without a Personal inference. Published attachments retain the bytes of the
 completion's exact version.

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "sandbox-sends-values-on-its-channel"
+
+[change.source]
+kind = "human_direction"
+summary = "Member D4c (runtime internals: sandbox process and IPC) of the architecture consolidation plan approved 2026-12-23/24, in the sandbox line the plan records on 2026-12-25: one mechanism per need. A sandbox and its Host have two ways to hand bytes over, their channel and shared memory; keep the channel."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "05d25c994dd695dae78b197a3799b2aa2a058fb6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Namespace dumps and restores, CodeRun arguments, CodeRun values and Operation results cross as raw bytes behind the JSON message that names them, on the one channel between a sandbox and its Host. No segment, journal, reclaim pass or shared-memory name exists."
+acceptance = ["A namespace dump, a restore, an argument, a value and an Operation result larger than the channel's buffers arrive whole.", "A buffer the Host already holds still crosses as its digest.", "A malformed attachment list ends only the sandbox that sent it.", "Namespace generations on disk keep their format."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Agent code reaches less than before: a sandbox has no shared-memory name, no shared directory under /dev/shm and no journal directory it may write."
+acceptance = ["Agent code in an isolated sandbox cannot create a named POSIX segment the Host or another sandbox can open.", "The compiled access holds no shared-memory grant."]
+
+[change.contract.autonomy]
+allowed = ["Delete tests whose only subject is a segment, its codec or its journal", "Replace a test that read a segment with one that reads the message", "Leave a launch field without effect until its owner drops it"]
+requires_confirmation = ["Any lost feature", "Any wider access for Agent code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Give the channel attachments, move the five transfers to it, then delete the segment store, its journal and its grants with an escape test."

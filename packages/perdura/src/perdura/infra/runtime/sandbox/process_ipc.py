@@ -14,7 +14,6 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,10 +29,6 @@ from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.sandbox import (
     AuthorizationWaitSuspended,
     SyscallHandlerStepAbort,
-)
-from perdura.abi.execution.sandbox_submission import (
-    SandboxSubmission,
-    SandboxSubmissionKind,
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -57,19 +52,18 @@ from perdura.abi.json import JsonValue
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.process.process_broker import ProcessBrokerLost
-from perdura.infra.runtime.sandbox.blob_store import BlobPurpose
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     parse_code_run_result,
 )
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelClosed
 from perdura.infra.telemetry import otel as observability_otel
+from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
 )
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     OperationId,
     StepId,
 )
@@ -189,51 +183,31 @@ def _to_syscall_json_value(value: object) -> JsonValue:
     return repr(value)
 
 
-def _message_sequence(msg: dict[str, Any]) -> int:
-    sequence = msg.get("execution_sequence")
-    if type(sequence) is not int or sequence < 1:
-        raise ValueError(
-            "process_ipc._message_sequence: execution message requires a "
-            f"positive sequence; type={msg.get('type')!r} actual={sequence!r}"
-        )
-    return sequence
-
-
 def _track_syscall_task(
     proc: SandboxProcess,
     task: asyncio.Task[None],
-    *,
-    sequence: int,
-    diagnostic: str | None = None,
+    diagnostic: str,
 ) -> None:
     proc._syscall_tasks.add(task)
-    proc._execution_sequence_tasks[sequence] = task
-    if diagnostic is not None:
-        task.set_name(diagnostic)
+    task.set_name(diagnostic)
 
     def _finalize(done_task: asyncio.Task[None]) -> None:
         proc._syscall_tasks.discard(done_task)
         if done_task.cancelled():
-            # Retain cancelled tasks so a later exec_result cannot overtake
-            # the cancellation silently.
             logger.warning(
-                "[sandbox.ipc] background task cancelled | task_id={} "
-                "| sequence={} | operation={}",
+                "[sandbox.ipc] background task cancelled | task_id={} | operation={}",
                 proc._runtime_identity,
-                sequence,
-                diagnostic or "unknown",
+                diagnostic,
             )
             return
         exc = done_task.exception()
         if exc is None:
-            proc._execution_sequence_tasks.pop(sequence, None)
             return
         logger.warning(
-            "[sandbox.ipc] background task failed | task_id={} | sequence={} "
-            "| operation={} | type={} | error={}",
+            "[sandbox.ipc] background task failed | task_id={} | operation={} "
+            "| type={} | error={}",
             proc._runtime_identity,
-            sequence,
-            diagnostic or "unknown",
+            diagnostic,
             type(exc).__name__,
             exc,
         )
@@ -252,8 +226,11 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 
     token = str(msg.get("submission_token"))
     ended = proc._code_run_ends.get(token)
-    if ended is not None:
-        ended.set()
+    if ended is None or ended.is_set():
+        # No CodeRun waits for this one, so nothing keeps what it attaches.
+        logger.debug("[sandbox.ipc] dropping a result nobody awaits | token={}", token)
+        return
+    ended.set()
 
     async def _resolve() -> None:
         preceding = tuple(proc._code_run_syscalls.get(token, ()))
@@ -261,20 +238,11 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         try:
             if preceding:
                 await asyncio.gather(*preceding, return_exceptions=True)
-            uid = msg.get("value_shm_uid")
-            value = (
-                await anyio.to_thread.run_sync(
-                    partial(
-                        proc._namespace_ipc_store.consume_python_value,
-                        str(uid),
-                        expected_purpose=BlobPurpose.FINISH_PAYLOAD,
-                        runtime_identity=proc._runtime_identity,
-                    )
-                )
-                if isinstance(uid, str) and uid
-                else None
+            attachments = msg.get("attachments", ())
+            result = parse_code_run_result(
+                msg,
+                value=PythonValueGraph(payload=attachments[0]) if attachments else None,
             )
-            result = parse_code_run_result(msg, value=value)
         except Exception as error:
             if future is not None and not future.done():
                 future.set_exception(error)
@@ -283,10 +251,7 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             future.set_result(result)
 
     task = asyncio.create_task(_resolve())
-    sequence = _message_sequence(msg)
-    _track_syscall_task(
-        proc, task, sequence=sequence, diagnostic=f"code_run_result token={token}"
-    )
+    _track_syscall_task(proc, task, f"code_run_result token={token}")
 
 
 def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -307,21 +272,12 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         step_id=msg.get("step_id"),
         operation_id=msg.get("operation_id"),
     ):
-        task = asyncio.create_task(
-            handle_syscall(proc, msg, submission=proc._exec_submission)
-        )
+        task = asyncio.create_task(handle_syscall(proc, msg))
     own_calls = proc._code_run_syscalls.get(str(msg.get("step_id")))
     if own_calls is not None:
         own_calls.add(task)
-    sequence = _message_sequence(msg)
     _track_syscall_task(
-        proc,
-        task,
-        sequence=sequence,
-        diagnostic=(
-            f"syscall_request sequence={sequence} "
-            f"operation_id={msg.get('operation_id')!r}"
-        ),
+        proc, task, f"syscall_request operation_id={msg.get('operation_id')!r}"
     )
 
 
@@ -331,36 +287,6 @@ def _handle_syscall_wait_abandoned(
     abandoned = proc._abandoned_waits.get(str(msg.get("operation_id")))
     if abandoned is not None:
         abandoned.set()
-
-
-def _handle_terminal_log(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    proc._pending_terminal_logs.append(msg)
-
-
-def _handle_shm_created(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    uid = msg.get("uid", "")
-    if uid:
-        proc.track_sandbox_blob(
-            str(uid),
-            purpose=(
-                msg.get("purpose") if isinstance(msg.get("purpose"), str) else None
-            ),
-            request_id=(
-                msg.get("request_id")
-                if isinstance(msg.get("request_id"), str)
-                else None
-            ),
-        )
-
-
-def _handle_shm_consumed(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    uid = msg.get("uid")
-    if not isinstance(uid, str) or not uid:
-        raise ValueError(
-            "process_ipc._handle_shm_consumed: expected a non-empty uid; "
-            f"task_id={proc._runtime_identity!r} actual={uid!r}"
-        )
-    proc.consume_projected_python_value(uid)
 
 
 def _handle_pending_response(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -415,22 +341,12 @@ def crash_all_pending(proc: SandboxProcess, crash: BaseException) -> None:
 
 _SYNC_RESPONSE_TYPES = frozenset(
     {
-        "load_ok",
-        "load_error",
-        "unload_ok",
-        "unload_error",
-        "exec_module_ok",
-        "exec_module_error",
         "dump_current_task_namespace_ok",
         "dump_current_task_namespace_error",
         "restore_current_task_namespace_ok",
         "restore_current_task_namespace_error",
         "observe_data_plane_namespace_ok",
         "observe_data_plane_namespace_error",
-        "prepare_code_runtime_ok",
-        "prepare_code_runtime_error",
-        "check_code_ok",
-        "check_code_error",
     }
 )
 
@@ -442,9 +358,6 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
     SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
-    "terminal_log": _handle_terminal_log,
-    "shm_created": _handle_shm_created,
-    "shm_consumed": _handle_shm_consumed,
 }
 
 
@@ -506,8 +419,10 @@ async def exit_watcher(
         returncode = None
         crash = crash_type(f"Sandbox process broker stopped: {error}")
     else:
-        crash = proc.cpu_ceiling_crash(returncode) or crash_type(
-            "Sandbox subprocess stopped", returncode=returncode
+        crash = (
+            proc.cpu_ceiling_crash(returncode)
+            or proc.refused_message_crash(returncode)
+            or crash_type("Sandbox subprocess stopped", returncode=returncode)
         )
     if proc._exit_watcher_task is None:
         return
@@ -571,21 +486,6 @@ def _require_syscall_field(msg: dict[str, Any], key: str, *, task_id: str) -> ob
     return value
 
 
-def _require_syscall_deadline(
-    msg: dict[str, Any], *, task_id: str, code_run: bool
-) -> float | None:
-    if code_run and msg.get("deadline_at") is None:
-        return None
-    raw_deadline = _require_syscall_field(msg, "deadline_at", task_id=task_id)
-    if isinstance(raw_deadline, bool) or not isinstance(raw_deadline, (int, float)):
-        raise ValueError(
-            "process_ipc.handle_syscall: syscall_request field 'deadline_at' must be "
-            f"a number; actual={raw_deadline!r} type={type(raw_deadline).__name__} "
-            f"operation_id={msg.get('operation_id')!r} task_id={task_id!r}"
-        )
-    return float(raw_deadline)
-
-
 def _validated_resolved_file_writes(
     msg: dict[str, Any], *, task_id: str
 ) -> tuple[CapturedFileWrite, ...]:
@@ -614,41 +514,21 @@ def _validated_resolved_file_writes(
     return validated
 
 
-async def handle_syscall(
-    proc: SandboxProcess,
-    msg: dict[str, Any],
-    *,
-    submission: SandboxSubmission | None = None,
-) -> None:
+async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     task_id = proc._runtime_identity
     wire_token = str(_require_syscall_field(msg, "step_id", task_id=task_id))
-    running_code = proc._code_run_submissions.get(wire_token)
-    if running_code is not None:
-        submission = running_code
-    elif submission is not None and str(submission.token) != wire_token:
-        raise ValueError("Sandbox syscall does not match the Host's active submission")
-    code_run_origin = (
-        CodeRunOperationOrigin(claim_message_id=MessageId(str(submission.token)))
-        if submission is not None
-        and submission.kind is SandboxSubmissionKind.CODE_RESOURCE
-        else None
-    )
+    submission = proc._code_run_submissions.get(wire_token)
+    if submission is None:
+        raise ValueError("Sandbox syscall does not match a running CodeRun")
     request = SandboxSyscallRequest(
         operation_id=OperationId(
             str(_require_syscall_field(msg, "operation_id", task_id=task_id))
         ),
         step_id=StepId(wire_token),
-        code_run_origin=code_run_origin,
-        deadline_at=(
-            None
-            if (
-                deadline := _require_syscall_deadline(
-                    msg, task_id=task_id, code_run=code_run_origin is not None
-                )
-            )
-            is None
-            else OccurredAt(deadline)
+        code_run_origin=CodeRunOperationOrigin(
+            claim_message_id=MessageId(str(submission.token))
         ),
+        deadline_at=None,
         name=SyscallName(str(_require_syscall_field(msg, "name", task_id=task_id))),
         tool_name=(str(msg["tool_name"]) if msg.get("tool_name") else None),
         invocation_key=(
@@ -687,7 +567,6 @@ async def handle_syscall(
         request.operation_id,
         request.name,
     )
-    proc._pending_operation_ids.add(str(request.operation_id))
 
     # AOP seam: parent this syscall's processing span under the task trace the
     # sandbox threaded through the exec message (trace_context), so sandbox
@@ -801,20 +680,27 @@ async def handle_syscall(
                             )
                         ),
                     )
-        projected_reply = await proc.project_syscall_reply(request, reply)
-        result_msg = projected_reply.model_dump(mode="json")
-        result_msg["type"] = "syscall_result"
-        send(proc, _normalize_syscall_result_message(result_msg))
+        async with (
+            proc._value_reply
+            if request.name == "operation.result.read"
+            else nullcontext()
+        ):
+            projected_reply, attachments = await proc.project_syscall_reply(
+                request, reply
+            )
+            result_msg = _normalize_syscall_result_message(
+                projected_reply.model_dump(mode="json")
+            )
+            result_msg["type"] = "syscall_result"
+            if attachments:
+                result_msg["attachments"] = attachments
+            await send(proc, result_msg)
         logger.debug(
             "[sandbox.syscall] operation_id={} result sent", request.operation_id
         )
         if step_abort is not None:
-            if str(request.step_id) in proc._code_run_futures:
-                await proc.abort_code(str(request.step_id), step_abort)
-            else:
-                proc.abort_current_step(step_abort)
+            await proc.abort_code(str(request.step_id), step_abort)
     finally:
-        proc._pending_operation_ids.discard(str(request.operation_id))
         proc._abandoned_waits.pop(str(request.operation_id), None)
 
 
@@ -862,7 +748,7 @@ def _syscall_boundary_error(
     )
 
 
-def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+async def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     channel = proc._channel
     if msg.get("type") == "syscall_result" and (proc._closing or channel is None):
         logger.debug(
@@ -873,4 +759,4 @@ def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         return
     if channel is None:
         raise SandboxChannelClosed("the sandbox has no open channel")
-    channel.send(msg)
+    await channel.send(msg)

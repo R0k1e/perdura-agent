@@ -5,21 +5,24 @@ A network leaving with approval never is refused before the effect runs, and
 that refusal is the policy failure the sandbox process sees.
 """
 
-import asyncio
-import json
 from queue import SimpleQueue
-from time import time
 
 import pytest
-from anyio import create_task_group, to_thread
+from anyio import Lock, create_task_group, to_thread
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
 )
+from helpers.sandbox_channel import sent_message
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
     OperationFailed,
     RecordedSyscallFailure,
@@ -154,10 +157,17 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             self._runtime_identity = "fixture-runtime"
             self._context_id = owner
             self._run_id = boundary.template.run_id
-            self._pending_operation_ids = set()
             self._abandoned_waits = {}
             self._code_run_ends = {}
-            self._code_run_submissions = {}
+            self._value_reply = Lock()
+            step = boundary.template.step_id
+            self._code_run_submissions = {
+                str(step): SandboxSubmission(
+                    kind=SandboxSubmissionKind.CODE_RESOURCE,
+                    token=SubmissionToken(str(step)),
+                    ordinal=0,
+                )
+            }
             self._on_syscall = Handler()
 
     process = TransportPeer()
@@ -169,16 +179,10 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         runtime_identity="fixture-runtime",
     )
     sandbox.current_step_id = boundary.template.step_id
-    sandbox.current_deadline_at = (
-        time()
-        + boundary.template.deadline_factory().remaining_seconds(
-            asyncio.get_running_loop().time()
-        )
-    )
-    queue: SimpleQueue[bytes] = SimpleQueue()
+    queue: SimpleQueue[list[bytes | memoryview]] = SimpleQueue()
     sandbox.channel_writer = queue
 
-    def receive_reply(_process: object, message: dict[str, object]) -> None:
+    async def receive_reply(_process: object, message: dict[str, object]) -> None:
         reply = SandboxSyscallReply.model_validate(
             {"operation_id": message["operation_id"], "outcome": message["outcome"]}
         )
@@ -188,7 +192,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
 
     async def host_transport() -> None:
         payload = await to_thread.run_sync(queue.get)
-        request = _JSON_OBJECT.validate_python(json.loads(payload))
+        request = _JSON_OBJECT.validate_python(sent_message(payload))
         await process_ipc.handle_syscall(process, request)
 
     async with create_task_group() as tasks:
