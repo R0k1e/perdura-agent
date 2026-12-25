@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-watch-test-reads-every-page"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: the file watch repair passes its own checks on a busy Linux machine."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the core closure's authorization to repair the file watch and its tests."
+
+[change.contract]
+version = 1
+approved_base = "75ef7738e0eafd048fa008033a29c343b926b4ae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The property test of a watched folder reads every page of a look, however few entries one page holds."
+acceptance = ["Pages of one entry read the same entries, and refuse the same ones, as an acquisition of each entry.", "The test does not depend on how fast the machine reads a folder."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the test ends a page early"]
+requires_confirmation = ["Changing what a watch reads or refuses"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Follow the rest of each page in the test, and compare pages of one entry too."
