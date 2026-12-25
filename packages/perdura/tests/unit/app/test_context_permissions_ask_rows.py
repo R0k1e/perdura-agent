@@ -21,7 +21,6 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
-    PluginBindingPermissionObject,
 )
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -143,9 +142,7 @@ async def test_an_inference_shows_the_rules_of_the_goal_it_was_admitted_for() ->
     assert await effective(InferenceAddress("turn")) == (["goal-0"], True)
 
 
-async def test_a_rule_can_name_each_context_its_packages_and_its_open_channels() -> (
-    None
-):
+async def test_a_rule_can_name_each_context_and_its_open_channels() -> None:
     root = held_context(ROOT, bindings=(binding(),))
     child = held_context(CHILD, parent_context_id=ROOT)
     opened = channel_rows(ChannelId("opened"))
@@ -164,17 +161,11 @@ async def test_a_rule_can_name_each_context_its_packages_and_its_open_channels()
     assert list(view.objects) == [
         AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
         ContextPermissionObject(instance_id=LOCAL_INSTANCE_ID, context_id=ROOT),
-        PluginBindingPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID, context_id=ROOT, package_name="target"
-        ),
         ContextPermissionObject(instance_id=LOCAL_INSTANCE_ID, context_id=CHILD),
         ChannelPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
             context_id=CHILD,
             channel_id=ChannelId("opened"),
-        ),
-        PluginBindingPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID, context_id=CHILD, package_name="target"
         ),
     ]
 

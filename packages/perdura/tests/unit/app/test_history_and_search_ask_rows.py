@@ -12,11 +12,6 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
     parse_context_request,
 )
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    SyscallResult,
-)
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.search_plane import SearchPlane
@@ -195,16 +190,8 @@ async def test_history_of_a_work_item_names_the_code_that_changed_it(
     context, inference = await _opened(tmp_path)
     await _ran(context, inference, "before", "")
     claim = await context.runs("creates", inference)
-    await context.calls(
-        claim,
-        str(CREATE_WORK),
-        {},
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        terminal_message_id=MessageId("report-created"),
-        terminal_at=OccurredAt(context.time),
-        result=SyscallResult(value={"work_item_id": "report", "context_id": str(OWN)}),
-    )
+    call = await context.calls(claim, str(CREATE_WORK), {})
+    await context.returns(call, {"work_item_id": "report", "context_id": str(OWN)})
     await context.ends(claim)
     await _ran(context, inference, "after", "")
 

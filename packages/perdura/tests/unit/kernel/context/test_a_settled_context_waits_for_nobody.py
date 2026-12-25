@@ -11,7 +11,7 @@ from helpers.conversation_rows import (
     PERSON,
     post,
 )
-from helpers.inbox_entries import inbox_entry
+from helpers.message_sends import message_send
 from helpers.work_rows import queued_inference, subscribes
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -37,7 +37,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.idle_rows import person_waits, work_at_hand
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import MESSAGE, context_of
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
+from perdura.kernel.delivery.models import DeliveryError, DeliveryErrorCategory
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.run.failure import RunFailure
@@ -110,8 +110,11 @@ async def test_only_an_open_failure_waits_for_the_person(tmp_path: Path) -> None
     [
         subscribes("rule", "item"),
         subscribes("rule", "item").model_copy(update={"paused": True}),
-        inbox_entry(
-            MessageId("not-sent"), source_context_id=CONTEXT, name=DELIVERY_ABANDONED
+        message_send(
+            "card",
+            error=DeliveryError(
+                category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="Refused"
+            ),
         ),
     ],
 )
