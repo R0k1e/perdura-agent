@@ -974,8 +974,8 @@ protected storage; a host for every port; or a leading argv of at least two
 arguments matched by whole arguments in the same directory. A command item
 includes the digest of its standard input, so a grant of one piped script does
 not cover another. A program that runs any code it is given is allowed once or
-for that exact command and input within the workspace. A command run as root is
-allowed only once.
+for that exact command and input within the workspace. A `shell.sudo`
+command is allowed only once.
 Requests that arrive while a card of the same CodeRun is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.
@@ -1026,7 +1026,9 @@ not plaintext export.
 working directory, frozen dotenv input, credential selection and secret
 bindings. They require `READ_WRITE` on the real environment plus the independent
 file, endpoint and secret requirements their effect reaches. `shell.sudo` uses
-the Task's filesystem and network namespaces with elevated credentials;
+the Task's filesystem and network boundary, or none under `full-access`, as the
+Host's account: on a root Host that is root, without the capabilities that would
+undo the boundary, and on any other Host it adds no right;
 `shell.external` runs as the Host identity, root on a root Host, through the
 ProcessBroker, outside the Task's Seatbelt or bwrap boundary and namespaces, in its admitted
 working directory, so the command may establish its own sandbox. Its required
@@ -1355,8 +1357,8 @@ waits for its terminal state. `complete(result=None, files=[], title=None)`
 completes active work and records the exact result version of each file it
 publishes. With no files it records fulfilment alone. Its result state has
 version, title, result, files, at and attachment selectors. A delegator that
-awaited the item reads the file names there without the selectors: its receipt
-already carries the files.
+awaited the item reads there, in place of the selectors, the path of its own
+copy of each file.
 The waiting CodeRun receives the first terminal fact after its recorded
 request position, or the already-terminal WorkItem's current result. Waiting
 on another Agent's WorkItem uses its owner's Context position. A delegator's
@@ -1407,6 +1409,9 @@ terminal state is delivered back once, keyed by the delegation identity and
 the terminal identity across Host restarts: a coroutine awaiting `item`
 receives it; otherwise the delegator is woken (Personal for a person's
 request), and the Dashboard shows the receipt under the original request.
+The delegator's ledger records its own copy of each delivered file with that
+state, so code opens the files whatever the task was delegated for, and the
+input that wakes the delegator names their paths.
 Follow-ups on the reply chain from the anchor reach the owning workspace
 without a Personal inference. Published attachments retain the bytes of the
 completion's exact version.

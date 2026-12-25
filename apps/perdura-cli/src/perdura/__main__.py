@@ -50,19 +50,23 @@ def _run(argv: list[str] | None) -> int:
             sys.argv[1:] if argv is None else argv,
             invocation_factory=DefaultCliInvocationFactory(),
         )
-    except InstanceLockUnavailable:
+    except InstanceLockUnavailable as error:
+        holder = error.diagnostic.current_holder
+        if holder is not None and holder.stopping:
+            message = (
+                f"The Host (pid {holder.pid}) has been stopping for longer than "
+                "a stop may take and still holds this Instance. End that "
+                "process, then start again."
+            )
+        else:
+            message = (
+                "This Instance is already in use. Stop its Host before "
+                "running an offline command. Configure a running Host in "
+                "Dashboard Settings, or execute a Run with "
+                "perdura run --connect <host-url> and its configured credentials."
+            )
         print(
-            json.dumps(
-                {
-                    "error": "INSTANCE_IN_USE",
-                    "message": (
-                        "This Instance is already in use. Stop its Host before "
-                        "running an offline command. Configure a running Host in "
-                        "Dashboard Settings, or execute a Run with "
-                        "perdura run --connect <host-url> and its configured credentials."
-                    ),
-                }
-            ),
+            json.dumps({"error": "INSTANCE_IN_USE", "message": message}),
             file=sys.stderr,
         )
         return 2
