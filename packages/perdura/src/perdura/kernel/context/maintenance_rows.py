@@ -12,7 +12,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_sections import ContextSegment, MessageEntry
 from perdura.kernel.context.context_tail import CODE_KIND, SETTLEMENT_KIND
-from perdura.kernel.context.message_entry import shown_entry
 from perdura.kernel.context.rows import (
     CODE_RUN,
     INFERENCE,
@@ -128,7 +127,7 @@ def _tail_holds(rows: RowReader, chars: int, *, read: bool) -> bool:
         or isinstance(row.entry, MessageEntry)
         or row.entry.kind not in {CODE_KIND, SETTLEMENT_KIND}
     ]
-    return bool(tail) and sum(len(shown_entry(rows, row).text) for row in tail) >= chars
+    return bool(tail) and sum(row.chars for row in tail) >= chars
 
 
 __all__ = [

@@ -56,13 +56,14 @@ from perdura.kernel.context.maintenance_rows import (
     idle_maintenance,
     maintenance_to_start,
 )
-from perdura.kernel.context.rows import context_of
+from perdura.kernel.context.rows import MESSAGE, context_of
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     SchedulePhase,
     SchedulePurpose,
     ScheduleRecord,
 )
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.models import ErrorCategory
@@ -304,6 +305,33 @@ async def test_closing_needs_an_owner_and_closed_does_not(tmp_path: Path) -> Non
         )
     )
     assert await _work(store) is None
+    await store.log.close()
+
+
+async def test_how_full_the_tail_is_is_known_without_its_messages(
+    tmp_path: Path,
+) -> None:
+    store = await _open(tmp_path, *CONVERSATION_ROWS)
+    for name in ("one", "two"):
+        await commit(store, MESSAGE_COMMANDS, POST_MESSAGE, post(name), command_id=name)
+    tail = (await store.read(read_sections)).tail
+    shown = sum(len(entry.text) for entry in tail)
+    assert len(tail) == 2
+    await store.step(
+        lambda tx: (
+            tx.put(_ended("first")),
+            # What a row no longer holds cannot be read.
+            tx.delete(*tx.all(MESSAGE)),
+        )
+    )
+
+    async def due(chars: int) -> object:
+        return await store.read(
+            lambda rows: idle_maintenance(rows, idle_seconds=60, min_tail_chars=chars)
+        )
+
+    assert await due(shown + 1) is None
+    assert await due(shown) == (MessageId("first-ended"), OccurredAt(65.0))
     await store.log.close()
 
 

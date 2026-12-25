@@ -87,7 +87,9 @@ def message_reference(
     """What the tail keeps of a Message; one the model could not read is refused."""
 
     shown = message_entry(context, posted)
-    return MessageEntry(id=shown.id, message_id=posted.message_id)
+    return MessageEntry(
+        id=shown.id, message_id=posted.message_id, chars=len(shown.text)
+    )
 
 
 def stored_entry(
@@ -102,7 +104,10 @@ def stored_entry(
             context_of(rows), posted
         ).model_copy(update={"version": entry.version}):
             held = MessageEntry(
-                id=entry.id, message_id=posted.message_id, version=entry.version
+                id=entry.id,
+                message_id=posted.message_id,
+                chars=len(entry.text),
+                version=entry.version,
             )
     return StoredContextEntry(segment=segment, order=order, entry=held)
 

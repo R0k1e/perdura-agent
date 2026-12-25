@@ -196,7 +196,8 @@ An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a
 webhook. `ContextCommandAdmission` asks for the rows the answering Inference will
 read (its configuration, the last Inference and turn, the notes, the prompt
-sections, current state and the inputs that wait) and for nothing else. When one
+sections with the Messages they show, current state and the inputs that wait)
+and for nothing else. When one
 is damaged, the input is refused as `records_invalid` and nothing is stored; the
 owner is not quarantined, and a damaged row outside that set blocks nothing. The
 sender reads the reason. An instant message or a mail is dropped, and its

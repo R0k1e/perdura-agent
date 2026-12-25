@@ -4,8 +4,9 @@ Agent context is a stored snapshot, not a replay. It is five ordered lists,
 one per section; a new fact is appended to the tail list in the transaction
 that commits it, and an Agent's edits are written back when the CodeRun that
 made them settles. An entry that shows a Message as it was posted is stored as
-that Message's id and gets its text from the Message's row; an entry the Agent
-rewrote holds its own text. Rendering reads only that snapshot and the current state of
+that Message's id and the length of its text, which it gets from the Message's
+row; an entry the Agent rewrote holds its own text. How full the tail is, and so
+whether idle Maintenance is due, is asked without reading a Message. Rendering reads only that snapshot and the current state of
 the Context's objects; it never scans or replays raw records. Raw records --
 every Message, CodeRun, Operation and WorkItem -- stay complete and indexed,
 and `me.history(refs=...)` reads them back, cursor-paged and never silently

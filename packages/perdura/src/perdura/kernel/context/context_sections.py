@@ -88,12 +88,17 @@ def entry_digest(kind: str, text: str, sources: tuple[str, ...]) -> str:
 
 
 class MessageEntry(BaseModel):
-    """An entry that shows a Message as it is: the Message's row holds its text."""
+    """An entry that shows a Message as it is: the Message's row holds its text.
+
+    ``chars`` is how long that text is, so that asking how full the list is
+    reads no Message.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(min_length=1, max_length=128)
     message_id: MessageId
+    chars: int = Field(ge=0)
     version: int = Field(default=0, ge=0)
 
 
@@ -105,6 +110,13 @@ class StoredContextEntry(BaseModel):
     segment: ContextSegment
     order: int = Field(ge=0)
     entry: ContextEntry | MessageEntry
+
+    @property
+    def chars(self) -> int:
+        """How long the text it shows is."""
+
+        entry = self.entry
+        return entry.chars if isinstance(entry, MessageEntry) else len(entry.text)
 
 
 class StateOverride(BaseModel):

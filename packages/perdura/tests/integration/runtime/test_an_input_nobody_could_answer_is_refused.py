@@ -101,7 +101,7 @@ async def _post(host: LaneHost, context_id: str, text: str, key: str) -> Respons
 
 @pytest.mark.parametrize(
     "kind",
-    [CONFIGURATION, CONFIGURATION_PART, INFERENCE, TURN, NOTE, SECTION_ENTRY],
+    [CONFIGURATION, CONFIGURATION_PART, INFERENCE, TURN, NOTE, SECTION_ENTRY, MESSAGE],
     ids=lambda kind: kind.name,
 )
 async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
@@ -135,7 +135,7 @@ async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
             await converse(host, workspace, "Readable again?")
 
 
-@pytest.mark.parametrize("kind", [INPUT, MESSAGE], ids=lambda kind: kind.name)
+@pytest.mark.parametrize("kind", [INPUT], ids=lambda kind: kind.name)
 async def test_a_damaged_row_that_no_answer_needs_blocks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind
 ) -> None:
