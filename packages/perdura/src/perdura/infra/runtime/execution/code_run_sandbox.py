@@ -179,7 +179,6 @@ class ResidentCodeRunExecutor:
                 claim,
                 CodeRunOutcome.INTERRUPTED,
                 code_run_interruption_detail(error),
-                started=True,
                 exception_type=code_run_death_type(error),
                 stopped_at=self._process.code_run_positions().get(token),
             )

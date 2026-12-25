@@ -1115,7 +1115,6 @@ class ContextLanes:
                 claim,
                 CodeRunOutcome.CANCELLED,
                 "The Context stopped or its goal changed before code execution",
-                started=True,
                 exception_type=None,
                 stopped_at=None,
             )
@@ -1458,7 +1457,6 @@ class ContextLanes:
                                         claim,
                                         CodeRunOutcome.INTERRUPTED,
                                         _start_failure_detail(error),
-                                        started=False,
                                         exception_type=None,
                                         stopped_at=None,
                                     )
@@ -1540,7 +1538,6 @@ class ContextLanes:
                     claim,
                     CodeRunOutcome.CANCELLED,
                     reason,
-                    started=True,
                     exception_type=None,
                     stopped_at=None,
                 )
@@ -1670,7 +1667,6 @@ class ContextLanes:
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
                                 active.cancellation_detail or stopped_detail,
-                                started=True,
                                 exception_type=None if cancelled else death,
                                 stopped_at=stopped_at,
                             )
@@ -1809,7 +1805,6 @@ class ContextLanes:
                         active.claim,
                         CodeRunOutcome.CANCELLED,
                         active.cancellation_detail or "",
-                        started=False,
                         exception_type=None,
                         stopped_at=None,
                     )
@@ -2003,7 +1998,6 @@ class ContextLanes:
                         claim,
                         CodeRunOutcome.INTERRUPTED,
                         _HOST_STOPPED,
-                        started=True,
                         exception_type=None,
                         stopped_at=positions.get(str(claim.claim_id)),
                     )

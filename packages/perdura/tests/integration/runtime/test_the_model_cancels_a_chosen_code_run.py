@@ -196,7 +196,6 @@ async def test_a_cancel_reaches_code_the_process_does_not_have_yet(
     cancelled = outcomes.pop(claim.claim_id)
     assert cancelled.outcome is CodeRunOutcome.CANCELLED, cancelled
     assert "model" in cancelled.detail, cancelled.detail
-    assert not cancelled.started
     # The last program ran in the process the cancelled code was meant for.
     assert [item.outcome for item in outcomes.values()] == [
         CodeRunOutcome.SUCCEEDED

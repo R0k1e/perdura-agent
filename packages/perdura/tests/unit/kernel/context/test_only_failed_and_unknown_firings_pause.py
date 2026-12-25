@@ -211,7 +211,7 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
     assert await ends(_SUCCEEDED) is None
 
     # Interrupted code that cannot have left an unknown change failed once.
-    assert await ends(_STOPPED, started=False) is None
+    assert await ends(_STOPPED) is None
     assert await ends(_STOPPED) is None
     assert await ends(_SUCCEEDED) is None
     assert await ends(_STOPPED, call="mail.list", effect=ToolEffect.OBSERVE) is None

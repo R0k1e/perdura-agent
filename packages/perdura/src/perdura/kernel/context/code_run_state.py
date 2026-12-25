@@ -551,8 +551,6 @@ class CodeRunSettlement(BaseModel):
     stopped_at: CodeRunStopPoint | None = None
     operations: tuple[CodeRunOperationSummary, ...] = ()
     progress: StepProgress | None = None
-    # False for a CodeRun that ended before any of its code could run.
-    started: bool = Field(default=True, exclude_if=lambda value: value)
     # The Host ended this CodeRun and its calls itself, in an orderly stop.
     stopped_by_host: bool = Field(default=False, exclude_if=lambda value: not value)
     # Whether this settlement reached the consecutive limit, or paused its
@@ -595,7 +593,6 @@ def ended_without_result(
     outcome: CodeRunOutcome,
     detail: str,
     *,
-    started: bool,
     exception_type: str | None,
     stopped_at: CodeRunStopPoint | None,
 ) -> CodeRunSettlement:
@@ -609,7 +606,6 @@ def ended_without_result(
         claim=claim,
         outcome=outcome,
         detail=detail,
-        started=started,
         exception_type=exception_type,
         stopped_at=stopped_at,
     )
