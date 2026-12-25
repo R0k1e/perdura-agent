@@ -118,7 +118,7 @@ class DashboardOperationView(_CodeRunView):
     requested_at: OccurredAt | None = None
     duration_ms: float | None = Field(default=None, ge=0)
     # Whether this Operation reached outside the Context with a mutating effect.
-    external_effect: bool = False
+    external_effect: bool
     # Messages it sent, in commit order.
     committed_message_ids: tuple[MessageId, ...] = ()
 

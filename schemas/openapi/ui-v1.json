@@ -11162,7 +11162,6 @@
             "title": "Error Summary"
           },
           "external_effect": {
-            "default": false,
             "title": "External Effect",
             "type": "boolean"
           },
@@ -11236,7 +11235,8 @@
           "name",
           "outcome",
           "certainty",
-          "args_excerpt"
+          "args_excerpt",
+          "external_effect"
         ],
         "title": "DashboardOperationView",
         "type": "object"

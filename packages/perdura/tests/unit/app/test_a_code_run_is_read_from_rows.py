@@ -18,6 +18,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunOrigin,
     DashboardCodeRunStatus,
     DashboardCodeRunView,
+    DashboardOperationView,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
@@ -140,3 +141,16 @@ def test_code_run_view_requires_non_null_wake_kind() -> None:
         DashboardCodeRunView.model_validate(payload)
     with pytest.raises(ValidationError):
         DashboardCodeRunView.model_validate({**payload, "wake_kind": None})
+
+
+def test_operation_view_requires_explicit_external_effect() -> None:
+    with pytest.raises(ValidationError):
+        DashboardOperationView.model_validate(
+            {
+                "operation_id": "op-1",
+                "name": "work.create",
+                "outcome": "succeeded",
+                "certainty": "terminal_result",
+                "args_excerpt": "{}",
+            }
+        )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.notice.agent_context import (
@@ -20,6 +21,7 @@ from perdura.kernel.execution.observation_deltas import (
     namespace_category_diff,
     step_namespace_change_counts,
     text_size,
+    variable_deltas_between,
 )
 
 
@@ -260,10 +262,14 @@ def test_step_namespace_change_counts_counts_variables_functions_and_handles() -
         handles=(handle,),
         variable_memory_total_bytes=28,
     )
-    assert step_namespace_change_counts(published, None) == StepNamespaceChangeCounts(
-        variables=1, functions=1, handles=1
-    )
     assert step_namespace_change_counts(
-        published, published
+        published, None, variable_deltas=variable_deltas_between(published, None)
+    ) == StepNamespaceChangeCounts(variables=1, functions=1, handles=1)
+    assert step_namespace_change_counts(
+        published,
+        published,
+        variable_deltas=variable_deltas_between(published, published),
     ) == StepNamespaceChangeCounts(variables=0, functions=0, handles=0)
+    with pytest.raises(TypeError):
+        step_namespace_change_counts(published, None)  # type: ignore[call-arg]
     assert handle_deltas_between(published, published) == ()
