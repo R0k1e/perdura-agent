@@ -117,6 +117,8 @@ class DashboardOperationView(_CodeRunView):
     source_line: Annotated[int, Field(gt=0)] | None = None
     requested_at: OccurredAt | None = None
     duration_ms: float | None = Field(default=None, ge=0)
+    # Whether this Operation reached outside the Context with a mutating effect.
+    external_effect: bool = False
     # Messages it sent, in commit order.
     committed_message_ids: tuple[MessageId, ...] = ()
 
@@ -142,7 +144,7 @@ class DashboardCodeRunView(_CodeRunView):
     inference_id: InferenceAddress | None
     subscription_id: SubscriptionId | None = None
     origin: DashboardCodeRunOrigin
-    wake_kind: DashboardCodeRunWakeKind | None = None
+    wake_kind: DashboardCodeRunWakeKind
     title: str | None
     head_call: str | None = None
     status: DashboardCodeRunStatus

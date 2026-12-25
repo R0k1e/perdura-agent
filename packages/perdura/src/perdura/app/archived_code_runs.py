@@ -16,7 +16,11 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
-from perdura.app.operation_views import operation_view, payload_excerpt
+from perdura.app.operation_views import (
+    is_internal_operation_name,
+    operation_view,
+    payload_excerpt,
+)
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
     DashboardCodeRunErrorView,
@@ -111,6 +115,7 @@ def _call_view(
         error_summary=call.error,
         source_line=call.source_line,
         duration_ms=call.duration_ms,
+        external_effect=not is_internal_operation_name(call.name),
         committed_message_ids=committed,
     )
 
