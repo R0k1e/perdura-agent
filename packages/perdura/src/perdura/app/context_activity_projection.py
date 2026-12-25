@@ -136,6 +136,7 @@ _UNSUCCESSFUL = frozenset(
         DashboardCodeRunStatus.FAILED,
         DashboardCodeRunStatus.CANCELLED,
         DashboardCodeRunStatus.INTERRUPTED,
+        DashboardCodeRunStatus.UNREADABLE,
     }
 )
 

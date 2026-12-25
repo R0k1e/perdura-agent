@@ -242,6 +242,7 @@ export function isSilentCodeRunDetailRow(row: ChannelFlowCodeRunDetailRow): bool
     row.changes.length === 0 &&
     row.status !== "failed" &&
     row.status !== "interrupted" &&
+    row.status !== "unreadable" &&
     row.status !== "queued" &&
     row.status !== "running"
   );

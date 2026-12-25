@@ -186,6 +186,52 @@ async def test_a_refusal_names_the_damaged_row(
             assert any(CODE_RUN.name in said and key in said for said in warned), warned
 
 
+async def test_the_lists_of_code_show_the_others_beside_a_damaged_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    script = [_COUNTS, "Counted.", _ADDS, "Added.", *["Noted."] * 4]
+    async with scripted_inference(root, monkeypatch, script):
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            await converse(host, workspace, "Count it")
+            await converse(host, workspace, "Add it")
+            state = await _state(host, workspace, lambda _: True, "the Context")
+            old, new = (str(run.code_run_id) for run in state.code_runs)
+            channel = operator_channel_id(ContextId(workspace))
+            base = f"/ui-api/v1/contexts/{workspace}"
+
+            async def shown(path: str) -> dict[str, dict[str, object]]:
+                page = await host.http.get(f"{base}/{path}")
+                assert page.status_code == 200, page.text
+                items = (item.get("code_run") or item for item in page.json()["items"])
+                return {
+                    item["code_run_id"]: item for item in items if "code_run_id" in item
+                }
+
+            with damaged_rows(root, workspace, CODE_RUN_SETTLEMENT.name, keys=(old,)):
+                for path in (
+                    "code-runs",
+                    f"channels/{channel}/activity",
+                    "activity?filter=all",
+                ):
+                    runs = await shown(path)
+                    damaged, sound = (
+                        runs[key].get("terminal") or runs[key] for key in (old, new)
+                    )
+                    assert damaged["status"] == "unreadable", path
+                    assert old in str(damaged["error"]), path
+                    assert sound["status"] == "succeeded", path
+                refused = await host.http.get(f"{base}/code-runs/{old}")
+                assert refused.status_code == 503, refused.text
+                assert refused.json()["detail"]["detail"]["record"] == {
+                    "kind": CODE_RUN_SETTLEMENT.name,
+                    "key": old,
+                }
+                sound = await host.http.get(f"{base}/code-runs/{new}")
+                assert sound.status_code == 200, sound.text
+
+
 _OPEN = (
     "first = await agents.create('Do the first')\n"
     "second = await agents.create('Do the second')\n"

@@ -51,6 +51,8 @@ class DashboardCodeRunStatus(StrEnum):
     INTERRUPTED = "interrupted"
     # It ended by asking for a new Inference to decide.
     NEEDS_DECISION = "needs_decision"
+    # It ended, and the stored row that says how is damaged.
+    UNREADABLE = "unreadable"
 
 
 @unique

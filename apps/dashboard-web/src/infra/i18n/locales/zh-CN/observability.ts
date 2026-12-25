@@ -326,6 +326,7 @@ export const zhCNObservability = {
       cancelled: "已取消",
       interrupted: "已中断",
       needs_decision: "需要决定",
+      unreadable: "无法读取",
     },
     statusFormLegend: {
       failed: "失败（斜纹、菱形）",

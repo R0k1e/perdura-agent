@@ -4501,7 +4501,8 @@
           "failed",
           "cancelled",
           "interrupted",
-          "needs_decision"
+          "needs_decision",
+          "unreadable"
         ],
         "title": "DashboardCodeRunStatus",
         "type": "string"

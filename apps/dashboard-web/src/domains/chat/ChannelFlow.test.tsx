@@ -317,6 +317,18 @@ describe("ChannelFlow — full activity", () => {
     expect(runningMarkup).toContain("step-group-status is-running");
     expect(runningMarkup).toContain("◐");
 
+    const unreadableMarkup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
+          codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "unreadable" }),
+        ]}
+      />,
+    );
+    expect(unreadableMarkup).toContain('data-group-status="interrupted"');
+
     const interruptedMarkup = fullActivityMarkup(
       <ChannelFlow
         messageRows={{ interactionContext }}

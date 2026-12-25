@@ -196,7 +196,9 @@ report's status and the `/health` answer unchanged.
 
 A read that the other rows still answer shows them and names the damaged one:
 `me.history()` and search over code list that CodeRun with `unreadable` in place
-of its code. The delegations of an Agent are brought up to date each on its own.
+of its code. The Dashboard's lists of code and activity show a CodeRun whose
+settlement is damaged with the status `unreadable`; its detail is refused by
+name. The delegations of an Agent are brought up to date each on its own.
 A damaged one is left alone and logged once by name, code that awaits it is
 refused by name, and the rest goes on.
 

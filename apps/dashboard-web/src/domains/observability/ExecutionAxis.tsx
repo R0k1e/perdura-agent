@@ -30,7 +30,8 @@ export type ExecutionAxisStatus =
   | "failed"
   | "cancelled"
   | "interrupted"
-  | "needs_decision";
+  | "needs_decision"
+  | "unreadable";
 
 export type ExecutionAxisItem = Readonly<{
   id: string;
@@ -97,10 +98,11 @@ const STATUS_LABEL_KEY: Record<ExecutionAxisStatus, TranslationKey> = {
   cancelled: "observability.executionAxis.status.cancelled",
   interrupted: "observability.executionAxis.status.interrupted",
   needs_decision: "observability.executionAxis.status.needs_decision",
+  unreadable: "observability.executionAxis.status.unreadable",
 };
 
 export function statusFormOf(status: ExecutionAxisStatus): StatusForm {
-  if (status === "failed" || status === "interrupted") return "failed";
+  if (status === "failed" || status === "interrupted" || status === "unreadable") return "failed";
   if (status === "cancelled") return "cancelled";
   if (status === "running" || status === "queued" || status === "waiting" || status === "cancelling") return "running";
   return "succeeded";

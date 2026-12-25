@@ -58,7 +58,7 @@ function CodeRunDetailRow({
   connectsToNextRow: boolean;
 }) {
   const failed = row.status === "failed";
-  const interrupted = row.status === "interrupted";
+  const interrupted = row.status === "interrupted" || row.status === "unreadable";
   const running = ACTIVE_CODE_RUN_STATUSES.has(row.status);
   const markClass = failed ? "fail" : interrupted ? "interrupted" : running ? "now" : "done";
   const markGlyph =

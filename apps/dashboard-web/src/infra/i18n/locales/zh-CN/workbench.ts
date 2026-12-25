@@ -65,6 +65,7 @@ export const zhCNWorkbench = {
       cancelled: "已取消",
       interrupted: "已中断",
       needs_decision: "需要决定",
+      unreadable: "无法读取",
     },
     operations: "操作",
     operationArgs: "参数",

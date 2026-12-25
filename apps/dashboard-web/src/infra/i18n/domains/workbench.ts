@@ -64,6 +64,7 @@ export const workbench = {
       cancelled: "Cancelled",
       interrupted: "Interrupted",
       needs_decision: "Needs a decision",
+      unreadable: "Cannot be read",
     },
     operations: "Operations",
     operationArgs: "args",

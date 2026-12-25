@@ -24,9 +24,9 @@ from perdura.app.application_boundary import BoundaryCallContext
 from perdura.app.card_lifecycle import card_lifecycle
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
-    code_run_fact,
     code_run_operations,
     find_code_run,
+    listed_code_run_fact,
     require_inference,
 )
 from perdura.app.context_activity_cursor import (
@@ -844,7 +844,7 @@ class _ScopedFacts:
                 ):
                     claim = str(operation.origin.claim_message_id)
                     for record in rows.where(CODE_RUN_RECORD, "claim", claim):
-                        return code_run_fact(rows, record)
+                        return listed_code_run_fact(rows, record)
             return None
 
         return await self._ask(source)

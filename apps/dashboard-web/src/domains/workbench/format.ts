@@ -28,6 +28,7 @@ const CODE_RUN_TONE: Readonly<Record<DashboardCodeRunStatus, StatusTone>> = {
   cancelled: "neutral",
   interrupted: "neutral",
   needs_decision: "wait",
+  unreadable: "neutral",
 };
 
 export function codeRunTone(status: DashboardCodeRunStatus): StatusTone {

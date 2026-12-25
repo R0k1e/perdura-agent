@@ -10,6 +10,7 @@ describe("codeRunTone", () => {
     ["cancelled", "neutral"],
     ["interrupted", "neutral"],
     ["needs_decision", "wait"],
+    ["unreadable", "neutral"],
   ] as const)("shows a %s CodeRun in the %s tone", (status, tone) => {
     expect(codeRunTone(status)).toBe(tone);
     expect(isFailedCodeRun(status)).toBe(tone === "danger");

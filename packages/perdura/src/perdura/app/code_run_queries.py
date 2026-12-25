@@ -20,7 +20,7 @@ from perdura.app.archived_code_runs import (
 )
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
-    code_run_fact,
+    listed_code_run_fact,
     require_code_run,
     require_inference,
 )
@@ -486,7 +486,9 @@ def _code_run_page(
             CODE_RUN_RECORD, RowPage(lookup=lookup, after=start, limit=limit + 1)
         )
     )
-    shown = tuple(code_run_fact(rows, record) for _number, record in page[:limit])
+    shown = tuple(
+        listed_code_run_fact(rows, record) for _number, record in page[:limit]
+    )
     return DashboardCodeRunPage(
         context_id=rows.context.context_id,
         inference_id=inference_id,

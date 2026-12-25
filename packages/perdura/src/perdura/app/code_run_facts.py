@@ -28,6 +28,7 @@ from perdura.kernel.context.rows import (
     TURN,
     context_of,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import InferenceAddress, RunId, WorkItemId
@@ -35,16 +36,16 @@ from perdura.primitive.identities import InferenceAddress, RunId, WorkItemId
 
 def find_code_run(rows: RowReader, code_run_id: str) -> CodeRunFact | None:
     record = rows.get(CODE_RUN_RECORD, code_run_id)
-    return None if record is None else code_run_fact(rows, record)
+    return None if record is None else listed_code_run_fact(rows, record)
 
 
 def require_code_run(rows: RowReader, code_run_id: str) -> CodeRunFact:
-    fact = find_code_run(rows, code_run_id)
-    if fact is None:
+    record = rows.get(CODE_RUN_RECORD, code_run_id)
+    if record is None:
         raise LookupError(
             f"CodeRun {code_run_id} is absent from Context {context_of(rows).context_id}"
         )
-    return fact
+    return code_run_fact(rows, record)
 
 
 def require_inference(
@@ -114,6 +115,28 @@ def code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
         status = DashboardCodeRunStatus.QUEUED
     else:
         status = DashboardCodeRunStatus.RUNNING
+    error = None if settlement is None else _settlement_error(settlement)
+    return _fact(rows, record, status, error, settlement)
+
+
+def listed_code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
+    """One CodeRun among others: a damaged settlement marks it as unreadable."""
+
+    try:
+        return code_run_fact(rows, record)
+    except StoredRowInvalid as damage:
+        if damage.kind != CODE_RUN_SETTLEMENT.name:
+            raise
+        return _fact(rows, record, DashboardCodeRunStatus.UNREADABLE, str(damage), None)
+
+
+def _fact(
+    rows: RowReader,
+    record: CodeRunRecord,
+    status: DashboardCodeRunStatus,
+    error: str | None,
+    settlement: CodeRunSettlement | None,
+) -> CodeRunFact:
     return CodeRunFact(
         context_id=context_of(rows).context_id,
         code_run_id=DashboardCodeRunId(str(record.code_run_id)),
@@ -128,7 +151,7 @@ def code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
         settled_message_id=record.settled_message_id,
         settled_at=record.settled_at,
         work_item_ids=record.work_item_ids,
-        error=None if settlement is None else _settlement_error(settlement),
+        error=error,
         execution_ms=code_ms(
             record, rows.get(CODE_RUN_ARCHIVE, str(record.code_run_id))
         ),
@@ -158,6 +181,7 @@ __all__ = [
     "code_run_figures",
     "code_run_operations",
     "find_code_run",
+    "listed_code_run_fact",
     "require_code_run",
     "require_inference",
 ]

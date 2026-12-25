@@ -38,7 +38,7 @@ function isRunningFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
 }
 
 function isInterruptedFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
-  return !row.folded && row.status === "interrupted";
+  return !row.folded && (row.status === "interrupted" || row.status === "unreadable");
 }
 
 /**

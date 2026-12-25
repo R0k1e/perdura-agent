@@ -227,6 +227,8 @@ def work_transitions(
 
 def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     settlement = fact.settlement
+    if fact.status is DashboardCodeRunStatus.UNREADABLE:
+        return DashboardCodeRunErrorView(summary=fact.error or fact.status.value)
     if settlement is None or fact.status in {
         DashboardCodeRunStatus.SUCCEEDED,
         DashboardCodeRunStatus.NEEDS_DECISION,

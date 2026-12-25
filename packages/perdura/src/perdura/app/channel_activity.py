@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from perdura.abi.plugin.events import MessageEventSource
 from perdura.app.channel_views import channel_reader, message_views
-from perdura.app.code_run_facts import code_run_fact
+from perdura.app.code_run_facts import listed_code_run_fact
 from perdura.app.code_run_views import code_run_view
 from perdura.contracts.dashboard.channels import (
     DashboardChannelActivityItem,
@@ -39,6 +39,7 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
 )
 from perdura.kernel.context.settled_code import settlement_of
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ChannelId,
@@ -118,7 +119,12 @@ def _carried_on_inference_id(
     rows: RowReader, input_name: str, input_body: object
 ) -> tuple[ChannelId | None, OperationId | None]:
     if input_name == CODE_RUN_SETTLED:
-        settled = settlement_of(rows, input_body)
+        try:
+            settled = settlement_of(rows, input_body)
+        except StoredRowInvalid as damage:
+            # The Inference that ran the code still says which Channel it was for.
+            record = rows.get(CODE_RUN_RECORD, damage.key)
+            return None, None if record is None else record.inference_id
         reply_channel: ChannelId | None = None
         if settled.conversation_reply_to is not None:
             reply_msg = rows.get(MESSAGE, str(settled.conversation_reply_to))
@@ -537,7 +543,7 @@ def _activity_items(
     )
     projected_messages = iter(message_views(rows, raw_messages))
     code_run_views = {
-        pos: code_run_view(rows, code_run_fact(rows, entry.record))
+        pos: code_run_view(rows, listed_code_run_fact(rows, entry.record))
         for pos, entry in enumerate(merged.entries)
         if isinstance(entry, _CodeRunEntry)
     }

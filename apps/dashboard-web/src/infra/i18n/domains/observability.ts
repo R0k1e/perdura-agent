@@ -329,6 +329,7 @@ export const observability = {
       cancelled: "Cancelled",
       interrupted: "Interrupted",
       needs_decision: "Needs decision",
+      unreadable: "Cannot be read",
     },
     statusFormLegend: {
       failed: "Failed (hatched, diamond)",
