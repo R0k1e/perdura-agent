@@ -1328,6 +1328,56 @@ describe("ChannelChatSurface", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps approvals present on first view ticked and leaves approvals joining an open card unticked", async () => {
+    const first = outsideWriteEvent("approval-1", "/outside/folder/a.md");
+    const second = outsideWriteEvent("approval-2", "/outside/folder/b.md");
+    const both = await renderApprovals([first, second]);
+    const initialBoxes = Array.from(both.container.querySelectorAll<HTMLInputElement>('.approval-checklist input[type="checkbox"]'));
+    expect(initialBoxes.map(box => box.checked)).toEqual([true, true]);
+    expect(both.container.querySelector("[data-decision='approve']")?.textContent).toBe("Allow the 2 ticked requests");
+    await act(async () => both.root.unmount());
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const fetch = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    const liveContext = { ...interactionContext, api: { ...interactionContext.api, fetch } };
+    const renderEvents = async (events: ChannelChatEventViewModel[]) => {
+      await act(async () => {
+        root.render(
+          <ControlledChatSurface
+            composer={buildComposer()}
+            emptyState={<p>Empty thread.</p>}
+            events={events}
+            heading={<strong>Default channel</strong>}
+            historyExhausted={false}
+            interactionContext={liveContext}
+            loading={false}
+            processingState="idle"
+            resetKey="job-1:task-1"
+          />,
+        );
+      });
+    };
+    await renderEvents([first]);
+    await renderEvents([first, second]);
+    const joinedBoxes = Array.from(container.querySelectorAll<HTMLInputElement>('.approval-checklist input[type="checkbox"]'));
+    expect(joinedBoxes.map(box => box.checked)).toEqual([true, false]);
+    expect(container.querySelector("[data-decision='approve']")?.textContent).toBe("Allow the 1 ticked request");
+    await act(async () => joinedBoxes[1]?.click());
+    expect(container.querySelector("[data-decision='approve']")?.textContent).toBe("Allow the 2 ticked requests");
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-decision='approve']")?.click());
+    const answers = Object.fromEntries(
+      fetch.mock.calls.map(call => {
+        const parsed = JSON.parse(String(call[1]?.body)) as { reply_to_message_id: string; response: Record<string, unknown> };
+        return [parsed.reply_to_message_id, parsed.response];
+      }),
+    );
+    expect(answers["approval-1"]).toMatchObject({ decision: "approve" });
+    expect(answers["approval-2"]).toMatchObject({ decision: "approve" });
+    await act(async () => root.unmount());
+  });
+
   it("offers a command run as root only once or deny", async () => {
     const event = outsideWriteEvent("approval-1", "/outside/folder/report.txt");
     const request = event.interactionRequest;

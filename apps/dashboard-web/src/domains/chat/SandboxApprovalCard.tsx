@@ -192,6 +192,9 @@ export function SandboxApprovalCard({ items, busy, submitted, error, onAnswer }:
   error: unknown;
   onAnswer: (answers: readonly SandboxApprovalAnswer[]) => void;
 }): ReactNode {
+  // Approvals already present at first view start ticked; any approval that
+  // joins an open card later arrives unticked so nothing appearing under the
+  // pointer can be allowed by accident.
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(items.map(item => item.event.messageId)));
   const [scopeKey, setScopeKey] = useState("item");
   const [denying, setDenying] = useState(false);

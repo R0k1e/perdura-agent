@@ -77,9 +77,9 @@ import asyncio
 outcomes = await asyncio.gather(
     shell.external(['/bin/echo', 'first-crate'], 'Count the first crate'),
     shell.external(['/bin/echo', 'second-crate'], 'Count the second crate'),
-    return_exceptions=True)
-print(outcomes)
-await me.dashboard.send('The crate count is finished', alert=True)
+)
+outputs = [outcome['stdout'].strip() for outcome in outcomes]
+await me.dashboard.send('Counted: ' + ', '.join(outputs), alert=True)
 """
 
 # A tailscale client that is signed out until the person completes the link it
@@ -491,12 +491,19 @@ async def test_approvals_of_one_call_are_decided_as_one_checklist(
         card = (
             page.get_by_role("article").filter(has=page.get_by_role("checkbox")).first
         )
-        await expect(card.get_by_role("checkbox")).to_have_count(2)
+        boxes = card.get_by_role("checkbox")
+        await expect(boxes).to_have_count(2)
+        # An approval joining an already-open card arrives unticked; tick every
+        # requested item before allowing both together.
+        for index in range(2):
+            await boxes.nth(index).check()
         await card.get_by_role(
-            "button", name=re.compile(r"^Allow the [12] ticked request")
+            "button", name="Allow the 2 ticked requests", exact=True
         ).click()
         await expect(
-            page.get_by_role("article").filter(has_text="crate count is finished")
+            page.get_by_role("article").filter(
+                has_text="Counted: first-crate, second-crate"
+            )
         ).to_be_visible()
 
 
