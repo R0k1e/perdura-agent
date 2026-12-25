@@ -247,6 +247,7 @@ class ContextSupervisor:
         )
         self._artifacts = artifacts
         self._clock = clock
+        self._abandoned_before = float(clock()) - _ABANDONED_SECONDS
         self._mailbox_capacity = mailbox_capacity
         self._command_timeout_seconds = command_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
@@ -265,7 +266,6 @@ class ContextSupervisor:
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
         self._opened_once = False
-        self._abandoned_before = float(clock()) - _ABANDONED_SECONDS
         # Contexts whose abandoned bytes this Host has discarded.
         self._swept: set[ContextId] = set()
 

@@ -326,8 +326,11 @@ commit with an unknown outcome. An expired timeout raises the standard
 `TimeoutError` in the Agent's code, which its own `except` can catch; an
 operation whose result is not known raises `OperationOutcomeUnknown`. A call
 stopped in flight is recorded `outcome_unknown`, because a cancelled provider
-has not been shown to have done nothing; a call refused before its provider
-ran is recorded `timed_out`. Leaving an `await` early, by `asyncio.timeout` or
+has not been shown to have done nothing; a call refused or cut before its
+start was committed is recorded `timed_out`. The limit covers the call's own
+admission as well as its provider; work that returns a Handle waits for its
+admission no longer than its `timeout=`, and has that time whole once it
+started. Leaving an `await` early, by `asyncio.timeout` or
 by cancelling the awaiting coroutine, stops only that wait; the Operation
 continues until `await h.cancel()` stops it. MCP call admission queues the
 request and returns its Handle with no wall clock; the queued remote call

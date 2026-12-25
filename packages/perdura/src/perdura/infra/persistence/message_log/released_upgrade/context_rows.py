@@ -16,7 +16,7 @@ from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.kernel.context import rows as kinds
 from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.rows import ContextTransaction
-from perdura.kernel.messaging.rows import RowKind, RowReader
+from perdura.kernel.messaging.rows import RowReader, StoredKind
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
@@ -113,8 +113,8 @@ class _Rows:
         self._owner = owner
         self.read = RowReader(store)
 
-    def put[RowT: BaseModel](self, kind: RowKind[RowT], body: StoredJson) -> RowT:
-        row = kind.adapter.validate_json(json.dumps(body))
+    def put[RowT: BaseModel](self, kind: StoredKind[RowT], body: StoredJson) -> RowT:
+        row = kind.parse(json.dumps(body))
         self.put_row(row)
         return row
 

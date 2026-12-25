@@ -184,16 +184,6 @@ class ContentAddressedResourceStore:
         )
         return data
 
-    def remove(self, digest: ResourceDigest) -> bool:
-        """Delete one digest's bytes; False when the store did not hold them."""
-
-        target = self.resolve_content_path(canonical_resource_locator(digest))
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            return False
-        return True
-
     def resolve_content_path(self, locator: ResourceStoreLocator) -> Path:
         validate_resource_locator(locator)
         candidate = (self._root / Path(str(locator))).resolve()

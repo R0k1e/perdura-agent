@@ -47,6 +47,7 @@ from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_fi
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
+    OperationId,
 )
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     seed_canonical_context_tree,
@@ -123,6 +124,7 @@ def _seed_runtime_diagnostic(
                 summary=summary,
                 context_id=ContextId(context_id),
                 inference_id=None if run_id is None else InferenceAddress(run_id),
+                operation_id=None if run_id is None else OperationId(run_id),
                 attempt=attempt,
                 provider=provider,
             )

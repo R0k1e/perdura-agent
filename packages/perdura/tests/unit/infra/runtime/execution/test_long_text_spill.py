@@ -135,10 +135,9 @@ def test_resolve_states_an_unavailable_body(tmp_path: Path) -> None:
     spilled = spill_json_value(text, repository=repository, created_at=OccurredAt(1.0))
     marker = parse_long_text_marker(spilled)
     assert marker is not None
-    assert marker.long_text.ref.digest is not None
-    repository.discard(frozenset({marker.long_text.ref.digest}))
+    without_the_body = _repository(tmp_path / "other")
 
-    resolved = resolve_json_value(spilled, repository=repository)
+    resolved = resolve_json_value(spilled, repository=without_the_body)
 
     assert isinstance(resolved, dict)
     unavailable = resolved[UNAVAILABLE_LONG_TEXT_KEY]

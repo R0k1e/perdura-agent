@@ -11,7 +11,6 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.attached_im_chat import set_rules
 from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
@@ -25,18 +24,14 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from helpers.tool_sandbox_lane_support import allow_instance_leavings
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
-from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
-)
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
@@ -225,7 +220,7 @@ async def test_a_cancel_remains_visible_after_resume(
 
         async def hold_authority_read(
             queries: ContextRuntimeQueries, context_id: ContextId
-        ) -> tuple[ContextState, CurrentFilePolicy]:
+        ) -> tuple[ContextNow, CurrentFilePolicy]:
             if str(context_id) == conversation.context_id and armed.is_set():
                 observing.set()
                 await release.wait()
@@ -323,26 +318,23 @@ async def test_a_cancel_remains_visible_after_resume(
 async def test_a_download_runs_on_after_its_process_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    elsewhere = NetworkEndpointPermissionObject(
-        instance_id=LOCAL_INSTANCE_ID,
-        namespace=NetworkNamespace.TASK,
-        host="unrelated.example",
-        port=443,
-    )
     with StreamingOrigin() as origin:
         async with _conversation(tmp_path, monkeypatch) as conversation:
+            await allow_instance_leavings(
+                conversation.host.http,
+                (("network", "unrelated.example:443"),),
+                idempotency_key="allow-elsewhere",
+            )
             await conversation.ask(
                 "start-the-sheet",
                 _start(origin.url("/gated?count=2&size=65536"), "None"),
             )
             started = await conversation.settled(1)
             assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
-            # Blocking an unrelated endpoint closes the idle process.
-            await set_rules(
-                conversation.host,
-                conversation.context_id,
-                {elsewhere: "none"},
-                key="block-elsewhere",
+            # The process holds what was always allowed when it started, so
+            # taking an unrelated address back closes the idle process.
+            await allow_instance_leavings(
+                conversation.host.http, (), idempotency_key="revoke-elsewhere"
             )
             await conversation.ask("look-again", "import os\nos.getpid() == first_pid")
             replaced = await conversation.settled(2)

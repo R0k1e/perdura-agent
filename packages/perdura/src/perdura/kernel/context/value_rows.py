@@ -2,7 +2,8 @@
 
 Bytes are written before the fact that names them. The row says they are
 committed: appending that fact puts it in the same transaction. A Context that
-opens keeps the bytes a row names and discards the others.
+opens keeps the bytes a row names and discards the others. A named body stays
+while its Context exists.
 """
 
 from __future__ import annotations

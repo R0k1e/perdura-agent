@@ -185,6 +185,12 @@ def test_a_command_steps_through_as_many_rows_whatever_the_store_holds() -> None
     assert steps(100) == steps(5_000)
 
 
+def test_a_kind_refuses_a_row_of_another_model() -> None:
+    for asked in (_TASK.key, _TASK.lookup_values):
+        with pytest.raises(TypeError, match=r"_Owner.*task"):
+            asked(_Owner(context_id="mine"))
+
+
 def test_a_large_call_result_is_one_file_and_its_row_reads_whole(
     tmp_path: Path,
 ) -> None:

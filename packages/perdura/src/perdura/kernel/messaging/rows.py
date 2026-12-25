@@ -10,10 +10,10 @@ what a Command costs depends on the rows it names, never on how many exist.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, ClassVar, NamedTuple, Protocol
+from typing import ClassVar, NamedTuple, Protocol
 
 from perdura.abi.notice.message import Message
 from perdura.kernel.messaging.message_log import StoredRowInvalid
@@ -39,6 +39,34 @@ def key_parts(key: str) -> tuple[str, ...]:
         _ESCAPED.sub(lambda found: "\0" if found[1] == "0" else found[1], part)
         for part in key.split("\0")
     )
+
+
+class StoredKind[RowT: BaseModel](Protocol):
+    """A kind as code that handles rows of any kind sees it.
+
+    It reads rows as what they are and takes any row to store, which it
+    refuses when the row is not one of its own.
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def models(self) -> tuple[type[RowT], ...]: ...
+
+    @property
+    def lookups(self) -> Container[str]: ...
+
+    @property
+    def body(self) -> object: ...
+
+    def key(self, row: BaseModel) -> str: ...
+
+    def lookup_values(self, row: BaseModel) -> tuple[tuple[str, str], ...]: ...
+
+    def parse(self, body: str) -> RowT: ...
+
+    def decode(self, key: str, body: str) -> RowT: ...
 
 
 @dataclass(frozen=True)
@@ -67,20 +95,30 @@ class RowKind[RowT: BaseModel]:
     def adapter(self) -> TypeAdapter[RowT]:
         return TypeAdapter(self.body)
 
-    def key(self, row: RowT) -> str:
-        return row_key(*self.identity(row))
+    def _own(self, row: BaseModel) -> RowT:
+        for model in self.models:
+            if isinstance(row, model):
+                return row
+        raise TypeError(f"{type(row).__name__} is no row of kind {self.name!r}")
 
-    def lookup_values(self, row: RowT) -> tuple[tuple[str, str], ...]:
+    def key(self, row: BaseModel) -> str:
+        return row_key(*self.identity(self._own(row)))
+
+    def lookup_values(self, row: BaseModel) -> tuple[tuple[str, str], ...]:
+        own = self._own(row)
         return tuple(
             (name, value)
             for name, value_of in self.lookups.items()
-            if (value := value_of(row)) is not None
+            if (value := value_of(own)) is not None
         )
+
+    def parse(self, body: str) -> RowT:
+        return self.adapter.validate_json(body)
 
     def decode(self, key: str, body: str) -> RowT:
         """Read one stored body, which must name the key it was stored under."""
 
-        row = self.adapter.validate_json(body)
+        row = self.parse(body)
         if self.key(row) != key:
             raise ValueError(
                 "A stored row's key does not name its body; "
@@ -92,7 +130,7 @@ class RowKind[RowT: BaseModel]:
 class KindTable:
     """The kinds of one store. A row model belongs to exactly one kind."""
 
-    def __init__(self, *kinds: RowKind[Any]) -> None:
+    def __init__(self, *kinds: StoredKind[BaseModel]) -> None:
         self.by_name = {kind.name: kind for kind in kinds}
         self._of_model = {model: kind for kind in kinds for model in kind.models}
         if len(self.by_name) != len(kinds) or len(self._of_model) != sum(
@@ -100,16 +138,16 @@ class KindTable:
         ):
             raise ValueError("A kind name or a row model is declared twice")
 
-    def __iter__(self) -> Iterator[RowKind[Any]]:
+    def __iter__(self) -> Iterator[StoredKind[BaseModel]]:
         return iter(self.by_name.values())
 
-    def named(self, name: str) -> RowKind[Any]:
+    def named(self, name: str) -> StoredKind[BaseModel]:
         kind = self.by_name.get(name)
         if kind is None:
             raise ValueError(f"A stored row has an unknown kind; kind={name!r}")
         return kind
 
-    def of(self, row: BaseModel) -> RowKind[Any]:
+    def of(self, row: BaseModel) -> StoredKind[BaseModel]:
         return self._of_model[type(row)]
 
 
@@ -154,7 +192,7 @@ class RowStore(Protocol):
     def delete(self, kind: str, key: str) -> None: ...
 
 
-def _decoded[RowT: BaseModel](kind: RowKind[RowT], stored: StoredRow) -> RowT:
+def _decoded[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) -> RowT:
     """The object of one stored row. Damage is no reason to refuse a Command."""
 
     try:
@@ -171,23 +209,23 @@ class RowReader:
     def __init__(self, store: RowStore) -> None:
         self._store = store
 
-    def get[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> RowT | None:
+    def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         stored = self._store.get(kind.name, row_key(*key))
         return None if stored is None else _decoded(kind, stored)
 
-    def number[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> int | None:
+    def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put."""
 
         stored = self._store.get(kind.name, row_key(*key))
         return None if stored is None else stored.number
 
-    def all[RowT: BaseModel](self, kind: RowKind[RowT]) -> tuple[RowT, ...]:
+    def all[RowT: BaseModel](self, kind: StoredKind[RowT]) -> tuple[RowT, ...]:
         """Every row of a kind. Only for a kind whose rows stay few."""
 
         return tuple(row for _number, row in self.page(kind, RowPage()))
 
     def where[RowT: BaseModel](
-        self, kind: RowKind[RowT], lookup: str, value: str
+        self, kind: StoredKind[RowT], lookup: str, value: str
     ) -> tuple[RowT, ...]:
         """The rows whose declared lookup has this value."""
 
@@ -196,7 +234,7 @@ class RowReader:
         return tuple(row for _number, row in self.page(kind, page))
 
     def figures[RowT: BaseModel, FiguresT: BaseModel](
-        self, kind: RowKind[RowT], model: type[FiguresT]
+        self, kind: StoredKind[RowT], model: type[FiguresT]
     ) -> tuple[FiguresT, ...]:
         """What a sum needs of every row of a kind, in no order, without a body."""
 
@@ -234,12 +272,12 @@ class RowReader:
         )
 
     @staticmethod
-    def _require_lookup[RowT: BaseModel](kind: RowKind[RowT], lookup: str) -> None:
+    def _require_lookup[RowT: BaseModel](kind: StoredKind[RowT], lookup: str) -> None:
         if lookup not in kind.lookups:
             raise ValueError(f"{kind.name!r} declares no lookup {lookup!r}")
 
     def page[RowT: BaseModel](
-        self, kind: RowKind[RowT], page: RowPage
+        self, kind: StoredKind[RowT], page: RowPage
     ) -> tuple[tuple[int, RowT], ...]:
         """One bounded page of rows, each with the number to continue from."""
 
@@ -310,6 +348,7 @@ __all__ = [
     "RowPage",
     "RowReader",
     "RowStore",
+    "StoredKind",
     "StoredRow",
     "Transaction",
     "key_parts",
