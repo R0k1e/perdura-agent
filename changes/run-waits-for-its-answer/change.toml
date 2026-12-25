@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "run-waits-for-its-answer"
+
+[change.source]
+kind = "agent_direction"
+summary = "Since the last release perdura run only creates a workspace and prints a receipt. It no longer waits for the work, states its answer or fails with it, although its help and the usage page still promise that."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed that perdura run waits through public reads until its Context has stopped, prints one result and exits as in the last release, without restoring Context goals. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "37fcac2b69b15844a3b630cfb165fc652a381015" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "perdura run waits, on a local Host and with --connect, until its Context runs nothing and waits for nothing of its own."
+acceptance = ["A run whose Agent left a timer, a background command or delegated work prints its result after that has ended and the Agent has read it.", "A failed Inference ends the run at once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "perdura run prints one JSON result and its exit status says how the work ended."
+acceptance = ["Standard output is one document with the last answer, the outcome, the error and the open question.", "The status is 0 when the work completed, 1 when it failed or its Context was closed, 2 when the Context could not be created or read, and 3 when it stopped before its end.", "With --non-interactive an open question ends the run with status 3.", "A Host that fails while closing, and a termination signal, still leave the result."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "perdura run --in personal hands the task to the existing Personal."
+acceptance = ["The task is one message to Personal, no Context is created and the result holds Personal's reply."]
+
+[change.contract.autonomy]
+allowed = ["Add a public read of whether a Context has stopped", "Change tests and test helpers"]
+requires_confirmation = ["Restoring Context goals, arguments or return shapes", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Read the stop through one public operation, build the command on it, and carry the released tests over on a real Host."
