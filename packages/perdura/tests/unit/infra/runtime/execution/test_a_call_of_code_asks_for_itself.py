@@ -11,7 +11,9 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.communication_state import with_messages
+from helpers.inbox_entries import inbox_entry
 from helpers.live_code_run import (
+    CODE_CLAIM,
     CODE_RUN,
     code_executor,
     with_operation,
@@ -21,11 +23,16 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    DeveloperDiagnostic,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallName,
 )
 from perdura.abi.execution.syscall_wait import bind_code_end
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -67,11 +74,14 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.conversation_projection import settle_awaited_inputs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import inherited_workspace_grants
+from perdura.kernel.inbox.models import InboxState
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
+from perdura.kernel.syscall.messages import SYSCALL_FAILED, SyscallSettledInError
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -591,3 +601,164 @@ async def test_a_card_in_flight_expires_when_its_call_ends(tmp_path: Path) -> No
     assert approval_still_applies(boundary.state, content, card.message_id)
     ended = _settled(boundary.state, OperationOutcome.CANCELLED)
     assert not approval_still_applies(ended, content, card.message_id)
+
+
+_READ = OperationId("read")
+_READ_RESULT = "operation.result.read"
+
+
+async def _in_flight(
+    tmp_path: Path, *, origin: MessageId = CODE_CLAIM
+) -> tuple[ContextState, PostedCommunicationMessage]:
+    """A call in flight that asked, and that the code of `origin` made."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    card = await _ask(
+        boundary,
+        code_executor(
+            boundary, _TOOL, operation_id=_CALL, phase=OperationPhase.EXECUTING
+        ),
+    )
+    call = boundary.state.operations.require(_CALL)
+    state = with_operation(
+        boundary.state,
+        call.model_copy(
+            update={"origin": CodeRunOperationOrigin(claim_message_id=origin)}
+        ),
+    )
+    return state, card
+
+
+def _reading(state: ContextState) -> ContextState:
+    """The running code awaits the call by reading its result."""
+
+    call = state.operations.require(_CALL)
+    read = call.model_copy(
+        update={
+            "operation_id": _READ,
+            "origin": CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
+            "request": call.request.model_copy(
+                update={
+                    "name": SyscallName(_READ_RESULT),
+                    "arguments": {"operation_id": str(_CALL)},
+                }
+            ),
+        }
+    )
+    operations = state.operations
+    return state.model_copy(
+        update={
+            "operations": operations.model_copy(
+                update={"operations": (*operations.operations, read)}
+            )
+        }
+    )
+
+
+def _arrives(
+    state: ContextState, card: PostedCommunicationMessage, message_id: str = "answer"
+) -> ContextState:
+    """The person's answer to the card becomes an input of the Context."""
+
+    answer = _answer(card, ApprovalDecision.APPROVE).model_copy(
+        update={"message_id": MessageId(message_id)}
+    )
+    entry = inbox_entry(
+        answer.message_id,
+        source_context_id=state.record.context_id,
+        channel_id=answer.channel_id,
+        body=answer,
+    )
+    communication = state.communication
+    arrived = state.model_copy(
+        update={
+            "communication": with_messages(
+                communication, (*communication.all_messages(), answer)
+            ),
+            "inbox": InboxState(entries=(*state.inbox.entries, entry)),
+        }
+    )
+    return settle_awaited_inputs(arrived, Message(meta=entry.frame.meta, data=answer))
+
+
+def _fails(state: ContextState, operation_id: OperationId) -> ContextState:
+    data = SyscallSettledInError(
+        operation_id=operation_id,
+        error=SyscallError(
+            category=SyscallErrorCategory.EXTERNAL,
+            code="ended",
+            developer=DeveloperDiagnostic(summary="It ended."),
+            agent_sentence="It ended.",
+            details={},
+        ),
+    )
+    meta = inbox_entry(
+        MessageId("failed"),
+        source_context_id=state.record.context_id,
+        name=str(SYSCALL_FAILED),
+    ).frame.meta
+    return settle_awaited_inputs(state, Message(meta=meta, data=data))
+
+
+def _readers(state: ContextState) -> list[str | None]:
+    return [
+        None if item.claimed_by is None else item.claimed_by.consumer_id
+        for item in state.inbox.entries
+    ]
+
+
+async def test_a_call_in_flight_takes_the_answers_to_its_cards(tmp_path: Path) -> None:
+    """Its code lives, so no answer is an input of the Agent, even if it fails."""
+
+    state, card = await _in_flight(tmp_path)
+    second = card.model_copy(update={"message_id": MessageId("second-card")})
+    communication = state.communication
+    state = state.model_copy(
+        update={
+            "communication": with_messages(
+                communication, (*communication.all_messages(), second)
+            )
+        }
+    )
+    answered = _arrives(_arrives(state, card), second, "second-answer")
+    assert _readers(answered) == [_CALL, _CALL]
+    assert _readers(_fails(answered, _CALL)) == [_CALL, _CALL]
+
+
+async def test_later_code_that_awaits_the_call_takes_the_answer(tmp_path: Path) -> None:
+    """The code that started the call ended; the running code reads its result."""
+
+    state, card = await _in_flight(tmp_path, origin=MessageId("ended-code"))
+    answered = _arrives(_reading(state), card)
+    assert _readers(answered) == [_READ]
+    # Code that stops waiting before the call ended leaves the answer to the Agent.
+    assert _readers(_fails(answered, _READ)) == [None]
+
+
+async def test_no_code_waits_so_the_answer_is_an_input_of_the_agent(
+    tmp_path: Path,
+) -> None:
+    state, card = await _in_flight(tmp_path, origin=MessageId("ended-code"))
+    assert _readers(_arrives(state, card)) == [None]
+
+
+async def test_the_answer_to_another_call_is_not_taken(tmp_path: Path) -> None:
+    state, card = await _in_flight(tmp_path)
+    assert isinstance(card.content, InteractionRequestContent)
+    other = card.model_copy(
+        update={
+            "message_id": MessageId("other-card"),
+            "content": card.content.model_copy(
+                update={"in_flight_operation_id": OperationId("another")}
+            ),
+        }
+    )
+    communication = state.communication
+    state = state.model_copy(
+        update={
+            "communication": with_messages(
+                communication, (*communication.all_messages(), other)
+            )
+        }
+    )
+    assert _readers(_arrives(_reading(state), other)) == [None]
