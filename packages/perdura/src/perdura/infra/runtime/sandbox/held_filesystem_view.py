@@ -1695,6 +1695,13 @@ class HostFilesystemResources:
                 ).identity,
                 FilesystemObjectExtent.EXACT,
             )
+        if process_home_has_host_lower(profile) and (
+            sandbox_profile_excludes_path(profile, path=path, op="read")
+            or any(boundary.refuses(path) for boundary in profile.file_refusals)
+        ):
+            # The process sees a mask, not the Host source. Select the existing
+            # Host publication/permission path before any open or creation.
+            return False
         if is_write:
             return True
 
@@ -1712,12 +1719,6 @@ class HostFilesystemResources:
                 entry.close()
 
         if process_home_has_host_lower(profile):
-            if sandbox_profile_excludes_path(profile, path=path, op="read") or any(
-                boundary.refuses(path) for boundary in profile.file_refusals
-            ):
-                # The process sees a mask, not the Host source. Select the
-                # existing Host publication/permission path before any open.
-                return False
             home = profile.process_home
             if home is None:
                 raise AssertionError("A Host lower requires its recorded home")
