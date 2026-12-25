@@ -37,6 +37,10 @@ class ShellRefusalKind(StrEnum):
     """A write the Host's system tree refused: the Task's view mounts it
     read-only for the ordinary Shell and ``shell.sudo`` alike."""
 
+    PROTECTED_PATH = "protected_path"
+    """A protected key or credential path: a command in the sandbox never opens
+    one, and an approved ``shell.external`` command does."""
+
 
 class ShellRefusalRoute(StrEnum):
     """The surface that does what a refused command could not."""

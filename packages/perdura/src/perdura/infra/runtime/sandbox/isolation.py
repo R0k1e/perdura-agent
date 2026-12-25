@@ -829,7 +829,9 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
             for path in profile.file_excluded_roots
         }
     ):
-        if private_home_hides_without_bind(profile, path):
+        if private_home_hides_without_bind(profile, path) or _behind_a_home_link(
+            profile, path
+        ):
             continue
         if any(
             Path(path).is_relative_to(root) for root in profile.file_scoped_roots
@@ -850,6 +852,24 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
         elif upper is not None or os.path.lexists(path):
             mounts.extend(["--ro-bind", os.devnull, path])
     return mounts
+
+
+def _behind_a_home_link(profile: SandboxProfile, path: str) -> bool:
+    """Whether a link in the private home stands above this spelling.
+
+    bwrap cannot bind through it. The path it leads to is excluded and hidden
+    under its own name.
+    """
+
+    home = profile.process_home
+    if home is None or not Path(path).is_relative_to(home.host_home):
+        return False
+    return any(
+        entry is not None and stat.S_ISLNK(entry.st_mode)
+        for parent in Path(path).parents
+        if parent != Path(home.host_home) and parent.is_relative_to(home.host_home)
+        for entry in (task_upper_entry(home, str(parent)),)
+    )
 
 
 def _resolve_file_refusals(
@@ -1653,6 +1673,11 @@ def _seatbelt_excluded_rules(profile: SandboxProfile) -> list[str]:
         *(
             f"(deny file-read* file-write* (subpath {_sbpl_string(path)}))"
             for path in excluded
+        ),
+        # An absent credential file stays absent to a program that looks for it.
+        *(
+            f"(allow file-read-metadata (literal {_sbpl_string(path)}))"
+            for path in sorted(_seatbelt_spellings(profile.file_excluded_files))
         ),
         *_SEATBELT_SYSTEM_CARVE_OUT_EXCEPTIONS,
     ]

@@ -23,6 +23,7 @@ from perdura.abi.execution.sandbox_policy import (
     command_text,
     path_is_protected,
     path_is_temporary,
+    path_lies_in,
     protected_path_roots,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
@@ -550,11 +551,10 @@ def classify_escalation(
         path, home=protected_home, instance_private_root=private
     )
     writing = requirement.level is PermissionLevel.READ_WRITE
-    if not writing:
-        protected = protected or any(
-            path == PurePath(root) or path.is_relative_to(PurePath(root))
-            for root in lineage.protected_read_roots
-        )
+    # A protected path may be a link: what it leads to is protected as well.
+    protected = protected or any(
+        path_lies_in(path, PurePath(root)) for root in lineage.protected_read_roots
+    )
     if protected and not writing:
         return EscalationKind.READ_PROTECTED
     inside = write_inside_sandbox(

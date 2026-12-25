@@ -379,6 +379,15 @@ def test_package_cache_is_the_current_contexts_runtime_root(
         assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
 
 
+_CREDENTIAL_FILES = (
+    ".netrc",
+    ".git-credentials",
+    ".docker/config.json",
+    ".codex/auth.json",
+    ".claude/.credentials.json",
+)
+
+
 @pytest.mark.parametrize("sandbox", _CONFINED)
 def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
     sandbox: SandboxMode,
@@ -389,6 +398,7 @@ def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
         str(_HOME / ".gnupg" / "pubring.kbx"),
         "/Library/Keychains/login.keychain-db",
         str(_PRIVATE / "api-token"),
+        *(str(_HOME / name) for name in _CREDENTIAL_FILES),
     )
     lineage = _lineage(sandbox=sandbox)
     for path in reads:
@@ -417,6 +427,32 @@ def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
     assert home_workspace.asks[0].kind is EscalationKind.READ_PROTECTED
     ordinary = _decide(_file("/etc/hosts"), lineage)
     assert ordinary.permits_effect
+
+
+def test_a_credential_file_is_protected_and_its_neighbours_are_not() -> None:
+    linked = str(_HOME / "dotfiles" / "netrc")
+    lineage = _lineage(sandbox=SandboxMode.WORKSPACE_WRITE).model_copy(
+        update={"protected_read_roots": (linked,)}
+    )
+
+    def asks(path: str, *, write: bool) -> list[EscalationKind]:
+        decision = resolve_context_permissions(
+            lineage,
+            (_file(path, write=write),),
+            goal_epoch=0,
+            agent_root=_AGENT,
+            workspace_root=_HOME,
+            personal_root=_PERSONAL,
+            home=_HOME,
+        )
+        return [ask.kind for ask in decision.asks]
+
+    for path in (linked, *(str(_HOME / name) for name in _CREDENTIAL_FILES)):
+        for write in (False, True):
+            assert asks(path, write=write) == [EscalationKind.READ_PROTECTED], path
+    for name in (".docker/daemon.json", ".codex/config.toml", ".claude/settings.json"):
+        for write in (False, True):
+            assert asks(str(_HOME / name), write=write) == [], name
 
 
 @pytest.mark.parametrize("sandbox", _MODES)

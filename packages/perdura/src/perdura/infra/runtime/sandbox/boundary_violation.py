@@ -31,6 +31,13 @@ which the Host root is mounted read-only. The refusal says so structurally, as
 ``ShellRefusalKind.READ_ONLY_SYSTEM_PATH``, and names ``shell.external``, which
 runs an approved command as the Host identity outside the Task's boundary, as
 the path that installs system software. No file permission lifts it.
+
+A protected key or credential path is a fifth. A command in the sandbox never
+opens one, whatever is allowed, so the refusal names the file and
+``shell.external`` as ``ShellRefusalKind.PROTECTED_PATH``. Some tools do not say
+which file they missed: git asks for a user name, codex and claude say that
+nobody is logged in. When the tool's own credential file is there and protected,
+the result names it as the likely cause.
 """
 
 from __future__ import annotations
@@ -85,6 +92,15 @@ _REFUSED_SOCKET_OPERATION = re.compile(
 # returns for a refused socket and what the syscall filter's default action
 # returns for a syscall it does not admit.
 _EPERM_MARKER = "Operation not permitted"
+
+# What a tool says when it could not open its credential file, without a path.
+_MISSED_CREDENTIAL: dict[str, re.Pattern[str]] = {
+    ".git-credentials": re.compile(r"could not read (?:Username|Password) for "),
+    ".codex/auth.json": re.compile(
+        r"Error checking login status: |Not logged in\. Run `codex login`"
+    ),
+    ".claude/.credentials.json": re.compile(r"Not logged in . Please run /login"),
+}
 
 
 def _first_marker_line(stderr: str) -> tuple[str, str, bool] | None:
@@ -209,6 +225,47 @@ def _withheld_guidance(denied_path: str) -> str:
     )
 
 
+def _refused_protected_path(
+    stderr: str, cwd: str, protected: Callable[[str], bool]
+) -> str | None:
+    """The first protected path a refusal in the diagnostics names.
+
+    Go programs, docker among them, spell the errno in lower case.
+    """
+
+    for line in stderr.splitlines():
+        for marker in _HARD_DENIAL_MARKERS:
+            for spelling in (marker, marker.lower()):
+                if spelling not in line:
+                    continue
+                path = _extract_denied_path(line, spelling, cwd)
+                if path is not None and protected(path):
+                    return path
+    return None
+
+
+def _protected_guidance(denied_path: str, *, named: bool) -> str:
+    found = "" if named else "The command names no file, but one it uses is hidden. "
+    return (
+        f"{found}Path {denied_path!r} is a protected key or credential path. No command "
+        "in this sandbox opens it. shell.external asks the person and runs the "
+        "approved command with it; name the file in its justification. Python's "
+        "open() of the path asks for that file alone."
+    )
+
+
+def _missed_credential(output: str, credential_files: tuple[str, ...]) -> str | None:
+    """The protected file a tool most likely missed, when it is there."""
+
+    for name, said in _MISSED_CREDENTIAL.items():
+        if said.search(output) is None:
+            continue
+        for path in credential_files:
+            if path.endswith("/" + name) and os.path.lexists(path):
+                return path
+    return None
+
+
 def _names_a_refused_socket_operation(stderr: str) -> bool:
     """Whether this failure reads as a socket the boundary refused.
 
@@ -263,6 +320,19 @@ def _syscall_guidance(
     )
 
 
+def _protected_evidence(
+    denied_path: str, writable_roots: tuple[str, ...], *, named: bool
+) -> dict[str, object]:
+    return {
+        "boundary_violation": True,
+        "writable_roots": list(writable_roots),
+        "denied_path": denied_path,
+        "refusal_kind": ShellRefusalKind.PROTECTED_PATH.value,
+        "route": ShellRefusalRoute.SHELL_EXTERNAL.value,
+        "guidance": _protected_guidance(denied_path, named=named),
+    }
+
+
 def detect_boundary_violation(
     *,
     exit_code: int | None,
@@ -276,6 +346,9 @@ def detect_boundary_violation(
     read_allowed: Callable[[str], bool] | None = None,
     withheld: Callable[[str], bool] | None = None,
     system_path: Callable[[str], bool] | None = None,
+    protected: Callable[[str], bool] | None = None,
+    credential_files: tuple[str, ...] = (),
+    stdout: str = "",
 ) -> dict[str, object] | None:
     """Report structural sandbox refusal evidence without inventing authority.
 
@@ -287,10 +360,21 @@ def detect_boundary_violation(
     Stderr is diagnostic evidence only; canonical permissions and automatic
     requests come from live authorization. ``system_path`` is the profile's
     judgement that a path is reached only through the read-only Host root, so
-    a read-only refusal there points to ``shell.external``.
+    a read-only refusal there points to ``shell.external``. ``protected`` says
+    which paths are protected key or credential paths, and ``credential_files``
+    are those a tool may miss without naming them.
     """
     if exit_code is None:
         return None
+    refused = (
+        None if protected is None else _refused_protected_path(stderr, cwd, protected)
+    )
+    if refused is not None:
+        return _protected_evidence(refused, writable_roots, named=True)
+    if exit_code != 0:
+        missed = _missed_credential(f"{stderr}\n{stdout}", credential_files)
+        if missed is not None:
+            return _protected_evidence(missed, writable_roots, named=False)
     marker_hit = _first_marker_line(stderr)
     if marker_hit is None:
         return None

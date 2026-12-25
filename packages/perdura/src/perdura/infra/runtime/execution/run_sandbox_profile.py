@@ -44,6 +44,7 @@ from perdura.infra.persistence.instance.store_layout import instance_api_token_p
 from perdura.infra.runtime.sandbox.access_profile import (
     access_seed_from_sandbox,
     base_sandbox_profile,
+    confined_protected_files,
     confined_protected_roots,
     runtime_process_home,
 )
@@ -673,11 +674,10 @@ class ContextRunSandboxProfileResolver:
                 "network": policy.lineage.network,
                 # Spellings and resolved paths, appended after the base
                 # profile so a symlink does not drop the name the user sees.
-                # ``~/.git-credentials`` is not a protected path. A protected
-                # path that already sits inside a scoped root is not repeated
-                # as a hard exclusion: the scoped denial hides it except the
-                # Host's grants, and the runtime cache under ``_instance`` is
-                # one of those grants. A second denial of the whole directory
+                # A protected path that already sits inside a scoped root is not
+                # repeated as a hard exclusion: the scoped denial hides it
+                # except the Host's grants, and the runtime cache under
+                # ``_instance`` is one of those grants. A second denial of the whole directory
                 # would hide the bootstrap config and the process would exit
                 # before it connected. The API token is not a grant.
                 "file_excluded_roots": tuple(
@@ -697,6 +697,11 @@ class ContextRunSandboxProfileResolver:
                             ),
                         )
                     )
+                ),
+                "file_excluded_files": tuple(
+                    path
+                    for path in confined_protected_files(self.host_environment, facts)
+                    if _outside_scoped_roots(path, profile.file_scoped_roots)
                 ),
                 "runtime_ro_paths": tuple(
                     dict.fromkeys(
@@ -739,6 +744,7 @@ class ContextRunSandboxProfileResolver:
                         "file_excluded_roots": tuple(
                             str(root) for root in excluded_roots
                         ),
+                        "file_excluded_files": (),
                         # Publication of this exact Host-owned source is not
                         # permission to read it. Its protected-read requirement
                         # still waits for current policy authorization.

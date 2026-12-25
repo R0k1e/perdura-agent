@@ -291,8 +291,10 @@ split, not a second Agent-facing path form.
 
 The sandbox mode is the authority for which paths a confined run may read
 and write. A confined run reads the home except the protected paths
-(`~/.ssh`, `~/.aws`, `~/.gnupg`, the system keychains, and the instance
-`_instance` directory). `read-only` writes the agentdir, the current
+(`~/.ssh`, `~/.aws`, `~/.gnupg`, the system keychains, the instance
+`_instance` directory, and the credential files `~/.netrc`,
+`~/.git-credentials`, `~/.docker/config.json`, `~/.codex/auth.json` and
+`~/.claude/.credentials.json`). `read-only` writes the agentdir, the current
 context's package cache, and `/tmp`. `workspace-write` also writes the
 workspace and the Personal directory. Leaving that boundary asks when the
 approval policy is on-request. There is no directory attachment table or
@@ -317,8 +319,25 @@ leaving. A write under the Host home is never in the profile on the Host side.
 A crossing that leaves the sandbox asks when the approval policy is on-request
 and is refused when the policy is never. On approval the Host performs that
 I/O in the same step. The frozen OS profile is not mutated.
-Always allow is stored on the instance. `~/.git-credentials` is not a
-protected path. On Linux, `~/.local/share/keyrings` and `~/.local/share/kwalletd` are hard
+Always allow is stored on the instance. `abi.execution.sandbox_policy` holds the
+one list of protected home paths; the permission policy, the OS profile and the
+Linux home masks read it. A protected path is the same path under its link
+target, and on macOS in any letter case and under `/System/Volumes/Data`. A hard
+link the person made elsewhere is another path; a Task cannot make one. A file
+that is created or replaced later stays protected, because the rule names the
+path. A replacement by rename is a write of the path.
+
+A credential file is protected alone: its folder and its neighbours keep the
+ordinary rule. Whether it exists, its size and its times are read without a
+question, because libraries look for `~/.netrc` before each request, and reading
+an absent one fails as absent. The Linux mask of a file is one that cannot be
+opened, also where the Host has none.
+
+An approval performs Host I/O and never opens the path to a native process. A
+shell command stopped at a protected path settles as a refusal of kind
+`protected_path`, which names the path and `shell.external`. git, codex and
+claude do not always name the file they missed: when their message says that no
+login was found and their file exists, the refusal names that file. On Linux, `~/.local/share/keyrings` and `~/.local/share/kwalletd` are hard
 exclusions; a root Host also excludes its system credential files, listed in
 [code-act execution](code-act-execution.md), and a Task's `XDG_CACHE_HOME` is
 `/tmp`. Linux shell listing omits denied names. A macOS shell listing can still show names, because Seatbelt

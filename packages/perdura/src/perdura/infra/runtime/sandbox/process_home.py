@@ -676,6 +676,8 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
 
     A live Host symlink or a later Host directory cannot replace these lexical
     entries. All mutations stay below a no-follow descriptor of the Task upper.
+    A folder above a mask that the Host has as a link is kept as that link, as
+    it is now: what it leads to has its own mask.
     """
     home = profile.process_home
     if home is None or not process_home_has_host_lower(profile):
@@ -690,6 +692,7 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
         },
         key=lambda root: len(root.parts),
     )
+    files = {Path(path) for path in profile.file_excluded_files}
     selected: list[Path] = []
     for root in roots:
         if not any(root.is_relative_to(parent) for parent in selected):
@@ -706,17 +709,30 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
                     raise ProcessHomeUnavailable("Home mask is not a canonical child")
                 final = index == len(parts) - 1
                 lower_name = base.joinpath(*parts[: index + 1])
-                if not final and lower_name.is_symlink():
-                    raise ProcessHomeUnavailable(
-                        "Home mask ancestor needs a fixed native source"
-                    )
                 try:
                     entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
                 except FileNotFoundError:
                     entry = None
+                if not final and lower_name.is_symlink():
+                    if entry is None or stat.S_ISLNK(entry.st_mode):
+                        if entry is not None:
+                            os.unlink(name, dir_fd=descriptor)
+                        os.symlink(lower_name.readlink(), name, dir_fd=descriptor)
+                        break
                 if entry is not None and stat.S_ISLNK(entry.st_mode):
                     os.unlink(name, dir_fd=descriptor)
                     entry = None
+                if entry is None and final and root in files:
+                    # A program meets a file it may not open, not a folder.
+                    os.close(
+                        os.open(
+                            name,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                            0o000,
+                            dir_fd=descriptor,
+                        )
+                    )
+                    break
                 if entry is None:
                     os.mkdir(name, mode=0o700, dir_fd=descriptor)
                     entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)

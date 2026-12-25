@@ -19,6 +19,12 @@ from perdura.abi.execution.sandbox import (
     SandboxProcessHome,
     SandboxProfile,
 )
+from perdura.abi.execution.sandbox_policy import (
+    LINUX_KEYRING_DIRECTORIES,
+    MACOS_KEYCHAIN_DIRECTORY,
+    PROTECTED_HOME_DIRECTORIES,
+    PROTECTED_HOME_FILES,
+)
 from perdura.abi.execution.workdir import PROCESS_HOME_DIRECTORY, FileAccess
 from perdura.infra.runtime.sandbox.filesystem_facts import FilesystemFacts
 from perdura.infra.runtime.sandbox.isolation import (
@@ -30,11 +36,6 @@ from pydantic import BaseModel, ConfigDict
 
 _HOST_ROOT = "/"
 _HOME_ENV = "HOME"
-_MACOS_KEYCHAIN_DIRECTORY = "Library/Keychains"
-_LINUX_KEYRING_DIRECTORIES = (
-    ".local/share/keyrings",
-    ".local/share/kwalletd",
-)
 # A root Host's Task holds the Host's own uid, so file modes do not keep it
 # from the system's credential stores; these are masked instead.
 _ROOT_HOST_SYSTEM_CREDENTIAL_PATHS = (
@@ -51,13 +52,6 @@ _XDG_CONFIG_HOME_ENV = "XDG_CONFIG_HOME"
 _GIT_GLOBAL_CONFIG_FILE = ".gitconfig"
 _XDG_DEFAULT_CONFIG_DIRECTORY = ".config"
 _GIT_CONFIG_DIRECTORY = "git"
-# Home credential directories neither confined mode may read or write.
-# ``~/.git-credentials`` is not one of them.
-_HOME_CREDENTIAL_DIRECTORIES = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-)
 _SYSTEM_KEYCHAIN_DIRECTORY = "/Library/Keychains"
 # Where `xcode-select` records the developer directory, current spelling first.
 _MACOS_DEVELOPER_DIRECTORY_SELECTORS = (
@@ -117,11 +111,11 @@ def confined_protected_roots(
 ) -> tuple[str, ...]:
     """Host-observed roots excluded from direct confined-process I/O.
 
-    Home credential directories are named whether or not they exist yet, in
-    both the spelling under the home and the resolved path. The login
+    Home credential directories and files are named whether or not they exist
+    yet, in both the spelling under the home and the resolved path. The login
     keychain and Linux keyrings use their existing platform source owners.
     These same facts classify Host-mediated protected reads; preparation does
-    not authorize them. ``~/.git-credentials`` is not a protected path.
+    not authorize them.
     The instance ``_instance`` directory is included only when the lineage
     names it.
     """
@@ -131,8 +125,9 @@ def confined_protected_roots(
         declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
         if declared_home and facts.is_dir(declared_home):
             home = Path(declared_home)
-            for name in _HOME_CREDENTIAL_DIRECTORIES:
+            for name in PROTECTED_HOME_DIRECTORIES:
                 roots.extend(_spelling_and_resolved(home / name, facts))
+    roots.extend(confined_protected_files(host_environment, facts))
     if sys.platform == "darwin":
         roots.extend(_spelling_and_resolved(Path(_SYSTEM_KEYCHAIN_DIRECTORY), facts))
     for root in (
@@ -143,6 +138,25 @@ def confined_protected_roots(
     if instance_private_root:
         roots.extend(_spelling_and_resolved(Path(instance_private_root), facts))
     return tuple(dict.fromkeys(roots))
+
+
+def confined_protected_files(
+    host_environment: HostExecutionSnapshot | None, facts: FilesystemFacts
+) -> tuple[str, ...]:
+    """The protected roots that are one credential file of the Host home."""
+
+    if host_environment is None:
+        return ()
+    declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
+    if not declared_home or not facts.is_dir(declared_home):
+        return ()
+    return tuple(
+        dict.fromkeys(
+            spelling
+            for name in PROTECTED_HOME_FILES
+            for spelling in _spelling_and_resolved(Path(declared_home) / name, facts)
+        )
+    )
 
 
 def _spelling_and_resolved(path: Path, facts: FilesystemFacts) -> tuple[str, ...]:
@@ -216,7 +230,7 @@ def _macos_host_credential_store_roots(
     declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
     if not declared_home or not facts.is_dir(declared_home):
         return ()
-    return (str(Path(declared_home) / _MACOS_KEYCHAIN_DIRECTORY),)
+    return (str(Path(declared_home) / MACOS_KEYCHAIN_DIRECTORY),)
 
 
 def _linux_host_credential_store_roots(
@@ -253,7 +267,7 @@ def _linux_host_credential_store_roots(
         declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
         if declared_home and facts.is_dir(declared_home):
             home = Path(declared_home)
-            roots.extend(str(home / name) for name in _LINUX_KEYRING_DIRECTORIES)
+            roots.extend(str(home / name) for name in LINUX_KEYRING_DIRECTORIES)
     return tuple(roots)
 
 
@@ -288,8 +302,8 @@ def _git_configuration_read_roots(
     be read, so they are read roots wherever the Host PATH ones are. A
     configuration that is a symbolic link, as a dotfiles checkout makes it, is
     read where it points: that file and nothing beside it. Only what exists is
-    granted. ``~/.git-credentials`` is not git's configuration and stays
-    refused, as does every credential location.
+    granted. ``~/.git-credentials`` is not git's configuration and is a
+    protected path.
     """
 
     if host_environment is None or not (
@@ -692,6 +706,7 @@ __all__ = [
     "SandboxAccessSeed",
     "access_seed_from_sandbox",
     "base_sandbox_profile",
+    "confined_protected_files",
     "confined_protected_roots",
     "runtime_process_home",
 ]

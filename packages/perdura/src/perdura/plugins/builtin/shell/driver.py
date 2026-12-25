@@ -45,7 +45,7 @@ from collections.abc import (
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import ClassVar, NamedTuple
 
 from anyio import CancelScope
@@ -97,6 +97,7 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.sandbox_policy import (
     command_runs_any_code,
     inline_program,
+    path_is_protected,
     secret_stdin_digest,
     stdin_digest,
 )
@@ -1258,7 +1259,8 @@ class ShellSpawnTool(Tool):
             "commands concurrently. timeout is seconds and ends only this command, "
             "None for no deadline. input feeds stdin (a multi-line script is "
             "input='''...'''). env and input accept secret references, "
-            "masked in the output."
+            "masked in the output. A command here never opens a protected key "
+            "or credential file; shell.external runs one that needs it."
         ),
         signature=f"shell.spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle",
         tier=ToolTier.SIGNED,
@@ -1453,8 +1455,9 @@ class ShellExternalTool(_OneShotShellTool):
             "Run one exact argv outside the sandbox, as the Host's own "
             "account, after Permission approval; justification is required. "
             "Only for a command that cannot run inside it, such as one that "
-            "builds its own sandbox, or a system-level operation. Otherwise "
-            "as shell.sudo."
+            "builds its own sandbox, a system-level operation, or git, docker, "
+            "codex or claude with the login of this computer: name the "
+            "credential file it reads in justification. Otherwise as shell.sudo."
         ),
         signature=(
             "shell.external(command: list[str], justification: str, "
@@ -1605,6 +1608,20 @@ def _profile_withheld_judgement(profile: SandboxProfile) -> Callable[[str], bool
         return sandbox_profile_excludes_path(profile, path=path, op="read")
 
     return withheld
+
+
+def _profile_protected_judgement(profile: SandboxProfile) -> Callable[[str], bool]:
+    """Whether a path the profile hides is a protected key or credential path."""
+
+    home = Path.home()
+
+    def protected(path: str) -> bool:
+        return sandbox_profile_excludes_path(profile, path=path, op="read") and (
+            path in profile.file_excluded_files
+            or path_is_protected(PurePath(path), home=home, instance_private_root=None)
+        )
+
+    return protected
 
 
 def _one_shot_runs_as() -> CommandRunsAs:
@@ -2154,6 +2171,9 @@ class ShellDriver(ResourceDriver):
                 read_allowed=read_allowed,
                 withheld=_profile_withheld_judgement(profile),
                 system_path=_profile_system_path_judgement(profile),
+                protected=_profile_protected_judgement(profile),
+                credential_files=profile.file_excluded_files,
+                stdout=result.stdout,
             )
             or {}
         )

@@ -147,7 +147,7 @@ requests and validation. Maintainers own integration and release decisions.
 | Attach the sandbox construction profile to an interpreter, a user-writable path or system-wide `/usr/bin/bwrap` | Construction privileges belong only to the installed root-owned constructor |
 | Refuse a run solely because the OS sandbox is unavailable | The run continues without an OS sandbox. Perdura's own write-scope checks remain, and the permissions page and Home show the preparation steps |
 | Publish a bwrap boundary missing a Linux sandbox guarantee | Availability requires the complete launch, home and gateway probes |
-| Let a confined sandbox read a protected path unless that leaving is allowed | Protected paths are `~/.ssh`, `~/.aws`, `~/.gnupg`, the system keychains, and the instance `_instance` directory. A confined sandbox reads the rest of the home |
+| Let a confined sandbox read a protected path unless that leaving is allowed | Protected paths are `~/.ssh`, `~/.aws`, `~/.gnupg`, the system keychains, the instance `_instance` directory, and the files `~/.netrc`, `~/.git-credentials`, `~/.docker/config.json`, `~/.codex/auth.json` and `~/.claude/.credentials.json`. A confined sandbox reads the rest of the home |
 
 ## Browser
 

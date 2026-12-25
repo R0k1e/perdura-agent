@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import shlex
+import sys
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import PurePath, PurePosixPath
 
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -21,15 +23,32 @@ MIGRATION_NOTICE = (
     "policy is on-request."
 )
 
-_PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    "Library/Keychains",
+# The one list of protected paths of a home. The permission policy, the OS
+# profile and the Linux home masks all read it.
+PROTECTED_HOME_DIRECTORIES: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+MACOS_KEYCHAIN_DIRECTORY = "Library/Keychains"
+LINUX_KEYRING_DIRECTORIES: tuple[str, ...] = (
     ".local/share/keyrings",
     ".local/share/kwalletd",
 )
+# Single files whose folder keeps its ordinary rule. Whether one exists, its
+# size and its times are readable; its content is not.
+PROTECTED_HOME_FILES: tuple[str, ...] = (
+    ".netrc",
+    ".git-credentials",
+    ".docker/config.json",
+    ".codex/auth.json",
+    ".claude/.credentials.json",
+)
+_PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
+    *PROTECTED_HOME_DIRECTORIES,
+    MACOS_KEYCHAIN_DIRECTORY,
+    *LINUX_KEYRING_DIRECTORIES,
+    *PROTECTED_HOME_FILES,
+)
 _SYSTEM_KEYCHAIN = PurePath("/Library/Keychains")
+# macOS shows every file of the data volume under this prefix as well.
+_MACOS_DATA_VOLUME = "/System/Volumes/Data/"
 # The approved sandbox temporary root, with the macOS spelling beside it.
 _TEMPORARY_ROOTS: tuple[PurePath, ...] = (
     PurePath("/", "tmp"),
@@ -441,12 +460,12 @@ def path_is_protected(
 ) -> bool:
     """Whether a path is unreadable unless the person allows that leaving.
 
-    Protected paths are the home credential directories, the system keychain,
-    and this instance's ``_instance`` directory.
+    Protected paths are the home credential directories and files, the system
+    keychain, and this instance's ``_instance`` directory.
     """
 
     return any(
-        _is_relative_to(path, root)
+        path_lies_in(path, root)
         for root in protected_path_roots(home, instance_private_root)
     )
 
@@ -456,6 +475,33 @@ def protected_path_roots(
 ) -> tuple[PurePath, ...]:
     roots = (_SYSTEM_KEYCHAIN, *(home / name for name in _PROTECTED_HOME_RELATIVE))
     return roots if instance_private_root is None else (*roots, instance_private_root)
+
+
+def path_lies_in(path: PurePath, root: PurePath) -> bool:
+    """Whether a path is a protected root or beneath it, however it is spelled."""
+
+    return _is_relative_to(path, root) or (
+        sys.platform == "darwin"
+        and _is_relative_to(
+            PurePath(one_spelling(str(path))), PurePath(one_spelling(str(root)))
+        )
+    )
+
+
+@lru_cache(maxsize=4096)
+def one_spelling(path: str) -> str:
+    """One name for every spelling this platform gives the same path.
+
+    A macOS volume ignores letter case by default and shows its files under
+    the data volume's own prefix too. A case-sensitive volume is protected
+    a little further than it needs.
+    """
+
+    if sys.platform != "darwin":
+        return path
+    folded = path.casefold()
+    prefix = _MACOS_DATA_VOLUME.casefold()
+    return "/" + folded.removeprefix(prefix) if folded.startswith(prefix) else folded
 
 
 def path_is_temporary(path: PurePath) -> bool:
