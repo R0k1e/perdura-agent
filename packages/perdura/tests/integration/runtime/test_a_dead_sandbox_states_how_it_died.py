@@ -14,10 +14,17 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus
+from helpers.http_app import (
+    open_test_http_client,
+    read_test_context_step_detail,
+    read_test_context_steps,
+)
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.execution.sandbox_errors import SANDBOX_DEATH_STEP_ERROR_LOCATION
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -121,6 +128,21 @@ async def test_a_dead_sandbox_states_its_signal(
         recovered.exception_type,
         recovered.stdout_tail,
     )
+    # The Dashboard's error of the dead CodeRun says where; a live one has none.
+    context_id = ContextId(run.result.context_id)
+    async with open_test_http_client(run.store_root):
+        errors = [
+            (
+                await read_test_context_step_detail(
+                    run.store_root, context_id, item.step_id
+                )
+            ).error
+            for item in await read_test_context_steps(run.store_root, context_id)
+        ]
+    assert [None if error is None else error.location for error in errors] == [
+        SANDBOX_DEATH_STEP_ERROR_LOCATION,
+        None,
+    ], errors
 
 
 @pytest.mark.anyio
