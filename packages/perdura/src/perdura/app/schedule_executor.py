@@ -10,6 +10,7 @@ from typing import NamedTuple, Protocol
 from opentelemetry import trace
 from opentelemetry.trace import Span, Tracer
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     FireEventTimer,
@@ -22,6 +23,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.events.commands import (
     RECORD_MISSED_EVENT_TIMER,
     RecordMissedEventTimer,
@@ -40,7 +42,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import CommandId, ContextId, OccurredAt
+from perdura.primitive.identities import CommandId, ContextId, OccurredAt, ScheduleId
 
 # Same instrumentation scope name `perdura.infra.telemetry.otel.get_tracer()` uses:
 # reading the process-global TracerProvider directly, rather than importing that
@@ -104,6 +106,7 @@ class DurableScheduleExecutor:
         self._idle_maintenance = idle_maintenance
         # Anything due before this instant came due while the Host was stopped.
         self._started_at = runtime.command_time()
+        self._refused: set[ScheduleId] = set()
 
     async def reconcile(self, context_id: ContextId) -> OccurredAt | None:
         with ExitStack() as stack:
@@ -148,7 +151,17 @@ class DurableScheduleExecutor:
                         attributes={"schedule.context_id": str(context_id)},
                     )
                 )
-            await self._fire(context_id, nearest, now)
+            try:
+                await self._fire(context_id, nearest, now)
+            except ContextRuntimeUnavailableError as error:
+                if (
+                    error.context_id == context_id
+                    and error.failure is not ContextOwnerFailure.RECORDS_INVALID
+                ):
+                    raise
+                # It stays due, and is asked again when the Context next changes.
+                self._report_refused(context_id, nearest, error)
+                return None
             advanced = await self._runtime.read(
                 context_id,
                 lambda rows, fired=nearest: rows.get(SCHEDULE, str(fired.schedule_id)),
@@ -161,6 +174,27 @@ class DurableScheduleExecutor:
                 )
                 self._publish_diagnostic(summary=summary, span=reconcile_span)
                 raise ValueError(summary)
+
+    def _report_refused(
+        self,
+        context_id: ContextId,
+        schedule: ScheduleRecord,
+        error: ContextRuntimeUnavailableError,
+    ) -> None:
+        """State once that a due timer cannot fire, and why."""
+
+        if schedule.schedule_id in self._refused or self._diagnostic_sink is None:
+            return
+        self._refused.add(schedule.schedule_id)
+        self._diagnostic_sink.publish(
+            RuntimeDiagnosticDraft(
+                severity=RuntimeDiagnosticSeverity.ERROR,
+                code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
+                occurred_at=self._clock(),
+                context_id=context_id,
+                summary=f"A due timer did not fire. {error.agent_sentence}",
+            )
+        )
 
     def _publish_diagnostic(self, *, summary: str, span: Span) -> None:
         if self._diagnostic_sink is None:

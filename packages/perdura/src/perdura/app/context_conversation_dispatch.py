@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 
+from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextDelegateRequest,
@@ -809,7 +810,18 @@ class ContextConversationDispatcher:
                     shared.channel.definition.channel_id,
                     receiver_id,
                 )
-                await self._forward_owed(source_id, receiver_id, owed, shared)
+                try:
+                    await self._forward_owed(source_id, receiver_id, owed, shared)
+                except ContextRuntimeUnavailableError as error:
+                    if error.context_id == source_id:
+                        raise
+                    # The sender keeps what it owes and goes on with its own work.
+                    logger.warning(
+                        "Context {} cannot take the messages of {}: {}",
+                        receiver_id,
+                        source_id,
+                        error.agent_sentence,
+                    )
 
     async def _forward_owed(
         self,

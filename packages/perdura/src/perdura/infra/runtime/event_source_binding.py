@@ -24,6 +24,7 @@ from anyio.lowlevel import checkpoint
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     FileChangeKind,
@@ -36,6 +37,12 @@ from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
 )
+from perdura.abi.runtime_diagnostics import (
+    RuntimeDiagnosticCode,
+    RuntimeDiagnosticDraft,
+    RuntimeDiagnosticSeverity,
+)
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.source_supervision import (
     state_source_failure,
 )
@@ -60,6 +67,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -96,6 +104,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
 )
+from perdura.primitive.text import clip_cell
 from watchfiles import Change, DefaultFilter
 from watchfiles._rust_notify import WatchfilesRustInternalError
 
@@ -898,8 +907,10 @@ class _Binding:
         settle_seconds: float,
         clock: Callable[[], float],
         opened_ns: int,
+        diagnostics: RuntimeDiagnosticSink | None,
     ) -> None:
         self.context_id = context_id
+        self._diagnostics = diagnostics
         # Every file changed before these times was read and told, one a
         # comparison reads and one only a census does: by the binding before
         # this one, whose Host may have been killed. Without its record both
@@ -920,6 +931,7 @@ class _Binding:
         self._read_stored = False
         self._telling_depth = 0
         self._telling_failed = False
+        self._refusal_reported = False
         # When each path was last told, by subscription, from the fires the log
         # holds. Read once, when the binding found subscriptions.
         self._told_ns: dict[tuple[SubscriptionId, str], int] = {}
@@ -2625,8 +2637,40 @@ class _Binding:
                 occurred_at=occurred_at,
             ),
         )
-        await self.runtime.submit(
-            self.context_id, command, deadline=self.runtime.new_deadline()
+        try:
+            await self.runtime.submit(
+                self.context_id, command, deadline=self.runtime.new_deadline()
+            )
+        except ContextRuntimeUnavailableError as error:
+            if (
+                error.context_id == self.context_id
+                and error.failure is not ContextOwnerFailure.RECORDS_INVALID
+            ):
+                raise
+            # The stored time stays before this change, so the next start of
+            # this Context's observers owes it again.
+            self._telling_failed = True
+            self._report_refused(relative_path, error)
+
+    def _report_refused(
+        self, relative_path: str, error: ContextRuntimeUnavailableError
+    ) -> None:
+        """State once that file changes cannot be told, and why."""
+
+        if self._refusal_reported or self._diagnostics is None:
+            return
+        self._refusal_reported = True
+        self._diagnostics.publish(
+            RuntimeDiagnosticDraft(
+                severity=RuntimeDiagnosticSeverity.ERROR,
+                code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
+                occurred_at=time.time(),
+                context_id=self.context_id,
+                summary=(
+                    f"The change of {clip_cell(relative_path, 200)} was not told. "
+                    f"{error.agent_sentence}"
+                ),
+            )
         )
 
 
@@ -2640,8 +2684,10 @@ class EventSourceBindingRuntime:
         file_sources: FileWatchAuthority,
         settle_seconds: float = FILE_SETTLE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        diagnostics: RuntimeDiagnosticSink | None = None,
     ) -> None:
         self._runtime = runtime
+        self._diagnostics = diagnostics
         self._file_sources = file_sources
         self._settle_seconds = settle_seconds
         self._clock = clock
@@ -2668,6 +2714,7 @@ class EventSourceBindingRuntime:
             settle_seconds=self._settle_seconds,
             clock=self._clock,
             opened_ns=self._opened_ns,
+            diagnostics=self._diagnostics,
         )
         self._bindings[context_id] = binding
         await task_group.start(self._run, binding)

@@ -20,6 +20,7 @@ from helpers.stored_ingress import (
     open_ingress,
     routed,
 )
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     IMEvent,
@@ -49,6 +50,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.plugin.resource import MediaType
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_im_event,
@@ -210,6 +212,40 @@ async def test_im_ingress_posts_only_through_the_unique_existing_membership(
     assert posted.sender_endpoint_id == im_session_endpoint_id(
         "telegram", "main", "chat-1"
     )
+    await runtime.aclose()
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (ContextOwnerFailure.RECORDS_INVALID, InboundEventRefused),
+        (ContextOwnerFailure.STORE_FAILED, ContextRuntimeUnavailableError),
+    ],
+)
+async def test_only_a_damaged_row_refuses_the_event_and_keeps_the_connection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: ContextOwnerFailure,
+    raised: type[Exception],
+) -> None:
+    """A store that may read again still fails the profile, which redelivers."""
+
+    runtime = await _runtime(tmp_path, (_CONTEXT, _CHANNEL))
+
+    async def submit(context_id: ContextId, *_command: object, **_kept: object) -> None:
+        raise ContextRuntimeUnavailableError(
+            context_id, cause=ContextUnavailableCause.OWNER_FAILED, failure=failure
+        )
+
+    monkeypatch.setattr(runtime, "submit", submit)
+    with pytest.raises(raised):
+        await CommunicationIngressService(
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=None,
+        ).ingest(
+            normalize_im_event(_profile(), _event(), occurred_at=runtime.command_time())
+        )
     await runtime.aclose()
 
 

@@ -263,6 +263,7 @@ async def compose_context_owners(
     context_commands = ContextCommandAdmission(
         actors=contexts,
         coordinator=context_admission,
+        work=context_configurations,
     )
     return ContextOwners(
         actors=contexts,

@@ -191,6 +191,22 @@ class DelegationRefused(PermissionError):
     """A delegation the caller may not make; nothing was delegated."""
 
 
+def _receive_command(sent: DelegationSent, at: OccurredAt) -> Command:
+    command_id = CommandId(
+        derive_intent_digest("work.receive_delegation", str(sent.delegation_id))
+    )
+    return Command(
+        command_id=command_id,
+        name=RECEIVE_DELEGATION,
+        data=ReceiveDelegation.of_sent(
+            sent,
+            created_message_id=derive_message_id(command_id, 0),
+            started_message_id=derive_message_id(command_id, 1),
+            occurred_at=at,
+        ),
+    )
+
+
 def delegation_result(item: WorkItemRecord) -> JsonObject:
     """How a delegated WorkItem ended, as its delegator reads it."""
 
@@ -534,6 +550,10 @@ class ContextDelegations:
             if receiver.record.layer is AgentRole.CHILD
             else None,
         )
+        # What the receiver cannot work on is refused before either side has it.
+        await self._commands.require_workable_held(
+            request.context_id, _receive_command(sent, occurred_at)
+        )
         await self._commands.submit_held(
             delegator_id,
             Command(
@@ -561,21 +581,9 @@ class ContextDelegations:
     async def _deliver_held(self, sent: DelegationSent, at: OccurredAt) -> None:
         if await self._item(sent.receiver_context_id, sent.work_item_id) is not None:
             return
-        command_id = CommandId(
-            derive_intent_digest("work.receive_delegation", str(sent.delegation_id))
-        )
         await self._commands.submit_held(
             sent.receiver_context_id,
-            Command(
-                command_id=command_id,
-                name=RECEIVE_DELEGATION,
-                data=ReceiveDelegation.of_sent(
-                    sent,
-                    created_message_id=derive_message_id(command_id, 0),
-                    started_message_id=derive_message_id(command_id, 1),
-                    occurred_at=at,
-                ),
-            ),
+            _receive_command(sent, at),
             deadline=self._deadline(),
         )
 

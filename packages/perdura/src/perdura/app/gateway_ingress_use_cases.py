@@ -12,6 +12,7 @@ from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.email import EmailAddress, EmailEvent
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -53,6 +54,7 @@ from perdura.app.authorization_review import (
     plan_ancestor_reviews,
     recorded_ancestor_digest,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.gateway_session_use_cases import (
     BackendGatewayCommandAccess,
     GatewaySessionUseCases,
@@ -1221,6 +1223,16 @@ class CommunicationIngressService:
             raise InboundEventRefused(
                 InboundEventRefusalKind.CONTEXT_REFUSED,
                 f"context_id={context_id!r} channel_id={channel_id!r} error={error}",
+                request_reference=_request_reference(envelope),
+            ) from error
+        except ContextRuntimeUnavailableError as error:
+            if error.failure is not ContextOwnerFailure.RECORDS_INVALID:
+                raise
+            # A damaged row stays damaged: only this Context's messages are
+            # refused, and the connection goes on for every other one.
+            raise InboundEventRefused(
+                InboundEventRefusalKind.CONTEXT_REFUSED,
+                error.agent_sentence,
                 request_reference=_request_reference(envelope),
             ) from error
         if answered_grants is not None and reply_to is not None:

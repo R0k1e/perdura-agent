@@ -9,6 +9,7 @@ names each kind of input once and says where it takes them from.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from typing import get_args
 
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -16,11 +17,21 @@ from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import (
+    EventSubscriptionStatus,
+    FireEventTimer,
+    RecordExternalEventFire,
+)
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
+    EndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
+    MessageAddressing,
+    MessageContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import (
@@ -44,15 +55,22 @@ from perdura.kernel.context.delegation import (
     DelegationOwnerLost,
     DelegationOwnerStopped,
     DelegationSettled,
+    ReceiveDelegation,
     WorkCancelRequested,
     WorkIdleReminded,
 )
+from perdura.kernel.context.events.commands import RecordMissedEventTimer
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.models import EventFired, EventTimerMissed
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
+from perdura.kernel.context.received_message import (
+    ContextMessageReceived,
+    ReceiveContextMessage,
+)
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.context.routing import DeliveryBasis
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
@@ -62,12 +80,14 @@ from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
     OPERATION,
+    SCHEDULE,
     SETTINGS,
     SUBSCRIPTION,
     WORK_ITEM,
     context_of,
     latest,
 )
+from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
@@ -91,6 +111,17 @@ _OWN = RequestFlags()
 # ``never`` refuses what ``on-request`` may ask for.
 _APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
 
+# What brings a Context an input from outside its own work.
+Arriving = (
+    PostCommunicationMessage
+    | ReceiveContextMessage
+    | ReceiveDelegation
+    | RecordExternalEventFire
+    | FireEventTimer
+    | RecordMissedEventTimer
+)
+ARRIVING = get_args(Arriving)
+
 # How many CodeRuns one step of a walk back reads.
 _WALK = 32
 
@@ -110,6 +141,108 @@ def carried_flags(
         (_source_flags(rows, item) for item in _sources(rows, input_message_id)),
         instance=instance,
     )
+
+
+def arriving_flags(
+    rows: RowReader, arriving: Arriving, *, instance: RequestFlags
+) -> RequestFlags | None:
+    """The flags `carried_flags` gives an input that is about to be stored.
+
+    None when it starts no Inference, or when its Command will refuse it.
+    """
+
+    match arriving:
+        case PostCommunicationMessage():
+            sources = _arriving_post(rows, arriving)
+        case ReceiveContextMessage():
+            sources = _arriving_copy(rows, arriving.payload)
+        case ReceiveDelegation():
+            sources = _arriving_delegation(rows, arriving)
+        case RecordExternalEventFire():
+            sources = _arriving_event(rows, arriving.subscription_id)
+        case FireEventTimer() | RecordMissedEventTimer():
+            schedule = rows.get(SCHEDULE, str(arriving.schedule_id))
+            sources = (
+                _arriving_event(rows, schedule.target.subscription_id)
+                if schedule is not None
+                and isinstance(schedule.target, EventTimerTarget)
+                else None
+            )
+    if sources is None:
+        return None
+    if _is_first_request(rows):
+        sources = (_opening_flags(rows),)
+    return narrowest_flags(
+        (_source_flags(rows, item) for item in sources or _unnamed_sources(rows)),
+        instance=instance,
+    )
+
+
+def _arriving_post(rows: RowReader, data: PostCommunicationMessage) -> _Sources | None:
+    endpoint = rows.get(ENDPOINT, str(data.sender_endpoint_id))
+    if (
+        endpoint is None
+        or isinstance(data.content, InteractionRequestContent)
+        or data.addressing is not MessageAddressing.DIRECTED
+        or data.sender_endpoint_id == context_endpoint_id(context_of(rows).context_id)
+    ):
+        return None
+    return _said(
+        rows,
+        endpoint.endpoint.descriptor,
+        data.content,
+        reply_to=data.reply_to,
+        stated=data.request_flags,
+    )
+
+
+def _arriving_copy(
+    rows: RowReader, received: ContextMessageReceived
+) -> _Sources | None:
+    payload = MessagePosted.model_validate(received.source_frame.payload)
+    sender = next(
+        (
+            endpoint.descriptor
+            for endpoint in received.endpoints
+            if endpoint.endpoint_id == payload.sender_endpoint_id
+        ),
+        None,
+    )
+    if sender is None:
+        return None
+    routing = received.routing
+    return _said(
+        rows,
+        sender,
+        payload.content,
+        reply_to=routing.reply_to
+        if routing is not None and routing.basis is DeliveryBasis.REPLY_CHAIN
+        else received.source_frame.meta.reply_to,
+        stated=received.request_flags or payload.request_flags,
+    )
+
+
+def _arriving_delegation(rows: RowReader, data: ReceiveDelegation) -> _Sources:
+    if data.delegator_context_id is None:
+        return (data.request_flags or _OWN,)
+    if context_of(rows).layer is not AgentRole.CHILD:
+        return (_OWN,)
+    return (_OWN, data.request_flags or _OWN)
+
+
+def _arriving_event(
+    rows: RowReader, subscription_id: SubscriptionId
+) -> _Sources | None:
+    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    if (
+        record is None
+        or record.status is not EventSubscriptionStatus.ACTIVE
+        # Its function takes the event, and no Inference is started for it.
+        or record.subscription.action is not None
+        or record.subscription.owner_context_id != context_of(rows).context_id
+    ):
+        return None
+    return _subscription(rows, subscription_id)
 
 
 def posted_flags(
@@ -208,14 +341,20 @@ def limit_beside_running_code(
 
 
 def _sources(rows: RowReader, input_message_id: MessageId | None) -> _Sources:
-    context = context_of(rows)
-    if (latest(rows, INFERENCE) is None and context.layer is not AgentRole.CHILD) or (
+    if _is_first_request(rows) or (
         input_message_id is not None and is_opening_input(rows, input_message_id)
     ):
         return (_opening_flags(rows),)
     if input_message_id is None:
         return (_OWN,)
     return _input_sources(rows, input_message_id) or _unnamed_sources(rows)
+
+
+def _is_first_request(rows: RowReader) -> bool:
+    return (
+        latest(rows, INFERENCE) is None
+        and context_of(rows).layer is not AgentRole.CHILD
+    )
 
 
 def _unnamed_sources(rows: RowReader) -> _Sources:
@@ -304,16 +443,32 @@ def _input_sources(rows: RowReader, input_id: MessageId) -> _Sources:
 
 
 def _message(rows: RowReader, posted: PostedCommunicationMessage) -> _Sources:
-    asked = () if posted.reply_to is None else _author_sources(rows, posted.reply_to)
-    if isinstance(posted.content, InteractionResponseContent):
+    endpoint = rows.get(ENDPOINT, str(posted.sender_endpoint_id))
+    if endpoint is None and not isinstance(posted.content, InteractionResponseContent):
+        raise ValueError("A posted Message requires its sender's endpoint")
+    return _said(
+        rows,
+        None if endpoint is None else endpoint.endpoint.descriptor,
+        posted.content,
+        reply_to=posted.reply_to,
+        stated=posted.request_flags,
+    )
+
+
+def _said(
+    rows: RowReader,
+    sender: EndpointDescriptor | None,
+    content: MessageContent,
+    *,
+    reply_to: MessageId | None,
+    stated: RequestFlags | None,
+) -> _Sources:
+    asked = () if reply_to is None else _author_sources(rows, reply_to)
+    if isinstance(content, InteractionResponseContent):
         # An answer to a card goes on with the work that asked.
         return asked
-    endpoint = rows.get(ENDPOINT, str(posted.sender_endpoint_id))
-    if endpoint is None:
-        raise ValueError("A posted Message requires its sender's endpoint")
-    sender = endpoint.endpoint.descriptor
     if not isinstance(sender, ContextEndpointDescriptor):
-        return (posted.request_flags or _OWN,)
+        return (stated or _OWN,)
     context = context_of(rows)
     from_parent = sender.context_id == context.parent_context_id
     # A child and its parent share one Workspace; Personal shares none.
@@ -322,7 +477,7 @@ def _message(rows: RowReader, posted: PostedCommunicationMessage) -> _Sources:
         if from_parent
         else context.layer is not AgentRole.PERSONAL
     )
-    stated = posted.request_flags if shared else _OWN
+    stated = stated if shared else _OWN
     if from_parent:
         return (_OWN, stated or _OWN)
     # Another Agent goes on with the work that asked it, within the flags of
@@ -527,7 +682,10 @@ INPUT_FLAGS = {
 
 
 __all__ = [
+    "ARRIVING",
     "INPUT_FLAGS",
+    "Arriving",
+    "arriving_flags",
     "carried_flags",
     "code_call_flags",
     "code_run_flags",

@@ -7,6 +7,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.message_commands import (
@@ -18,6 +19,7 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
+from perdura.kernel.context.flag_rows import ARRIVING, Arriving
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.delivery.send_rows import sends_of
@@ -46,15 +48,23 @@ class ContextCommandActorPort(ContextReads, Protocol):
     ) -> AppendReceipt: ...
 
 
+class ContextWorkPort(Protocol):
+    async def require_workable_held(
+        self, context_id: ContextId, arriving: Arriving
+    ) -> None: ...
+
+
 class ContextCommandAdmission:
     def __init__(
         self,
         *,
         actors: ContextCommandActorPort,
         coordinator: ContextAdmissionCoordinator,
+        work: ContextWorkPort,
     ) -> None:
         self._actors = actors
         self._coordinator = coordinator
+        self._work = work
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -66,7 +76,31 @@ class ContextCommandAdmission:
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         self._coordinator.require_held()
+        await self.require_workable_held(context_id, command)
         return await self._actors.submit(context_id, command, deadline=deadline)
+
+    async def require_workable_held(
+        self, context_id: ContextId, command: Command
+    ) -> None:
+        """Refuse an input nobody could answer because a row it needs is damaged.
+
+        Raises ``ContextRuntimeUnavailableError`` before anything is stored. A
+        Command that was committed before keeps its receipt.
+        """
+
+        if not isinstance(command.data, ARRIVING):
+            return
+        with outside_the_syscall_ceiling():
+            try:
+                await self._work.require_workable_held(context_id, command.data)
+            except ContextRuntimeUnavailableError:
+                if (
+                    await self._actors.read_command_receipt(
+                        context_id, command.command_id
+                    )
+                    is None
+                ):
+                    raise
 
     async def submit_if_operation_pending(
         self,

@@ -87,6 +87,7 @@ def compose_context_observers(
         source_bindings=EventSourceBindingRuntime(
             runtime=context.runtime,
             file_sources=context.execution_authorities.file_sources,
+            diagnostics=host.diagnostics,
         ),
     )
 

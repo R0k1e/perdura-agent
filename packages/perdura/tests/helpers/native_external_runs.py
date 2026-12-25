@@ -346,7 +346,9 @@ async def native_external_runs(
                         if interrupt_before_activation
                         else ContextCommandAdmission
                     )
-                    commands = command_type(actors=contexts, coordinator=coordinator)
+                    commands = command_type(
+                        actors=contexts, coordinator=coordinator, work=configurations
+                    )
                     if isinstance(commands, _InterruptBeforeActivation):
                         commands.interrupted = False
                     resources = ContextResourceServices(

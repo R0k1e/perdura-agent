@@ -215,6 +215,8 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
 ) -> None:
     """Its workspaces stay readable, but new work needs its declarations.
 
+    The saved configuration of one of its own Inferences is no declaration:
+    nothing a workspace does reads it, so the workspace goes on answering.
     The person sees the cause and can change the Instance, and no other Personal
     Context takes its place.
     """
@@ -235,14 +237,17 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
             assert refused.json()["detail"]["detail"] == _cause(personal, failure)
             row = await _row(host, workspace)
             assert row["availability"] == "available"
-            channel = operator_channel_id(ContextId(workspace))
-            posted = await host.http.post(
-                f"/api/v1/contexts/{workspace}/channels/{channel}/messages",
-                json={"message": "Still there?"},
-                headers=headers("ask-workspace", "ask-workspace"),
-            )
-            assert posted.status_code == 503, posted.text
-            assert posted.json()["detail"]["detail"] == _cause(personal, failure)
+            if damage is _configuration:
+                await converse(host, workspace, "Still there?")
+            else:
+                channel = operator_channel_id(ContextId(workspace))
+                posted = await host.http.post(
+                    f"/api/v1/contexts/{workspace}/channels/{channel}/messages",
+                    json={"message": "Still there?"},
+                    headers=headers("ask-workspace", "ask-workspace"),
+                )
+                assert posted.status_code == 503, posted.text
+                assert posted.json()["detail"]["detail"] == _cause(personal, failure)
             settings = await host.http.get("/ui-api/v1/settings/instance")
             assert settings.status_code == 200, settings.text
             assert [fault.context_id for fault in owner_faults] == [personal]

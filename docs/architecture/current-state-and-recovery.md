@@ -165,7 +165,7 @@ failure is logged once with its traceback; the `context.owner_failed`
 diagnostic and every 503 refusal carry its typed cause instead of exception
 text: `definition_pin_unavailable` with the Plugin names when a Catalog pin is
 gone, otherwise `owner_failed` with the kind of its first failure:
-`records_invalid` when a record failed validation while the owner opened,
+`records_invalid` when a record failed validation while the owner opened or was read,
 `store_failed` when the store could not be opened, read or written, and
 `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory
@@ -173,7 +173,22 @@ and the attention query report such a Context, and a Context waiting on an
 unavailable ancestor as `parent_unavailable`, instead of failing their reads.
 When Personal is the unavailable one, the Host still starts and Instance
 settings work; its workspaces stay readable, and new work in them is refused
-with Personal's cause until a restart opens it. No other Personal is created. The
+with Personal's cause while the declarations they inherit from it cannot be read.
+No other Personal is created. A damaged row of Personal that is no declaration,
+such as the saved configuration of one of its own Inferences, blocks no workspace.
+
+An input that starts work is checked before it is stored: a person's message, a
+message or delegation of another Agent, a firing timer, a changed file and a
+webhook. `ContextCommandAdmission` asks for the rows the answering Inference will
+read (its configuration, the last Inference and turn, the notes, the prompt
+sections, current state and the inputs that wait) and for nothing else. When one
+is damaged, the input is refused as `records_invalid` and nothing is stored; the
+owner is not quarantined, and a damaged row outside that set blocks nothing. The
+sender reads the reason. An instant message or a mail is dropped with a logged
+refusal, and its connection goes on for other Contexts. A timer stays due and a
+file change stays owed until the row reads again, and one diagnostic states each.
+
+The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.
 Another Context's execution does not depend on it: memory resolution skips it, a held or

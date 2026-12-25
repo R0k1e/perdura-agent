@@ -448,6 +448,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     commands=ContextCommandAdmission(
                         actors=supervisor,
                         coordinator=coordinator,
+                        work=configurations,
                     ),
                     resources=ContextResourceServices(
                         tmp_path, supervisor, lambda: create_local_deadline(5)

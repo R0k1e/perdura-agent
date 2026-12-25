@@ -22,6 +22,7 @@ from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceE
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.flag_rows import Arriving
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_lineage import (
@@ -37,6 +38,7 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.rows import INFERENCE, OPERATION, addressed_inference
 from perdura.kernel.delivery.sends import send_of
+from perdura.kernel.execution.next_work_rows import read_what_answers
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.primitive.identities import (
@@ -427,6 +429,22 @@ class ContextRuntimeQueries:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
         return await self.prepare_configuration(configuration)
+
+    async def require_workable_held(
+        self, context_id: ContextId, arriving: Arriving
+    ) -> None:
+        """Read what the Inference that answers this input will read.
+
+        A damaged row among it raises ``ContextRuntimeUnavailableError``.
+        """
+
+        lineage = await self.lineage_for_held(await self._current(context_id))
+        await self._contexts.read(
+            context_id,
+            lambda rows: read_what_answers(
+                rows, arriving, lineage, defaults=self._default_settings()
+            ),
+        )
 
     async def configuration_for_admission_held(
         self,
