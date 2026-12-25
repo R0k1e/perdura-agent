@@ -28,12 +28,19 @@ class SessionCredentials:
         self.derived = derived
         self.token = token if renew is not None else None
         self._renew = renew
-        # Tells the session's worker that its server accepts no token any more.
+        self.ended = False
+        # Set by the session's worker, which ends itself with the error.
         self.end_session: Callable[[Exception], None] = lambda error: None
 
     @property
     def mask(self) -> SecretMask:
         return secret_mask(self.sent, derived=self.derived)
+
+    def end(self, error: Exception) -> None:
+        """The server accepts no token of this session any more."""
+
+        self.ended = True
+        self.end_session(error)
 
     async def renew(self, *, refused: bool) -> None:
         """Take the Host's newer token, when there is one."""

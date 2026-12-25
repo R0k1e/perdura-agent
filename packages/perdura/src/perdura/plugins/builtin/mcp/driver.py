@@ -1526,7 +1526,7 @@ class MCPDriver(ResourceDriver):
         for session_id, resource in self._sessions.items():
             if self._session_owners.get(session_id) != context_id:
                 continue
-            if resource.server_name != server_name or not resource.is_serving():
+            if resource.server_name != server_name or resource.credentials.ended:
                 continue
             if session_id:
                 return session_id

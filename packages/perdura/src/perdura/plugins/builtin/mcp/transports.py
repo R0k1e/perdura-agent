@@ -198,14 +198,14 @@ class _RenewedAuthorization(httpx.Auth):
             try:
                 await self._credentials.renew(refused=True)
             except McpOAuthRenewalUnavailable as unavailable:
-                self._credentials.end_session(unavailable)
+                self._credentials.end(unavailable)
                 raise
         if self._credentials.token != sent:
             request.headers["Authorization"] = f"Bearer {self._credentials.token}"
             response = yield request
             if response.status_code != httpx.codes.UNAUTHORIZED:
                 return
-        self._credentials.end_session(McpOAuthAuthorizationRequired(self._connect_id))
+        self._credentials.end(McpOAuthAuthorizationRequired(self._connect_id))
 
 
 @asynccontextmanager
