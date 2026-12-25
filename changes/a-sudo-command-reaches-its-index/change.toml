@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-sudo-command-reaches-its-index"
+
+[change.source]
+kind = "agent_direction"
+summary = "On Linux an approved shell.sudo installation cannot connect to its index, while the update in a Shell session before it can. The command runs after the call that started it has returned, and its traffic still asks through that call. Package commands had the same fault and were repaired."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of the network of shell.sudo in the form that package commands already have. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7b20e16cd6424c82ec817369f0330167fedf7d60" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The traffic of every one-shot command in the sandbox is admitted for as long as the command runs."
+acceptance = ["While the code that started it runs, the traffic of the command asks through the Operation of the command.", "When that code has ended and the command still runs, its traffic has the current permissions of its Context and asks nobody.", "When the command has ended, nothing is admitted for it.", "shell.sudo and package commands follow one rule at the place that starts both."]
+
+[change.contract.autonomy]
+allowed = ["Move the rule from the package command to the shared start of one-shot commands", "Share the rule that a Shell session follows"]
+requires_confirmation = ["Any wider network permission"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Apply the rule where a one-shot command starts, remove it from the package command, and prove the three cases with the real network authority."
