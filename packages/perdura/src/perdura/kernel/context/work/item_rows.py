@@ -8,6 +8,7 @@ reads the terminal fact and records it once, in its own store.
 
 from __future__ import annotations
 
+from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
@@ -53,7 +54,6 @@ from perdura.kernel.context.work.models import (
     WorkCancelled,
     WorkCompleted,
     WorkCreated,
-    WorkResultVersion,
     WorkStarted,
     WorkUpdated,
 )
@@ -67,13 +67,11 @@ from perdura.kernel.context.work.publications import (
 )
 from perdura.kernel.context.work.records import (
     WORK_CANCELLATION_NOTE_CHARS,
-    WorkCancellationOutcome,
     WorkCancellationReason,
     WorkItemDefinition,
     WorkItemRecord,
     WorkPhase,
     WorkRef,
-    WorkResultHead,
     WorkReturn,
     WorkWaitKind,
 )
@@ -164,47 +162,44 @@ def commit_end(
     return ended
 
 
-def new_item(
-    tx: ContextTransaction, data: CreateWorkItem, refs: tuple[WorkRef, ...]
-) -> tuple[WorkItemRecord, WorkCreated]:
-    """A new item, active from here on, and what its first fact says."""
-
-    if tx.get(WORK_ITEM, str(data.work_item_id)) is not None:
+def require_new(rows: RowReader, work_item_id: WorkItemId) -> None:
+    if rows.get(WORK_ITEM, str(work_item_id)) is not None:
         raise WorkTransitionError(
-            f"decide_create_work_item: WorkItem already exists; id={data.work_item_id!r}"
+            f"decide_create_work_item: WorkItem already exists; id={work_item_id!r}"
         )
-    if len(data.initial_refs) != len(frozenset(data.initial_refs)):
+
+
+def created(item: WorkItemRecord) -> WorkCreated:
+    """What the log says of a new item."""
+
+    refs = tuple(ref.message_id for ref in item.refs)
+    if len(refs) != len(frozenset(refs)):
         raise WorkTransitionError("initial WorkItem refs require unique MessageIds")
-    delegation = data.delegation
-    return (
-        WorkItemRecord(
-            work_item_id=data.work_item_id,
-            context_id=data.context_id,
-            goal=data.goal,
-            done_when=data.done_when,
-            origin=data.origin,
-            delegation=delegation,
-            refs=refs,
+    asked = item.delegation
+    return WorkCreated(
+        work_item=WorkItemDefinition(
+            work_item_id=item.work_item_id,
+            context_id=item.context_id,
+            goal=item.goal if asked is None else None,
+            done_when=item.done_when,
+            origin=item.origin,
+            delegation_id=None if asked is None else asked.delegation_id,
         ),
-        WorkCreated(
-            work_item=WorkItemDefinition(
-                work_item_id=data.work_item_id,
-                context_id=data.context_id,
-                goal=data.goal if delegation is None else None,
-                done_when=data.done_when,
-                origin=data.origin,
-                delegation_id=None if delegation is None else delegation.delegation_id,
-            ),
-            initial_refs=data.initial_refs,
-        ),
+        initial_refs=refs,
     )
 
 
 def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
     if data.context_id != tx.context.context_id:
         raise ContextCommandRefused("The command names another Context")
-    item, created = new_item(
-        tx, data, tuple(_ref(tx, message_id) for message_id in data.initial_refs)
+    require_new(tx, data.work_item_id)
+    item = WorkItemRecord(
+        work_item_id=data.work_item_id,
+        context_id=data.context_id,
+        goal=data.goal,
+        done_when=data.done_when,
+        origin=data.origin,
+        refs=tuple(_ref(tx, message_id) for message_id in data.initial_refs),
     )
     line = WorkChangeLine(
         transition=WorkChangeTransition.CREATED,
@@ -220,7 +215,7 @@ def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
             WORK_CREATED,
             data.message_id,
             data.occurred_at,
-            created.model_copy(
+            created(item).model_copy(
                 update={"context_change": ContextChanged(lines=(line,))}
             ),
         ),
@@ -297,38 +292,15 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
 
     item = require_completable(tx, data)
     publication = _publish(tx, data, data.title or item.goal) if data.files else None
-    result = (
-        None
-        if data.result is None
-        else WorkResultVersion(
-            title=data.result.title,
-            resources=data.result.resources,
-            version=len(item.results) + 1,
-            goal=item.goal,
-            done_when=item.done_when,
-        )
-    )
-    delivered = item
-    if result is not None:
-        head = WorkResultHead(
-            version=result.version,
-            message_id=data.message_id,
-            title=result.title,
-            completed_at=data.occurred_at,
-            file_count=len(result.resources),
-            files=tuple(resource.name for resource in result.resources),
-        )
-        delivered = item.model_copy(update={"results": (*item.results, head)})
     completed = commit_end(
         tx,
-        delivered,
+        item,
         message(
             WORK_COMPLETED,
             data.message_id,
             data.occurred_at,
             WorkCompleted(
                 work_item_id=item.work_item_id,
-                result=result,
                 publication=publication,
                 context_change=_owner_change(item, WorkChangeTransition.COMPLETED),
             ),
@@ -555,9 +527,10 @@ __all__ = [
     "commit_fact",
     "complete_work",
     "create_work",
-    "new_item",
+    "created",
     "require_completable",
     "require_item",
+    "require_new",
     "start_work",
     "update_work",
 ]

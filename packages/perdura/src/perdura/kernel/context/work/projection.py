@@ -41,6 +41,7 @@ def work_item_handle_data(
         "goal": item.goal,
         "done_when": list(item.done_when or ()),
         "phase": item.phase.value,
+        "progress": item.progress,
         "ref_records": [ref.model_dump(mode="json") for ref in item.refs],
         "ref_displays": [
             _ref_display(rows, ref, delegated=delegated) for ref in item.refs
@@ -57,7 +58,7 @@ def work_item_handle_data(
 def work_terminal_data(
     rows: RowReader, item: WorkItemRecord, terminal: WorkTerminal
 ) -> JsonObject:
-    """The outcome and result version of this exact committed end."""
+    """How the item ended at this exact committed end, reopened since or not."""
 
     if (terminal.context_id, terminal.work_item_id) != (
         item.context_id,
@@ -72,6 +73,11 @@ def work_terminal_data(
         if terminal.publication is None
         else _published(rows, terminal.publication),
         "terminal_message_id": str(terminal.terminal_message_id),
+        "outcome": terminal.outcome,
+        "returned": None
+        if terminal.returned is None
+        else terminal.returned.model_dump(mode="json"),
+        "note": terminal.cancellation_note,
     }
 
 

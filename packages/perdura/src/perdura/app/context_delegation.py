@@ -73,17 +73,16 @@ from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
-    RECEIVE_DELEGATION,
     RECORD_DELEGATION,
     REMIND_IDLE_WORK,
     REPORT_OWNER_LOST,
     REPORT_OWNER_STOPPED,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
+    DelegationKey,
     DelegationOwnerLost,
     DelegationOwnerStopped,
     DelegationSettled,
-    ReceiveDelegation,
     RecordDelegation,
     RemindIdleWork,
     ReportOwnerLost,
@@ -93,6 +92,7 @@ from perdura.kernel.context.delegation import (
     WorkCancelRequested,
     WorkIdleReminded,
     delegation_channel,
+    receive_command,
 )
 from perdura.kernel.context.delegation_records import (
     Delegation,
@@ -150,7 +150,6 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
-from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
@@ -183,34 +182,6 @@ class DelegationRefused(PermissionError):
     """A delegation the caller may not make; nothing was delegated."""
 
 
-def receive_command(delegation: Delegation) -> Command:
-    """Hand one delegation over. Repeated, it is the same Command."""
-
-    command_id = CommandId(
-        derive_intent_digest("work.receive_delegation", str(delegation.delegation_id))
-    )
-    return Command(
-        command_id=command_id,
-        name=RECEIVE_DELEGATION,
-        data=ReceiveDelegation(
-            delegation=delegation,
-            created_message_id=derive_message_id(command_id, 0),
-            started_message_id=derive_message_id(command_id, 1),
-        ),
-    )
-
-
-def terminal_result(ended: WorkTerminal) -> JsonObject:
-    """How a WorkItem ended at one committed transition, reopened since or not."""
-
-    returned = ended.returned
-    return {
-        "outcome": ended.outcome,
-        "returned": None if returned is None else returned.model_dump(mode="json"),
-        "note": ended.cancellation_note,
-    }
-
-
 def operator_delegation(
     receiver_id: ContextId,
     *,
@@ -229,14 +200,16 @@ def operator_delegation(
 
     if returns is not None:
         require_return_schema(returns)
-    digest = derive_intent_digest(
-        "work.delegate.operator", str(receiver_id), str(idempotency_key)
+    key = DelegationKey(
+        derive_intent_digest(
+            "work.delegate.operator", str(receiver_id), str(idempotency_key)
+        )
     )
     return Delegation(
-        delegation_id=derive_message_id(CommandId(digest), 0),
+        delegation_id=key.delegation_id,
         receiver_context_id=receiver_id,
-        work_item_id=WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, digest)),
-        request_message_id=derive_message_id(CommandId(digest), 1),
+        work_item_id=key.work_item_id,
+        request_message_id=key.request_message_id,
         task=task,
         done_when=done_when,
         returns=returns,
@@ -471,21 +444,22 @@ class ContextDelegations:
             )
         if request.returns is not None:
             require_return_schema(request.returns)
-        digest = derive_intent_digest("work.delegate", str(delegator_id), intent)
-        command_id = CommandId(digest)
+        key = DelegationKey.of_call(delegator_id, intent)
         delegation = Delegation(
-            delegation_id=derive_message_id(command_id, 0),
+            delegation_id=key.delegation_id,
             delegator_context_id=delegator_id,
             receiver_context_id=request.context_id,
-            work_item_id=WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, digest)),
-            request_message_id=derive_message_id(command_id, 1),
+            work_item_id=key.work_item_id,
+            request_message_id=key.request_message_id,
             task=request.task,
             done_when=request.done_when,
             returns=request.returns,
             inputs=request.inputs,
             parent=parent,
             anchor_message_id=anchor_message_id,
-            attachments=() if attach is None else await attach(command_id, occurred_at),
+            attachments=()
+            if attach is None
+            else await attach(key.command_id, occurred_at),
             sent_at=occurred_at,
             code_run_id=code_run_id,
             request_flags=request_flags
@@ -499,7 +473,7 @@ class ContextDelegations:
         await self._commands.submit_held(
             delegator_id,
             Command(
-                command_id=command_id,
+                command_id=key.command_id,
                 name=RECORD_DELEGATION,
                 data=RecordDelegation(delegation=delegation, source=_SOURCE),
             ),
@@ -1293,5 +1267,4 @@ __all__ = [
     "ContextDelegations",
     "DelegationRefused",
     "operator_delegation",
-    "terminal_result",
 ]

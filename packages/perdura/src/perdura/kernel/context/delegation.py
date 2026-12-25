@@ -12,6 +12,7 @@ retry or a Host restart repeats nothing.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated
 
 from perdura.abi.notice.message import (
@@ -31,8 +32,11 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import (
     ChannelId,
+    CommandId,
     CommandName,
     ContextId,
     EndpointId,
@@ -42,6 +46,7 @@ from perdura.primitive.identities import (
     RunId,
     WorkItemId,
 )
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 RECORD_DELEGATION = CommandName("work.record_delegation")
@@ -77,6 +82,38 @@ def _may_be_asked(delegation: Delegation) -> Delegation:
 
 # A delegation a Command may record or hand over.
 AskedDelegation = Annotated[Delegation, AfterValidator(_may_be_asked)]
+
+
+@dataclass(frozen=True)
+class DelegationKey:
+    """The ids of one delegation, derived from the call that makes it.
+
+    The same call names the same delegation, so a repeated one repeats nothing.
+    """
+
+    digest: str
+
+    @classmethod
+    def of_call(cls, delegator_id: ContextId, call: str) -> DelegationKey:
+        """The delegation an Agent's code makes with one call."""
+
+        return cls(derive_intent_digest("work.delegate", str(delegator_id), call))
+
+    @property
+    def command_id(self) -> CommandId:
+        return CommandId(self.digest)
+
+    @property
+    def delegation_id(self) -> MessageId:
+        return derive_message_id(self.command_id, 0)
+
+    @property
+    def request_message_id(self) -> MessageId:
+        return derive_message_id(self.command_id, 1)
+
+    @property
+    def work_item_id(self) -> WorkItemId:
+        return WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, self.digest))
 
 
 class WorkDelegated(BaseModel):
@@ -169,6 +206,23 @@ class ReceiveDelegation(BaseModel):
     delegation: AskedDelegation
     created_message_id: MessageId
     started_message_id: MessageId
+
+
+def receive_command(delegation: Delegation) -> Command:
+    """Hand one delegation over. Repeated, it is the same Command."""
+
+    command_id = CommandId(
+        derive_intent_digest("work.receive_delegation", str(delegation.delegation_id))
+    )
+    return Command(
+        command_id=command_id,
+        name=RECEIVE_DELEGATION,
+        data=ReceiveDelegation(
+            delegation=delegation,
+            created_message_id=derive_message_id(command_id, 0),
+            started_message_id=derive_message_id(command_id, 1),
+        ),
+    )
 
 
 class SettleDelegation(BaseModel):
@@ -273,6 +327,7 @@ __all__ = [
     "WORK_CANCEL_REQUESTED",
     "WORK_DELEGATED",
     "WORK_IDLE_REMINDED",
+    "DelegationKey",
     "DelegationOutcome",
     "DelegationOwnerLost",
     "DelegationOwnerStopped",
@@ -288,4 +343,5 @@ __all__ = [
     "WorkDelegated",
     "WorkIdleReminded",
     "delegation_channel",
+    "receive_command",
 ]

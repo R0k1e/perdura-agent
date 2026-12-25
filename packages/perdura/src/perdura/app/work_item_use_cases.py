@@ -22,7 +22,7 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.app.context_delegation import operator_delegation, receive_command
+from perdura.app.context_delegation import operator_delegation
 from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.reclaimed_workspace_reopening import (
     OperatorWorkspaceSenders,
@@ -33,6 +33,7 @@ from perdura.contracts.public.work_items import (
     WorkItemDelegateRequest,
     WorkItemResultView,
 )
+from perdura.kernel.context.delegation import receive_command
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.context.work.end_rows import last_end

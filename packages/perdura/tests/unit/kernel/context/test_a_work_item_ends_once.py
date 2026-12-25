@@ -653,6 +653,9 @@ async def test_a_handle_shows_the_last_delivery(
             "at": 3.0,
         },
         "terminal_message_id": "one",
+        "outcome": "completed",
+        "returned": None,
+        "note": None,
     }
     await store.log.close()
 

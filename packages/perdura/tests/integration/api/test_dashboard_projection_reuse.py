@@ -9,6 +9,7 @@ from helpers.context_view import view_context
 from helpers.http_sdk_lane_app import application_services, open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.resource_attachment import SubmittedResource
+from perdura.abi.result_reference import PublicationFile
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK
@@ -16,7 +17,6 @@ from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
     WorkItemOrigin,
-    WorkResultInput,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
@@ -102,31 +102,28 @@ async def test_result_metadata_does_not_read_resource_bytes_and_content_verifies
                 ),
                 deadline=actor_test_deadline(),
             )
-            for operation, model in ((COMPLETE_WORK, CompleteWorkItem),):
-                identity = str(operation)
-                data = model(
-                    work_item_id=WorkItemId("result-work"),
-                    message_id=MessageId(identity),
-                    occurred_at=runtime.command_time(),
-                )
-                if isinstance(data, CompleteWorkItem):
-                    data = data.model_copy(
-                        update={
-                            "result": WorkResultInput(
-                                title="Published report",
-                                resources=(
-                                    SubmittedResource(
-                                        resource_id=resource_id, name="report.txt"
-                                    ),
+            await runtime.submit(
+                owner,
+                Command(
+                    command_id=CommandId("projection-complete"),
+                    name=COMPLETE_WORK,
+                    data=CompleteWorkItem(
+                        work_item_id=WorkItemId("result-work"),
+                        files=(
+                            PublicationFile(
+                                path="report.txt",
+                                resource=SubmittedResource(
+                                    resource_id=resource_id, name="report.txt"
                                 ),
-                            )
-                        }
-                    )
-                await runtime.submit(
-                    owner,
-                    Command(command_id=CommandId(identity), name=operation, data=data),
-                    deadline=actor_test_deadline(),
-                )
+                            ),
+                        ),
+                        title="Published report",
+                        message_id=MessageId("projection-complete"),
+                        occurred_at=runtime.command_time(),
+                    ),
+                ),
+                deadline=actor_test_deadline(),
+            )
             read_threads: list[int] = []
             original = ContentAddressedResourceStore.read
 

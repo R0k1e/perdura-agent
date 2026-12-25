@@ -10,23 +10,18 @@ from helpers.row_commands import refuse
 from helpers.work_item_grounding import grounding_refs
 from helpers.work_rows import completes, held_end, held_item, work_item
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
-from perdura.abi.resource_attachment import SubmittedResource
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
     COMPLETE_WORK,
     CREATE_WORK,
-    START_WORK,
     UPDATE_WORK,
 )
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
     WorkCancelled,
-    WorkCompleted,
-    WorkResultInput,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import (
@@ -39,7 +34,6 @@ from perdura.kernel.context.work.state import WorkRefusal, WorkTransitionError
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
-    ResourceId,
     WorkItemId,
 )
 
@@ -68,14 +62,6 @@ def _update(message: str, **fields: object) -> UpdateWorkItem:
             "occurred_at": OccurredAt(3.0),
             **fields,
         }
-    )
-
-
-def _reopen(message: str) -> StartWorkItem:
-    return StartWorkItem(
-        work_item_id=WorkItemId("work-1"),
-        message_id=MessageId(message),
-        occurred_at=OccurredAt(2.0),
     )
 
 
@@ -249,56 +235,4 @@ async def test_completion_refuses_nonactive_items_without_changing_them(
 
     item = await held_item(store, "work-1")
     assert (item.phase, item.results) == (phase, ())
-    await store.log.close()
-
-
-async def test_each_completion_snapshots_the_goal_and_done_when_it_fulfils(
-    tmp_path: Path,
-) -> None:
-    store = await _store(
-        tmp_path,
-        work_item("work-1", goal="Draft the report", done_when=("The draft exists.",)),
-    )
-
-    async def complete(identity: str) -> tuple[str, tuple[str, ...] | None]:
-        await store.run(
-            WORK_COMMANDS,
-            COMPLETE_WORK,
-            completes(
-                "work-1",
-                identity,
-                result=WorkResultInput(
-                    title="Report",
-                    resources=(
-                        SubmittedResource(
-                            resource_id=ResourceId(identity), name="report.md"
-                        ),
-                    ),
-                ),
-            ),
-            command_id=identity,
-        )
-        found = await store.log.get(MessageId(identity))
-        assert found is not None
-        fact = found[2].data
-        assert isinstance(fact, WorkCompleted)
-        assert fact.result is not None
-        return fact.result.goal, fact.result.done_when
-
-    first = await complete("first")
-    await store.run(WORK_COMMANDS, START_WORK, _reopen("reopen"), command_id="reopen")
-    await store.run(
-        WORK_COMMANDS,
-        UPDATE_WORK,
-        _update(
-            "update",
-            goal="Finalize the report",
-            done_when=("The final report exists.",),
-        ),
-        command_id="update",
-    )
-    second = await complete("second")
-
-    assert first == ("Draft the report", ("The draft exists.",))
-    assert second == ("Finalize the report", ("The final report exists.",))
     await store.log.close()

@@ -13,7 +13,6 @@ from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.publications import PublicationFile, ResultPublication
 from perdura.kernel.context.work.records import (
     WorkCancellationReason,
-    WorkDelegation,
     WorkItemDefinition,
     WorkItemRecord,
     WorkPhase,
@@ -69,7 +68,6 @@ class CreateWorkItem(BaseModel):
     done_when: tuple[str, ...] | None = None
     initial_refs: tuple[MessageId, ...]
     origin: WorkItemOrigin
-    delegation: WorkDelegation | None = None
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -115,13 +113,12 @@ class UpdateWorkItem(BaseModel):
         return self
 
 
-class WorkResultInput(BaseModel):
+class WorkResultVersion(BaseModel):
+    """A result as a released build recorded it, before files had versions."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     title: str = Field(min_length=1)
     resources: tuple[SubmittedResource, ...] = Field(min_length=1)
-
-
-class WorkResultVersion(WorkResultInput):
     version: int = Field(ge=1)
     goal: str
     done_when: tuple[str, ...] | None
@@ -132,7 +129,6 @@ class CompleteWorkItem(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     work_item_id: WorkItemId
-    result: WorkResultInput | None = None
     files: tuple[PublicationFile, ...] = ()
     title: str | None = None
     returned: WorkReturn | None = None

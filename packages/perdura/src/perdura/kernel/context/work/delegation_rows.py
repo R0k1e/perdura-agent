@@ -10,6 +10,7 @@ the row the delegation id names, so a retry or a restart repeats nothing.
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.notice.message import Message
 from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.message_rows import write_post
 from perdura.kernel.context.change import (
@@ -52,11 +53,11 @@ from perdura.kernel.context.rows import (
     active_inference,
     last_ended_turn,
 )
-from perdura.kernel.context.work.item_rows import commit_fact, new_item
+from perdura.kernel.context.work.item_rows import commit_fact, created, require_new
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
-from perdura.kernel.context.work.models import CreateWorkItem, WorkStarted
+from perdura.kernel.context.work.models import WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import WorkRef, WorkWaitKind
+from perdura.kernel.context.work.records import WorkItemRecord, WorkRef, WorkWaitKind
 from perdura.kernel.context.work.runtime_message import message
 from perdura.kernel.context.work.wait_rows import end_waits
 from perdura.kernel.inbox.claims import receive_own_fact
@@ -93,6 +94,44 @@ def record_delegation(tx: ContextTransaction, data: RecordDelegation) -> None:
     )
 
 
+def received_work(
+    data: ReceiveDelegation,
+) -> tuple[WorkItemRecord, tuple[Message, ...], tuple[Message, ...]]:
+    """The active item a delegation asks for, its first facts, and what they change."""
+
+    asked = data.delegation
+    channel_id, _sender = delegation_channel(
+        asked.receiver_context_id, asked.delegator_context_id
+    )
+    item = WorkItemRecord(
+        work_item_id=asked.work_item_id,
+        context_id=asked.receiver_context_id,
+        goal=asked.task,
+        done_when=asked.done_when,
+        origin=WorkItemOrigin.RUNTIME,
+        delegation=asked.asked,
+        refs=(WorkRef(message_id=asked.request_message_id, channel_id=channel_id),),
+    )
+    facts = (
+        message(WORK_CREATED, data.created_message_id, asked.sent_at, created(item)),
+        message(
+            WORK_STARTED,
+            data.started_message_id,
+            asked.sent_at,
+            WorkStarted(work_item_id=asked.work_item_id),
+        ),
+    )
+    lines = tuple(
+        WorkChangeLine(
+            transition=transition,
+            owner_context_id=asked.receiver_context_id,
+            cause=WorkChangeCause.RUNTIME,
+        )
+        for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
+    )
+    return item, facts, context_changed_messages(facts, lines)
+
+
 def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     """Take the request and the WorkItem it asks for into the owner's store."""
 
@@ -113,41 +152,11 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     )
     if tx.get(MEMBERSHIP, str(channel_id), str(sender)) is None:
         raise ContextCommandRefused("The delegation channel is not open")
-    item, created = new_item(
-        tx,
-        CreateWorkItem(
-            work_item_id=asked.work_item_id,
-            context_id=asked.receiver_context_id,
-            goal=asked.task,
-            done_when=asked.done_when,
-            initial_refs=(asked.request_message_id,),
-            origin=WorkItemOrigin.RUNTIME,
-            delegation=asked.asked,
-            message_id=data.created_message_id,
-            occurred_at=asked.sent_at,
-        ),
-        (WorkRef(message_id=asked.request_message_id, channel_id=channel_id),),
-    )
-    facts = (
-        message(WORK_CREATED, data.created_message_id, asked.sent_at, created),
-        message(
-            WORK_STARTED,
-            data.started_message_id,
-            asked.sent_at,
-            WorkStarted(work_item_id=asked.work_item_id),
-        ),
-    )
-    lines = tuple(
-        WorkChangeLine(
-            transition=transition,
-            owner_context_id=asked.receiver_context_id,
-            cause=WorkChangeCause.RUNTIME,
-        )
-        for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
-    )
+    require_new(tx, asked.work_item_id)
+    item, facts, changes = received_work(data)
     for fact in facts:
         item = commit_fact(tx, item, fact)
-    for changed in context_changed_messages(facts, lines):
+    for changed in changes:
         tx.append(changed)
     write_post(
         tx,

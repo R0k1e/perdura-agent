@@ -83,7 +83,6 @@ from perdura.app.context_conversation_dispatch import (
 from perdura.app.context_delegation import (
     OWNER_CLOSED_REASON,
     Attach,
-    terminal_result,
 )
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeView
@@ -366,7 +365,6 @@ def _delegated_item_value(
     if isinstance(result, dict):
         value["result"] = {**result, "attachments": list(paths)}
     value["files"] = result.get("files", []) if isinstance(result, dict) else []
-    value["progress"] = item.progress
     return value
 
 
@@ -486,17 +484,6 @@ def _directory_places_below(
     return False
 
 
-def _current_work_item(
-    rows: RowReader, item: WorkItemRecord, *, delegated: bool = False
-) -> JsonObject:
-    """A WorkItem's committed fields, as its owner holds them now."""
-
-    return {
-        **work_item_handle_data(rows, item, delegated=delegated),
-        "progress": item.progress,
-    }
-
-
 def _own_object(rows: RowReader, object_id: str) -> ResolvedObject | Delegation | None:
     """What this Context itself holds under one id."""
 
@@ -530,7 +517,7 @@ def _own_object(rows: RowReader, object_id: str) -> ResolvedObject | Delegation 
     item = rows.get(WORK_ITEM, object_id)
     if item is not None:
         return ResolvedObject(
-            handle_type="WorkItemHandle", fields=_current_work_item(rows, item)
+            handle_type="WorkItemHandle", fields=work_item_handle_data(rows, item)
         )
     channel_id = ChannelId(object_id)
     if is_member(rows, channel_id, own):
@@ -1329,7 +1316,9 @@ class ContextCodeEffects:
         def current(rows: ContextRows) -> JsonObject | None:
             item = rows.get(WORK_ITEM, str(delegated.work_item_id))
             return (
-                None if item is None else _current_work_item(rows, item, delegated=True)
+                None
+                if item is None
+                else work_item_handle_data(rows, item, delegated=True)
             )
 
         try:
@@ -1524,7 +1513,6 @@ class ContextCodeEffects:
                                         paths=paths,
                                     ),
                                 ),
-                                **terminal_result(terminal),
                                 **claimed_input,
                             }
                         if (
@@ -1556,7 +1544,6 @@ class ContextCodeEffects:
                                         terminal=terminal,
                                     ),
                                 ),
-                                **terminal_result(terminal),
                             }
                     # An owner that failed never ends the item: say so, not wait.
                     runtime.contexts.require_available(request.context_id)

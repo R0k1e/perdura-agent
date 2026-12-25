@@ -51,20 +51,15 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.change import (
-    WorkChangeCause,
-    WorkChangeLine,
-    WorkChangeTransition,
-    context_changed_messages,
-)
 from perdura.kernel.context.delegation import (
-    RECEIVE_DELEGATION,
     RECORD_DELEGATION,
     WORK_DELEGATED,
+    DelegationKey,
     ReceiveDelegation,
     RecordDelegation,
     WorkDelegated,
     delegation_channel,
+    receive_command,
 )
 from perdura.kernel.context.delegation_records import (
     DELEGATION_TASK_MAX_CHARS,
@@ -72,33 +67,18 @@ from perdura.kernel.context.delegation_records import (
 )
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.rows import MESSAGE
-from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
-from perdura.kernel.context.work.models import WorkCreated, WorkStarted
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import (
-    WorkItemDefinition,
-    WorkItemRecord,
-    WorkRef,
-)
-from perdura.kernel.context.work.runtime_message import message
+from perdura.kernel.context.work.delegation_rows import received_work
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import (
-    derive_intent_digest,
-    derive_message_id,
-)
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
-    WorkItemId,
 )
-from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from ...context.layout import context_store_path
@@ -190,48 +170,18 @@ class _HandOff:
     goal: str
 
     @cached_property
-    def _digest(self) -> str:
-        return derive_intent_digest("work.delegate", self.delegator, self.operation_id)
-
-    @property
-    def command_id(self) -> CommandId:
-        return CommandId(self._digest)
-
-    @property
-    def delegation_id(self) -> MessageId:
-        return derive_message_id(self.command_id, 0)
-
-    @property
-    def request_message_id(self) -> MessageId:
-        return derive_message_id(self.command_id, 1)
-
-    @property
-    def work_item_id(self) -> WorkItemId:
-        return WorkItemId(short_id_from_digest(ObjectKind.WORK_ITEM, self._digest))
-
-    @property
-    def receive_command_id(self) -> CommandId:
-        return CommandId(
-            derive_intent_digest("work.receive_delegation", str(self.delegation_id))
-        )
-
-    @property
-    def created_message_id(self) -> MessageId:
-        return derive_message_id(self.receive_command_id, 0)
-
-    @property
-    def started_message_id(self) -> MessageId:
-        return derive_message_id(self.receive_command_id, 1)
+    def key(self) -> DelegationKey:
+        return DelegationKey.of_call(self.delegator, self.operation_id)
 
     def delegation(
         self, at: OccurredAt, *, anchor: MessageId | None = None
     ) -> Delegation:
         return Delegation(
-            delegation_id=self.delegation_id,
+            delegation_id=self.key.delegation_id,
             delegator_context_id=self.delegator,
             receiver_context_id=self.receiver,
-            work_item_id=self.work_item_id,
-            request_message_id=self.request_message_id,
+            work_item_id=self.key.work_item_id,
+            request_message_id=self.key.request_message_id,
             task=self.task,
             anchor_message_id=anchor,
             sent_at=at,
@@ -243,7 +193,7 @@ class _HandOff:
 
         if len(self.goal) <= DELEGATION_TASK_MAX_CHARS:
             return self.goal
-        note = f"\n[Cut here: the whole task is message {self.request_message_id}.]"
+        note = f"\n[Cut here: the whole task is message {self.key.request_message_id}.]"
         return self.goal[: DELEGATION_TASK_MAX_CHARS - len(note)] + note
 
 
@@ -302,39 +252,12 @@ def _receive(
 
     at = _latest_time(connection)
     channel_id, sender = delegation_channel(hand_off.receiver, hand_off.delegator)
-    delegation = hand_off.delegation(at)
-    definition = WorkItemDefinition(
-        work_item_id=hand_off.work_item_id,
-        context_id=hand_off.receiver,
-        origin=WorkItemOrigin.RUNTIME,
-        delegation_id=delegation.delegation_id,
-    )
-    facts = (
-        message(
-            WORK_CREATED,
-            hand_off.created_message_id,
-            at,
-            WorkCreated(
-                work_item=definition, initial_refs=(hand_off.request_message_id,)
-            ),
-        ),
-        message(
-            WORK_STARTED,
-            hand_off.started_message_id,
-            at,
-            WorkStarted(work_item_id=hand_off.work_item_id),
-        ),
-    )
-    lines = tuple(
-        WorkChangeLine(
-            transition=transition,
-            owner_context_id=hand_off.receiver,
-            cause=WorkChangeCause.RUNTIME,
-        )
-        for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
-    )
+    command = receive_command(hand_off.delegation(at))
+    if not isinstance(command.data, ReceiveDelegation):
+        raise TypeError("A handed-over delegation is received by its own Command")
+    item, facts, changes = received_work(command.data)
     request = new_post(
-        hand_off.request_message_id,
+        hand_off.key.request_message_id,
         channel_id=channel_id,
         sender=sender,
         says=hand_off.goal,
@@ -342,36 +265,19 @@ def _receive(
     ).message
     posted = Message(
         meta=MessageMeta(
-            id=hand_off.request_message_id,
+            id=hand_off.key.request_message_id,
             name=MESSAGE_POSTED,
             source=EndpointMessageSource(
                 kind=MessageSourceKind.ENDPOINT, endpoint_id=sender
             ),
             at=at,
-            caused_by=hand_off.created_message_id,
+            caused_by=command.data.created_message_id,
         ),
         data=MessagePosted(channel_id=channel_id),
     )
-    batch = (*facts, *context_changed_messages(facts, lines), posted)
-    command = Command(
-        command_id=hand_off.receive_command_id,
-        name=RECEIVE_DELEGATION,
-        data=ReceiveDelegation(
-            delegation=delegation,
-            created_message_id=hand_off.created_message_id,
-            started_message_id=hand_off.started_message_id,
-        ),
-    )
+    batch = (*facts, *changes, posted)
     end = append_settlements(connection, ((command, batch),))
     started = LogPosition(end - len(batch) + 2)
-    item = WorkItemRecord(
-        work_item_id=hand_off.work_item_id,
-        context_id=hand_off.receiver,
-        goal=hand_off.task,
-        origin=WorkItemOrigin.RUNTIME,
-        delegation=delegation.asked,
-        refs=(WorkRef(message_id=hand_off.request_message_id, channel_id=channel_id),),
-    )
     item = item.model_copy(
         update={
             "clock": item.clock.model_copy(
@@ -394,7 +300,7 @@ def _receive(
     _append(
         connection,
         RetiredPartition.COMMUNICATION_MESSAGE,
-        hand_off.request_message_id,
+        hand_off.key.request_message_id,
         request,
         LogPosition(end),
     )
@@ -404,12 +310,12 @@ def _receive(
     _append(
         connection,
         RetiredPartition.INBOX_ENTRY,
-        hand_off.request_message_id,
+        hand_off.key.request_message_id,
         InboxEntry(
-            message_id=hand_off.request_message_id,
+            message_id=hand_off.key.request_message_id,
             position=LogPosition(end),
             source_context_id=hand_off.receiver,
-            source_message_id=hand_off.request_message_id,
+            source_message_id=hand_off.key.request_message_id,
             channel_id=channel_id,
             claimed_by=None
             if consumer is None
@@ -457,7 +363,7 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
         [
             (
                 Command(
-                    command_id=hand_off.command_id,
+                    command_id=hand_off.key.command_id,
                     name=RECORD_DELEGATION,
                     data=RecordDelegation(delegation=item, source=_SOURCE),
                 ),
@@ -598,7 +504,7 @@ def _child_hand_off(
         goal="-",
     )
     request = RowReader(SQLiteRows(ro, LogPosition(0))).get(
-        MESSAGE, str(hand_off.request_message_id)
+        MESSAGE, str(hand_off.key.request_message_id)
     )
     if request is None or not isinstance(request.content, TextMessageContent):
         return None
