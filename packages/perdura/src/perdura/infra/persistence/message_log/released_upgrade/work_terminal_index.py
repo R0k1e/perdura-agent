@@ -11,11 +11,10 @@ from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     context_message_version,
 )
-from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
-from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import (
     ContextId,
@@ -27,13 +26,14 @@ from perdura.primitive.identities import (
 from pydantic import TypeAdapter
 
 from ..payload_bytes import decode_payload_bytes
-from ..record_payload import pack_record_payload, unpack_record_payload
+from ..record_payload import pack_record_payload
+from ..retired_partitions import RetiredPartition
 from ..work_terminal import (
     WORK_TERMINAL_INDEX_SQL,
     WORK_TERMINAL_TABLE_SQL,
     write_work_terminal_on,
 )
-from .retired import captured_payload, stored_under
+from .retired import captured_payload, decode_retired
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
@@ -74,13 +74,16 @@ def _materialize_terminals(
 def _materialize_wait_positions(
     connection: sqlite3.Connection, owner: ContextId, through: LogPosition
 ) -> None:
-    for contract in (CONTEXT_OPERATION, CONTEXT_CURRENT_OPERATION):
+    for partition in (
+        RetiredPartition.OPERATION,
+        RetiredPartition.CURRENT_OPERATION,
+    ):
         for key, payload in connection.execute(
             "SELECT record_key, payload_json "
             "FROM actor_state_record WHERE partition = ? ORDER BY ordinal",
-            (stored_under(contract),),
+            (partition,),
         ):
-            operation = contract.decode_payload(unpack_record_payload(payload))
+            operation = decode_retired(NativeOperationRecord, payload)
             if operation.request.name != AWAIT_WORK_COMPLETION or not isinstance(
                 operation.origin, CodeRunOperationOrigin
             ):
@@ -121,7 +124,7 @@ def _materialize_wait_positions(
                 (
                     pack_record_payload(payload_json),
                     payload_sha256,
-                    stored_under(contract),
+                    partition,
                     key,
                 ),
             )

@@ -31,14 +31,9 @@ from perdura.abi.execution.run_inbox_delivery import (
     RunInboxDeliveryPhase,
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.kernel.context.partitions.inbox import (
-    CONTEXT_INBOX_ENTRY,
-    CONTEXT_INBOX_SETTLED,
-)
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry, RunDelivery
 from perdura.kernel.legacy.stored_execution import STORED_SETTLED_RUN_PHASES
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -51,6 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
 from .retired import drop_retired, write_retired
+from .stored_records import record_key
 
 # Inputs consumed by awaiting code before the consumer was recorded.
 _UNRECORDED_CODE_CONSUMER = "unrecorded"
@@ -211,19 +207,19 @@ def build_inbox(connection: sqlite3.Connection) -> None:
     )
     write_retired(
         connection,
-        CONTEXT_INBOX_ENTRY,
+        RetiredPartition.INBOX_ENTRY,
         [
-            (str(actor_state_record_key(str(entry.message_id))), entry, changed)
+            (record_key(str(entry.message_id)), entry, changed)
             for entry, changed in entries
         ],
     )
     write_retired(
         connection,
-        CONTEXT_INBOX_SETTLED,
+        RetiredPartition.INBOX_SETTLED,
         [
             (
                 str(
-                    actor_state_record_key(
+                    record_key(
                         str(entry.message_id),
                         str(entry.source_context_id),
                         str(entry.source_message_id),
@@ -316,7 +312,7 @@ def _mark_failed_sends(
         delivery_id = payload.get("delivery_id") if isinstance(payload, dict) else None
         if not isinstance(delivery_id, str):
             continue
-        key = str(actor_state_record_key(delivery_id))
+        key = record_key(delivery_id)
         row = connection.execute(
             "SELECT payload_json FROM actor_state_record "
             "WHERE partition = ? AND record_key = ?",

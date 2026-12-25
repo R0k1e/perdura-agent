@@ -70,12 +70,6 @@ from perdura.kernel.context.delegation import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.message_migrations import context_message_version
-from perdura.kernel.context.partitions.inbox import CONTEXT_INBOX_ENTRY
-from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
-from perdura.kernel.context.partitions.work import (
-    CONTEXT_DELEGATION,
-    CONTEXT_WORK_ITEM,
-)
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.context.work.models import WorkCreated, WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -88,7 +82,6 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.runtime_message import message
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
@@ -113,10 +106,11 @@ from ..message_index import rebuild_message_index_on
 from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
+from ..retired_partitions import RetiredPartition
 from .namespace_owner import store_directory
-from .retired import captured_payload, stored_under, write_retired
+from .retired import captured_payload, write_retired
 from .retired_work import append_settlements
-from .stored_records import released_owner, released_records
+from .stored_records import record_key, released_owner, released_records
 
 _METADATA = "context.metadata"
 _ADMISSIONS = "context.inference_admission"
@@ -386,14 +380,14 @@ def _receive(
     )
     _append(
         connection,
-        stored_under(CONTEXT_WORK_ITEM),
+        RetiredPartition.WORK_ITEM,
         str(item.work_item_id),
         item,
         started,
     )
     _append(
         connection,
-        stored_under(CONTEXT_COMMUNICATION_MESSAGE),
+        RetiredPartition.COMMUNICATION_MESSAGE,
         hand_off.request_message_id,
         PostedCommunicationMessage(
             message_id=hand_off.request_message_id,
@@ -407,11 +401,11 @@ def _receive(
         ),
         LogPosition(end),
     )
-    rebuild_message_index_on(connection, stored_under(CONTEXT_COMMUNICATION_MESSAGE))
+    rebuild_message_index_on(connection, RetiredPartition.COMMUNICATION_MESSAGE)
     consumer = _goal_inference(connection, metadata)
     _append(
         connection,
-        stored_under(CONTEXT_INBOX_ENTRY),
+        RetiredPartition.INBOX_ENTRY,
         hand_off.request_message_id,
         InboxEntry(
             message_id=hand_off.request_message_id,
@@ -483,10 +477,10 @@ def _record(connection: sqlite3.Connection, hand_offs: tuple[_HandOff, ...]) -> 
     )
     write_retired(
         connection,
-        CONTEXT_DELEGATION,
+        RetiredPartition.DELEGATION,
         [
             (
-                str(actor_state_record_key(str(item.delegation_id))),
+                record_key(str(item.delegation_id)),
                 DelegationRecord(
                     delegation_id=item.delegation_id,
                     receiver_context_id=item.receiver_context_id,
@@ -514,8 +508,8 @@ def _anchor(connection: sqlite3.Connection, hand_off: _HandOff) -> MessageId | N
         origin = _Admission.model_validate_json(record.body).origin
         if origin.run_id is None or origin.run_id != hand_off.execution_id:
             continue
-        key = str(actor_state_record_key(origin.input_message_id))
-        for stored in _records(connection, stored_under(CONTEXT_COMMUNICATION_MESSAGE)):
+        key = record_key(origin.input_message_id)
+        for stored in _records(connection, RetiredPartition.COMMUNICATION_MESSAGE):
             if stored.key != key:
                 continue
             posted = _Posted.model_validate_json(stored.body)
@@ -648,7 +642,7 @@ def _append(
         "?, ?, ?)",
         (
             partition,
-            str(actor_state_record_key(key)),
+            record_key(key),
             partition,
             pack_record_payload(text),
             digest,

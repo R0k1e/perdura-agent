@@ -83,26 +83,11 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.partitions.code_run import (
-    CONTEXT_CODE_RUN_ARCHIVE,
-    CONTEXT_CODE_RUN_RECORD,
-    CONTEXT_CODE_RUN_SETTLED,
-)
-from perdura.kernel.context.partitions.inference import (
-    CONTEXT_INFERENCE_ADMISSION,
-    CONTEXT_INFERENCE_TURN,
-)
-from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
-from perdura.kernel.context.partitions.namespace import CONTEXT_NAMESPACE_HEAD
-from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
-from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
-from perdura.kernel.context.partitions.subscription import CONTEXT_EVENT_SUBSCRIPTION
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationCommit,
     NamespaceLineageEntry,
 )
-from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.command import Command, default_fingerprint_projector
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
@@ -134,8 +119,9 @@ from pydantic import BaseModel, ConfigDict
 from ..codec import encode_message_payload
 from ..payload_bytes import decode_payload_bytes, encode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
+from ..retired_partitions import RetiredPartition
 from .namespace_owner import give_generation_to_code_run, store_directory
-from .retired import captured_payload, drop_retired, stored_under, write_retired
+from .retired import captured_payload, decode_retired, drop_retired, write_retired
 
 _LEGACY = "context.legacy_execution"
 _RUN_CONFIGURATION = "context.run_configuration"
@@ -147,8 +133,8 @@ _NARROWEST_FLAGS: JsonObject = {
 }
 _CONFIGURATION_PART = "context.run_configuration_part"
 # Where a released build kept Operations: the current ones, and every one.
-_CURRENT_OPERATIONS = stored_under(CONTEXT_CURRENT_OPERATION)
-_OPERATION_PARTITIONS = (_CURRENT_OPERATIONS, stored_under(CONTEXT_OPERATION))
+_CURRENT_OPERATIONS = RetiredPartition.CURRENT_OPERATION
+_OPERATION_PARTITIONS = (_CURRENT_OPERATIONS, RetiredPartition.OPERATION)
 _MODEL_INFER = "model.infer"
 _ADMISSIONS = "context.inference_admission"
 _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
@@ -1223,7 +1209,7 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     position = append_settlements(connection, work.settlements)
     write_retired(
         connection,
-        CONTEXT_INFERENCE_ADMISSION,
+        RetiredPartition.INFERENCE_ADMISSION,
         [
             (str(item.origin.operation_id), _with_its_end(connection, item), position)
             for item in work.admissions
@@ -1231,23 +1217,23 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     )
     write_retired(
         connection,
-        CONTEXT_INFERENCE_TURN,
+        RetiredPartition.INFERENCE_TURN,
         [(str(item.message_id), item, position) for item in work.turns],
     )
     write_retired(
         connection,
-        CONTEXT_CODE_RUN_RECORD,
+        RetiredPartition.CODE_RUN_RECORD,
         [(str(item.code_run_id), item, position) for item in work.records],
     )
     settled = _commit_namespace_head(connection, work.settled, position=position)
     write_retired(
         connection,
-        CONTEXT_CODE_RUN_SETTLED,
+        RetiredPartition.CODE_RUN_SETTLED,
         [(str(item.claim.code_run_id), item, position) for item in settled],
     )
     write_retired(
         connection,
-        CONTEXT_CODE_RUN_ARCHIVE,
+        RetiredPartition.CODE_RUN_ARCHIVE,
         [(str(item.code_run_id), item, position) for item in work.archive],
     )
     for partition, kept in work.operations.items():
@@ -1270,13 +1256,15 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     }
     _rewrite_typed(
         connection,
-        CONTEXT_EVENT_SUBSCRIPTION,
+        RetiredPartition.EVENT_SUBSCRIPTION,
+        EventSubscriptionRecord,
         lambda record: _subscribed_by_context(record, work.run_ids),
         position=position,
     )
     _rewrite_typed(
         connection,
-        CONTEXT_METADATA,
+        RetiredPartition.METADATA,
+        ContextMetadata,
         lambda record: _control_of_inference(record, inference_of),
         position=position,
     )
@@ -1340,13 +1328,13 @@ def _commit_namespace_head(
 
     directory = store_directory(connection)
 
-    partition = stored_under(CONTEXT_NAMESPACE_HEAD)
+    partition = RetiredPartition.NAMESPACE_HEAD
     rows = connection.execute(
         "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
         (partition,),
     ).fetchall()
     for key, stored in rows:
-        head = CONTEXT_NAMESPACE_HEAD.decode_payload(unpack_record_payload(stored))
+        head = decode_retired(NamespaceLineageEntry, stored)
         if head.step_id is None:
             continue
         index = next(
@@ -1431,19 +1419,19 @@ def _control_of_inference(
 
 def _rewrite_typed[PayloadT: BaseModel](
     connection: sqlite3.Connection,
-    contract: ActorStatePartitionContract[PayloadT],
+    partition: RetiredPartition,
+    model: type[PayloadT],
     rewrite: Callable[[PayloadT], PayloadT],
     *,
     position: int,
 ) -> None:
-    """Rewrite each record of a kind's retired partition that changes."""
+    """Rewrite each record of a retired partition that changes."""
 
-    partition = stored_under(contract)
     for key, stored in connection.execute(
         "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
         (partition,),
     ).fetchall():
-        before = contract.decode_payload(unpack_record_payload(stored))
+        before = decode_retired(model, stored)
         after = rewrite(before)
         if after is before:
             continue

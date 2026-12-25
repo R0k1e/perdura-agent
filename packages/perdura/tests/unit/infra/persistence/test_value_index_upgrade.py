@@ -10,14 +10,19 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
-from perdura.infra.persistence.message_log.released_upgrade.retired import stored_under
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    record_key,
+)
 from perdura.infra.persistence.message_log.released_upgrade.value_index import (
     index_values,
 )
-from perdura.kernel.context.partitions.value import CONTEXT_VALUE
-from perdura.kernel.context.value_index import ResultBodyValue, value_record_key
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.kernel.context.value_index import (
+    ContextValue,
+    ResultBodyValue,
+    value_record_key,
+)
 from perdura.primitive.json import canonical_json
+from pydantic import TypeAdapter
 
 _DIGEST = "a" * 64
 
@@ -39,8 +44,8 @@ def _store(path: Path, scope: str) -> sqlite3.Connection:
         "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?, 1)",
         [
             (
-                stored_under(CONTEXT_VALUE),
-                str(actor_state_record_key(_DIGEST)),
+                "context.history_blob",
+                record_key(_DIGEST),
                 3,
                 pack_record_payload(payload),
                 sha256(payload.encode()).hexdigest(),
@@ -63,7 +68,7 @@ def test_a_stored_result_body_becomes_a_result_body_entry(tmp_path: Path) -> Non
     assert key == str(value_record_key(entry))
     assert ordinal == 3
     text = unpack_record_payload(payload)
-    assert CONTEXT_VALUE.payload_adapter.validate_json(text) == entry
+    assert TypeAdapter(ContextValue).validate_json(text) == entry
     assert digest == sha256(text.encode()).hexdigest()
     connection.close()
 

@@ -32,10 +32,10 @@ from perdura.infra.persistence.context.layout import (
     context_store_root,
 )
 from perdura.infra.persistence.instance.store_layout import upgrade_snapshot_store
-from perdura.kernel.context.partitions.namespace import CONTEXT_NAMESPACE_HEAD
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
     NamespaceGenerationRef,
+    NamespaceLineageEntry,
     NamespaceManifestChecksum,
 )
 from perdura.kernel.messaging.json_codec import parse_json_object
@@ -50,9 +50,9 @@ from perdura.primitive.durable_io import (
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.primitive.json import canonical_json
 
-from ..record_payload import unpack_record_payload
+from ..retired_partitions import RetiredPartition
 from ..schema import readonly_uri
-from .retired import stored_under
+from .retired import decode_retired
 
 _MANIFEST_FILENAME = "manifest.json"
 
@@ -141,11 +141,11 @@ def generations_named_by_backup(
     with closing(sqlite3.connect(readonly_uri(backed_up), uri=True)) as connection:
         rows = connection.execute(
             "SELECT payload_json FROM actor_state_record WHERE partition = ?",
-            (stored_under(CONTEXT_NAMESPACE_HEAD),),
+            (RetiredPartition.NAMESPACE_HEAD,),
         ).fetchall()
     return frozenset(
-        CONTEXT_NAMESPACE_HEAD.decode_payload(
-            unpack_record_payload(stored)
+        decode_retired(
+            NamespaceLineageEntry, stored
         ).generation.step_terminal_message_id
         for (stored,) in rows
     )

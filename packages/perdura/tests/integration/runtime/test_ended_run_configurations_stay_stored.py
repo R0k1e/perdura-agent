@@ -18,7 +18,6 @@ from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.native_aging_context import native_code_wake
 from helpers.queued_inference import scripted_inference
-from helpers.revision5_partitions import kind_rows
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
 )
@@ -33,6 +32,7 @@ from perdura.kernel.context.state import CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
 )
+from perdura.kernel.messaging.actor_current_state import ActorStateRecordKey
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.primitive.identities import (
     ContextId,
@@ -253,7 +253,13 @@ async def test_work_after_a_restart_keeps_every_stored_configuration(
         )
     with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
         ordinals = [
-            row[0] for row in kind_rows(store, CONTEXT_RUN_CONFIGURATION, "ordinal")
+            ordinal
+            for key, ordinal in store.execute(
+                "SELECT record_key, ordinal FROM actor_state_record "
+                "WHERE partition = ? ORDER BY ordinal",
+                (CONTEXT_RUN_CONFIGURATION.partition.value,),
+            )
+            if CONTEXT_RUN_CONFIGURATION.owns_key(ActorStateRecordKey(key))
         ]
     assert ordinals == list(range(6))
     async with open_aging_context(tmp_path, reopen=True) as context:

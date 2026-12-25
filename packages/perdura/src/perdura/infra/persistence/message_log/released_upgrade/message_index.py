@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import sqlite3
 
-from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
-
 from ..message_index import rebuild_message_index_on
 from ..record_payload import pack_record_payload, unpack_record_payload
+from ..retired_partitions import RetiredPartition
 
-# The Message records keep this name until the object merge renames them,
-# keeping their keys and ordinals, so the index stays valid across it.
-_STORED_UNDER = str(CONTEXT_COMMUNICATION_MESSAGE.retired_partition)
+_STORED_UNDER = RetiredPartition.COMMUNICATION_MESSAGE
 # The expression index earlier revision 6 builds kept on the Message bodies.
 _RETIRED_CHANNEL_INDEX = "idx_actor_state_message_channel"
 

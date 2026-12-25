@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import SubscriptionId
+from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SUBSCRIPTION_UPDATED,
@@ -22,20 +23,6 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.partitions.code_run import (
-    CONTEXT_CODE_RUN_PENDING,
-    CONTEXT_CODE_RUN_RECORD,
-    CONTEXT_CODE_RUN_SETTLED,
-)
-from perdura.kernel.context.partitions.metadata import CONTEXT_CODE_GOAL_REVISION
-from perdura.kernel.context.partitions.subscription import (
-    CONTEXT_EVENT_SUBSCRIPTION,
-    CONTEXT_PENDING_EVENT_FIRING,
-)
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateRecordKey,
-    actor_state_record_key,
-)
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -47,8 +34,10 @@ from pydantic import TypeAdapter
 from ..current_state_record import context_goal_revision_on
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
+from ..retired_partitions import RetiredPartition
 from ..retired_waits_and_actions_upgrade import carried_command_firings
-from .retired import captured_payload, retired_payloads, stored_under
+from .retired import captured_payload, retired_payloads
+from .stored_records import record_key
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
@@ -109,22 +98,28 @@ def _outstanding(
 ) -> Iterator[PendingEventFiring]:
     subscriptions = {
         record.subscription.subscription_id: record
-        for record in retired_payloads(connection, CONTEXT_EVENT_SUBSCRIPTION)
+        for record in retired_payloads(
+            connection, RetiredPartition.EVENT_SUBSCRIPTION, EventSubscriptionRecord
+        )
     }
     if not subscriptions:
         return
-    goal = tuple(retired_payloads(connection, CONTEXT_CODE_GOAL_REVISION))
+    goal = tuple(
+        retired_payloads(
+            connection, RetiredPartition.CODE_GOAL_REVISION, CodeGoalRevision
+        )
+    )
     goal_revision = (
         goal[0].value if goal else context_goal_revision_on(connection, through=through)
     )
     admitted = {
-        ActorStateRecordKey(key)
+        str(key)
         for (key,) in connection.execute(
             "SELECT record_key FROM actor_state_record WHERE partition IN (?, ?, ?)",
             (
-                stored_under(CONTEXT_CODE_RUN_PENDING),
-                stored_under(CONTEXT_CODE_RUN_SETTLED),
-                stored_under(CONTEXT_CODE_RUN_RECORD),
+                RetiredPartition.CODE_RUN_PENDING,
+                RetiredPartition.CODE_RUN_SETTLED,
+                RetiredPartition.CODE_RUN_RECORD,
             ),
         )
     }
@@ -179,7 +174,7 @@ def _outstanding(
             pending is None
             or skipped
             or any(
-                actor_state_record_key(str(identity)) in admitted
+                record_key(str(identity)) in admitted
                 for identity in pending.code_run_ids
             )
         ):
@@ -194,7 +189,7 @@ def materialize_pending_event_firings(connection: sqlite3.Connection) -> None:
     ).fetchone()
     if root is not None and root[0] == "context":
         _, owner, position = root
-        partition = stored_under(CONTEXT_PENDING_EVENT_FIRING)
+        partition = RetiredPartition.PENDING_EVENT_FIRING
         connection.execute(
             "INSERT INTO actor_state_partition "
             "(partition, record_count, last_changed_position) VALUES (?, ?, ?)",
@@ -211,7 +206,7 @@ def materialize_pending_event_firings(connection: sqlite3.Connection) -> None:
                 "last_changed_position) VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     partition,
-                    str(actor_state_record_key(str(firing.message_id))),
+                    record_key(str(firing.message_id)),
                     count,
                     pack_record_payload(payload_json),
                     payload_sha256,

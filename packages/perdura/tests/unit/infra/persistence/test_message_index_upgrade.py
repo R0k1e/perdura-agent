@@ -9,18 +9,22 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
-from helpers.revision5_partitions import kind_rows
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
 )
-from perdura.infra.persistence.message_log.record_payload import (
-    unpack_record_payload,
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_records,
 )
-from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
+from perdura.infra.persistence.message_log.retired_partitions import RetiredPartition
+from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.messaging.rows import RowPage
+from perdura.primitive.identities import LogPosition
 
 pytestmark = [pytest.mark.no_dashboard_release_input]
 
@@ -37,10 +41,20 @@ _STORES = (
 )
 
 
-def _stored_messages(database: Path) -> list[dict[str, object]]:
-    with sqlite3.connect(database) as connection:
-        rows = kind_rows(connection, CONTEXT_COMMUNICATION_MESSAGE, "payload_json")
-    return [json.loads(unpack_record_payload(payload)) for (payload,) in rows]
+def _released_messages(database: Path) -> list[dict[str, object]]:
+    with closing(sqlite3.connect(database)) as connection:
+        return [
+            record.fields
+            for record in released_records(
+                connection, RetiredPartition.COMMUNICATION_MESSAGE
+            )
+        ]
+
+
+def _messages(database: Path) -> list[dict[str, object]]:
+    with closing(sqlite3.connect(database)) as connection:
+        rows = SQLiteRows(connection, LogPosition(0))
+        return [json.loads(row.body) for row in rows.select(MESSAGE.name, RowPage())]
 
 
 def _open_requests(messages: list[dict[str, object]]) -> dict[str, list[str]]:
@@ -86,14 +100,20 @@ def test_the_upgrade_keeps_every_message_and_open_request(
 ) -> None:
     database = tmp_path / "domain.db"
     shutil.copyfile(_PERSISTED / store, database)
-    before = _stored_messages(database)
+    before = _released_messages(database)
     expected = _open_requests(before)
 
     publish_message_log_upgrade(database, plan=plan_message_log_generation(database))
 
-    after = _stored_messages(database)
+    after = _messages(database)
+    if not before and after:
+        # The upgrade writes the task of an open hand-off as its first message.
+        (task,) = after
+        content = task["content"]
+        assert isinstance(content, dict)
+        assert content["kind"] == "text"
+        return
     assert [message["message_id"] for message in after] == [
         message["message_id"] for message in before
     ]
-
     assert _open_requests(after) == expected

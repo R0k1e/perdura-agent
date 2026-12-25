@@ -56,6 +56,7 @@ from perdura.infra.persistence.message_log.released_upgrade.retired import (
 from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
     model_call_turn,
 )
+from perdura.infra.persistence.message_log.retired_partitions import RetiredPartition
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
@@ -65,7 +66,6 @@ from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     InferenceTerminated,
 )
-from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.context.rows import INPUT, SECTION_ENTRY
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
@@ -610,7 +610,7 @@ def _name_its_run(store: Path) -> str:
         )
         write_retired(
             connection,
-            CONTEXT_RUN_NAME,
+            RetiredPartition.RUN_NAME,
             (
                 (
                     str(run_id),

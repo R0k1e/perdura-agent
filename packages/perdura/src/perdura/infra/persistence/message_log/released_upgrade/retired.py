@@ -1,8 +1,7 @@
 """Read and write a Context partition under its pre-revision-6 name.
 
-The transforms before the object merge act on the partitions as revision 5
-named them; each current kind contract still names the partition its records
-were stored under then, and decodes their payloads.
+The transforms act on the partitions as revision 5 named them, whatever this
+build calls the objects their records become.
 """
 
 from __future__ import annotations
@@ -11,39 +10,38 @@ import sqlite3
 from collections.abc import Iterator, Sequence
 from hashlib import sha256
 
-from perdura.kernel.messaging.actor_state_contracts import (
-    ActorStatePartitionContract,
-    PartitionKind,
-)
-from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
+from perdura.kernel.messaging.json_codec import canonical_model_json, parse_json_value
 from pydantic import BaseModel
 
 from ..record_payload import pack_record_payload, unpack_record_payload
+from ..retired_partitions import RetiredPartition
 
 
-def stored_under(contract: PartitionKind) -> str:
-    """The partition name a kind's records had before the upgrade."""
+def decode_retired[PayloadT: BaseModel](
+    model: type[PayloadT], stored: str | bytes
+) -> PayloadT:
+    """What one stored record says."""
 
-    name = contract.retired_partition
-    if name is None:
-        raise ValueError(
-            f"Partition kind names no retired partition: {contract.partition.value}"
-        )
-    return name
+    return model.model_validate(
+        parse_json_value(unpack_record_payload(stored)),
+        context=INTERNAL_REVALIDATION_CONTEXT,
+    )
 
 
 def retired_payloads[PayloadT: BaseModel](
     connection: sqlite3.Connection,
-    contract: ActorStatePartitionContract[PayloadT],
+    partition: RetiredPartition,
+    model: type[PayloadT],
 ) -> Iterator[PayloadT]:
-    """Every payload stored under a kind's retired partition, in ordinal order."""
+    """Every payload stored under a retired partition, in ordinal order."""
 
     for (payload,) in connection.execute(
         "SELECT payload_json FROM actor_state_record "
         "WHERE partition = ? ORDER BY ordinal",
-        (stored_under(contract),),
+        (partition,),
     ):
-        yield contract.decode_payload(unpack_record_payload(payload))
+        yield decode_retired(model, payload)
 
 
 def captured_payload(payload: BaseModel) -> tuple[str, str]:
@@ -66,16 +64,15 @@ def drop_retired(connection: sqlite3.Connection, partition: str) -> None:
 
 def write_retired(
     connection: sqlite3.Connection,
-    contract: PartitionKind,
+    partition: RetiredPartition,
     records: Sequence[tuple[str, BaseModel, int]],
 ) -> None:
-    """Write a kind's records under its retired partition, for the object merge.
+    """Write records under a retired partition that holds none before.
 
     Each is its record key, payload and last-changed position, in the order
-    the kind's projection reads them. The partition holds nothing before.
+    their rows are to be put.
     """
 
-    partition = stored_under(contract)
     if connection.execute(
         "SELECT 1 FROM actor_state_partition WHERE partition = ?", (partition,)
     ).fetchone():
@@ -103,8 +100,8 @@ def write_retired(
 
 __all__ = [
     "captured_payload",
+    "decode_retired",
     "drop_retired",
     "retired_payloads",
-    "stored_under",
     "write_retired",
 ]
