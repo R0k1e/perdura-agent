@@ -55,6 +55,7 @@ from perdura.abi.plugin.interaction_protocol import (
     ChooseManyResponse,
     ChooseOneResponse,
     CollectInputResponse,
+    CollectSecretResponse,
     ConfirmationResponse,
     InputAnswer,
     InteractionIntent,
@@ -188,20 +189,51 @@ def rule(
 class _Polled:
     """Wakes a waiting call, which then reads the rows again."""
 
+    def __init__(self) -> None:
+        self._waiting = asyncio.Event()
+
     async def receive(self) -> LogPosition:
+        self._waiting.set()
         await asyncio.sleep(0.01)
         return LogPosition(1)
 
     async def aclose(self) -> None:
         pass
 
+    async def entered(self, reading: asyncio.Task[object]) -> None:
+        """Return once this read waits; it must not have returned."""
+
+        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await self._waiting.wait()
+        assert not reading.done()
+
 
 class _NeverWaits:
     async def receive(self) -> LogPosition:
-        raise AssertionError("The read of an open card waits for its answer")
+        raise AssertionError("Reading the state of a card waits for nothing")
 
     async def aclose(self) -> None:
         pass
+
+
+_REPLIES = {
+    InteractionOperation.COLLECT_INPUT: CollectInputResponse(
+        intent=InteractionIntent.COLLECT_INPUT,
+        answers=(InputAnswer(field_key="name", value="Avery"),),
+    ),
+    InteractionOperation.REQUEST_CONFIRMATION: ConfirmationResponse(
+        intent=InteractionIntent.CONFIRMATION, confirmed=True
+    ),
+    InteractionOperation.COLLECT_SECRET: CollectSecretResponse(
+        intent=InteractionIntent.COLLECT_SECRET, rejected=True
+    ),
+    InteractionOperation.CHOOSE_ONE: ChooseOneResponse(
+        intent=InteractionIntent.CHOOSE_ONE, selected_value="one"
+    ),
+    InteractionOperation.CHOOSE_MANY: ChooseManyResponse(
+        intent=InteractionIntent.CHOOSE_MANY, selected_values=("one",)
+    ),
+}
 
 
 def permission(requirement=FIRST):
@@ -415,13 +447,34 @@ async def test_create_preserves_every_public_request_field(
         "interaction_intent": expected["intent"],
     }
     assert len(context.commands) == 1
-    before = len(context.commands)
+    before = await messages(context)
+    context.subscribe = lambda context_id: _NeverWaits()
     lifecycle = await interact(context, InteractionOperation.STATE, descriptor)
     assert lifecycle["state"] == "awaiting_response"
-    # A read of an open card answers at once with its lifecycle; it never waits.
-    context.subscribe = lambda context_id: _NeverWaits()
-    assert await interact(context, InteractionOperation.GET, descriptor) == lifecycle
-    assert len(context.commands) == before
+    assert await interact(context, InteractionOperation.STATE, descriptor) == lifecycle
+    # A read waits for the answer. A cancelled wait leaves the card open.
+    polled = _Polled()
+    context.subscribe = lambda context_id: polled
+    reading = asyncio.create_task(
+        interact(context, InteractionOperation.GET, descriptor)
+    )
+    await polled.entered(reading)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+    assert await interact(context, InteractionOperation.STATE, descriptor) == lifecycle
+    assert await messages(context) == before
+    assert await response(context, descriptor["request_message_id"]) is None
+    polled = _Polled()
+    reading = asyncio.create_task(
+        interact(context, InteractionOperation.GET, descriptor)
+    )
+    await polled.entered(reading)
+    reply = _REPLIES[operation]
+    answered = await answer(context, descriptor["request_message_id"], reply)
+    async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        read = await reading
+    assert read["message_id"] == answered
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
