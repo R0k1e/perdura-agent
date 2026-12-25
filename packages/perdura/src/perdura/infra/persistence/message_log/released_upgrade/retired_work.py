@@ -535,8 +535,10 @@ def _admission(
             "lifecycle": ending.lifecycle,
             "name": name,
             # A Run told its creator what it delivered when it parked or
-            # ended; one the Host stopped while it ran had not.
-            "owes_results": ending.settlement is not None,
+            # ended; one the Host stopped while it ran had not, whether the
+            # upgrade ends it or it goes on.
+            "owes_results": ending.settlement is not None
+            or ending.lifecycle == InferenceLifecycle(),
             "released_started_at": None if asked_a_model else run.started_at,
         }
     )
