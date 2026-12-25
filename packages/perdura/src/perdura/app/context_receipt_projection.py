@@ -15,13 +15,16 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityCodeRun,
     DashboardWorkActivityCodeRunDetail,
     DashboardWorkActivityCodeRunOutcome,
+    DashboardWorkActivityEventFired,
     DashboardWorkActivityItem,
     DashboardWorkActivityPlanAssociations,
     DashboardWorkActivityResultAssociations,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
+    code_run_id_forms,
     code_run_public_execution_id,
+    event_code_command_id,
 )
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition, MessageId, OccurredAt
@@ -35,7 +38,6 @@ class ReceiptCodeRunIndex:
     times: tuple[OccurredAt, ...]
     # The input that woke the Inference of each CodeRun.
     wakers: tuple[MessageId | None, ...]
-    wake_boundaries: tuple[int, ...]
     positions: dict[str, int]
 
     @classmethod
@@ -56,11 +58,6 @@ class ReceiptCodeRunIndex:
             ordered=ordered,
             times=tuple(run.submitted_at for run in ordered),
             wakers=wakers,
-            wake_boundaries=tuple(
-                accumulate(
-                    (left != right for left, right in pairwise(wakers)), initial=0
-                )
-            ),
             positions={str(run.code_run_id): at for at, run in enumerate(ordered)},
         )
 
@@ -75,6 +72,19 @@ async def receipt_code_run_groups(
     """Resolve one CodeRun per interval between receipt facts."""
     if len(facts) < 2 or index is None:
         return facts, {}
+    fired_code_runs = {
+        str(code_run_id): fact.message_id
+        for fact in facts
+        if isinstance(fact, DashboardWorkActivityEventFired)
+        for code_run_id in code_run_id_forms(event_code_command_id(fact.message_id))
+    }
+    wakers = tuple(
+        waker if waker is not None else fired_code_runs.get(str(run.code_run_id))
+        for run, waker in zip(index.ordered, index.wakers, strict=True)
+    )
+    wake_boundaries = tuple(
+        accumulate((left != right for left, right in pairwise(wakers)), initial=0)
+    )
     stop = next(
         (
             index.positions.get(str(fact.code_run_id))
@@ -106,9 +116,8 @@ async def receipt_code_run_groups(
             position = await position_of(first.submitted_message_id)
             if position is not None:
                 wake = (
-                    index.wakers[first_index]
-                    if index.wake_boundaries[first_index]
-                    == index.wake_boundaries[last_index]
+                    wakers[first_index]
+                    if wake_boundaries[first_index] == wake_boundaries[last_index]
                     else None
                 )
                 groups.append(

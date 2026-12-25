@@ -488,14 +488,6 @@ async def test_approvals_of_one_call_are_decided_as_one_checklist(
         ).to_be_visible()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "A Work item's receipt is never given the timer's firings, so the row "
-        "that folds repeated wakes cannot appear"
-    ),
-)
 async def test_a_receipt_folds_the_repeated_wakes_of_one_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -535,7 +527,7 @@ async def test_a_receipt_folds_the_repeated_wakes_of_one_timer(
         full = receipt.get_by_role("button", name="Show full record")
         if await full.count():
             await full.click()
-        assert "3 times" in await receipt.inner_text()
+        await expect(receipt).to_contain_text("3 times")
 
 
 async def test_access_opens_for_the_person_who_has_just_signed_in(

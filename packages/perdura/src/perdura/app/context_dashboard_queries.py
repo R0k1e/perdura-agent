@@ -1290,6 +1290,7 @@ class ContextDashboardQueries:
                 *(() if served.stopped_by is None else (served.stopped_by,)),
             ),
             high_water=page.position,
+            subscriptions=served.subscriptions,
         )
         activity, counts = await receipt_code_run_groups(
             facts,

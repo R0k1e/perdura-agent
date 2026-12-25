@@ -204,11 +204,38 @@ class ContextActivityQueries:
         *,
         high_water: LogPosition,
         kept: tuple[PositionedMessage, ...] = (),
+        subscriptions: frozenset[SubscriptionId] = frozenset(),
     ) -> tuple[DashboardWorkActivityItem, ...]:
         """Project the receipt's exact evidence, with identity-indexed reads."""
         facts = _ScopedFacts(self._port, call, context_id)
         items: list[DashboardWorkActivityItem] = []
         by_id = {positioned[2].meta.id: positioned for positioned in kept}
+        if subscriptions:
+            cursor: tuple[OccurredAt, LogPosition] | None = None
+            page_size = self._candidate_budget + 1
+            while True:
+                page = await self._port.named_time_page(
+                    call,
+                    context_id,
+                    name=EVENT_FIRED,
+                    high_water=high_water,
+                    before=cursor,
+                    not_before=None,
+                    limit=page_size,
+                )
+                if not page:
+                    break
+                for entry in page:
+                    fire = entry[2].data
+                    if (
+                        isinstance(fire, EventFired)
+                        and fire.subscription_id in subscriptions
+                    ):
+                        by_id.setdefault(entry[2].meta.id, entry)
+                if len(page) < page_size:
+                    break
+                position, _, message = page[-1]
+                cursor = (OccurredAt(message.meta.at), LogPosition(position))
         for identity in dict.fromkeys((*by_id, *identities)):
             message = by_id.get(identity)
             if message is None:

@@ -15,8 +15,10 @@ from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
@@ -52,6 +54,7 @@ from perdura.kernel.communication.models import (
     resolve_endpoint_authority,
 )
 from perdura.kernel.context.code_run_state import (
+    CodeRunFigures,
     InferencePhase,
     TurnFigures,
     code_run_public_execution_id,
@@ -59,6 +62,8 @@ from perdura.kernel.context.code_run_state import (
     inference_turn_public_id,
 )
 from perdura.kernel.context.display_title import context_display_title
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import rests_on_events
 from perdura.kernel.context.rows import (
@@ -70,6 +75,7 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     RESULT_PUBLICATION,
     RESULT_VERSION,
+    SUBSCRIPTION,
     TURN,
     WORK_ITEM,
     active_inference,
@@ -92,6 +98,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
+    SubscriptionId,
     WorkItemId,
 )
 
@@ -735,6 +742,60 @@ class ServedCodeRuns(NamedTuple):
     index: ReceiptCodeRunIndex | None
     stopped: DashboardInferenceSummaryView | None
     stopped_by: MessageId | None
+    subscriptions: frozenset[SubscriptionId] = frozenset()
+
+
+def _receipt_subscriptions(
+    rows: ContextRows,
+    served: tuple[CodeRunFigures, ...],
+    *,
+    work_item_id: WorkItemId | None,
+) -> frozenset[SubscriptionId]:
+    """Agent subscriptions whose firings belong to one item's receipt."""
+
+    if work_item_id is None:
+        return frozenset(
+            record.subscription.subscription_id
+            for record in rows.all(SUBSCRIPTION)
+            if record.subscription.origin is EventSubscriptionOrigin.AGENT
+            and record.fire_count > 0
+        )
+    found: set[SubscriptionId] = set()
+    for run in served:
+        if run.work_item_ids == (work_item_id,) and run.claim_id is not None:
+            for operation in rows.where(OPERATION, "claim", str(run.claim_id)):
+                if operation.request.name != EventOperation.REGISTER.value:
+                    continue
+                result = operation.result
+                if result is None or not isinstance(result.value, dict):
+                    continue
+                identity = result.value.get("subscription_id")
+                if not isinstance(identity, str):
+                    continue
+                record = rows.get(SUBSCRIPTION, identity)
+                if (
+                    record is not None
+                    and record.subscription.origin is EventSubscriptionOrigin.AGENT
+                    and record.fire_count > 0
+                ):
+                    found.add(record.subscription.subscription_id)
+        address = code_run_public_execution_id(run)
+        if address is None:
+            continue
+        waker = require_inference(rows, address).origin.input_message_id
+        if waker is None:
+            continue
+        entry = find_input(rows, waker)
+        if entry is None or entry.name != EVENT_FIRED:
+            continue
+        fired = EventFired.model_validate(entry.body)
+        record = rows.get(SUBSCRIPTION, str(fired.subscription_id))
+        if (
+            record is not None
+            and record.subscription.origin is EventSubscriptionOrigin.AGENT
+        ):
+            found.add(fired.subscription_id)
+    return frozenset(found)
 
 
 def served_code_runs(
@@ -747,8 +808,9 @@ def served_code_runs(
     """The CodeRuns that served an item, or all of them for the opening one."""
 
     served = code_run_figures(rows, work_item_id)
+    subscriptions = _receipt_subscriptions(rows, served, work_item_id=work_item_id)
     if not served:
-        return ServedCodeRuns(None, None, None)
+        return ServedCodeRuns(None, None, None, subscriptions)
     index = ReceiptCodeRunIndex.of(rows, served)
     last = served[-1]
     address = code_run_public_execution_id(last)
@@ -761,11 +823,12 @@ def served_code_runs(
         or inference.lifecycle.phase
         not in (InferencePhase.FAILED, InferencePhase.CANCELLED)
     ):
-        return ServedCodeRuns(index, None, None)
+        return ServedCodeRuns(index, None, None, subscriptions)
     return ServedCodeRuns(
         index,
         inference_summaries(rows, (inference,), redact=redact)[0],
         require_code_run(rows, str(last.code_run_id)).settled_message_id,
+        subscriptions,
     )
 
 
