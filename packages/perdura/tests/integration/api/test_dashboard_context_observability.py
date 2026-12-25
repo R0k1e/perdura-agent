@@ -64,9 +64,10 @@ def test_context_summary_aggregates_all_and_only_its_inferences() -> None:
         result["inference_count"],
         result["code_run_count"],
         result["failed_inference_count"],
-    ) == (2, 8, 2)
+    ) == (2, 8, 1)
     assert [run["inference_id"] for run in result["inferences"]] == ["run-0", "run-1"]
-    assert [run["status"] for run in result["inferences"]] == ["failed", "failed"]
+    # The last Run a stopped Host left running goes on, as a v0.1.4 restart did.
+    assert [run["status"] for run in result["inferences"]] == ["failed", "queued"]
 
 
 def test_unknown_context_answers_not_found() -> None:

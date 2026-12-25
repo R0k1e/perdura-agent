@@ -9,10 +9,10 @@ settle work a stopped Host left open are appended. Each transform is its own mod
 only on a store whose scope it concerns. The first transforms bring the
 retired Run and Step records to the shapes the later ones read; the next three
 read partitions that later transforms merge, so they run before the merge. The
-Inbox settles after them: its rule reads the whole Context, which only the
-merged store reads as one state. The grants of released Contexts become
-always-allow entries of the Instance, and their rules leave each Context, before
-the merge. The Instance's objects become rows last.
+Inbox settles once every released Run has become an Inference, still before
+the merge. The grants of released Contexts become always-allow entries of the
+Instance, and their rules leave each Context, before the merge too. The
+Instance's objects become rows last.
 """
 
 from __future__ import annotations
@@ -59,10 +59,10 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_legacy_execution,
     activate_created_work_items,
     convert_retired_work,
+    settle_inbox,
     convert_deliveries,
     drop_rules_that_decide_nothing,
     merge_context_objects,
-    settle_inbox,
     create_object_tables,
     add_released_grants_to_always_allow,
     write_instance_rows,

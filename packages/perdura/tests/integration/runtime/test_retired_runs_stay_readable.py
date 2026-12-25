@@ -100,7 +100,7 @@ async def _old_execution(
 @pytest.mark.parametrize(
     ("scenario", "ended"),
     [
-        ("killed_python", InferencePhase.FAILED),
+        ("killed_last", InferencePhase.FAILED),
         ("killed_pause", InferencePhase.PAUSED),
         ("killed_cancel", InferencePhase.CANCELLED),
     ],

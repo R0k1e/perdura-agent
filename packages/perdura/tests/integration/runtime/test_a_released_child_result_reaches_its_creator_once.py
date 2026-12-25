@@ -2,11 +2,14 @@
 
 The released v0.1.4 told the Agent that opened a workspace of a completed
 WorkItem once the workspace's Run parked or ended. A Host stopped while that
-Run went on had not told it. After the upgrade, opening the workspace tells
-Personal, which wakes and reads it; a restart tells it nothing again, and it
-does not matter which store was upgraded first. A workspace stopped before
-it published anything tells nothing, and results the build told and Personal
-read wake nothing again.
+Run went on had not told it; at a plain restart v0.1.4 took that Run up
+again and told Personal when it ended. After the upgrade the workspace's
+Inference goes on, and opening the workspace tells Personal, which wakes and
+reads it: one request each, as v0.1.4 made beside its idle Maintenance round.
+A restart tells it nothing again, and it does not matter which store was
+upgraded first. A workspace stopped before it published anything goes on and
+tells nothing, and results the build told and Personal read wake nothing
+again.
 """
 
 from __future__ import annotations
@@ -76,6 +79,13 @@ def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
     return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
+def _settled(state: ContextView) -> bool:
+    return all(
+        item.lifecycle is not None and item.lifecycle.terminal_message_id is not None
+        for item in _inferences(state)
+    )
+
+
 def _delivered(state: ContextView) -> list[ContextResultDelivered]:
     return [
         ContextResultDelivered.model_validate(entry.body)
@@ -97,12 +107,21 @@ async def _told_once(
             predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
             what="Personal woken by the workspace's result",
         )
+        await _reached(
+            host_server_state(host.app),
+            context_id=workspace,
+            predicate=lambda state: _settled(state) and parked(state),
+            what="the workspace's Inference to go on and end",
+        )
     (delivered,) = _delivered(woken)
     assert delivered.context_id == workspace
     assert delivered.title == "Tracker app"
     assert [item.name for item in delivered.files] == ["tracker.html"]
-    (request,) = inference.received_payloads
-    assert "tracker.html" in json.dumps(request)
+    # The workspace goes on and Personal reads the result: two requests.
+    assert inference.request_count == 2
+    assert any(
+        "tracker.html" in json.dumps(request) for request in inference.received_payloads
+    )
     return woken
 
 
@@ -117,7 +136,7 @@ async def test_a_result_the_host_stopped_before_telling_is_told_once(
             child = await _reached(
                 server,
                 context_id=workspace,
-                predicate=parked,
+                predicate=lambda state: _settled(state) and parked(state),
                 what="the workspace to open again",
             )
             again = await _reached(
@@ -126,10 +145,10 @@ async def test_a_result_the_host_stopped_before_telling_is_told_once(
                 predicate=parked,
                 what="Personal after a restart",
             )
-        assert inference.request_count == 1
-    (stopped,) = _inferences(child)
-    assert stopped.lifecycle is not None
-    assert stopped.lifecycle.phase is InferencePhase.FAILED
+        assert inference.request_count == 2
+    (resumed,) = _inferences(child)
+    assert resumed.lifecycle is not None
+    assert resumed.lifecycle.phase is InferencePhase.SUCCEEDED
     assert _delivered(again) == _delivered(woken)
     assert len(_inferences(again)) == len(_inferences(woken))
 
@@ -158,8 +177,8 @@ async def test_a_workspace_stopped_before_it_published_tells_nothing(
             child = await _reached(
                 server,
                 context_id=workspace,
-                predicate=parked,
-                what="the workspace to open",
+                predicate=lambda state: _settled(state) and parked(state),
+                what="the workspace to go on and end",
             )
             opener = await _reached(
                 server,
@@ -167,10 +186,10 @@ async def test_a_workspace_stopped_before_it_published_tells_nothing(
                 predicate=parked,
                 what="Personal to open",
             )
-        assert inference.request_count == 0
-    (stopped,) = _inferences(child)
-    assert stopped.lifecycle is not None
-    assert stopped.lifecycle.phase is InferencePhase.FAILED
+        assert inference.request_count == 1
+    (resumed,) = _inferences(child)
+    assert resumed.lifecycle is not None
+    assert resumed.lifecycle.phase is InferencePhase.SUCCEEDED
     assert _delivered(opener) == []
     assert len(_inferences(opener)) == 1
 
