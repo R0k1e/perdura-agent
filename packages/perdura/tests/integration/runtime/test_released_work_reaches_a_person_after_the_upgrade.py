@@ -112,7 +112,7 @@ async def test_a_task_that_waited_for_a_card_goes_on_once(
             assert _reads(went_on, _STOPPED_STEP)
             (stopped,) = (
                 item
-                for item in opened.code_runs.settled
+                for item in opened.code_run_ends
                 if item.outcome is CodeRunOutcome.INTERRUPTED
             )
             shown = await host.http.get(
