@@ -5,7 +5,7 @@
   "artifacts": [
     {
       "path": "README.md",
-      "sha256": "0e85860781b03458f6ed2d76ddde35b58cebbfc79209957e19529ed1ee6b2605"
+      "sha256": "a212627defe33bbe215ddbd5d17e9aaa9582718304a9b85333c43460df205c00"
     },
     {
       "path": "grants_and_blocks/identities.json",
@@ -18,6 +18,38 @@
     {
       "path": "grants_and_blocks/instance/contexts/284430f16126773c4c658da1df6c84ff2d0ccb68b34cca7f9e2d501b3a278fc2/domain.db",
       "sha256": "2fa58844fba4ad45ca57d2b73351d8188538598699c2b80be73ade8a80e4c10d"
+    },
+    {
+      "path": "removed_grant/identities.json",
+      "sha256": "3ccd42e181dcc5cb7c08325a41001ae8e5f5067657a2b55eaccf67f220cc5039"
+    },
+    {
+      "path": "removed_grant/instance/_instance/db/domain.db",
+      "sha256": "1c9afaf506cf27dc2a1ec17bc42f5fc91ef51dbc21a5b1b7fc3c513d448f65c7"
+    },
+    {
+      "path": "removed_grant/instance/contexts/0790f2b3663695e26a6a40fcf59a5f0a7941030b133dc2ddd831aa14b61c2333/domain.db",
+      "sha256": "5af8ebc9f1bf1f408fe1f0245009f89ce34bc3eb70f1f329ca2bea26e13fcb18"
+    },
+    {
+      "path": "removed_grant/instance/contexts/fbda552f60ca82b2b99ec4c17a336ac6d36573d57b99260aeada4a5ab844b7f6/domain.db",
+      "sha256": "0756f387bb1de54aef532b3e70d4581959a7774233eb7d876fa16cab8ac93175"
+    },
+    {
+      "path": "removed_grant/instance/contexts/fbda552f60ca82b2b99ec4c17a336ac6d36573d57b99260aeada4a5ab844b7f6/python-values/d121ca4fe7e5817a6bfb645d4e833c05c16f28d5121c78e4f1b12d0ba9afd5dd/manifest.json",
+      "sha256": "27ceceb2b84ada08bf9f16f142d814faea05c07d28be5bdd362c635a6d1a23e6"
+    },
+    {
+      "path": "removed_grant/instance/contexts/fbda552f60ca82b2b99ec4c17a336ac6d36573d57b99260aeada4a5ab844b7f6/python-values/d121ca4fe7e5817a6bfb645d4e833c05c16f28d5121c78e4f1b12d0ba9afd5dd/value-graph.cloudpickle",
+      "sha256": "bfce13fc2f13ad950016bb48ccbbbd04ce13be07c748476dde1f940fcdfa0d52"
+    },
+    {
+      "path": "removed_grant/instance/contexts/fbda552f60ca82b2b99ec4c17a336ac6d36573d57b99260aeada4a5ab844b7f6/python-values/d5df54fecb5bd3f6f55fe66c291dbaae07c7a98c99a5650bd9dda657bd342912/manifest.json",
+      "sha256": "d98b626ea913c6f6eb56a376313f47ee627aa4dd547dd93013742ecd26b7709b"
+    },
+    {
+      "path": "removed_grant/instance/contexts/fbda552f60ca82b2b99ec4c17a336ac6d36573d57b99260aeada4a5ab844b7f6/python-values/d5df54fecb5bd3f6f55fe66c291dbaae07c7a98c99a5650bd9dda657bd342912/value-graph.cloudpickle",
+      "sha256": "718a332f621cac0a6f82169e6dea2701acfd07af583f475b49c4003257e08b81"
     }
   ]
 }

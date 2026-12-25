@@ -24,6 +24,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
+from perdura.kernel.instance.settings_models import CHANGE_INSTANCE_SETTINGS_NAME
+from perdura.kernel.messaging.idempotency import derive_ingress_command_id
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from pydantic import JsonValue, TypeAdapter
 
@@ -59,8 +62,10 @@ def add_released_grants_to_always_allow(connection: sqlite3.Connection) -> None:
         entry = json.loads(record.body)
         if entry.get("phase") != "ready":
             continue
-        store = context_store_path(root, ContextId(str(entry["intent"]["context_id"])))
-        rules.extend(_released_rules(store))
+        context_id = str(entry["intent"]["context_id"])
+        held_rules = _released_rules(context_store_path(root, ContextId(context_id)))
+        if held_rules and not _stored_before(connection, context_id, held_rules):
+            rules.extend(held_rules)
     entries = always_allow_entries(
         rules, home=Path.home(), instance_private_root=instance_private_root(root)
     )
@@ -116,6 +121,31 @@ def drop_rules_that_decide_nothing(connection: sqlite3.Connection) -> None:
     connection.execute(
         "UPDATE actor_state_partition SET record_count = ? WHERE partition = ?",
         (len(kept), RELEASED_PERMISSION_RULES),
+    )
+
+
+def _stored_before(
+    connection: sqlite3.Connection,
+    context_id: str,
+    rules: tuple[dict[str, JsonValue], ...],
+) -> bool:
+    """Whether a released start already stored the entries of these rules.
+
+    v0.1.4 stored them under one identity made of the Context and the ids of
+    all its rules, so a person who removed an entry since kept it removed. An
+    archived Agent still holds those rules; its entries are not stored again.
+    """
+
+    identity = ",".join(sorted(str(rule["id"]) for rule in rules))
+    seed = f"permission-rules:{context_id}:{identity}"
+    key = IdempotencyKey(sha256(f"always-allow:{seed}".encode()).hexdigest())
+    command_id = derive_ingress_command_id(key, CHANGE_INSTANCE_SETTINGS_NAME)
+    return (
+        connection.execute(
+            "SELECT 1 FROM message_log WHERE command_id = ? LIMIT 1",
+            (str(command_id),),
+        ).fetchone()
+        is not None
     )
 
 
