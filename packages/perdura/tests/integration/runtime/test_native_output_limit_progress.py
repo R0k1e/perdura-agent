@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -25,15 +26,14 @@ from helpers.queued_inference import (
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.code_run_definitions import continuation_progress_limited
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     CodeRunOutcome,
     InferenceAdmission,
     InferenceContextFull,
 )
+from perdura.kernel.context.inference_commands import continuation_progress_limited
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -266,9 +266,6 @@ async def test_maintenance_preserves_rejected_answer_progress(
                 ),
                 what="Maintenance and the continuing inference to settle",
             )
-            stored = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context)
-            )
         (maintained,) = tuple(
             admission for admission in _admitted(state) if admission.maintenance
         )
@@ -278,7 +275,7 @@ async def test_maintenance_preserves_rejected_answer_progress(
         assert all(
             _phase(admission) is RunPhase.SUCCEEDED
             for admission in _admitted(state)
-            if admission is not maintained
+            if admission != maintained
         )
         assert not state.code_run_ends
         assert _progress_streaks(state) == [1, 2, 3]
@@ -294,7 +291,12 @@ async def test_maintenance_preserves_rejected_answer_progress(
             full.model_dump(exclude={"progress_limited"})
         )
         assert (
-            continuation_progress_limited(stored, earlier, progress_limit=3) is closed
+            state.ask(
+                partial(
+                    continuation_progress_limited, continued=earlier, progress_limit=3
+                )
+            )
+            is closed
         )
         assert [_offers_code(payload) for payload in inference.received_payloads] == (
             [True, True, True, False, True, False]
