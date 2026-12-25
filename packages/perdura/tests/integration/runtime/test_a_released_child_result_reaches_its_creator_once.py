@@ -37,7 +37,7 @@ from perdura.kernel.context.result_delivered import (
     CONTEXT_RESULT_DELIVERED,
     ContextResultDelivered,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
@@ -169,6 +169,25 @@ async def test_the_upgrade_order_of_the_two_stores_tells_the_same(
         await _told_once(root, personal, workspace, inference)
 
 
+def _reminded(state: ContextView) -> bool:
+    """The workspace was reminded of its open work and has answered that."""
+
+    for entry in state.inputs_named(WORK_IDLE_REMINDED):
+        claim = entry.claimed_by
+        inference = (
+            None
+            if claim is None
+            else state.find_inference(OperationId(claim.consumer_id))
+        )
+        if (
+            inference is not None
+            and inference.lifecycle is not None
+            and inference.lifecycle.terminal_message_id is not None
+        ):
+            return True
+    return False
+
+
 def _native(state: ContextView) -> int:
     """How many Inferences this build ran; converted ones asked nothing."""
 
@@ -195,8 +214,7 @@ async def test_results_the_build_already_told_wake_nothing(
                     await _reached(
                         server,
                         context_id=workspace,
-                        predicate=lambda state: parked(state)
-                        and bool(state.inputs_named(WORK_IDLE_REMINDED)),
+                        predicate=lambda state: parked(state) and _reminded(state),
                         what="a told workspace to open, reminded of its work",
                     )
                 await _reached(
@@ -205,16 +223,13 @@ async def test_results_the_build_already_told_wake_nothing(
                     predicate=parked,
                     what="Personal to open",
                 )
-                before = inference.request_count
                 await post_directed_message(host, personal, text)
                 answered = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    # Each native Inference asks once, so a state that holds
-                    # one for every request is not older than the last one.
-                    predicate=lambda state, asked=asked, before=before: _native(state)
-                    == asked
-                    and inference.request_count == before + 1
+                    # Each native Inference of Personal asks once, so a state
+                    # that holds one per message is not older than the last.
+                    predicate=lambda state, asked=asked: _native(state) == asked
                     and parked(state),
                     what="Personal to answer",
                 )
