@@ -581,7 +581,7 @@ class CommandSelector(BaseModel):
     """
     The command one leaving runs: its argv in one directory, as whom.
 
-    ``elevated`` is a command run as root. Nothing but its exact item ever
+    ``elevated`` is a ``shell.sudo`` command. Nothing but its exact item ever
     covers an elevated command. ``input_digest`` identifies what the command
     reads on standard input, so a grant of one script piped to an interpreter
     is not a grant of another one.
