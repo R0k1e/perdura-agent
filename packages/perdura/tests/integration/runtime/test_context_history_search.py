@@ -17,7 +17,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_context import runtime_context
-from helpers.upgraded_history import with_released_run
+from helpers.upgraded_history import upgraded_state, with_released_run
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -215,8 +215,11 @@ async def _seed_legacy_step(
             "transitioned_at": OccurredAt(now + 0.003),
         }
     )
-    resulting = admitted.with_execution(finished).model_copy(
-        update={"steps": (step,), "conversation": conversation_of((step,))}
+    # A store holds a released Step as the upgrade leaves it.
+    resulting = upgraded_state(
+        admitted.with_execution(finished).model_copy(
+            update={"steps": (step,), "conversation": conversation_of((step,))}
+        )
     )
     owner = ActorStateOwnerId(str(context_id))
     log = await SQLiteMessageLog.open(
@@ -263,7 +266,8 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
                 "agent = me.get(me.context_id)\n"
                 "hits = await agent.search('SHARED_HISTORY_MARKER', plane='code')\n"
                 "assert len(hits) == 2, hits\n"
-                "assert hits[0]['step'] == 0, hits\n"
+                "assert hits[0]['code_run_id'] == 'archived-search-step', hits\n"
+                "assert \"'legacy'\" in hits[0]['code'], hits\n"
                 "assert 'native-code-marker' in hits[1]['code'], hits\n"
                 "assert (await agent.search('shared_history_marker', plane='code', limit=1)) == hits[:1]\n"
                 "observations = await agent.search('native-observation-marker', plane='results')\n"
@@ -275,7 +279,8 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
                 "refs = await me.history(refs=[mail[0]['message_id'], hits[1]['code_run_id'], hits[0]['code_run_id']])\n"
                 "assert refs['items'][0]['message']['content']['text'] == 'native-message-marker'\n"
                 "assert refs['items'][1]['code'] == hits[1]['code']\n"
-                "assert refs['items'][2]['code_run_id'] == hits[0]['code_run_id']\n"
+                "assert refs['items'][2]['ref'] == hits[0]['code_run_id']\n"
+                "assert refs['items'][2]['code'] == hits[0]['code']\n"
                 "page = await me.history(limit=1)\n"
                 "assert page['items'][0]['code_run_id'] == hits[1]['code_run_id']\n"
                 "older = await me.history(limit=1, before=page['next_before'])\n"
@@ -301,14 +306,15 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 3
                 and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="native history search and its source read",
             )
-            recorded, searched = state.code_run_ends
+            kept, recorded, searched = state.code_run_ends
+            assert kept.claim.code_run_id == "archived-search-step"
             assert recorded.outcome is CodeRunOutcome.SUCCEEDED, recorded.traceback
             assert searched.outcome is CodeRunOutcome.SUCCEEDED, searched.traceback
             assert searched.value_excerpt == repr(message_id)
-            assert len(state.code_run_ends) == 2
+            assert len(state.code_run_ends) == 3
             assert inference.request_count == 3
             assert inference.exhausted_requests == 0
