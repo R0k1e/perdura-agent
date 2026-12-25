@@ -26,6 +26,7 @@ from perdura.abi.plugin.endpoint import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.channel_commands import AddChannelMember
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import (
     add_member,
     channel_members,
@@ -67,7 +68,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import ContextEntry, context_entry_id
 from perdura.kernel.context.message_migrations import context_message_version

@@ -29,7 +29,7 @@ from perdura.infra.persistence.message_log.schema import (
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.registration import cancelled_commands_program
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 
 from tools.perdura_development.scripts.generation.capture_current_message_log_fixture import (
     CONTEXT_ID,
@@ -68,7 +68,7 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
         context_path,
         definitions=current_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:
@@ -120,7 +120,7 @@ async def test_a_retained_command_still_runs_and_a_retained_program_is_cancelled
         context_path,
         definitions=current_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:
@@ -177,7 +177,7 @@ async def test_current_writer_roundtrip_and_reopen_keep_file_timer_and_actual_ca
         captured.context_path,
         definitions=current_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:
@@ -255,7 +255,7 @@ async def _upgrade_and_open(
         context_path,
         definitions=current_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:

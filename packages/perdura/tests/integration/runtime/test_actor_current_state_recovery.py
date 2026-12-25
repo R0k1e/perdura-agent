@@ -32,7 +32,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
-from perdura.infra.runtime.actor_state_recovery import read_instance_rows
+from perdura.infra.runtime.instance_row_reads import read_instance_rows
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.security_commands import ChangeContextPermissions
@@ -52,9 +52,9 @@ from perdura.kernel.messaging.command import (
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import (
-    ActorCurrentStateInvalid,
     MessageLogDecodeFailed,
     StoredRowInvalid,
+    StoreRefused,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -446,7 +446,7 @@ async def test_a_row_that_does_not_read_refuses_the_store_and_is_not_rebuilt(
     before = _stored_rows(path)
     log = await open_instance_log(path)
     try:
-        with pytest.raises(ActorCurrentStateInvalid):
+        with pytest.raises(StoreRefused):
             await read_instance_rows(log)
     finally:
         await log.close()

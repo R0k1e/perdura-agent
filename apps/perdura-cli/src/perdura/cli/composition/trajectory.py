@@ -107,10 +107,10 @@ from perdura.kernel.instance.run_manifest import (
     RUN_MANIFEST_RECORDED_NAME,
     RunManifestRecorded,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.operation.file_paths import (
     recorded_file_operations,
 )
@@ -394,7 +394,7 @@ async def _recorded_run_manifests(
         path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
         validate_history=False,
     )
     recorded: list[RecordedRunManifest] = []
@@ -472,7 +472,7 @@ async def _load_native_messages(
         path,
         definitions=build_context_message_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(context_id),
+        owner_id=LogOwnerId(context_id),
         validate_history=False,
         owner_database=owner_database,
     )

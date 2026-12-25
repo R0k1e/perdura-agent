@@ -39,13 +39,13 @@ from perdura.infra.persistence.instance.store_readiness import (
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import (
-    read_instance_rows,
-)
 from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
 )
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
+from perdura.infra.runtime.instance_row_reads import (
+    read_instance_rows,
+)
 from perdura.infra.runtime.sandbox.access_profile import confined_protected_roots
 from perdura.infra.runtime.sandbox.filesystem_facts import FilesystemFacts
 from perdura.infra.setup.service import SetupService
@@ -65,7 +65,6 @@ from perdura.kernel.instance.webhooks import (
     InstanceWebhookState,
     MarkWebhookDeliveryRouted,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -74,6 +73,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
@@ -462,7 +462,7 @@ async def _open_validated_instance_lifecycle[CapabilitiesT](
         inspection.instance_log_path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     actor_attempted = False
     try:

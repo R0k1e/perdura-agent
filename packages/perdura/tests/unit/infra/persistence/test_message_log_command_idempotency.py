@@ -8,6 +8,7 @@ import anyio
 import pytest
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -22,13 +23,13 @@ from perdura.abi.notice.message_definition import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import message_id_forms, stored_message_id
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
@@ -44,8 +45,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
-
-from packages.perdura.tests.helpers.message_log import commit_messages
 
 
 class _Payload(BaseModel):
@@ -99,7 +98,7 @@ async def test_same_command_id_and_fingerprint_returns_original_receipt(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     original_messages = (_message("message-1", 1), _message("message-2", 2))
     original = await commit_messages(
@@ -137,7 +136,7 @@ async def test_reused_command_id_with_different_fingerprint_is_rejected(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     await commit_messages(
         log,
@@ -169,13 +168,13 @@ async def test_stale_expected_position_rejects_the_entire_batch(
         db_path,
         definitions=_registry(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     stale = await SQLiteMessageLog.open(
         db_path,
         definitions=_registry(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     captured_position = await stale.high_water()
     await commit_messages(
@@ -205,7 +204,7 @@ async def _log_with_connection(
     path: Path,
 ) -> tuple[SQLiteMessageLog, aiosqlite.Connection]:
     definitions = _registry()
-    owner_id = ActorStateOwnerId(str(LOCAL_INSTANCE_ID))
+    owner_id = LogOwnerId(str(LOCAL_INSTANCE_ID))
     initialized = await SQLiteMessageLog.open(
         path, definitions=definitions, scope=MessageScope.INSTANCE, owner_id=owner_id
     )
@@ -402,7 +401,7 @@ async def test_a_command_recorded_in_the_long_form_is_the_same_command_when_retr
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     original = await commit_messages(
         log,

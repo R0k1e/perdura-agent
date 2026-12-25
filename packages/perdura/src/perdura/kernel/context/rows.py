@@ -21,6 +21,12 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    ChannelReadCursor,
+    EndpointProjection,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -28,12 +34,6 @@ from perdura.kernel.communication.models import (
     MessageFigures,
     PostedCommunicationMessage,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    ChannelReadCursor,
-    EndpointProjection,
 )
 from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (

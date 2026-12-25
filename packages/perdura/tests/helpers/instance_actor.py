@@ -13,10 +13,10 @@ from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub, LogAdvanceObserver
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.resource.models import ResourceRecord
 
 from helpers.host_environment import TEST_HOST_DEFAULTS
@@ -30,7 +30,7 @@ async def open_instance_log(path: Path) -> SQLiteMessageLog:
         path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
 
 

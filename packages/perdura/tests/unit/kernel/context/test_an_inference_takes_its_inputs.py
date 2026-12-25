@@ -21,8 +21,8 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import CommunicationEndpoint
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.admission_commands import (
     admission_commands,
     resolve_inference_configuration,

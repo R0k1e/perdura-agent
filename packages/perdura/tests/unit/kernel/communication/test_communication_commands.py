@@ -31,6 +31,10 @@ from perdura.kernel.communication.channel_commands import (
     decide_create_channel,
     decide_rename_channel,
 )
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.endpoint_commands import (
     RegisterEndpoint,
     RemoveEndpoint,
@@ -67,10 +71,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.policy import (
     requested_sends,
     validate_registered_context_resources,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import (

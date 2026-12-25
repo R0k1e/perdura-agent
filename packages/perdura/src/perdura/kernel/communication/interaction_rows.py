@@ -42,6 +42,7 @@ from perdura.kernel.communication.card_queries import (
     pending_card,
 )
 from perdura.kernel.communication.channel_commands import AddChannelMember
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import (
     add_member,
     endpoint_row,
@@ -66,7 +67,6 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
 )
-from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.authorization import (
     domain_rules_for_approval,
     is_domain_authorization,

@@ -53,10 +53,10 @@ from perdura.infra.telemetry.span_file import resolve_span_file_path
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId
 
 type Write = Callable[[], Awaitable[object]]
@@ -71,7 +71,7 @@ def _instance_message_log(root: Path) -> Write:
             instance_message_log_path(root),
             definitions=definitions,
             scope=MessageScope.INSTANCE,
-            owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+            owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
         )
         await log.close()
         return log

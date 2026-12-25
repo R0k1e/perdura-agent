@@ -29,6 +29,11 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    CommunicationTransitionError,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -50,11 +55,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import (
     interaction_response_for,
     messages_for_channel,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    CommunicationTransitionError,
-    reduce_communication,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (

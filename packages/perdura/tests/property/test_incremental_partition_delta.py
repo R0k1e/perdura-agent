@@ -13,10 +13,6 @@ from __future__ import annotations
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStatePartitionDelta,
-    actor_state_record_key,
-)
 from perdura.kernel.messaging.actor_state_contracts import (
     contextual_partition_contract,
     keyed_partition_contract,
@@ -27,6 +23,10 @@ from perdura.kernel.messaging.actor_state_planning import (
     ActorStatePartitionProjection,
     plan_partition_delta,
     plan_projected_partition_deltas,
+)
+from perdura.kernel.messaging.log_owner import (
+    ActorStatePartitionDelta,
+    actor_state_record_key,
 )
 from perdura.primitive.identity_span import CROSS_CHECK_INCREMENTAL_STATE_ENV
 from pydantic import BaseModel, ConfigDict

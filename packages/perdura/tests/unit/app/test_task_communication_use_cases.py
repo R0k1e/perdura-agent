@@ -2,6 +2,10 @@
 
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
     operator_channel_id,
@@ -11,10 +15,6 @@ from perdura.kernel.communication.queries import (
     context_channels,
     context_operator_channel,
     members_for_channel,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 

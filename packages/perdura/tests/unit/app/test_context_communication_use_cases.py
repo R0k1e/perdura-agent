@@ -40,6 +40,7 @@ from perdura.contracts.public.channels.commands import (
 )
 from perdura.contracts.public.channels.views import ChannelEventKind
 from perdura.kernel.communication.channel_commands import RENAME_CHANNEL
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.channel_rows import message_row
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import POST_MESSAGE
@@ -51,7 +52,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.read_cursor_commands import ADVANCE_READ_CURSOR
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.rows import MEMBERSHIP, MESSAGE
 from perdura.kernel.messaging.idempotency import derive_ingress_command_id
 from perdura.kernel.messaging.message_log import MessageLogClosed

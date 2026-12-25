@@ -48,6 +48,10 @@ from perdura.contracts.messaging.cursor import (
     decode_message_log_checkpoint,
     encode_message_log_cursor,
 )
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -65,10 +69,6 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.kernel.context.events.commands import (
     decide_fire_event_timer,

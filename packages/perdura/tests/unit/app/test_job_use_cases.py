@@ -8,8 +8,8 @@ Context opening boundary.
 """
 
 from helpers.context_execution import responsible_descriptor
+from perdura.kernel.communication.channel_records import CommunicationState
 from perdura.kernel.communication.context_opening import opening_communication_facts
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.work.messages import WORK_CREATED
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 

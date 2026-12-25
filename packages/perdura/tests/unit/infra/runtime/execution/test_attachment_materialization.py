@@ -21,6 +21,11 @@ from perdura.infra.runtime.execution.attachment_materialization import (
     context_attachments,
     materialize_attachments,
 )
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    EndpointProjection,
+)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -28,11 +33,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    EndpointProjection,
 )
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (

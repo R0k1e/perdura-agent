@@ -10,15 +10,15 @@ from __future__ import annotations
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.kernel.communication.channel_rows import is_member
-from perdura.kernel.communication.message_rows import record_arrival
-from perdura.kernel.communication.messages import MessagePosted
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.reducer import (
+from perdura.kernel.communication.channel_records import (
     ChannelMembership,
     ChannelProjection,
     EndpointProjection,
 )
+from perdura.kernel.communication.channel_rows import is_member
+from perdura.kernel.communication.message_rows import record_arrival
+from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import (
     CONTEXT_MESSAGE_RECEIVED,

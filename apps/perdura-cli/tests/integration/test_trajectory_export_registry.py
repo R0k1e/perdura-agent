@@ -42,11 +42,11 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_resource_id
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -87,7 +87,7 @@ async def _persist_context_with_file_shown(
         instance_message_log_path(instance_dir),
         definitions=instance_definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     await instance_log.close()
     shown = page_text("evidence")

@@ -32,7 +32,7 @@ from perdura.kernel.context.state import CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateRecordKey
+from perdura.kernel.messaging.log_owner import ActorStateRecordKey
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.primitive.identities import (
     ContextId,

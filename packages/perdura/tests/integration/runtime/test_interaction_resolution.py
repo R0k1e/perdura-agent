@@ -144,12 +144,12 @@ from perdura.kernel.context.rows import (
     PERMISSION_RULE,
     ContextTransaction,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.idempotency import IdempotencyKey
@@ -954,7 +954,7 @@ async def _restarted(
         folder / "context.db",
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(_CONTEXT)),
+        owner_id=LogOwnerId(str(_CONTEXT)),
     )
     context = LivedContext(ContextStore(log, _CONTEXT))
     return StoredCards({_CONTEXT: context}), context

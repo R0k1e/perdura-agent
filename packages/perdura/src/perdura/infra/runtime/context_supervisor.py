@@ -85,9 +85,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import (
     Command,
 )
@@ -98,8 +95,10 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
+)
 from perdura.kernel.messaging.message_log import (
-    ActorCurrentStateInvalid,
     AppendReceipt,
     CommandCommitReceipt,
     MessageLogDecodeFailed,
@@ -109,6 +108,7 @@ from perdura.kernel.messaging.message_log import (
     MessageTimeKey,
     PositionedMessage,
     StoredRowInvalid,
+    StoreRefused,
 )
 from perdura.kernel.messaging.row_commands import execute_command
 from perdura.kernel.messaging.rows import RowReader, RowStore
@@ -169,7 +169,7 @@ class _OpeningStep(StrEnum):
 
 
 _RECORD_VALIDATION_FAILURES = (
-    ActorCurrentStateInvalid,
+    StoreRefused,
     MessageLogDecodeFailed,
     MessageLogValidationFailed,
     StoredRowInvalid,
@@ -561,7 +561,7 @@ class ContextSupervisor:
             )
         except MessageLogOperationFailed as error:
             raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
-        except (StoredRowInvalid, ActorCurrentStateInvalid) as error:
+        except (StoredRowInvalid, StoreRefused) as error:
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID
             ) from error
@@ -890,7 +890,7 @@ class ContextSupervisor:
 
         intent = entry.intent
         path = context_store_path(self._instance_root, intent.context_id)
-        owner_id = ActorStateOwnerId(str(intent.context_id))
+        owner_id = LogOwnerId(str(intent.context_id))
         if entry.phase is ContextProvisioningPhase.INTENT:
             context = ContextMetadata(
                 context_id=intent.context_id,

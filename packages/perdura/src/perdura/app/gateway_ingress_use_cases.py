@@ -69,6 +69,7 @@ from perdura.kernel.communication.card_queries import (
     code_waits_on_card,
 )
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
@@ -97,7 +98,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,

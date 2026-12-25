@@ -91,6 +91,11 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import CommittedWebhookIngressSaga
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    CommunicationTransitionError,
+    reduce_communication,
+)
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
@@ -130,11 +135,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.policy import requested_sends
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    CommunicationTransitionError,
-    reduce_communication,
-)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState

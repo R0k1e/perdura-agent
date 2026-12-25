@@ -4,18 +4,18 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.messaging.actor_current_state import (
+from perdura.kernel.messaging.actor_state_contracts import adapted_partition_contract
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.messaging.log_owner import (
     ActorCurrentStateMaterialization,
     ActorCurrentStateRoot,
-    ActorStateOwnerId,
     ActorStatePartitionDescriptor,
     ActorStateRecordValue,
     ActorStateStoredRecord,
+    LogOwnerId,
     actor_state_record_key,
     digest_partition_descriptors,
 )
-from perdura.kernel.messaging.actor_state_contracts import adapted_partition_contract
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -67,7 +67,7 @@ def test_adapted_partition_decoder_validates_discriminated_union_payload() -> No
     materialization = ActorCurrentStateMaterialization(
         root=ActorCurrentStateRoot(
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("context-1"),
+            owner_id=LogOwnerId("context-1"),
             position=LogPosition(1),
             partitions=descriptors,
             root_sha256=digest_partition_descriptors(descriptors),

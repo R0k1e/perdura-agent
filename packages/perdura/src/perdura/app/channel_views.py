@@ -43,6 +43,7 @@ from perdura.kernel.communication.channel_reads import (
     shown_channels,
     unread_messages,
 )
+from perdura.kernel.communication.channel_records import ChannelProjection
 from perdura.kernel.communication.channel_rows import (
     channel_members,
     channel_row,
@@ -64,7 +65,6 @@ from perdura.kernel.communication.models import (
     resolve_endpoint_authority,
 )
 from perdura.kernel.communication.pending_requests import dashboard_endpoints
-from perdura.kernel.communication.reducer import ChannelProjection
 from perdura.kernel.communication.transform import (
     project_agent_interaction_request,
     projected_attachments,

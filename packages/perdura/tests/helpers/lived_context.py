@@ -127,7 +127,7 @@ from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.inbox.claims import goal_revision
 from perdura.kernel.instance.settings_models import ResolvedSettings
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
@@ -702,7 +702,7 @@ class LivedContext(StoredContext):
             path,
             definitions=context_message_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(str(self.store.context_id)),
+            owner_id=LogOwnerId(str(self.store.context_id)),
             existing_only=True,
         )
         later = LivedContext(ContextStore(log, self.store.context_id))

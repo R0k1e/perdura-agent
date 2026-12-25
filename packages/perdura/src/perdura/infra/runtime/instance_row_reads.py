@@ -16,13 +16,13 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
-    ActorCurrentStateInvalid,
     StoredRowInvalid,
+    StoreRefused,
 )
 
 
@@ -41,7 +41,7 @@ async def read_instance_rows(message_log: SQLiteMessageLog) -> InstanceRows:
             partial(InstanceRows.read, host_timezone=host_timezone)
         )
     except (ValueError, StoredRowInvalid) as error:
-        raise ActorCurrentStateInvalid(
+        raise StoreRefused(
             path=message_log.path,
             scope=message_log.scope,
             reason=f"{type(error).__name__}: {error}",
@@ -70,7 +70,7 @@ async def read_committed_context_directory(instance_root: Path) -> ContextDirect
         instance_message_log_path(instance_root),
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     try:
         return (await read_instance_rows(message_log)).contexts

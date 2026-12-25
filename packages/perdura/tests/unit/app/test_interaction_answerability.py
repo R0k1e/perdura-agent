@@ -32,6 +32,10 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -49,10 +53,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationState

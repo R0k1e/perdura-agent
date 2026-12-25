@@ -22,7 +22,6 @@ from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreInspection,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.infra.runtime.instance_lifecycle import (
     InstanceLifecycle,
     InstanceRuntimeCapabilities,
@@ -37,6 +36,7 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockUnavailable,
     instance_lock_path,
 )
+from perdura.infra.runtime.instance_row_reads import read_instance_rows
 from perdura.infra.setup.service import SetupService
 from perdura.kernel.actor.domain_command import (
     LogAdvanceObserver,
@@ -46,9 +46,6 @@ from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.ref import ActorClosedError, ActorMailbox
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import (
     Command,
     CommandFingerprint,
@@ -57,6 +54,9 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
+)
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
 )
@@ -200,7 +200,7 @@ def _install_order_tracking(
         *,
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
     ) -> SQLiteMessageLog:
         del cls
         stages.append(_StartupStage.LOG)

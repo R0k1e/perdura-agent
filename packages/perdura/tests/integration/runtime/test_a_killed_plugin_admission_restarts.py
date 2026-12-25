@@ -20,8 +20,8 @@ from perdura.infra.persistence.instance.store_layout import instance_resources_r
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.instance.plugin_commands import ADMIT_INSTANCE_PLUGIN
-from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
 from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.messaging.log_owner import ActorStateCommitPlan
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.resource.models import canonical_resource_locator

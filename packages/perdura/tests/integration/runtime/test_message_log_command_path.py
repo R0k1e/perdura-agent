@@ -17,12 +17,12 @@ from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceSettingsPatch,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     ConcurrentWriterDetected,
     MessageLogDecodeFailed,
@@ -123,7 +123,7 @@ async def test_store_admission_rejects_command_history_without_definitions(
             path,
             definitions=definitions,
             scope=MessageScope.INSTANCE,
-            owner_id=ActorStateOwnerId("local"),
+            owner_id=LogOwnerId("local"),
         )
 
 

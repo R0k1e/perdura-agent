@@ -25,6 +25,10 @@ from perdura.kernel.communication.channel_commands import (
     RemoveChannelMember,
     RenameChannel,
 )
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    CommunicationTransitionError,
+)
 from perdura.kernel.communication.channel_rows import (
     CHANNEL_COMMANDS,
     open_own_channels,
@@ -46,10 +50,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
     AdvanceChannelReadCursor,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    CommunicationTransitionError,
 )
 from perdura.kernel.context.commands import ContextCommandRefused, OpenContext
 from perdura.kernel.context.rows import CHANNEL, ENDPOINT, MEMBERSHIP, READ_CURSOR

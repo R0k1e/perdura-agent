@@ -35,6 +35,10 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    EndpointProjection,
+)
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
@@ -52,7 +56,6 @@ from perdura.kernel.communication.pending_requests import (
     open_requests,
     responsible_endpoint,
 )
-from perdura.kernel.communication.reducer import ChannelMembership, EndpointProjection
 from perdura.primitive.identities import ChannelId, ContextId, MessageId, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]

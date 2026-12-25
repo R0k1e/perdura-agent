@@ -9,8 +9,8 @@ from pathlib import Path
 
 import aiosqlite
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
 )
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND, RowStore
@@ -187,7 +187,7 @@ _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
 async def initialize_store(
     connection: aiosqlite.Connection,
     *,
-    owner_id: ActorStateOwnerId,
+    owner_id: LogOwnerId,
     first_rows: Callable[[RowStore], object] | None,
     path: Path,
 ) -> None:
@@ -291,7 +291,7 @@ def _record_rows_checked(connection: sqlite3.Connection) -> None:
 
 def _write_first_rows(
     first_rows: Callable[[RowStore], object],
-    owner_id: ActorStateOwnerId,
+    owner_id: LogOwnerId,
     connection: sqlite3.Connection,
 ) -> None:
     first_rows(SQLiteRows(connection, LogPosition(0)))
@@ -301,7 +301,7 @@ def _write_first_rows(
         )
 
 
-def row_owner_on(connection: sqlite3.Connection) -> ActorStateOwnerId | None:
+def row_owner_on(connection: sqlite3.Connection) -> LogOwnerId | None:
     """The Context this store of rows belongs to: the key of its `context` row."""
 
     owners = connection.execute(
@@ -309,7 +309,7 @@ def row_owner_on(connection: sqlite3.Connection) -> ActorStateOwnerId | None:
     ).fetchall()
     if len(owners) > 1:
         raise ValueError("A store belongs to more than one Context")
-    return ActorStateOwnerId(str(owners[0][0])) if owners else None
+    return LogOwnerId(str(owners[0][0])) if owners else None
 
 
 def stored_scope_on(connection: sqlite3.Connection) -> MessageScope | None:

@@ -15,11 +15,11 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import ContextId
 
@@ -56,7 +56,7 @@ async def test_native_context_store_reopens_the_supplied_state_without_replay(
         path,
         definitions=_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(state.record.context_id)),
+        owner_id=LogOwnerId(str(state.record.context_id)),
         initial_plan=plan_initial_context_state(state),
     )
     assert assemble_context_state(await created.read_complete_state()) == state
@@ -65,7 +65,7 @@ async def test_native_context_store_reopens_the_supplied_state_without_replay(
         path,
         definitions=_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(state.record.context_id)),
+        owner_id=LogOwnerId(str(state.record.context_id)),
     )
     try:
         assert assemble_context_state(await reopened.read_complete_state()) == state
@@ -83,7 +83,7 @@ async def test_context_creation_requires_a_provisioned_plan_before_touching_disk
             tmp_path / "domain.db",
             definitions=_definitions(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("research"),
+            owner_id=LogOwnerId("research"),
         )
     assert tuple(tmp_path.iterdir()) == before
 
@@ -106,6 +106,6 @@ async def test_fixed_scope_format_refuses_without_modifying_the_source(
             path,
             definitions=_definitions(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("research"),
+            owner_id=LogOwnerId("research"),
         )
     assert path.read_bytes() == before

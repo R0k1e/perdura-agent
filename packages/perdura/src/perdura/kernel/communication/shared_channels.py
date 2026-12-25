@@ -12,6 +12,7 @@ from typing import NamedTuple
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_records import ChannelProjection
 from perdura.kernel.communication.channel_rows import channel_members
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -24,7 +25,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import ChannelProjection
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextReads, newest_page
 from perdura.kernel.context.rows import (

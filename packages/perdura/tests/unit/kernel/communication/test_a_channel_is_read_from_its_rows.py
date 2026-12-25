@@ -25,6 +25,10 @@ from perdura.kernel.communication.channel_reads import (
     unread_alerts,
     unread_messages,
 )
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelReadCursor,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
@@ -32,7 +36,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.pending_requests import unanswered_requests
-from perdura.kernel.communication.reducer import ChannelMembership, ChannelReadCursor
 from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import ChannelId, MessageId, OccurredAt
 

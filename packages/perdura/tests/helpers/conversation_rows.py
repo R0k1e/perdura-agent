@@ -15,6 +15,11 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
     im_session_endpoint_id,
 )
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    EndpointProjection,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.models import (
@@ -25,11 +30,6 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    EndpointProjection,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,

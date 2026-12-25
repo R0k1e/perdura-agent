@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.json_migration import JsonMigrationChain, JsonMigrationStep
 from perdura.abi.notice.message import (
@@ -21,12 +22,12 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
@@ -44,8 +45,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
-
-from packages.perdura.tests.helpers.message_log import commit_messages
 
 CONFORMANCE_MESSAGE_NAME = "instance.recorded"
 
@@ -103,7 +102,7 @@ async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
         root / "conformance.db",
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     try:
         yield log
@@ -493,7 +492,7 @@ async def test_named_page_yields_during_decode_and_keeps_all_rows_in_order(
         tmp_path / "conformance.db",
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     # Observe page decoding after the log has finished validating its history.
     decode_started = anyio.Event()

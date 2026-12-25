@@ -35,7 +35,7 @@ from perdura.kernel.context.message_migrations import (
     may_be_retired_fact,
 )
 from perdura.kernel.execution.runtime_context import StepContextBinding
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.operation.result_storage import (
     HistoryBlob,
     ResultValueCodec,
@@ -155,7 +155,7 @@ async def test_typed_pages_pass_over_retired_facts_and_raw_history_keeps_them(
         database,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT)),
+        owner_id=LogOwnerId(str(CONTEXT)),
     )
     try:
         high_water = int(await log.high_water())

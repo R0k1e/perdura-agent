@@ -54,21 +54,21 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
     walk_anchored,
 )
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
 )
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -255,7 +255,7 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
         instance_path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(LOCAL_INSTANCE_ID),
+        owner_id=LogOwnerId(LOCAL_INSTANCE_ID),
     )
     await instance.close()
     with TemporaryDirectory(prefix="perdura-current-fixture-") as temporary:
@@ -265,7 +265,7 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
             context_path,
             definitions=definitions,
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(CONTEXT_ID),
+            owner_id=LogOwnerId(CONTEXT_ID),
             first_rows=lambda rows: ContextTransaction(rows, LogPosition(0)).put(
                 *constructed
             ),
@@ -283,7 +283,7 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
         context_path,
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:
@@ -308,7 +308,7 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
             path,
             definitions=definitions,
             scope=scope,
-            owner_id=ActorStateOwnerId(owner),
+            owner_id=LogOwnerId(owner),
             existing_only=True,
         )
         await finalized.close()

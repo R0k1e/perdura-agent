@@ -38,11 +38,14 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    EndpointProjection,
+)
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
 )
-from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
 from perdura.kernel.context.context_sections import (
     ContextEntry,
     ContextSections,
@@ -75,16 +78,16 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.messaging.actor_current_state import (
+from perdura.kernel.messaging.idempotency import derive_secret_binding_id
+from perdura.kernel.messaging.log_owner import (
     ActorCurrentStateMaterialization,
     ActorCurrentStateRoot,
     ActorStateInitialPlan,
-    ActorStateOwnerId,
     ActorStatePartitionDescriptor,
     ActorStateStoredRecord,
+    LogOwnerId,
     digest_partition_descriptors,
 )
-from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
     CommandId,
@@ -354,7 +357,7 @@ def test_an_archived_reclaim_survives_reassembly() -> None:
         archived,
         archived.model_copy(update={"reclaimed_close_archived": False}),
         resulting_position=LogPosition(1),
-        owner_id=ActorStateOwnerId("research"),
+        owner_id=LogOwnerId("research"),
     )
     assert tuple(delta.partition for delta in unarchived.partition_deltas) == (
         CONTEXT_RECLAIM_ARCHIVE.partition,
@@ -385,7 +388,7 @@ def test_a_workspace_grant_survives_reassembly() -> None:
         granted,
         granted.model_copy(update={"workspace_grants": ()}),
         resulting_position=LogPosition(1),
-        owner_id=ActorStateOwnerId("research"),
+        owner_id=LogOwnerId("research"),
     )
     assert tuple(delta.partition for delta in ended.partition_deltas) == (
         CONTEXT_WORKSPACE_GRANTS.partition,
@@ -492,7 +495,7 @@ def test_a_new_result_only_changes_its_keyed_partition() -> None:
         original,
         next_state,
         resulting_position=LogPosition(1),
-        owner_id=ActorStateOwnerId("research"),
+        owner_id=LogOwnerId("research"),
     )
     assert tuple(delta.partition for delta in plan.partition_deltas) == (
         CONTEXT_WORK_ITEM.partition,
@@ -512,5 +515,5 @@ def test_wrong_owner_is_refused_before_a_context_commit() -> None:
             original,
             original,
             resulting_position=LogPosition(1),
-            owner_id=ActorStateOwnerId("other"),
+            owner_id=LogOwnerId("other"),
         )

@@ -28,6 +28,10 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_CREATED,
@@ -52,10 +56,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import (
     interaction_response_for,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (

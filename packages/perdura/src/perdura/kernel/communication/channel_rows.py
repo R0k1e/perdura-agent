@@ -35,6 +35,13 @@ from perdura.kernel.communication.channel_commands import (
     RemoveChannelMember,
     RenameChannel,
 )
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    ChannelReadCursor,
+    CommunicationTransitionError,
+    EndpointProjection,
+)
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
@@ -74,13 +81,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
     AdvanceChannelReadCursor,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    ChannelReadCursor,
-    CommunicationTransitionError,
-    EndpointProjection,
 )
 from perdura.kernel.context.commands import ContextCommandRefused, OpenContext
 from perdura.kernel.context.rows import (

@@ -16,6 +16,10 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
 )
 from perdura.kernel.communication.channel_reads import CommunicationQueryError
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
@@ -42,10 +46,6 @@ from perdura.kernel.communication.queries import (
     message_by_id,
     messages_for_channel,
     open_channels,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.primitive.identities import (
     ChannelId,

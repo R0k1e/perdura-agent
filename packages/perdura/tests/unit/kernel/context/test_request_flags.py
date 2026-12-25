@@ -30,6 +30,7 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
@@ -37,7 +38,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,

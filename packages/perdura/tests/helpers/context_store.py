@@ -20,8 +20,8 @@ from perdura.kernel.context.settings_commands import (
     CONTEXT_SETTINGS_CHANGED,
     ContextSettingsChanged,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.row_commands import (
     CommittedCommand,
     RowCommand,
@@ -143,7 +143,7 @@ async def open_context_store(
         path,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
+        owner_id=LogOwnerId(str(context_id)),
         first_rows=lambda rows: ContextTransaction(rows, LogPosition(0)).put(context),
     )
     store = ContextStore(log, context_id)

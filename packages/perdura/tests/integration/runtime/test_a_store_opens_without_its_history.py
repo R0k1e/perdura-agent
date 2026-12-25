@@ -44,11 +44,11 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
+)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -88,7 +88,7 @@ async def test_native_history_opens_at_its_current_state(tmp_path: Path) -> None
         tmp_path / "domain.db",
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+        owner_id=LogOwnerId(str(CONTEXT_ID)),
     )
     try:
         current_read = await store.read_current_state()
@@ -125,7 +125,7 @@ def _fact(state: ContextState, name: str) -> Message:
 
 
 async def _write(path: Path, state: ContextState) -> None:
-    owner = ActorStateOwnerId(str(state.record.context_id))
+    owner = LogOwnerId(str(state.record.context_id))
     empty = ContextState(
         record=state.record.model_copy(
             update={"opened_message_id": None, "responsible_endpoint_id": None}
@@ -167,7 +167,7 @@ async def _open(path: Path, state: ContextState) -> SQLiteMessageLog:
         path,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(state.record.context_id)),
+        owner_id=LogOwnerId(str(state.record.context_id)),
         validate_history=False,
         existing_only=True,
     )

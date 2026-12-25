@@ -11,11 +11,11 @@ from helpers.observed_step_history import (
 from perdura.kernel.context.current_state import plan_context_state_commit
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.run import step_storage
 from perdura.primitive.identities import LogPosition
 
-OWNER = ActorStateOwnerId(str(LONG_CONTEXT_ID))
+OWNER = LogOwnerId(str(LONG_CONTEXT_ID))
 
 
 def _plan(previous: ContextState, resulting: ContextState):

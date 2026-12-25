@@ -30,6 +30,7 @@ from perdura.app.provider_request import (
     SecretResolvers,
 )
 from perdura.infra.runtime.outbound_sends import OutboundSends
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     ImDeliveryTarget,
@@ -39,7 +40,6 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import OPERATION, ContextTransaction

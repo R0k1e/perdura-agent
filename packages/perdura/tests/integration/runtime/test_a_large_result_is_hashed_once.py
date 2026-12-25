@@ -23,7 +23,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import (
     Command,
     CommandFingerprint,
@@ -32,6 +31,7 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.row_commands import execute_command, row_command
 from perdura.kernel.messaging.rows import KindTable, Transaction
@@ -108,7 +108,7 @@ async def _open(path: Path) -> SQLiteMessageLog:
         path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
 
 

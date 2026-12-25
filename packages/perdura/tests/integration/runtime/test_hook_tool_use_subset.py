@@ -84,12 +84,12 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
@@ -212,7 +212,7 @@ class _MessageLogAccess:
                     self.state,
                     resulting_state,
                     resulting_position=resulting_position,
-                    owner_id=ActorStateOwnerId(str(_CONTEXT_ID)),
+                    owner_id=LogOwnerId(str(_CONTEXT_ID)),
                 ),
             )
             self.state = resulting_state
@@ -616,7 +616,7 @@ async def _open_log(tmp_path: Path, name: str = "context.db") -> MessageLog:
         tmp_path / name,
         definitions=_message_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(_CONTEXT_ID)),
+        owner_id=LogOwnerId(str(_CONTEXT_ID)),
         initial_plan=plan_initial_context_state(initial),
     )
 

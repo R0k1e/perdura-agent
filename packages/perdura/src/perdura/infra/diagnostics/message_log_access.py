@@ -22,8 +22,8 @@ from perdura.infra.persistence.message_log.schema import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import context_of
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
 )
 from perdura.primitive.identities import LogPosition, MessageId
 from pydantic import JsonValue
@@ -66,14 +66,14 @@ class SqliteDiagnosticsMessageLogReader:
             connection.execute("BEGIN")
             position = LogPosition(connection.execute(HIGH_WATER_QUERY).fetchone()[0])
             rows = ContextRows(SQLiteRows(connection, position), position)
-            owner = ActorStateOwnerId(str(context_of(rows).context_id))
+            owner = LogOwnerId(str(context_of(rows).context_id))
             return question(rows, self._records_on(connection, named(rows), owner))
 
     def _records_on(
         self,
         connection: sqlite3.Connection,
         message_ids: Sequence[MessageId],
-        owner: ActorStateOwnerId,
+        owner: LogOwnerId,
     ) -> dict[MessageId, DiagnosticsMessageRecord]:
         found: dict[MessageId, DiagnosticsMessageRecord] = {}
         for row in connection.execute(
@@ -100,7 +100,7 @@ class SqliteDiagnosticsMessageLogReader:
             connection.execute("BEGIN")
             high_water = LogPosition(connection.execute(HIGH_WATER_QUERY).fetchone()[0])
             rows = ContextRows(SQLiteRows(connection, high_water), high_water)
-            actual_owner = ActorStateOwnerId(str(context_of(rows).context_id))
+            actual_owner = LogOwnerId(str(context_of(rows).context_id))
             if owner_id is not None and str(actual_owner) != owner_id:
                 raise ValueError("Diagnostics history owner changed")
             if through is not None and high_water < through:

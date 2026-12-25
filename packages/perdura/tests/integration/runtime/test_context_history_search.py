@@ -57,12 +57,12 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.messages import (
     RUN_STARTED,
@@ -221,7 +221,7 @@ async def _seed_legacy_step(
             update={"steps": (step,), "conversation": conversation_of((step,))}
         )
     )
-    owner = ActorStateOwnerId(str(context_id))
+    owner = LogOwnerId(str(context_id))
     log = await SQLiteMessageLog.open(
         context_store_path(root, context_id),
         definitions=definitions,

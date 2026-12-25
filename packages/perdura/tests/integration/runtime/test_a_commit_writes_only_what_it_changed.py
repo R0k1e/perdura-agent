@@ -27,10 +27,10 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -293,7 +293,7 @@ async def test_live_code_state_equals_the_state_recovered_from_the_store(
         context_store_path(tmp_path, context_id),
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
+        owner_id=LogOwnerId(str(context_id)),
         validate_history=False,
     )
     try:

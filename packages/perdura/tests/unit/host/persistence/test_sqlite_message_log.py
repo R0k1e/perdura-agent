@@ -10,6 +10,7 @@ import anyio.to_thread
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
+from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -29,18 +30,18 @@ from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging import message_log as message_log_contract
-from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorStateCommitPlan,
-    ActorStateInitialPlan,
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.log_owner import (
+    ActorCurrentStateMaterialization,
+    ActorStateCommitPlan,
+    ActorStateInitialPlan,
+    LogOwnerId,
+)
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogClosed,
@@ -59,8 +60,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
-
-from packages.perdura.tests.helpers.message_log import commit_messages
 
 
 @pytest.fixture
@@ -169,7 +168,7 @@ async def test_fresh_store_appends_and_reads_canonical_messages(tmp_path: Path) 
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     messages = (
@@ -254,7 +253,7 @@ async def test_open_configures_wal_journal_mode_and_normal_synchronous(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     try:
@@ -292,7 +291,7 @@ async def test_open_upgrades_a_pre_wal_store_to_wal_journal_mode(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await created.close()
@@ -307,7 +306,7 @@ async def test_open_upgrades_a_pre_wal_store_to_wal_journal_mode(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         journal_mode_row = await (
@@ -342,7 +341,7 @@ async def test_create_exclusive_leaves_no_reservation_sidecar_residue(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     try:
@@ -362,7 +361,7 @@ async def test_read_only_open_does_not_create_a_missing_store(tmp_path: Path) ->
             db_path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert not db_path.parent.exists()
@@ -377,7 +376,7 @@ async def test_read_only_snapshot_rejects_canonical_commit_without_mutation(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await writer.close()
@@ -386,7 +385,7 @@ async def test_read_only_snapshot_rejects_canonical_commit_without_mutation(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         with pytest.raises(MessageLogOperationFailed):
@@ -412,7 +411,7 @@ async def test_store_admission_requires_current_domain_definitions(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(
@@ -431,7 +430,7 @@ async def test_store_admission_requires_current_domain_definitions(
             db_path,
             definitions=definitions,
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
 
@@ -443,7 +442,7 @@ async def test_raw_history_page_cursor_advances_without_overlap(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(
@@ -482,7 +481,7 @@ async def test_commit_rejects_invalid_payload_without_partial_rows(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -523,7 +522,7 @@ async def test_a_value_over_the_stored_bound_is_refused_by_a_fact_that_names_it(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -556,7 +555,7 @@ async def test_existing_message_identity_rejects_whole_batch_before_insert(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(
@@ -593,7 +592,7 @@ async def test_reply_and_causal_parents_accept_only_prior_messages(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(
@@ -636,7 +635,7 @@ async def test_invalid_parent_relation_rolls_back_whole_batch(
         tmp_path / f"{relation}-{target}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     first_id = "message-first"
@@ -721,7 +720,7 @@ async def test_public_operations_normalize_sqlite_failures(
         tmp_path / f"{operation}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await sqlite_connections[log.path.resolve()].execute("DROP TABLE message_log")
@@ -791,7 +790,7 @@ async def test_every_operation_is_refused_once_the_log_is_closed(
         tmp_path / f"closed-{operation}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     state_plan = _commit_plan(await log.read_current_state())
@@ -812,7 +811,7 @@ async def test_closing_twice_is_one_completed_release(tmp_path: Path) -> None:
         tmp_path / "closed-twice.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -833,7 +832,7 @@ async def test_operations_are_refused_while_connection_release_is_pending(
         tmp_path / "closing.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     close_started = anyio.Event()
@@ -880,7 +879,7 @@ async def test_store_removal_guard_joins_every_open_handle_release(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     first_driver = sqlite_connections[first.path.resolve()]
@@ -888,7 +887,7 @@ async def test_store_removal_guard_joins_every_open_handle_release(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     first_close_started = anyio.Event()
     release_first_close = anyio.Event()
@@ -956,7 +955,7 @@ async def test_open_rejects_batch_indices_that_do_not_follow_log_order(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(
@@ -989,7 +988,7 @@ async def test_open_rejects_batch_indices_that_do_not_follow_log_order(
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
 
@@ -1003,7 +1002,7 @@ async def test_open_normalizes_sqlite_connection_failure_before_returning_adapte
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await provisioned.close()
@@ -1022,7 +1021,7 @@ async def test_open_normalizes_sqlite_connection_failure_before_returning_adapte
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert captured.value.location == "SQLiteMessageLog.open"
@@ -1038,7 +1037,7 @@ async def test_open_validates_existing_store_without_blocking_event_loop(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await initialized.close()
@@ -1064,7 +1063,7 @@ async def test_open_validates_existing_store_without_blocking_event_loop(
                     path,
                     definitions=_registry(),
                     scope=MessageScope.CONTEXT,
-                    owner_id=ActorStateOwnerId("test-context"),
+                    owner_id=LogOwnerId("test-context"),
                 )
             )
 
@@ -1090,7 +1089,7 @@ async def test_close_normalizes_and_retains_sqlite_failure(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -1132,7 +1131,7 @@ async def test_commit_normalizes_begin_failure_without_starting_transaction(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await sqlite_connections[log.path.resolve()].execute("PRAGMA busy_timeout = 0")
@@ -1168,7 +1167,7 @@ async def test_commit_failure_rolls_back_before_connection_reuse(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -1201,7 +1200,7 @@ async def test_commit_normalizes_rollback_failure(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
 
@@ -1253,7 +1252,7 @@ async def _existing_time_test_store(path: Path) -> None:
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     messages = tuple(
@@ -1288,7 +1287,7 @@ async def test_named_time_read_pages_ties_clock_rollback_and_high_water(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         first = await log.read_named_before_time(
@@ -1333,7 +1332,7 @@ async def test_existing_no_time_index_read_only_refuses_capability_then_owner_in
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         assert await reader.high_water() == LogPosition(5)
@@ -1358,7 +1357,7 @@ async def test_existing_no_time_index_read_only_refuses_capability_then_owner_in
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     await writer.close()
     with sqlite3.connect(path) as connection:
@@ -1395,7 +1394,7 @@ async def test_invalid_time_structure_is_refused_before_owner_ddl(
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
     with sqlite3.connect(path) as connection:
         assert (
@@ -1435,7 +1434,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
                 path,
                 definitions=_registry(),
                 scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId("test-context"),
+                owner_id=LogOwnerId("test-context"),
             )
     with sqlite3.connect(path) as connection:
         assert connection.execute(
@@ -1447,7 +1446,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         page = await log.read_named_before_time(
@@ -1472,7 +1471,7 @@ async def test_named_time_pages_execute_bounded_indexed_seek_queries(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     statements: list[tuple[str, tuple[object, ...]]] = []
     original_execute = aiosqlite.Connection.execute
@@ -1573,7 +1572,7 @@ async def test_named_time_public_read_refuses_invalid_limit(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         with pytest.raises(MessageLogValidationFailed):
@@ -1596,7 +1595,7 @@ async def test_existing_only_open_does_not_recreate_a_store_removed_after_valida
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await writer.close()
@@ -1614,7 +1613,7 @@ async def test_existing_only_open_does_not_recreate_a_store_removed_after_valida
             db_path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             existing_only=True,
         )
     assert not db_path.exists()
@@ -1630,7 +1629,7 @@ async def test_a_colliding_short_message_identity_is_refused_and_leaves_the_orig
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_plan(),
     )
     await commit_messages(

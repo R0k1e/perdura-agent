@@ -25,17 +25,17 @@ from perdura.kernel.instance.setup import (
     SETUP_PHASE_CHANGED_NAME,
     SetupPhaseChanged,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
-    ActorCurrentStateInvalid,
     AppendReceipt,
     CommandIdReuseDetected,
     StoredRowInvalid,
+    StoreRefused,
 )
 from perdura.kernel.messaging.row_commands import execute_command, row_command
 from perdura.kernel.messaging.rows import (
@@ -320,7 +320,7 @@ async def _open(path: Path) -> SQLiteMessageLog:
         path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
 
 
@@ -381,7 +381,7 @@ async def _create_context(path: Path, *first: BaseModel) -> SQLiteMessageLog:
         path,
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("research"),
+        owner_id=LogOwnerId("research"),
         first_rows=lambda store: _Rows(store, LogPosition(0)).put(*first),
     )
 
@@ -407,12 +407,12 @@ async def test_a_context_store_starts_with_its_rows_and_belongs_to_its_context(
         (MessageScope.CONTEXT, "another"),
         (MessageScope.INSTANCE, "local"),
     ):
-        with pytest.raises(ActorCurrentStateInvalid, match="belongs to another"):
+        with pytest.raises(StoreRefused, match="belongs to another"):
             await SQLiteMessageLog.open(
                 path,
                 definitions=definitions,
                 scope=scope,
-                owner_id=ActorStateOwnerId(owner),
+                owner_id=LogOwnerId(owner),
             )
 
 

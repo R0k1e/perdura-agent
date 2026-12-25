@@ -1,4 +1,4 @@
-"""Pure state reducer and derived communication views."""
+"""What a Context records of its Channels, their members and their readers."""
 
 from __future__ import annotations
 

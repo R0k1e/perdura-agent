@@ -18,7 +18,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -78,7 +78,7 @@ async def _committed(instance: Path, proposed: _ReceiptCut) -> bool:
         context_store_path(instance, proposed.context_id),
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(proposed.context_id),
+        owner_id=LogOwnerId(proposed.context_id),
         validate_history=False,
     )
     try:

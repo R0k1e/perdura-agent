@@ -10,6 +10,10 @@ from perdura.abi.plugin.interaction_intent import InteractionIntent
 from perdura.abi.plugin.interaction_protocol import CollectInputResponse, InputAnswer
 from perdura.abi.result_reference import ResultVersionRef
 from perdura.app.receipt_times import exchange_times, result_times
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    EndpointProjection,
+)
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
@@ -20,7 +24,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import ChannelMembership, EndpointProjection
 from perdura.kernel.context.work.publications import (
     PublishedResult,
     StoredResultVersion,

@@ -65,11 +65,11 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import ContextId, LogPosition
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -113,7 +113,7 @@ async def test_fresh_store_is_already_at_the_release_revision(tmp_path: Path) ->
         store,
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     await message_log.close()
 
@@ -275,7 +275,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         store,
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     original_state = views(await committed_rows(log))
     await log.close()
@@ -307,7 +307,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         store,
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     try:
         assert views(await committed_rows(reopened)) == original_state
@@ -339,14 +339,14 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
         root / "_instance/db/domain.db",
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     await instance.close()
     context = await SQLiteMessageLog.create_exclusive(
         context_store_root(root, context_id) / "domain.db",
         definitions=_definitions(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(context_id),
+        owner_id=LogOwnerId(context_id),
         initial_plan=plan_initial_context_state(
             ContextState(
                 record=ContextRecord(
@@ -403,7 +403,7 @@ async def test_retained_read_upgrades_a_leased_copy_and_keeps_source_unchanged(
         store,
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     await log.close()
     before = store.read_bytes()
@@ -451,7 +451,7 @@ async def test_runner_never_publishes_an_invalid_upgrade(
         store,
         definitions=_definitions(),
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     await log.close()
     before = store.read_bytes()

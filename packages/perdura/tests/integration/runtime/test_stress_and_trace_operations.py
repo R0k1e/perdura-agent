@@ -73,7 +73,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 from perdura.sdk import (
     ChannelId as SdkChannelId,
@@ -200,7 +200,7 @@ async def seed_context_root(store_root: Path, context_id: ContextId) -> Path:
         context_store_path(store_root, context_id),
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
+        owner_id=LogOwnerId(str(context_id)),
         initial_plan=plan_initial_context_state(state),
     )
     await message_log.close()

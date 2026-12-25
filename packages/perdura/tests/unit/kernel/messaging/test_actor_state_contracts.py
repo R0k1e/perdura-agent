@@ -4,19 +4,6 @@ from hashlib import sha256
 
 import pytest
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorCurrentStateRoot,
-    ActorStateDigest,
-    ActorStateOwnerId,
-    ActorStatePartitionDescriptor,
-    ActorStatePayload,
-    ActorStateRecordKey,
-    ActorStateStoredRecord,
-    actor_state_record_key,
-    digest_partition_descriptors,
-    forgetting_partition_kinds,
-)
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStateUpgradeFailed,
     KindedPartitionDeclaration,
@@ -25,6 +12,19 @@ from perdura.kernel.messaging.actor_state_contracts import (
     singleton_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.messaging.log_owner import (
+    ActorCurrentStateMaterialization,
+    ActorCurrentStateRoot,
+    ActorStateDigest,
+    ActorStatePartitionDescriptor,
+    ActorStatePayload,
+    ActorStateRecordKey,
+    ActorStateStoredRecord,
+    LogOwnerId,
+    actor_state_record_key,
+    digest_partition_descriptors,
+    forgetting_partition_kinds,
+)
 from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
@@ -66,7 +66,7 @@ def _materialization(
     return ActorCurrentStateMaterialization(
         root=ActorCurrentStateRoot(
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("context-1"),
+            owner_id=LogOwnerId("context-1"),
             position=LogPosition(1),
             partitions=descriptors,
             root_sha256=digest_partition_descriptors(descriptors),

@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -32,11 +33,11 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingsChanged,
     InstanceSettingsPatch,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import (
     CommandId,
     LogPosition,
@@ -46,9 +47,7 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
-from packages.perdura.tests.helpers.message_log import commit_messages
-
-_OWNER_ID = ActorStateOwnerId("local")
+_OWNER_ID = LogOwnerId("local")
 
 
 def _resolver() -> EffectiveMessageDefinitionRegistry:

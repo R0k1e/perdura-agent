@@ -200,15 +200,15 @@ class MessageLogClosed(MessageLogError):
         )
 
 
-class ActorCurrentStateInvalid(MessageLogError):
-    """Materialized current state cannot satisfy its closed durable contract."""
+class StoreRefused(MessageLogError):
+    """The rows of a store do not read, or belong to another owner."""
 
     def __init__(self, *, path: Path, scope: MessageScope, reason: str) -> None:
         self.path = path
         self.scope = scope
         self.reason = reason
         super().__init__(
-            "ActorCurrentStateStore.read_current_state: invalid materialization; "
+            "The store cannot serve its owner; "
             f"path={str(path)!r} scope={scope.value!r} reason={reason}"
         )
 
@@ -273,7 +273,6 @@ class MessageLogDecodeFailed(LegacyRuntimeStateDetected):
 
 
 __all__ = [
-    "ActorCurrentStateInvalid",
     "AppendReceipt",
     "CommandCommitReceipt",
     "CommandIdReuseDetected",
@@ -289,5 +288,6 @@ __all__ = [
     "MessageLogValidationFailed",
     "MessageTimeKey",
     "PositionedMessage",
+    "StoreRefused",
     "StoredRowInvalid",
 ]

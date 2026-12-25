@@ -91,6 +91,11 @@ from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    CommunicationState,
+    EndpointProjection,
+)
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -101,11 +106,6 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    CommunicationState,
-    EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants

@@ -514,7 +514,7 @@ There is no Home dispatch partition or relay. See
   renders the structural digest that detects a changed persisted shape.
 - [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
   runs a Command and commits its rows, facts and receipt together.
-- [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
+- [`perdura.infra.runtime.instance_row_reads`](../../packages/perdura/src/perdura/infra/runtime/instance_row_reads.py)
   reads the rows of the Instance store at Host start.
 - [`perdura.infra.coderun.code_residency`](../../packages/perdura/src/perdura/infra/coderun/code_residency.py)
   restores referenced generations and the Context environment.

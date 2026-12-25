@@ -19,6 +19,11 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    message_index,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -32,11 +37,6 @@ from perdura.kernel.communication.models import (
     ChannelDefinition,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    message_index,
-    reduce_communication,
 )
 from perdura.kernel.context.held_messages import held_communication
 from perdura.kernel.context.history_not_loaded import MessageNotLoaded

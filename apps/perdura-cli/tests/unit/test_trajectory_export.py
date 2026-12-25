@@ -66,6 +66,10 @@ from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    reduce_communication,
+)
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
     operator_channel_id,
@@ -87,10 +91,6 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState

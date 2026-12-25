@@ -38,11 +38,11 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import ContextId
 
 
@@ -77,10 +77,10 @@ async def _create_current_log(
                 instructions="Generation gate fixture",
             ),
         )
-        owner_id = ActorStateOwnerId(str(context_id))
+        owner_id = LogOwnerId(str(context_id))
         initial_plan = plan_initial_context_state(initial_state)
     else:
-        owner_id = ActorStateOwnerId("local")
+        owner_id = LogOwnerId("local")
         initial_plan = None
     log = await SQLiteMessageLog.create_exclusive(
         path,

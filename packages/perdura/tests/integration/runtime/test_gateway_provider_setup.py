@@ -125,6 +125,11 @@ from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
 from perdura.infra.setup.service import SetupService
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
+from perdura.kernel.communication.channel_records import (
+    CommunicationState,
+    CommunicationTransitionError,
+    reduce_communication,
+)
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
     ENDPOINT_REGISTERED,
@@ -148,11 +153,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    CommunicationTransitionError,
-    reduce_communication,
-)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
     RegisterWebhookEndpoint,

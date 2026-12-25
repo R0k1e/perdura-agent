@@ -24,6 +24,7 @@ from perdura.kernel.communication.channel_commands import (
     RenameChannel,
     project_rename_channel_fingerprint,
 )
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import CHANNEL_COMMANDS
 from perdura.kernel.communication.history_import_commands import (
     IMPORT_CHANNEL_HISTORY,
@@ -42,7 +43,6 @@ from perdura.kernel.communication.read_cursor_commands import (
     AdvanceChannelReadCursor,
     project_channel_cursor_fingerprint,
 )
-from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import (
     INPUT,

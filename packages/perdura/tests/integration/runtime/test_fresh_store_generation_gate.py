@@ -35,11 +35,6 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateInitialPlan,
-    ActorStateOwnerId,
-    ActorStateRecordValue,
-)
 from perdura.kernel.messaging.actor_state_partitions import (
     ActorStatePartition,
 )
@@ -49,6 +44,11 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
     MessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.log_owner import (
+    ActorStateInitialPlan,
+    ActorStateRecordValue,
+    LogOwnerId,
 )
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
@@ -95,7 +95,7 @@ async def test_incompatible_same_revision_metadata_is_refused_without_rewriting_
         path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=old_plan,
     )
     stored = await created.read_complete_state()
@@ -105,7 +105,7 @@ async def test_incompatible_same_revision_metadata_is_refused_without_rewriting_
         path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         recovered = await reopened.read_complete_state()
@@ -190,7 +190,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
     assert not db_path.exists()
 
@@ -198,7 +198,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_context_plan(),
     )
     before_restart = assemble_context_state(await initialized.read_complete_state())
@@ -214,7 +214,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         assert (
@@ -307,7 +307,7 @@ async def test_unowned_or_retired_store_is_refused_without_mutation(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert captured.value.actual_generation == old_revision
@@ -324,7 +324,7 @@ async def test_exclusive_create_is_current_empty_and_never_overwrites(
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_context_plan(),
     )
     assert await created.high_water() == LogPosition(0)
@@ -337,7 +337,7 @@ async def test_exclusive_create_is_current_empty_and_never_overwrites(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             initial_plan=_initial_context_plan(),
         )
 
@@ -357,7 +357,7 @@ async def test_concurrent_exclusive_create_has_one_owner(tmp_path: Path) -> None
                 db_path,
                 definitions=_resolver(),
                 scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId("test-context"),
+                owner_id=LogOwnerId("test-context"),
                 initial_plan=_initial_context_plan(),
             )
         except sqlite_adapter.MessageLogStoreAlreadyExists as error:
@@ -384,7 +384,7 @@ async def test_concurrent_open_of_provisioned_store_returns_two_current_handles(
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_context_plan(),
     )
     await initial.close()
@@ -399,7 +399,7 @@ async def test_concurrent_open_of_provisioned_store_returns_two_current_handles(
                 db_path,
                 definitions=_resolver(),
                 scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId("test-context"),
+                owner_id=LogOwnerId("test-context"),
             )
         except BaseException as error:
             failures.append(error)
@@ -433,7 +433,7 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
     async def _initialize_then_replace(
         connection: aiosqlite.Connection,
         *,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
         plan: ActorStateInitialPlan | None,
         first_rows: Callable[[RowStore], object] | None,
         path: Path,
@@ -462,7 +462,7 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             initial_plan=_initial_context_plan(),
         )
     except sqlite_adapter.MessageLogStoreAlreadyExists as error:
@@ -494,7 +494,7 @@ async def test_cancelled_exclusive_initialization_removes_its_reservation(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             initial_plan=_initial_context_plan(),
         )
 
@@ -523,7 +523,7 @@ async def test_failed_exclusive_cleanup_never_deletes_a_competing_inode(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             initial_plan=_initial_context_plan(),
         )
 
@@ -573,7 +573,7 @@ async def test_exclusive_reservation_metadata_runs_off_the_event_loop(
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_context_plan(),
     )
     await created.close()
@@ -610,7 +610,7 @@ async def test_rejected_store_generation_is_byte_identical_after_failure(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert captured.value.path == db_path
@@ -640,7 +640,7 @@ async def test_current_generation_rejects_undecodable_history_during_open(
         db_path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=_initial_context_plan(),
     )
     await initialized.close()
@@ -682,7 +682,7 @@ async def test_current_generation_rejects_undecodable_history_during_open(
             db_path,
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     error = captured.value

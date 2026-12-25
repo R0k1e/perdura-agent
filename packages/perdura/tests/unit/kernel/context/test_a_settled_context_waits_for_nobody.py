@@ -19,6 +19,7 @@ from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
     InteractionIntent,
 )
+from perdura.kernel.communication.channel_records import ChannelReadCursor
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -28,7 +29,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.communication.reducer import ChannelReadCursor
 from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceLifecycle,

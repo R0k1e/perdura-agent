@@ -17,18 +17,18 @@ from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
     InstanceLockUnavailable,
 )
+from perdura.infra.runtime.instance_row_reads import read_instance_rows
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
 )
 from perdura.kernel.messaging.message_log import MessageLogError
 
@@ -43,7 +43,7 @@ async def _load_committed_instance_state(instance_root: Path) -> InstanceRows:
         instance_message_log_path(instance_root),
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
     )
     try:
         return await read_instance_rows(message_log)

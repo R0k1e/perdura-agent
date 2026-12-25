@@ -20,6 +20,11 @@ from perdura.app.context_delivery_page import (
     delivery_page,
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelReadCursor,
+    EndpointProjection,
+)
 from perdura.kernel.communication.deliveries import (
     DELIVERY_ENTRY_BOUND,
     delivered_messages,
@@ -31,11 +36,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelReadCursor,
-    EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState

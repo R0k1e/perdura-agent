@@ -32,7 +32,7 @@ from perdura.infra.runtime.instance_lock import (
     instance_lock_path,
 )
 from perdura.infra.runtime.running_host import AttachKind, decide_attach
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 
 
@@ -41,7 +41,7 @@ async def _initialize_current_instance_log(path: Path) -> None:
     async with aiosqlite.connect(path) as connection:
         await initialize_store(
             connection,
-            owner_id=ActorStateOwnerId("local"),
+            owner_id=LogOwnerId("local"),
             plan=None,
             first_rows=None,
             path=path,

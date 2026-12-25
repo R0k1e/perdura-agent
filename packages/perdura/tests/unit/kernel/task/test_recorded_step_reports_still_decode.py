@@ -22,12 +22,12 @@ from perdura.kernel.execution.step_report import (
     StepReport,
     StepReportOutcome,
 )
-from perdura.kernel.messaging.actor_current_state import (
+from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
+from perdura.kernel.messaging.log_owner import (
     ActorStateDigest,
     ActorStatePayload,
     ActorStateStoredRecord,
 )
-from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.run.commands import RunContinue
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.run.projections import StepProjection

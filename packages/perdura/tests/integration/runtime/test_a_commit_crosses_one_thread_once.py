@@ -36,20 +36,20 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateCommitPlan,
-    ActorStateOwnerId,
-    ActorStatePartitionDelta,
-    ActorStateRecordKey,
-    ActorStateRecordValue,
-    actor_state_record_key,
-)
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import (
+    ActorStateCommitPlan,
+    ActorStatePartitionDelta,
+    ActorStateRecordKey,
+    ActorStateRecordValue,
+    LogOwnerId,
+    actor_state_record_key,
+)
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
     CommandId,
@@ -219,7 +219,7 @@ async def log(tmp_path: Path) -> AsyncIterator[SQLiteMessageLog]:
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
         initial_plan=plan_initial_context_state(initial),
     )
     try:
@@ -244,7 +244,7 @@ async def _commit(
         messages=messages,
         state_plan=ActorStateCommitPlan(
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             expected_position=expected_position,
             resulting_position=LogPosition(expected_position + len(messages)),
             required_partitions=required,

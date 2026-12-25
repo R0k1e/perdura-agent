@@ -17,12 +17,12 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
 )
+from perdura.kernel.communication.channel_records import (
+    EndpointProjection,
+)
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
-)
-from perdura.kernel.communication.reducer import (
-    EndpointProjection,
 )
 from perdura.primitive.identities import ContextId, OccurredAt
 

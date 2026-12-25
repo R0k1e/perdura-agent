@@ -19,11 +19,6 @@ from perdura.abi.notice.message import (
     admit_unique_members,
     revalidate_replaced_nodes,
 )
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateRecordKey,
-    actor_state_record_key,
-    forgetting_partition_kinds,
-)
 from perdura.kernel.messaging.actor_state_contracts import (
     KindedPartitionDeclaration,
     keyed_partition_contract,
@@ -32,6 +27,11 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import (
     ActorStatePartitionProjection,
     plan_projected_partition_deltas,
+)
+from perdura.kernel.messaging.log_owner import (
+    ActorStateRecordKey,
+    actor_state_record_key,
+    forgetting_partition_kinds,
 )
 from perdura.primitive.identity_span import (
     CROSS_CHECK_INCREMENTAL_STATE_ENV,

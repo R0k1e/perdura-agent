@@ -20,7 +20,7 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.messages import RunAdmitted
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.run.messages import RunChanged
 from perdura.primitive.identities import LogPosition
 
@@ -53,7 +53,7 @@ async def test_an_upgraded_context_reads_its_whole_log(
         database,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(released.owner_id),
+        owner_id=LogOwnerId(released.owner_id),
         existing_only=True,
     )
     try:

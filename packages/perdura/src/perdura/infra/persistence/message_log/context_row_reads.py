@@ -15,8 +15,8 @@ from perdura.infra.persistence.message_log.schema import (
     row_owner_on,
 )
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.message_log import ActorCurrentStateInvalid
+from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.kernel.messaging.message_log import StoreRefused
 from perdura.primitive.identities import ContextId, LogPosition
 
 
@@ -39,8 +39,8 @@ def read_context_rows[AnswerT](
         try:
             connection.execute("BEGIN")
             owner = row_owner_on(connection)
-            if owner != ActorStateOwnerId(str(context_id)):
-                raise ActorCurrentStateInvalid(
+            if owner != LogOwnerId(str(context_id)):
+                raise StoreRefused(
                     path=path,
                     scope=MessageScope.CONTEXT,
                     reason=(

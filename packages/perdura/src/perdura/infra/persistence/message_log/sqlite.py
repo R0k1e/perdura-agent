@@ -70,9 +70,6 @@ from perdura.kernel.context.work.messages import (
 )
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import (
     Command,
     CommandFingerprint,
@@ -86,8 +83,10 @@ from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
     MessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.log_owner import (
+    LogOwnerId,
+)
 from perdura.kernel.messaging.message_log import (
-    ActorCurrentStateInvalid,
     AppendReceipt,
     CommandCommitReceipt,
     CommandIdReuseDetected,
@@ -99,6 +98,7 @@ from perdura.kernel.messaging.message_log import (
     MessageLogValidationFailed,
     MessageTimeKey,
     PositionedMessage,
+    StoreRefused,
 )
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.messaging.projected_identity import projected_slot
@@ -352,7 +352,7 @@ class SQLiteMessageLog:
         connection: aiosqlite.Connection,
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
         owner_database: Path | None = None,
     ) -> None:
         self._path = path
@@ -406,7 +406,7 @@ class SQLiteMessageLog:
         return self._scope
 
     @property
-    def owner_id(self) -> ActorStateOwnerId:
+    def owner_id(self) -> LogOwnerId:
         return self._owner_id
 
     @classmethod
@@ -416,7 +416,7 @@ class SQLiteMessageLog:
         *,
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
         validate_history: bool = True,
         existing_only: bool = False,
     ) -> SQLiteMessageLog:
@@ -501,7 +501,7 @@ class SQLiteMessageLog:
         *,
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
         first_rows: Callable[[RowStore], object] | None = None,
     ) -> SQLiteMessageLog:
         """Exclusively create one exact current store and return its owner.
@@ -606,7 +606,7 @@ class SQLiteMessageLog:
         *,
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
-        owner_id: ActorStateOwnerId,
+        owner_id: LogOwnerId,
         validate_history: bool = True,
         owner_database: Path | None = None,
     ) -> SQLiteMessageLog:
@@ -658,7 +658,7 @@ class SQLiteMessageLog:
 
         stored_scope = await run_on_connection_thread(self._connection, stored_scope_on)
         if stored_scope is not self._scope:
-            raise ActorCurrentStateInvalid(
+            raise StoreRefused(
                 path=self._path,
                 scope=self._scope,
                 reason=f"the store belongs to another scope; stored={stored_scope!r}",
@@ -667,7 +667,7 @@ class SQLiteMessageLog:
             return
         row_owner = await run_on_connection_thread(self._connection, row_owner_on)
         if row_owner != self._owner_id:
-            raise ActorCurrentStateInvalid(
+            raise StoreRefused(
                 path=self._path,
                 scope=self._scope,
                 reason=(

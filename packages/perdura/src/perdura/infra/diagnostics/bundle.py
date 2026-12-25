@@ -75,7 +75,7 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     store_resources_root,
 )
-from perdura.infra.runtime.actor_state_recovery import (
+from perdura.infra.runtime.instance_row_reads import (
     read_committed_context_directory,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (

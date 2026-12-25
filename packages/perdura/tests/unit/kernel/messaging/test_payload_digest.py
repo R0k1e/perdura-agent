@@ -6,8 +6,8 @@ from typing import Annotated, Literal, NewType, Protocol
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.work.models import WorkItemRecord
 from perdura.kernel.messaging.payload_digest import (
     render_structure,

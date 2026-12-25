@@ -15,17 +15,17 @@ from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.endpoint import is_dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    ChannelReadCursor,
+    EndpointProjection,
+)
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
-)
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    ChannelReadCursor,
-    EndpointProjection,
 )
 from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (

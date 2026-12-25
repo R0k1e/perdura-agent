@@ -9,14 +9,14 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
 )
-from perdura.kernel.communication.read_cursor_commands import (
-    AdvanceChannelReadCursor,
-    decide_advance_channel_read_cursor,
-)
-from perdura.kernel.communication.reducer import (
+from perdura.kernel.communication.channel_records import (
     ChannelMembership,
     ChannelProjection,
     CommunicationTransitionError,
+)
+from perdura.kernel.communication.read_cursor_commands import (
+    AdvanceChannelReadCursor,
+    decide_advance_channel_read_cursor,
 )
 from perdura.primitive.identities import (
     ChannelId,

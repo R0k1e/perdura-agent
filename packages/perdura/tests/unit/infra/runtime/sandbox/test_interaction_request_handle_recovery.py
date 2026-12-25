@@ -58,11 +58,11 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.primitive.identities import (
     LogPosition,
@@ -208,7 +208,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
         path,
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(_CONTEXT_ID)),
+        owner_id=LogOwnerId(str(_CONTEXT_ID)),
         initial_plan=plan_initial_context_state(initial),
     )
     await created.close()
@@ -216,7 +216,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
         path,
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(_CONTEXT_ID)),
+        owner_id=LogOwnerId(str(_CONTEXT_ID)),
     )
     try:
         recovered = assemble_context_state(await reopened.read_complete_state())
