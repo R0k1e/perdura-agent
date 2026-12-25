@@ -341,20 +341,19 @@ async def test_owned_send_retries_preserve_first_message(tmp_path) -> None:
         )
         communication = executor
         count = len((await family.runtime.view()).messages)
-        async with family.runtime.opened.coordinator.hold():
-            first = await communication.post_owned_message(
-                channel_id=channel_id,
-                identity="welcome",
-                text="Original",
-                account=_account(family.context_id),
-            )
-            position = (await family.runtime.view()).position
-            replay = await communication.post_owned_message(
-                channel_id=channel_id,
-                identity="welcome",
-                text="Changed",
-                account=_account(family.context_id),
-            )
+        first = await communication.post_owned_message(
+            channel_id=channel_id,
+            identity="welcome",
+            text="Original",
+            account=_account(family.context_id),
+        )
+        position = (await family.runtime.view()).position
+        replay = await communication.post_owned_message(
+            channel_id=channel_id,
+            identity="welcome",
+            text="Changed",
+            account=_account(family.context_id),
+        )
         assert replay == first
         view = await family.runtime.view()
         assert view.message(first.message_id).content.text == "Original"
