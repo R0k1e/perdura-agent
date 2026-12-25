@@ -1,21 +1,31 @@
+import { useState } from "react";
 import { Grid, Text } from "@/primitives/StyleUtilities";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
-import { Briefcase, ListChecks } from "@phosphor-icons/react";
+import { Briefcase, ListChecks, Pulse, StackSimple } from "@phosphor-icons/react";
 import type {
   DashboardInferenceSummaryViewOutput,
   ContextObservabilityViewOutput,
+  DashboardAttentionListResponseOutput,
+  InferenceObservabilitySummaryViewOutput,
 } from "@/generated/ui/schemas";
 import { useAppServices } from "@/app/providers";
+import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
+import { ContextNamespacePanel } from "@/domains/workbench/ContextNamespace";
 import { t } from "@/infra/i18n/t";
 import { AttentionList, needsHandling, type AttentionSelection } from "./AttentionPanel";
 import { ContextLifecycleActions } from "./ContextLifecycleActions";
+import {
+  ExecutionAxis,
+  ExecutionChannel,
+  ExecutionTotals,
+  type ExecutionAxisItem,
+} from "./ExecutionAxis";
 import { StoreBytesMetric } from "./RuntimePanel";
 import {
   Metric,
   Panel,
   PanelBody,
   fmtNum,
-  fmtPercent,
   fmtTokens,
 } from "./SystemViewPrimitives";
 import {
@@ -23,10 +33,6 @@ import {
   useContextObservabilityQuery,
   useObservabilityConnectionId,
 } from "./observabilityQueries";
-import type {
-  DashboardAttentionListResponseOutput,
-  InferenceObservabilitySummaryViewOutput,
-} from "@/generated/ui/schemas";
 
 /**
  * Which Run to investigate, said in the order the reader should read it: a
@@ -63,6 +69,32 @@ export function rankRuns(
   });
 }
 
+function inferenceToAxisItem(
+  run: InferenceObservabilitySummaryViewOutput,
+  index: number,
+  labels: ReadonlyMap<string, string>,
+): ExecutionAxisItem {
+  const allUnmeasured =
+    run.usage.model_call_count === 0 ||
+    run.usage.unmeasured_call_count === run.usage.model_call_count;
+  return {
+    id: run.inference_id,
+    label: labels.get(run.inference_id) ?? run.inference_id,
+    shortLabel: t("observability.executionAxis.turnShort", { number: index + 1 }),
+    status: run.status,
+    inputTokens: allUnmeasured ? null : run.usage.input_tokens,
+    cachedInputTokens: allUnmeasured ? null : run.usage.cached_input_tokens,
+    uncachedInputTokens: allUnmeasured ? null : run.usage.uncached_input_tokens,
+    outputTokens: allUnmeasured ? null : run.usage.output_tokens,
+    modelMs: run.model_ms ?? null,
+    codeMs: run.code_ms ?? null,
+    error: null,
+    operationCount: run.operations.call_count,
+    failedOperationCount: run.operations.failed_count,
+    detailNote: null,
+  };
+}
+
 export function ContextDetailPanel({
   contextId,
   runLabels,
@@ -75,22 +107,68 @@ export function ContextDetailPanel({
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
   const { api } = useAppServices();
+  const { openContext } = useWorkspaceNavigation();
   const connectionId = useObservabilityConnectionId();
   const contextQuery = useContextObservabilityQuery(contextId);
   const attentionQuery = useAttentionQuery({ contextId, inferenceId: null });
+  const [channel, setChannel] = useState<ExecutionChannel>(ExecutionChannel.TOKENS);
   const labels = new Map(
     runLabels.map((run) => [run.inference_id, interactionTitle(run.name) || run.inference_id]),
   );
+  const firstPage = contextQuery.data?.pages[0];
+  const namespaceTarget = { connectionId, contextId, inferenceId: null };
 
   return (
     <>
       <Panel icon={<Briefcase size={16} />} title={t("observability.contextDetail.title")}>
-        <PanelBody query={contextQuery}>{(context) => <ContextMetrics context={context} />}</PanelBody>
+        <PanelBody query={contextQuery}>
+          {(data) => {
+            const context = data.pages[0];
+            if (context === undefined) return null;
+            return (
+              <Grid columns="single" gap="normal">
+                <ContextMetrics context={context} />
+                <ExecutionTotals
+                  codeMs={context.code_ms}
+                  modelMs={context.model_ms}
+                  usage={context.usage}
+                />
+              </Grid>
+            );
+          }}
+        </PanelBody>
+      </Panel>
+      <Panel icon={<Pulse size={16} />} title={t("observability.contextDetail.inferencesChartTitle")}>
+        <PanelBody query={contextQuery}>
+          {(data) => {
+            const context = data.pages[0];
+            if (context === undefined) return null;
+            const inferences = data.pages.flatMap((page) => page.inferences);
+            return (
+              <ExecutionAxis
+                channel={channel}
+                hasMore={contextQuery.hasNextPage}
+                items={inferences.map((run, index) => inferenceToAxisItem(run, index, labels))}
+                loadingMore={contextQuery.isFetchingNextPage}
+                onLoadMore={() => {
+                  void contextQuery.fetchNextPage();
+                }}
+                onSelectChannel={setChannel}
+                onSelectItem={onSelectRun}
+                selectedId={null}
+                totalCount={context.inference_count}
+              />
+            );
+          }}
+        </PanelBody>
+      </Panel>
+      <Panel icon={<StackSimple size={16} />} title={t("observability.contextDetail.namespaceTitle")}>
+        <ContextNamespacePanel api={api} embedded target={namespaceTarget} onNavigate={openContext} />
       </Panel>
       <ContextLifecycleActions
         api={api}
         connectionId={connectionId}
-        context={contextQuery.data}
+        context={firstPage}
         contextId={contextId}
       />
       <Panel
@@ -113,14 +191,17 @@ export function ContextDetailPanel({
         title={t("observability.contextDetail.comparisonTitle")}
       >
         <PanelBody query={contextQuery}>
-          {(context) => (
-            <RunComparison
-              attention={attentionQuery.data ?? []}
-              context={context}
-              labels={labels}
-              onSelectRun={onSelectRun}
-            />
-          )}
+          {(data) => {
+            const inferences = data.pages.flatMap((page) => page.inferences);
+            return (
+              <RunComparison
+                attention={attentionQuery.data ?? []}
+                inferences={inferences}
+                labels={labels}
+                onSelectRun={onSelectRun}
+              />
+            );
+          }}
         </PanelBody>
       </Panel>
     </>
@@ -148,17 +229,6 @@ function ContextMetrics({ context }: { context: ContextObservabilityViewOutput }
         })}
       />
       <Metric
-        label={t("observability.contextDetail.tokensLabel")}
-        value={`${fmtTokens(context.usage.input_tokens)} / ${fmtTokens(context.usage.output_tokens)}`}
-      />
-      <Metric
-        label={t("observability.contextDetail.cacheHitLabel")}
-        value={fmtPercent(context.usage.cache_hit_rate)}
-        detail={t("observability.contextDetail.cacheWriteDetail", {
-          writes: fmtTokens(context.usage.cache_write_input_tokens),
-        })}
-      />
-      <Metric
         label={t("observability.contextDetail.diagnosticsLabel")}
         value={`${fmtNum(context.warning_count)} / ${fmtNum(context.error_count)}`}
       />
@@ -179,17 +249,17 @@ function ContextMetrics({ context }: { context: ContextObservabilityViewOutput }
 }
 
 function RunComparison({
-  context,
+  inferences,
   labels,
   attention,
   onSelectRun,
 }: {
-  context: ContextObservabilityViewOutput;
+  inferences: readonly InferenceObservabilitySummaryViewOutput[];
   labels: ReadonlyMap<string, string>;
   attention: DashboardAttentionListResponseOutput;
   onSelectRun: (inferenceId: string) => void;
 }) {
-  const ranked = rankRuns(context.inferences, attention);
+  const ranked = rankRuns(inferences, attention);
   if (ranked.length === 0) {
     return (
       <Text as="p" role="supporting" className="observability-empty-note">
@@ -255,7 +325,7 @@ function RunComparison({
                     </span>
                   ) : null}
                 </td>
-                <td>{run.status}</td>
+                <td>{t(`observability.executionAxis.status.${run.status}`)}</td>
                 <td className="num">
                   {fmtTokens(run.usage.input_tokens)} / {fmtTokens(run.usage.output_tokens)}
                 </td>

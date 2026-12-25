@@ -676,6 +676,16 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
 .namespace-entry {
   min-width: 0;
   padding: var(--spacing-tight) 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.namespace-entry:last-child {
+  border-bottom: 0;
+}
+
+.namespace-entry-summary {
+  flex: 1;
+  min-width: 0;
 }
 
 .namespace-entry-head {
@@ -686,12 +696,73 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
 .namespace-entry-head > code {
   color: var(--text-primary);
   font-size: var(--role-code-size);
+  font-weight: var(--weight-semibold);
 }
 
-.namespace-entry-head > :last-child:not(code) {
+.namespace-entry-badges {
   margin-inline-start: auto;
+  flex-wrap: wrap;
+}
+
+.namespace-entry-size {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.namespace-variable-preview {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
 }
 
 .namespace-entry-body {
   padding: var(--spacing-tight) var(--spacing-normal) var(--spacing-normal);
+}
+
+.namespace-entry-warning {
+  color: var(--status-warn);
+}
+
+.namespace-handle-since {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.namespace-handle-subject {
+  display: block;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.namespace-handle-facts {
+  grid-template-columns: auto minmax(0, 1fr);
+  margin: 0;
+  font-size: var(--role-meta-size);
+}
+
+.namespace-handle-facts > div {
+  display: contents;
+}
+
+.namespace-handle-facts dt {
+  color: var(--text-tertiary);
+}
+
+.namespace-handle-facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.handle-state-chips {
+  flex-wrap: wrap;
+}
+
+.handle-state-capability {
+  opacity: 0.75;
 }

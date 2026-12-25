@@ -54,6 +54,7 @@ function runSummary(
       cache_hit_rate: 0,
       total_cost: 0,
       cost_basis: "none",
+      includes_subscription: false,
     },
     code_run_count: 0,
     operations: { call_count: 0, succeeded_count: 0, failed_count: 0, by_name: [] },

@@ -10,9 +10,11 @@ import { epochSecondsFromMillis, formatClockInstant } from "@/primitives/timeFor
 import {
   Metric,
   PanelBody,
+  costLabel,
   fmtNum,
   fmtPercent,
   fmtTokens,
+  shownCost,
 } from "./SystemViewPrimitives";
 import { useUsageQuery } from "./observabilityQueries";
 import type {
@@ -23,33 +25,6 @@ import type {
 
 const HISTORY_BUCKETS_SHOWN = 12;
 const MODEL_ROWS_SHOWN = 6;
-
-function costLabel(basis: string, cost: number): string {
-  if (basis === "none") {
-    return t("observability.usage.costUnknown");
-  }
-  return `$${cost.toFixed(cost < 1 ? 4 : 2)}`;
-}
-
-type Spend = Pick<UsageViewOutput["summary"], "cost_basis" | "total_cost" | "includes_subscription" | "measured_cost" | "unmeasured_call_count">;
-
-// One call without reported usage leaves the full cost unknown. The measured
-// calls still have theirs, so it is shown with the number it leaves out.
-function shownCost(spend: Spend): { cost: string; subscription: string | undefined; excluded: string | undefined } {
-  const measured = spend.measured_cost;
-  if (spend.cost_basis !== "none" || measured?.total_cost == null) {
-    return {
-      cost: costLabel(spend.cost_basis, spend.total_cost ?? 0),
-      subscription: spend.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
-      excluded: undefined,
-    };
-  }
-  return {
-    cost: costLabel(measured.cost_basis ?? "none", measured.total_cost),
-    subscription: measured.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
-    excluded: t("observability.usage.costWithoutUnmeasured", { count: spend.unmeasured_call_count ?? 0 }),
-  };
-}
 
 function shortBucket(value: string): string {
   const time = Date.parse(value);

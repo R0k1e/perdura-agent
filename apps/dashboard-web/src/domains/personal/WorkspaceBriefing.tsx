@@ -15,6 +15,7 @@ import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { StatusDot } from "@/primitives/StatusDot";
 import { TextField } from "@/primitives/TextField";
 import { ProductSection } from "@/shell/ProductPage";
+import { ContextNamespace } from "@/domains/workbench/ContextNamespace";
 import { AvailabilityNotice, type FailedRead } from "./ContextQueryView";
 import { useContextDetailQuery, useContextResultsQuery, useContextStateQuery } from "./contextQueries";
 import { runsNewestFirst } from "./pageStatus";
@@ -111,6 +112,7 @@ export function WorkspaceBriefing({ api, target, progress, directory = [], failu
     {failed === undefined ? null : <FailureCard api={api} target={target} run={failed} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />}
     {pages.length === 0 && receipts.some(({ read }) => read.isPending) ? <LoadingIndicator label={t("app.router.pendingLabel")} /> :
       <ProductSection title={t("personal.navigation.work")}><WorkList items={pages.flatMap(page => listEntries(page, undefined, page.context_id === owner?.context_id && (owner.failed_inference_count ?? 0) > 0 ? owner.latest_inference : null))} connectionId={target.connectionId} onNavigate={onNavigate} /></ProductSection>}
+    {context.data?.layer !== "personal" ? <ContextNamespace quietEmpty target={target} onNavigate={onNavigate} /> : null}
     {activity}
   </Grid>;
 }

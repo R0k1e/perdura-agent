@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAppServices } from "@/app/providers";
 import { useClientConnectionState } from "@/app/clientConnectionState";
 import { dashboardContextObservability, dashboardInferenceObservability, dashboardDiagnosticsSystem, dashboardDiagnosticsUsage, dashboardDiagnosticsAttention, dashboardDiagnosticsTraces, dashboardDiagnosticsTrace, latestHealthUiApiV1HealthGet } from "@/generated/ui/client";
 import { contextDirectoryQueryOptions, contextRunsQueryOptions } from "@/domains/personal/contextQueries";
 import { queryKeys } from "@/infra/query/keys";
+
+const OBSERVABILITY_PAGE_LIMIT = 200;
 
 export function useObservabilityConnectionId(): string {
   return useClientConnectionState().activeConnection?.id ?? "unavailable";
@@ -48,13 +50,37 @@ export function useTraceDetailQuery(traceId: string | null) {
 export function useContextObservabilityQuery(contextId: string, options?: { enabled?: boolean }) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityContext(connectionId, contextId), queryFn: ({ signal }) => dashboardContextObservability(contextId, { signal }, api.fetch), enabled: options?.enabled ?? true });
+  return useInfiniteQuery({
+    queryKey: queryKeys.observabilityContext(connectionId, contextId),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      dashboardContextObservability(
+        contextId,
+        { after: pageParam, limit: OBSERVABILITY_PAGE_LIMIT },
+        { signal },
+        api.fetch,
+      ),
+    getNextPageParam: (lastPage) => lastPage.next_after ?? undefined,
+    enabled: options?.enabled ?? true,
+  });
 }
 
 export function useRunObservabilityQuery(contextId: string, inferenceId: string) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityRun(connectionId, contextId, inferenceId), queryFn: ({ signal }) => dashboardInferenceObservability(contextId, inferenceId, { signal }, api.fetch) });
+  return useInfiniteQuery({
+    queryKey: queryKeys.observabilityRun(connectionId, contextId, inferenceId),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      dashboardInferenceObservability(
+        contextId,
+        inferenceId,
+        { after: pageParam, limit: OBSERVABILITY_PAGE_LIMIT },
+        { signal },
+        api.fetch,
+      ),
+    getNextPageParam: (lastPage) => lastPage.next_after ?? undefined,
+  });
 }
 
 export function useObservabilityContextsQuery() {

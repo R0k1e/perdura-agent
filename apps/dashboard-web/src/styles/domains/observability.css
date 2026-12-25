@@ -418,13 +418,15 @@ button.observability-target:hover {
   border-radius: var(--radius-sm);
 }
 
-.observability-run-table {
+.observability-run-table,
+.observability-operation-table {
   inline-size: 100%;
   border-collapse: collapse;
   font-size: var(--role-meta-size);
 }
 
-.observability-run-table th {
+.observability-run-table th,
+.observability-operation-table th {
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);
   font-weight: var(--weight-semibold);
@@ -436,19 +438,23 @@ button.observability-target:hover {
   white-space: nowrap;
 }
 
-.observability-run-table td {
+.observability-run-table td,
+.observability-operation-table td {
   padding: var(--spacing-normal) var(--spacing-normal);
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
   white-space: nowrap;
 }
 
-.observability-run-table tbody tr:last-child td {
+.observability-run-table tbody tr:last-child td,
+.observability-operation-table tbody tr:last-child td {
   border-bottom: 0;
 }
 
 .observability-run-table td.num,
-.observability-run-table th.num {
+.observability-run-table th.num,
+.observability-operation-table td.num,
+.observability-operation-table th.num {
   text-align: end;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -563,3 +569,235 @@ button.observability-target:hover {
   padding-bottom: calc(1.25 * var(--spacing-loose));
 }
 .context-diagnostics-toolbar > nav { margin-inline-start: auto; }
+
+.observability-axis {
+  min-width: 0;
+}
+
+.observability-axis-controls {
+  flex-wrap: wrap;
+}
+
+.observability-channel-switch {
+  flex-wrap: wrap;
+}
+
+.observability-channel-switch .btn[aria-pressed="true"] {
+  background: var(--navigation-selected-bg);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-axis-legend {
+  flex-wrap: wrap;
+  color: var(--text-tertiary);
+}
+
+.observability-axis-legend-item > i {
+  display: inline-block;
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: 2px;
+}
+
+.observability-axis-legend-glyph {
+  flex: none;
+}
+
+.observability-axis-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-2);
+  padding: var(--spacing-tight);
+}
+
+.observability-axis-svg {
+  display: block;
+}
+
+.observability-axis-gridline {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.observability-axis-tick,
+.observability-axis-gap,
+.observability-axis-step {
+  fill: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--role-meta-size);
+}
+
+.observability-axis-band {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.observability-axis-band:hover,
+.observability-axis-band.is-focused {
+  fill: var(--accent-wash-strong);
+}
+
+.observability-axis-band:focus-visible {
+  outline: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.observability-axis-step.is-focused {
+  fill: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-axis .ramp-tokens-1 {
+  background: var(--ramp-tokens-1);
+  fill: var(--ramp-tokens-1);
+}
+
+.observability-axis .ramp-tokens-2 {
+  background: var(--ramp-tokens-2);
+  fill: var(--ramp-tokens-2);
+}
+
+.observability-axis .ramp-tokens-3 {
+  background: var(--ramp-tokens-3);
+  fill: var(--ramp-tokens-3);
+}
+
+.observability-axis .ramp-duration-2 {
+  background: var(--ramp-duration-2);
+  fill: var(--ramp-duration-2);
+}
+
+.observability-axis .ramp-duration-3 {
+  background: var(--ramp-duration-3);
+  fill: var(--ramp-duration-3);
+}
+
+.is-cancelled-bar {
+  opacity: 0.45;
+}
+
+.observability-axis-hatch-failed {
+  stroke: var(--status-error);
+}
+
+.observability-axis-hatch-running {
+  stroke: var(--status-wait);
+}
+
+.observability-axis-frame {
+  stroke-width: 1.5;
+}
+
+.observability-axis-frame.is-failed {
+  stroke: var(--status-error);
+  stroke-dasharray: 4 2;
+}
+
+.observability-axis-frame.is-cancelled {
+  stroke: var(--text-tertiary);
+  stroke-dasharray: 2 2;
+}
+
+.observability-axis-frame.is-running {
+  stroke: var(--status-wait);
+  stroke-dasharray: 6 3;
+}
+
+.observability-axis-glyph.is-failed polygon {
+  fill: color-mix(in srgb, var(--status-error) 16%, var(--paper));
+  stroke: var(--status-error);
+  stroke-width: 1.4;
+}
+
+.observability-axis-glyph.is-failed path {
+  stroke: var(--status-error);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.observability-axis-glyph.is-cancelled circle,
+.observability-axis-glyph.is-cancelled line {
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 1.4;
+}
+
+.observability-axis-glyph.is-running polygon {
+  fill: var(--status-wait);
+  stroke: var(--status-wait);
+  stroke-width: 1;
+}
+
+.observability-axis-readout {
+  min-height: 28px;
+  padding: var(--spacing-tight) var(--spacing-normal);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-xs);
+  background: var(--paper-2);
+}
+
+.observability-axis-readout-row {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.observability-axis-status {
+  padding: 0 var(--spacing-tight);
+  border-radius: var(--radius-pill);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-axis-status.is-succeeded {
+  background: color-mix(in srgb, var(--status-ok) 14%, transparent);
+  color: var(--status-ok);
+}
+
+.observability-axis-status.is-failed {
+  background: color-mix(in srgb, var(--status-error) 14%, transparent);
+  color: var(--status-error);
+}
+
+.observability-axis-status.is-cancelled {
+  background: var(--neutral-wash);
+  color: var(--text-tertiary);
+}
+
+.observability-axis-status.is-running {
+  background: color-mix(in srgb, var(--status-wait) 14%, transparent);
+  color: var(--status-wait);
+}
+
+.observability-axis-footer {
+  flex-wrap: wrap;
+}
+
+.observability-axis-note {
+  margin: 0;
+}
+
+.observability-axis-paging {
+  flex: none;
+}
+
+.observability-focused-turn {
+  padding: var(--spacing-normal);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-2);
+}
+
+.observability-focused-turn h3 {
+  margin: 0;
+  font-size: var(--role-list-primary-size);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-totals-grid {
+  border-top: 1px solid var(--line-soft);
+  padding-top: var(--spacing-tight);
+}

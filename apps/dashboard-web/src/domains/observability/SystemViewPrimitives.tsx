@@ -10,7 +10,10 @@ import { shortId } from "@/infra/shortId";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { epochSecondsFromMillis, formatClockInstant } from "@/primitives/timeFormat";
-import type { DashboardContextDirectoryItemViewOutput } from "@/generated/ui/schemas";
+import type {
+  DashboardContextDirectoryItemViewOutput,
+  UsageViewOutput,
+} from "@/generated/ui/schemas";
 
 // Small presentational primitives shared across the observability panel
 // modules, plus the numeric formatters they render through. Single authority
@@ -116,22 +119,72 @@ export function fmtPercent(value: number | null | undefined): string {
   return `${((value ?? 0) * 100).toFixed(1)}%`;
 }
 
-// Unknown renders unknown: an observation with no recorded clock has none, and
-// no substitute is invented for it. Single authority for every clock this
-// surface renders.
-const NO_CLOCK = "—";
+// Unknown renders unknown: an observation with no recorded measurement has
+// none, and no zero is invented for it.
+export const UNKNOWN_VALUE = "—";
+
+export function fmtDurationMs(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return UNKNOWN_VALUE;
+  }
+  if (value >= 1000) {
+    return t("observability.runtime.duration.seconds", { value: fmtNum(value / 1000) });
+  }
+  return t("observability.runtime.duration.milliseconds", { value: fmtNum(value) });
+}
+
+export function fmtTokenOrUnknown(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return UNKNOWN_VALUE;
+  }
+  return fmtTokens(value);
+}
+
+export function costLabel(basis: string, cost: number): string {
+  if (basis === "none") {
+    return t("observability.usage.costUnknown");
+  }
+  return `$${cost.toFixed(cost < 1 ? 4 : 2)}`;
+}
+
+export type SpendView = Pick<
+  UsageViewOutput["summary"],
+  "cost_basis" | "total_cost" | "includes_subscription" | "measured_cost" | "unmeasured_call_count"
+>;
+
+// One call without reported usage leaves the full cost unknown. The measured
+// calls still have theirs, so it is shown with the number it leaves out.
+export function shownCost(spend: SpendView): {
+  cost: string;
+  subscription: string | undefined;
+  excluded: string | undefined;
+} {
+  const measured = spend.measured_cost;
+  if (spend.cost_basis !== "none" || measured?.total_cost == null) {
+    return {
+      cost: costLabel(spend.cost_basis, spend.total_cost ?? 0),
+      subscription: spend.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+      excluded: undefined,
+    };
+  }
+  return {
+    cost: costLabel(measured.cost_basis ?? "none", measured.total_cost),
+    subscription: measured.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+    excluded: t("observability.usage.costWithoutUnmeasured", { count: spend.unmeasured_call_count ?? 0 }),
+  };
+}
 
 export function fmtClock(value: number | null | undefined): string {
-  return formatClockInstant(value, { withSeconds: true, unrecorded: NO_CLOCK });
+  return formatClockInstant(value, { withSeconds: true, unrecorded: UNKNOWN_VALUE });
 }
 
 export function fmtIsoClock(value: string | null | undefined): string {
   if (value === null || value === undefined) {
-    return NO_CLOCK;
+    return UNKNOWN_VALUE;
   }
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) {
-    return NO_CLOCK;
+    return UNKNOWN_VALUE;
   }
   return fmtClock(epochSecondsFromMillis(parsed));
 }
