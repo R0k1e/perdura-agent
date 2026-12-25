@@ -208,6 +208,8 @@ def _functions_differ(
 def step_namespace_change_counts(
     published: AgentDataPlaneNamespaceObservation,
     shown: AgentDataPlaneNamespaceObservation | None,
+    *,
+    variable_deltas: tuple[NamespaceItemDelta, ...] | None = None,
 ) -> StepNamespaceChangeCounts:
     """How many Variables, Functions and Handles differ, per class."""
 
@@ -219,8 +221,13 @@ def step_namespace_change_counts(
     current_functions = {
         function.public_path: function for function in published.functions
     }
+    resolved_variable_deltas = (
+        variable_deltas_between(published, shown)
+        if variable_deltas is None
+        else variable_deltas
+    )
     return StepNamespaceChangeCounts(
-        variables=len(variable_deltas_between(published, shown)),
+        variables=len(resolved_variable_deltas),
         functions=sum(
             public_path not in current_functions
             or public_path not in previous_functions

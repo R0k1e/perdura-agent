@@ -127,7 +127,9 @@ from perdura.kernel.execution.grounded_write_gate import (
 )
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.observation_deltas import (
+    NamespaceItemDelta,
     code_head_call,
     step_namespace_change_counts,
     variable_deltas_between,
@@ -252,16 +254,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    previous_namespace = tx.get(NAMESPACE_VIEW, "singleton")
-    view = _namespace_view(tx, data, fact, submission)
-    change_counts = (
-        None
-        if view is None
-        else step_namespace_change_counts(
-            view.observed(),
-            None if previous_namespace is None else previous_namespace.observed(),
-        )
-    )
+    view, change_counts = _namespace_view(tx, data, fact, submission)
     _commit_namespace(tx, data, fact, submission)
     tx.delete(submission, claim)
     tx.put(fact.current_projection())
@@ -764,15 +757,20 @@ def _namespace_view(
     data: SettleCodeRun,
     fact: CodeRunSettlement,
     submission: CodeRunSubmission,
-) -> NamespaceView | None:
-    """Name the CodeRun that last changed each value the sandbox observed."""
+) -> tuple[NamespaceView | None, StepNamespaceChangeCounts | None]:
+    """Name the CodeRun that last changed each value and count per-class deltas."""
 
     if data.namespace is None or fact.namespace_commit is None:
-        return None
+        return None, None
     observation = AgentDataPlaneNamespaceObservation.model_validate(data.namespace)
     previous = tx.get(NAMESPACE_VIEW, "singleton")
-    if previous is not None:
-        observation = _with_kept_writers(observation, previous)
+    earlier = None if previous is None else previous.observed()
+    variable_deltas = variable_deltas_between(observation, earlier)
+    if earlier is not None:
+        observation = _with_kept_writers(observation, earlier, variable_deltas)
+    change_counts = step_namespace_change_counts(
+        observation, earlier, variable_deltas=variable_deltas
+    )
     claims = {
         str(claim)
         for claim in (
@@ -781,20 +779,25 @@ def _namespace_view(
         )
         if claim is not None
     }
-    return NamespaceView(
-        claim_id=fact.claim.claim_id,
-        observation=observation.model_dump(mode="json"),
-        writers=tuple(
-            writer
-            for claim_id in sorted(claims)
-            if (writer := _writer(tx, claim_id, fact.claim, submission, previous))
-            is not None
+    return (
+        NamespaceView(
+            claim_id=fact.claim.claim_id,
+            observation=observation.model_dump(mode="json"),
+            writers=tuple(
+                writer
+                for claim_id in sorted(claims)
+                if (writer := _writer(tx, claim_id, fact.claim, submission, previous))
+                is not None
+            ),
         ),
+        change_counts,
     )
 
 
 def _with_kept_writers(
-    observation: AgentDataPlaneNamespaceObservation, previous: NamespaceView
+    observation: AgentDataPlaneNamespaceObservation,
+    earlier: AgentDataPlaneNamespaceObservation,
+    variable_deltas: tuple[NamespaceItemDelta, ...],
 ) -> AgentDataPlaneNamespaceObservation:
     """Name the earlier writer of a value the code only touched.
 
@@ -802,12 +805,11 @@ def _with_kept_writers(
     change keeps the writer the last view named.
     """
 
-    earlier = previous.observed()
     unchanged = {
         variable.public_path: variable.last_changed_step_id
         for variable in earlier.variables
     }
-    for delta in variable_deltas_between(observation, earlier):
+    for delta in variable_deltas:
         unchanged.pop(delta.public_path, None)
 
     def kept(variable: AgentDataPlaneVariable) -> AgentDataPlaneVariable:

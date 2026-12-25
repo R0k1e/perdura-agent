@@ -26,6 +26,10 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
+)
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion
@@ -64,6 +68,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     INPUT,
     NAMESPACE,
+    NAMESPACE_VIEW,
     TURN,
 )
 from perdura.kernel.context.section_rows import read_sections
@@ -71,7 +76,9 @@ from perdura.kernel.context.source_rows import latest_read_of
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationCommit,
     NamespaceGenerationRef,
+    NamespaceLineageEntry,
 )
+from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -549,5 +556,75 @@ async def test_submitting_pathological_code_commits_with_no_head_call(
         record = await store.read(lambda rows: rows.get(CODE_RUN_RECORD, name))
         assert record is not None
         assert record.head_call is None
+    finally:
+        await store.log.close()
+
+
+async def test_settle_code_run_counts_namespace_deltas_and_preserves_unchanged_writers(
+    tmp_path,
+) -> None:
+    store = await open_context_store(tmp_path / "ns_counts.db", _inference())
+    try:
+        prev_entry: NamespaceLineageEntry | None = None
+        snapshots = (
+            ("r1", (("a", "1", "fp-a1"), ("b", "2", "fp-b1")), 2),
+            ("r2", (("a", "1", "fp-a1"), ("b", "3", "fp-b2")), 1),
+            ("r3", (("a", "1", "fp-a1"), ("b", "3", "fp-b2")), 0),
+        )
+        for idx, (name, vars_spec, expected_vars) in enumerate(snapshots):
+            await _submit(store, _submission(name, turn=idx))
+            claim = _claim(name)
+            await store.step(lambda tx, c=claim: tx.put(c))
+            gen = NamespaceGenerationRef(
+                step_terminal_message_id=MessageId(f"{name}-settled"),
+                manifest_sha256=f"{idx:064x}",
+            )
+            obs = AgentDataPlaneNamespaceObservation(
+                variables=tuple(
+                    AgentDataPlaneVariable(
+                        public_path=path,
+                        value_type="int",
+                        bounded_value_excerpt=val,
+                        estimated_bytes=28,
+                        value_fingerprint=fp,
+                        last_changed_step_id=str(claim.claim_id),
+                    )
+                    for path, val, fp in vars_spec
+                ),
+                functions=(),
+                handles=(),
+                variable_memory_total_bytes=56,
+            ).model_dump(mode="json")
+            await _settle(
+                store,
+                SettleCodeRun(
+                    settlement=CodeRunSettlement(
+                        claim=claim,
+                        outcome=CodeRunOutcome.SUCCEEDED,
+                        namespace_commit=NamespaceGenerationCommit(
+                            generation=gen, predecessor=prev_entry
+                        ),
+                    ),
+                    awaited=True,
+                    namespace=obs,
+                    message_id=MessageId(f"{name}-settled"),
+                    occurred_at=OccurredAt(3.0 + idx),
+                    source=SOURCE,
+                ),
+            )
+            record = await store.read(lambda rows, n=name: rows.get(CODE_RUN_RECORD, n))
+            assert record is not None
+            assert record.namespace_change_counts == StepNamespaceChangeCounts(
+                variables=expected_vars, functions=0, handles=0
+            )
+            prev_entry = NamespaceLineageEntry(
+                code_run_claim_id=claim.claim_id, generation=gen
+            )
+        view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
+        assert view is not None
+        writers = {
+            v.public_path: v.last_changed_step_id for v in view.observed().variables
+        }
+        assert writers == {"a": "r1-claim", "b": "r2-claim"}
     finally:
         await store.log.close()
