@@ -11,10 +11,12 @@ instead of waiting for an answer.
 from pathlib import Path
 
 import pytest
-from helpers.history_rows import HeldRows
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
-from perdura.abi.execution.interaction_mode import RunInteractionMode
+from helpers.code_call_operations import (
+    open_code_call_context,
+    open_unattended_code_call_context,
+)
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
@@ -26,36 +28,29 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     PermissionUnavailableError,
 )
-from perdura.app.interaction_use_cases import interaction_request_lifecycle
+from perdura.app.card_lifecycle import card_lifecycle
 from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.kernel.communication.pending_requests import unanswered_requests
+from perdura.kernel.context.rows import MESSAGE, context_record
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import OperationId
 
 
-def _apply_settings(boundary: NativeRunOperationBoundary, **values: object) -> None:
-    state = boundary.state
-    run = state.runs[-1]
-    boundary.state = state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(update=values)
-                    }
-                )
-            }
-        )
-    )
+async def _messages(context):
+    return await context.rows(lambda rows: rows.all(MESSAGE))
 
 
 @pytest.mark.parametrize("mode", ("ask", "never", "noninteractive", "allowed"))
 async def test_native_admission_exposes_only_an_effective_approval_route(
     tmp_path: Path, mode: str
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
+    opening = (
+        open_unattended_code_call_context
+        if mode == "noninteractive"
+        else open_code_call_context
+    )
+    context = await opening(tmp_path)
     requirement = PermissionRequirement(
         object=NetworkEndpointPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
@@ -65,27 +60,19 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         ),
         level=PermissionLevel.READ,
     )
+    context.network = mode == "allowed"
     if mode == "never":
-        _apply_settings(boundary, network=False, approval=ApprovalPolicy.NEVER)
-    elif mode in {"ask", "noninteractive"}:
-        _apply_settings(
-            boundary,
-            network=False,
-            approval=ApprovalPolicy.ON_REQUEST,
-            **(
-                {"interaction_mode": RunInteractionMode.NON_INTERACTIVE}
-                if mode == "noninteractive"
-                else {}
-            ),
-        )
-    operation_id = OperationId("admit-selected-endpoint")
-    executor = boundary.executor("prepared.endpoint", {}, operation_id=operation_id)
-    before = boundary.state.communication.all_messages()
+        context.approval = ApprovalPolicy.NEVER
+    call = await context.records_call(
+        "prepared.endpoint", phase=OperationPhase.EXECUTING
+    )
+    operation_id, executor = call.operation_id, context.executor(call)
+    before = await _messages(context)
     contacted = False
 
     async def effect():
         nonlocal contacted
-        async with boundary.coordinator.hold():
+        async with context.coordinator.hold():
             await executor.require_permissions(
                 (requirement,), reason="Contact the selected API"
             )
@@ -94,7 +81,8 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
     if mode == "allowed":
         await effect()
         assert contacted
-        assert boundary.state.communication.all_messages() == before
+        assert await _messages(context) == before
+        await context.held.close()
         return
     expected = {
         "ask": PermissionRequiredError,
@@ -113,17 +101,15 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         error = captured.value
         assert isinstance(error, PermissionRequiredError)
         (card_id,) = error.request_message_ids
-        posted = boundary.state.communication.posted_message(card_id)
+        posted = await context.rows(lambda rows: rows.get(MESSAGE, str(card_id)))
         assert (
             posted.content.request.goal_epoch
-            == boundary.state.record.permission_goal_epoch
+            == (await context.rows(context_record)).permission_goal_epoch
         )
         assert posted.content.request.permissions[0].requirements == (requirement,)
     elif mode == "never":
         added = [
-            message
-            for message in boundary.state.communication.all_messages()
-            if message not in before
+            message for message in await _messages(context) if message not in before
         ]
         assert len(added) == 1
         posted = added[0]
@@ -131,16 +117,14 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         assert isinstance(request, ApprovalRequest)
         assert request.waits_for_decision is False
         assert request.always_allow[0].kind.value == "network"
-        pending = HeldRows.of(boundary.state).ask(unanswered_requests)
+        pending = await context.rows(unanswered_requests)
         assert posted.message_id not in {message.message_id for message in pending}
-        lifecycle = interaction_request_lifecycle(
-            communication=boundary.state.communication,
-            operations=boundary.state.operations,
-            request_message_id=posted.message_id,
-            owning_run_phase=boundary.state.runs[-1].phase,
+        lifecycle = await context.rows(
+            lambda rows: card_lifecycle(rows, posted.content, posted.message_id)
         )
         assert lifecycle.state is InteractionRequestLifecycleState.POLICY_REFUSED
         assert "pending_approvals" not in wire.details
     else:
-        assert boundary.state.communication.all_messages() == before
+        assert await _messages(context) == before
         assert "pending_approvals" not in wire.details
+    await context.held.close()

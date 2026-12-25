@@ -11,12 +11,11 @@ Structural shell failures still retain process output.
 from pathlib import Path
 
 import pytest
-from helpers.history_rows import HeldRows
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.code_call_operations import open_code_call_context
+from helpers.context_store import SOURCE
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.execution.syscall import SyscallErrorCategory
+from perdura.abi.execution.syscall import OperationPhase, SyscallErrorCategory
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
@@ -37,31 +36,21 @@ from perdura.abi.plugin.shell_denial import (
     ShellBoundaryDenialDetails,
     shell_boundary_denial,
 )
-from perdura.app.interaction_use_cases import interaction_request_lifecycle
+from perdura.app.card_lifecycle import card_lifecycle
 from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.kernel.communication.pending_requests import unanswered_requests
+from perdura.kernel.context.rows import CODE_RUN_CLAIM, MESSAGE, context_record
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    ChangeContextPermissions,
+)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import OperationId
+from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.primitive.identities import MessageId, OccurredAt
 
 _OUTSIDE = "/srv/perdura-outside/notes.txt"
-
-
-def _apply_settings(boundary: NativeRunOperationBoundary, **values: object) -> None:
-    state = boundary.state
-    run = state.runs[-1]
-    boundary.state = state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(update=values)
-                    }
-                )
-            }
-        )
-    )
 
 
 def _leaving(kind: str) -> PermissionRequirement:
@@ -86,34 +75,45 @@ def _leaving(kind: str) -> PermissionRequirement:
     )
 
 
-async def _require(
-    boundary: NativeRunOperationBoundary,
-    executor,
-    requirement: PermissionRequirement,
-    reason: str,
-) -> None:
+@pytest.fixture
+async def context(tmp_path: Path):
+    opened = await open_code_call_context(tmp_path)
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+async def _effect(context):
+    """The executor of one call of running code that is executing."""
+
+    call = await context.records_call("prepared.effect", phase=OperationPhase.EXECUTING)
+    return call.operation_id, context.executor(call)
+
+
+async def _messages(context):
+    return await context.rows(lambda rows: rows.all(MESSAGE))
+
+
+async def _require(context, executor, requirement, reason: str) -> None:
     # The admission lock is already held, so a leaving raises instead of waiting.
-    async with boundary.coordinator.hold():
+    async with context.coordinator.hold():
         await executor.require_permissions((requirement,), reason=reason)
 
 
 @pytest.mark.parametrize("kind", ("file", "network"))
 async def test_a_native_refusal_publishes_its_actual_object_and_retained_card(
-    tmp_path: Path, kind: str
+    context, kind: str
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _apply_settings(boundary, network=False, approval=ApprovalPolicy.ON_REQUEST)
+    context.network = False
     requirement = _leaving(kind)
-    operation_id = OperationId("requesting-effect")
-    executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
+    operation_id, executor = await _effect(context)
     with pytest.raises(PermissionRequiredError) as captured:
-        await _require(
-            boundary, executor, requirement, "Use this exact prepared object"
-        )
+        await _require(context, executor, requirement, "Use this exact prepared object")
     refused = captured.value
     assert refused.requirements == (requirement,)
     (card_id,) = refused.request_message_ids
-    posted = boundary.state.communication.posted_message(card_id)
+    posted = await context.rows(lambda rows: rows.get(MESSAGE, str(card_id)))
     assert posted.content.request.permissions[0].requirements == (requirement,)
     wire = normalize_vfs_error(refused, "prepared-effect", operation_id=operation_id)
     assert wire.code == "object_permission_required"
@@ -140,8 +140,9 @@ async def test_a_native_refusal_publishes_its_actual_object_and_retained_card(
     assert restored.request_message_ids == refused.request_message_ids
 
 
-async def test_a_stored_none_does_not_refuse_an_in_sandbox_read(tmp_path: Path):
-    boundary = NativeRunOperationBoundary(tmp_path)
+async def test_a_stored_none_does_not_refuse_an_in_sandbox_read(
+    context, tmp_path: Path
+):
     path = tmp_path / "selected.txt"
     path.write_bytes(b"readable")
     requirement = PermissionRequirement(
@@ -153,44 +154,42 @@ async def test_a_stored_none_does_not_refuse_an_in_sandbox_read(tmp_path: Path):
         ),
         level=PermissionLevel.READ,
     )
-    state = boundary.state
     rule = ObjectPermissionRule(
         id="explicit-file-none",
         object=requirement.object,
         level=PermissionLevel.NONE,
         lifetime=PermissionRuleLifetime.CONTINUING,
-        owner_context_id=state.record.context_id,
+        owner_context_id=context.context_id,
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
-    boundary.state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "declarations": state.record.declarations.model_copy(
-                        update={"permissions": PermissionConfiguration(rules=(rule,))}
-                    )
-                }
-            )
-        }
+    held = await context.rows(context_record)
+    await context.held.happens(
+        CHANGE_CONTEXT_PERMISSIONS,
+        ChangeContextPermissions(
+            context_id=context.context_id,
+            expected_revision=held.revision,
+            permissions=PermissionConfiguration(rules=(rule,)),
+            edit_intent_digest=derive_intent_digest("explicit-file-none"),
+            message_id=MessageId("file-none"),
+            occurred_at=OccurredAt(context.held.time),
+            source=SOURCE,
+        ),
     )
-    operation_id = OperationId("allowed-read")
-    executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.all_messages()
-    await _require(boundary, executor, requirement, "Read the held file")
-    assert boundary.state.communication.all_messages() == before
+    _operation_id, executor = await _effect(context)
+    before = await _messages(context)
+    await _require(context, executor, requirement, "Read the held file")
+    assert await _messages(context) == before
 
 
 async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
-    tmp_path: Path,
+    context,
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _apply_settings(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    context.network, context.approval = False, ApprovalPolicy.NEVER
     requirement = _leaving("network")
-    operation_id = OperationId("refused-effect")
-    executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.all_messages()
+    operation_id, executor = await _effect(context)
+    before = await _messages(context)
     with pytest.raises(PermissionDeniedError) as captured:
-        await _require(boundary, executor, requirement, "Contact the selected API")
+        await _require(context, executor, requirement, "Contact the selected API")
     wire = normalize_vfs_error(
         captured.value, "prepared-effect", operation_id=operation_id
     )
@@ -198,11 +197,7 @@ async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
     assert wire.details["requirements"] == [requirement.model_dump(mode="json")]
     assert isinstance(wire.details, dict)
     assert "pending_approvals" not in wire.details
-    added = [
-        message
-        for message in boundary.state.communication.all_messages()
-        if message not in before
-    ]
+    added = [message for message in await _messages(context) if message not in before]
     assert len(added) == 1
     content = added[0].content
     assert isinstance(content.request, ApprovalRequest)
@@ -213,38 +208,28 @@ async def test_approval_never_refuses_a_leaving_without_waiting_for_an_answer(
 
 
 async def test_approval_never_is_not_pending_attention_or_a_waiting_operation(
-    tmp_path: Path,
+    context,
 ):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _apply_settings(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    context.network, context.approval = False, ApprovalPolicy.NEVER
     requirement = _leaving("network")
-    operation_id = OperationId("refused-effect")
-    executor = boundary.executor("prepared.effect", {}, operation_id=operation_id)
-    before = boundary.state.communication.all_messages()
+    operation_id, executor = await _effect(context)
+    before = await _messages(context)
     with pytest.raises(PermissionDeniedError):
-        await _require(boundary, executor, requirement, "Contact the selected API")
-    added = [
-        message
-        for message in boundary.state.communication.all_messages()
-        if message not in before
-    ]
+        await _require(context, executor, requirement, "Contact the selected API")
+    added = [message for message in await _messages(context) if message not in before]
     assert len(added) == 1
     posted = added[0]
     content = posted.content
     assert isinstance(content.request, ApprovalRequest)
     assert content.request.waits_for_decision is False
     assert content.request.always_allow[0].kind.value == "network"
-    communication = boundary.state.communication
-    pending = HeldRows.of(boundary.state).ask(unanswered_requests)
+    pending = await context.rows(unanswered_requests)
     assert posted.message_id not in {message.message_id for message in pending}
-    assert len(pending) == 1
-    assert not isinstance(pending[0].content.request, ApprovalRequest)
-    assert boundary.state.runs[-1].phase is RunPhase.RUNNING
-    lifecycle = interaction_request_lifecycle(
-        communication=communication,
-        operations=boundary.state.operations,
-        request_message_id=posted.message_id,
-        owning_run_phase=boundary.state.runs[-1].phase,
+    assert pending == ()
+    claim = str(context.claim.claim_id)
+    assert await context.rows(lambda rows: rows.get(CODE_RUN_CLAIM, claim)) is not None
+    lifecycle = await context.rows(
+        lambda rows: card_lifecycle(rows, content, posted.message_id)
     )
     assert lifecycle.state is InteractionRequestLifecycleState.POLICY_REFUSED
 

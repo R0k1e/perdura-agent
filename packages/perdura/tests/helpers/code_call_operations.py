@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import cast
 
 import anyio
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import OperationPhase
@@ -32,13 +34,25 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.rows import context_record
+from perdura.kernel.context.settings_commands import (
+    CHANGE_CONTEXT_SETTINGS,
+    ChangeContextSettings,
+)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, LogPosition, OccurredAt, OperationId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_store import SOURCE
 from helpers.held_code_call import NoExternalInteraction, NoIMSessions
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.permission_call import CallLineage
@@ -286,3 +300,26 @@ async def call_channel(
         return await prepared.invoke(ctx)
     finally:
         prepared.close()
+
+
+async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
+    """A Context set to ask nobody, whose code then started."""
+
+    held = await open_lived_context(root / "domain.db")
+    record = await held.store.read(context_record)
+    await held.happens(
+        CHANGE_CONTEXT_SETTINGS,
+        ChangeContextSettings(
+            context_id=held.store.context_id,
+            expected_revision=record.revision,
+            settings=ExecutionSettings(
+                interaction_mode=RunInteractionMode.NON_INTERACTIVE
+            ),
+            message_id=MessageId("unattended"),
+            occurred_at=OccurredAt(held.time),
+            source=SOURCE,
+        ),
+    )
+    inference = await held.answers(await held.hears("Do it"))
+    claim = await held.runs("code", inference)
+    return CodeCallContext(root, held, inference, claim)
