@@ -2,9 +2,9 @@
 
 Every provider call is counted: the ones that answered a request, the ones it
 made before and could not use, and the ones of a request that failed. They are
-recorded on the Inference turn, or on the model.infer operation of a retired
-Step, beside what the provider reported. `recorded_requests` is the one walk
-over them and `UsageTally` the one sum, so receipts, the usage view, the
+recorded on the Inference turn, beside what the provider reported.
+`request_rows.recorded_requests` is the one walk over them and `UsageTally`
+the one sum, so receipts, the usage view, the
 hourly usage file, the wake ledger and the export cannot disagree about what a
 Context consumed. A call whose provider reported nothing is counted as
 unmeasured and nothing is estimated for it. Missing costs of measured calls can
@@ -14,12 +14,11 @@ be estimated from current prices the caller supplies.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from fractions import Fraction
 
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
     OperationRecord,
 )
 from perdura.abi.observability import (
@@ -30,9 +29,6 @@ from perdura.abi.observability import (
 )
 from perdura.abi.plugin.provider import (
     CostBasis,
-    ModelCompletion,
-    ProviderAttempt,
-    ProviderErrorCode,
     ProviderModelMetadata,
     UsageMetrics,
 )
@@ -40,19 +36,9 @@ from perdura.abi.plugin.provider_pricing import estimate_usage_cost
 from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
     TurnFigures,
-    inference_turn_public_id,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.operation_history_index import (
-    recorded_model_id,
-)
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
-    ContextId,
     InferenceAddress,
-    RunId,
-    StepId,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -80,161 +66,6 @@ class ModelCall(BaseModel):
     usage: UsageMetrics | None = None
     failed: bool = False
     reason: FailedCallReason | None = None
-
-
-@dataclass(frozen=True)
-class InferenceUsageRecord:
-    """One settled inference request, with the clock and identity it ran under.
-
-    A request is one `model.infer` operation of any outcome. Its provider may
-    have been called more than once: `prior_attempts` are the calls before
-    the one that settled it, whose own usage is `attempt_usage`.
-    """
-
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    operation: OperationRecord
-    # The recorded completion of a succeeded request; None for any other
-    # outcome.
-    completion: ModelCompletion | None
-    # What the call that settled the request measured, or None.
-    attempt_usage: UsageMetrics | None
-    prior_attempts: tuple[ProviderAttempt, ...]
-    # Whether a provider call settled the request: always for a success; for
-    # a failure, only when the provider adapter was actually called.
-    settled_by_provider_call: bool
-    # Step clocks are derived and identical across a Step's operations, so they
-    # can neither order nor bucket. This is the real completion instant.
-    terminal_at: float
-
-    @property
-    def usage(self) -> UsageMetrics:
-        """Everything the provider measured for this request, across its calls."""
-        return total_usage(
-            tuple(call.usage for call in self.calls if call.usage is not None)
-        )
-
-    @property
-    def model_id(self) -> str | None:
-        return recorded_model_id(self.operation)
-
-    @property
-    def calls(self) -> tuple[ModelCall, ...]:
-        """Every provider call this request actually made, in order."""
-        model_id = self.model_id
-        earlier = tuple(
-            ModelCall(
-                model_id=model_id,
-                usage=attempt.usage,
-                failed=True,
-                reason=attempt.code,
-            )
-            for attempt in self.prior_attempts
-        )
-        if not self.settled_by_provider_call:
-            return earlier
-        error = self.operation.error
-        return (
-            *earlier,
-            ModelCall(
-                model_id=model_id,
-                usage=self.attempt_usage,
-                failed=self.completion is None,
-                reason=ProviderErrorCode(str(error.code))
-                if error is not None and str(error.code) in ProviderErrorCode
-                else None,
-            ),
-        )
-
-
-def iter_inference_usage(
-    state: ContextState,
-    context_id: ContextId,
-    *,
-    run_id: RunId | None = None,
-) -> Iterator[InferenceUsageRecord]:
-    """Yield every settled inference request in the Job, in recorded order.
-
-    A failed request is yielded too: the provider billed its calls, and the
-    failure recorded what they measured. `run_id` narrows the walk to that
-    Task's own operations, read through the operation index.
-    """
-    operations = (
-        state.operations.operations
-        if run_id is None
-        else state.operations.of_run(run_id)
-    )
-    for operation in operations:
-        record = inference_usage_record(state, context_id, operation)
-        if record is not None:
-            yield record
-
-
-def inference_usage_record(
-    state: ContextState, context_id: ContextId, operation: OperationRecord
-) -> InferenceUsageRecord | None:
-    """Read the accounting facts of one settled inference operation."""
-    if operation.request.name != MODEL_INFER_SYSCALL:
-        return None
-    if operation.run_id is None:
-        raise ValueError("Recorded inference requires its actual Run")
-    if operation.outcome is None:
-        return None
-    step_id = state.operations.origin_step_id(operation)
-    if step_id is None:
-        raise ValueError(
-            "inference usage: recorded inference has no originating Step; "
-            f"context_id={context_id!r} operation_id={operation.operation_id!r} "
-            f"origin={operation.origin!r}"
-        )
-    completion = (
-        _recorded_completion(operation, context_id)
-        if operation.outcome is OperationOutcome.SUCCEEDED
-        else None
-    )
-    error = operation.error
-    if completion is not None:
-        attempt_usage = completion.usage
-        prior_attempts = completion.prior_attempts
-        settled_by_provider_call = True
-    elif error is not None:
-        attempt_usage = error.usage
-        prior_attempts = error.prior_attempts
-        settled_by_provider_call = error.provider_called
-    else:
-        raise ValueError(
-            "inference usage: settled inference failure has no error; "
-            f"context_id={context_id!r} operation_id={operation.operation_id!r}"
-        )
-    return InferenceUsageRecord(
-        context_id=context_id,
-        run_id=operation.run_id,
-        step_id=step_id,
-        operation=operation,
-        completion=completion,
-        attempt_usage=attempt_usage,
-        prior_attempts=prior_attempts,
-        settled_by_provider_call=settled_by_provider_call,
-        terminal_at=float(operation.terminal_clock),
-    )
-
-
-class RecordedInferenceCompletionInvalid(ValueError):
-    """The stored successful result cannot supply provider usage."""
-
-
-def _recorded_completion(
-    operation: OperationRecord, context_id: ContextId
-) -> ModelCompletion:
-    try:
-        return ModelCompletion.model_validate(operation.succeeded_result.value)
-    except ValueError as error:
-        raise RecordedInferenceCompletionInvalid(
-            "inference usage: recorded completion is invalid; "
-            f"context_id={context_id!r} operation_id={operation.operation_id!r} "
-            f"error={error}"
-        ) from error
 
 
 def _sum_optional(values: tuple[int | None, ...]) -> int | None:
@@ -308,59 +139,6 @@ class RecordedRequest:
     inference_id: InferenceAddress
     completed_at: float
     calls: tuple[ModelCall, ...]
-
-
-def recorded_requests(
-    state: ContextState, inference_id: InferenceAddress | None = None
-) -> Iterator[RecordedRequest]:
-    """Every settled model request of a Context, or of one Inference.
-
-    The requests of retired Steps come first, then the turns of Inferences,
-    then the requests that once named a Run.
-    """
-
-    run_id = None if inference_id is None else RunId(str(inference_id))
-    for record in iter_inference_usage(state, state.record.context_id, run_id=run_id):
-        yield RecordedRequest(
-            InferenceAddress(str(record.run_id)), record.terminal_at, record.calls
-        )
-    turns = (
-        state.code_runs.turns
-        if inference_id is None
-        else state.code_runs.turns_of(inference_id)
-    )
-    for turn in turns:
-        yield RecordedRequest(
-            inference_turn_public_id(turn), float(turn.completed_at), turn_calls(turn)
-        )
-    for named_id, at, record in named_inferences(state):
-        if run_id is None or str(named_id) == run_id:
-            yield RecordedRequest(
-                named_id,
-                at,
-                (ModelCall(model_id=record.model_id, usage=record.usage),),
-            )
-
-
-def named_inferences(
-    state: ContextState,
-) -> Iterator[tuple[InferenceAddress, float, RunNameRecord]]:
-    """The Inferences a released build named, by the Run each was.
-
-    A recorded name keeps no clock of its own: it counts when its Inference
-    ended, or was admitted.
-    """
-
-    for admission in state.code_runs.admissions:
-        run_id, name, lifecycle = (
-            admission.origin.run_id,
-            admission.name,
-            admission.lifecycle,
-        )
-        if run_id is None or name is None:
-            continue
-        ended = None if lifecycle is None else lifecycle.settled_at
-        yield InferenceAddress(str(run_id)), float(ended or admission.admitted_at), name
 
 
 _TOKEN_FIELDS = (
@@ -672,15 +450,6 @@ def spend_of(calls: Iterable[ModelCall], prices: ModelPrices | None = None) -> J
     return tally.spend(prices)
 
 
-def job_spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpend:
-    """Sum every provider call the Context recorded."""
-
-    return spend_of(
-        (call for request in recorded_requests(state) for call in request.calls),
-        prices,
-    )
-
-
 def turn_duration_ms(turn: InferenceTurnRecord | TurnFigures) -> int | None:
     if turn.requested_at is None:
         return None
@@ -724,23 +493,16 @@ def operation_duration_ms(operation: OperationRecord) -> int | None:
 
 
 __all__ = [
-    "InferenceUsageRecord",
     "JobSpend",
     "ModelCall",
     "ModelPriceLookup",
     "ModelPrices",
-    "RecordedInferenceCompletionInvalid",
     "RecordedRequest",
     "UsageGroup",
     "UsageTally",
     "UsageTotal",
-    "inference_usage_record",
-    "iter_inference_usage",
-    "job_spend",
-    "named_inferences",
     "operation_duration_ms",
     "price_recorded_usage",
-    "recorded_requests",
     "spend_of",
     "sum_failed_calls",
     "total_usage",

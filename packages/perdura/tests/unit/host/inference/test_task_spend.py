@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
+from helpers.history_rows import HeldRows
 from helpers.long_context_history import long_context
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -23,15 +27,19 @@ from perdura.abi.plugin.provider import (
     UsageMetrics,
 )
 from perdura.abi.tool.results import ToolCallRecord
+from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
+    JobSpend,
     ModelPrices,
-    job_spend,
+    RecordedRequest,
+    spend_of,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -201,6 +209,22 @@ def _tool_call(*, name: str, failed: bool = False) -> ToolCallRecord:
     )
 
 
+def _requests(
+    state: ContextState, inference_id: InferenceAddress | None = None
+) -> tuple[RecordedRequest, ...]:
+    """The model requests the rows hold once this released work is upgraded."""
+
+    return HeldRows.of(upgraded_state(state)).ask(
+        partial(recorded_requests, inference_id=inference_id)
+    )
+
+
+def _spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpend:
+    return spend_of(
+        (call for request in _requests(state) for call in request.calls), prices
+    )
+
+
 def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:
     state = _state(
         (_step(step_index=0), _step(step_index=1)),
@@ -210,7 +234,7 @@ def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:
         ),
     )
 
-    spend = job_spend(state)
+    spend = _spend(state)
 
     assert spend.cost_basis is CostBasis.PRICE_TABLE
     assert spend.total_cost == 3.0
@@ -228,7 +252,7 @@ def test_a_job_holding_an_estimate_is_an_estimate_even_beside_a_billed_request()
         ),
     )
 
-    spend = job_spend(state)
+    spend = _spend(state)
 
     assert spend.cost_basis is CostBasis.ESTIMATED
     assert spend.total_cost == 3.0
@@ -245,7 +269,7 @@ def test_a_job_with_one_unpriced_request_has_an_unknown_cost_not_a_partial_sum()
         ),
     )
 
-    spend = job_spend(state)
+    spend = _spend(state)
 
     assert spend.cost_basis is CostBasis.NONE
     assert spend.total_cost is None
@@ -278,7 +302,7 @@ def test_a_job_estimate_includes_the_configured_rates_for_cached_input_and_write
         )
     }
 
-    spend = job_spend(state, ModelPrices(prices))
+    spend = _spend(state, ModelPrices(prices))
 
     assert spend.cost_basis is CostBasis.ESTIMATED
     assert spend.total_cost == pytest.approx(1.00043)
@@ -312,7 +336,7 @@ def test_a_job_cannot_estimate_cost_without_usage_and_a_registered_model(
         )
     }
 
-    spend = job_spend(state, ModelPrices(prices))
+    spend = _spend(state, ModelPrices(prices))
 
     assert spend.cost_basis is CostBasis.NONE
     assert spend.total_cost is None
@@ -329,7 +353,7 @@ def test_a_request_that_never_reached_a_provider_does_not_make_the_cost_unknown(
         ),
     )
 
-    spend = job_spend(state)
+    spend = _spend(state)
 
     assert spend.cost_basis is CostBasis.PRICE_TABLE
     assert spend.total_cost == 1.0
