@@ -128,9 +128,10 @@ async def test_a_killed_timer_transaction_preserves_its_occurrence(
             assert initial.subscription(_SUBSCRIPTION).fire_count == int(
                 cut == "fire-after"
             )
-            assert initial.schedule(_FIRST).phase is (
-                SchedulePhase.FIRED if cut == "fire-after" else SchedulePhase.PENDING
-            )
+            # The next occurrence takes the place of the one that fired.
+            (schedule,) = initial.schedules
+            assert schedule.schedule_id == (_SECOND if cut == "fire-after" else _FIRST)
+            assert schedule.phase is SchedulePhase.PENDING
         if cut.startswith("register"):
             await reopened.commands.submit(
                 owner, _register(owner), deadline=actor_test_deadline()
@@ -144,8 +145,8 @@ async def test_a_killed_timer_transaction_preserves_its_occurrence(
         assert first == duplicate
         recovered = await view_context(reopened.contexts, owner)
         assert recovered.subscription(_SUBSCRIPTION).fire_count == 1
-        assert recovered.schedule(_FIRST).phase is SchedulePhase.FIRED
-        renewal = recovered.schedule(_SECOND)
+        (renewal,) = recovered.schedules
+        assert renewal.schedule_id == _SECOND
         assert renewal.phase is SchedulePhase.PENDING
         assert renewal.due_at == OccurredAt(20)
         (occurrence,) = await reopened.contexts.read_after(
