@@ -3,11 +3,50 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 
 import anyio
 from loguru import logger
-from perdura.plugins.builtin.litellm.sdk import litellm
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.plugins.builtin.litellm.sdk import (
+    LlmProviders,
+    get_async_httpx_client,
+    litellm,
+)
+
+# LiteLLM puts ``timeout`` in its OpenAI client cache key, so a varying
+# per-call float creates a new client and TCP connection every time. Fixed
+# ceilings keep the cache key constant while ``deadline_scope`` enforces the
+# caller's exact deadline.
+_TRANSPORT_TIMEOUT_CLASSES: tuple[float, ...] = (60.0, 600.0, 3600.0, 86400.0)
+
+
+def fixed_transport_timeout(remaining: float | None) -> float | None:
+    """Bucket a finite deadline into a fixed LiteLLM timeout class."""
+    if remaining is None:
+        return None
+    for ceiling in _TRANSPORT_TIMEOUT_CLASSES:
+        if remaining <= ceiling:
+            return ceiling
+    return _TRANSPORT_TIMEOUT_CLASSES[-1]
+
+
+def deadline_scope(deadline: LocalDeadline | None) -> AbstractContextManager[object]:
+    """Bound an upstream attempt by ``deadline`` when it carries a finite limit."""
+    if deadline is None or deadline.is_idle_only:
+        return nullcontext()
+    return anyio.fail_after(deadline.remaining_seconds(anyio.current_time()))
+
+
+def anthropic_stream_client() -> object:
+    """Loop-scoped LiteLLM HTTP client for Anthropic streams.
+
+    LiteLLM's Anthropic stream path falls back to process-global
+    ``module_level_aclient`` when ``client`` is omitted, so concurrent event
+    loops close each other's session mid-stream.
+    """
+    return get_async_httpx_client(llm_provider=LlmProviders.ANTHROPIC)
+
 
 # litellm raises this at the end of an OpenAI chat stream that carried chunks
 # but no finish_reason: a gateway that ends with `[DONE]` or a plain close

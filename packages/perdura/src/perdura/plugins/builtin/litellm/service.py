@@ -139,7 +139,10 @@ from perdura.plugins.builtin.litellm.search import (
     litellm_responses_search,
 )
 from perdura.plugins.builtin.litellm.stream_owner import (
+    anthropic_stream_client,
+    deadline_scope,
     end_stream_without_finish_reason,
+    fixed_transport_timeout,
     own_stream,
 )
 from perdura.plugins.builtin.litellm.supplemental_prices import (
@@ -2271,7 +2274,14 @@ class LiteLLMService:
         stream_idle_timeout_seconds: float,
     ) -> tuple[str, str | None, Any, str, NativeCalls, tuple[JsonObject, ...]]:
         requested_at = time.perf_counter()
-        stream = await litellm.acompletion(**completion_kwargs)
+        call_kwargs = completion_kwargs
+        if (
+            self.provider == "anthropic"
+            and "client" not in call_kwargs
+            and call_kwargs.get("custom_llm_provider") in (None, "anthropic")
+        ):
+            call_kwargs = {**call_kwargs, "client": anthropic_stream_client()}
+        stream = await litellm.acompletion(**call_kwargs)
         if isinstance(stream, litellm.ModelResponse):
             raise LiteLLMInvalidResponse(
                 "Chat request for a stream returned a single response"
@@ -2490,7 +2500,7 @@ class LiteLLMService:
         """One provider request on this service's protocol and streaming mode."""
         measured = _AttemptUsage()
         try:
-            with self._endpoint().held():
+            with self._endpoint().held(), deadline_scope(deadline):
                 if self.use_responses_api:
                     return await self._run_responses_attempt(
                         completion_kwargs,
@@ -2597,7 +2607,7 @@ class LiteLLMService:
                         message_list=messages,
                         temperature=temperature,
                         kwargs=kwargs,
-                        timeout=timeout,
+                        timeout=fixed_transport_timeout(timeout),
                         media=media,
                     )
                 )
@@ -2628,7 +2638,7 @@ class LiteLLMService:
                     prior_attempts=prior_attempts,
                 )
             )
-        completion_kwargs["timeout"] = timeout
+        completion_kwargs["timeout"] = fixed_transport_timeout(timeout)
         return Success(completion_kwargs)
 
     async def complete(

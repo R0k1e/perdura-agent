@@ -56,7 +56,10 @@ from perdura.plugins.builtin.litellm.endpoint import (
 )
 from perdura.plugins.builtin.litellm.sdk import litellm
 from perdura.plugins.builtin.litellm.stream_owner import (
+    anthropic_stream_client,
+    deadline_scope,
     end_stream_without_finish_reason,
+    fixed_transport_timeout,
     own_stream,
 )
 from perdura.plugins.provider_http import require_search_model
@@ -132,7 +135,10 @@ def _on_the_configured_endpoint(
         )
     )
     try:
-        with ConfiguredEndpoint(api_base, keys=None).held():
+        with (
+            ConfiguredEndpoint(api_base, keys=None).held(),
+            deadline_scope(request.deadline),
+        ):
             yield
     except RequestLeavesConfiguration as error:
         raise ProviderSearchError(str(error), retryable=False) from error
@@ -273,6 +279,7 @@ async def litellm_anthropic_messages_search(
     }
     kwargs = _client_kwargs(request, payload, protocol="Anthropic Messages")
     kwargs["custom_llm_provider"] = "anthropic"
+    kwargs["client"] = anthropic_stream_client()
     with _on_the_configured_endpoint(request, "anthropic"):
         result = await _invoke_litellm(
             "chat",
@@ -329,10 +336,12 @@ def _client_kwargs(
 def _timeout_seconds(request: ProviderSearchRequest) -> float | None:
     if request.deadline is None:
         return None
-    remaining = request.deadline.remaining_seconds(anyio.current_time())
+    remaining = request.deadline.transport_timeout_seconds(anyio.current_time())
+    if remaining is None:
+        return None
     if remaining <= 0.0:
         raise TimeoutError("LiteLLM web search operation deadline expired")
-    return remaining
+    return fixed_transport_timeout(remaining)
 
 
 async def _invoke_litellm(

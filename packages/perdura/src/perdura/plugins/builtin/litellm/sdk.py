@@ -208,10 +208,16 @@ def bind(module: str, name: str | None = None) -> Deferred:
 
 if TYPE_CHECKING:
     import litellm
+    from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
     from litellm.responses.sse_output_recovery import record_output_item_chunk
     from litellm.types.llms.openai import ResponsesAPIResponse
+    from litellm.types.utils import LlmProviders
 else:
     litellm = bind("litellm")
+    get_async_httpx_client = bind(
+        "litellm.llms.custom_httpx.http_handler", "get_async_httpx_client"
+    )
+    LlmProviders = bind("litellm.types.utils", "LlmProviders")
     ResponsesAPIResponse = bind("litellm.types.llms.openai", "ResponsesAPIResponse")
     record_output_item_chunk = bind(
         "litellm.responses.sse_output_recovery", "record_output_item_chunk"
@@ -219,8 +225,10 @@ else:
 
 __all__ = [
     "Deferred",
+    "LlmProviders",
     "ResponsesAPIResponse",
     "bind",
+    "get_async_httpx_client",
     "litellm",
     "load_litellm_sdk",
     "record_output_item_chunk",
