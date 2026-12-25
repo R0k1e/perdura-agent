@@ -8,6 +8,7 @@ names the Context.
 | Store | State the Host left |
 | --- | --- |
 | `grants_and_blocks` | Beside the seeded credential blocks: a write grant on a folder, a network endpoint, a Plugin change, one whole command outside the sandbox, a block on an MCP server and a block on a conversation. |
+| `removed_grant` | An Agent created through the Public API got a grant on `api.example.test:443` and a Plugin grant on `mail-tools`, Personal a write grant on `/srv/ledger`; the Agent was archived. The next v0.1.4 start stored the three entries and cleared Personal's rules (the archived Agent kept its rules); the person then removed every entry but `mail-tools` in Settings. A third v0.1.4 start kept exactly `mail-tools`. `identities.json` names `personal_id` and `archived_id`. |
 
 A plain restart of v0.1.4 stored four always-allow entries for it: writing in
 `/srv/ledger`, `api.example.test:443`, changing `mail-tools`, and the command
@@ -71,3 +72,7 @@ async def test_capture_grants_and_blocks() -> None:
 ```
 
 The Host stopped normally. The copy is made as for `released_step_work_1`.
+
+`removed_grant` was captured by `test_capture_removed_grant` in the same module: two Host starts, the permission patches of
+`grants_and_blocks`, `POST /ui-api/v1/workspaces/{id}:archive?wait_for_archived=true`, and `PATCH /ui-api/v1/settings/instance` with
+`{"execution": {"always_allow": [<the mail-tools entry>]}}`.
