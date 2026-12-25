@@ -294,8 +294,8 @@ subscription goes on. A live subscription with a `code` action is cancelled with
 its pending timer; its action becomes a function that prints the original, from
 which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
-with its deliveries, and the settlement of an event `spawn` command is no longer
-a conversation input. The step reads each payload unpacked and writes it back
+with its deliveries, and the end of an event `spawn` command is claimed by the
+Run it was assigned to, whose Inference answers it. The step reads each payload unpacked and writes it back
 packed, and the log is again untouched. The fourth
 (`grounded_write_upgrade`) derives each Context's known canonical
 file path and byte digest versions from successful Operation records, with the

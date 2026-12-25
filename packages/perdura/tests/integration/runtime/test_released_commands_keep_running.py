@@ -28,8 +28,10 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
     SubscriptionId,
 )
-from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.code_run_state import CodeRunRecord, InferencePhase
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.rows import INPUT
+from perdura.kernel.syscall.messages import SyscallSucceeded
 
 pytestmark = pytest.mark.anyio
 
@@ -201,10 +203,11 @@ async def test_a_live_command_runs_once_at_each_of_its_times(
 
 
 @pytest.mark.parametrize(
-    ("scenario", "status"),
+    ("scenario", "status", "requests"),
     [
-        ("used_up_command", EventSubscriptionStatus.EXHAUSTED),
-        ("cancelled_command", EventSubscriptionStatus.CANCELLED),
+        # A Run was admitted for the last command's end and had not started.
+        ("used_up_command", EventSubscriptionStatus.EXHAUSTED, 1),
+        ("cancelled_command", EventSubscriptionStatus.CANCELLED, 0),
     ],
 )
 async def test_a_finished_command_never_runs_again(
@@ -212,6 +215,7 @@ async def test_a_finished_command_never_runs_again(
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
     status: EventSubscriptionStatus,
+    requests: int,
 ) -> None:
     root, context_id = _released(tmp_path, scenario)
     async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
@@ -219,7 +223,7 @@ async def test_a_finished_command_never_runs_again(
             opened = await _reached(
                 host, context_id, parked, "the upgraded Context to open and idle"
             )
-        assert inference.request_count == 0
+        assert inference.request_count == requests
     record = _command(opened)
     assert record.status is status
     subscription_id = record.subscription.subscription_id
@@ -231,6 +235,49 @@ async def test_a_finished_command_never_runs_again(
     assert _all_ran(opened)
     assert not _runs(opened)
     assert _marks(root) == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "exit_codes"),
+    [("used_up_command", [0]), ("paused_trigger", [2, 3])],
+)
+async def test_the_agent_answers_the_command_ends_it_was_given_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    exit_codes: list[int],
+) -> None:
+    """The Run the Host left queued answers every command end assigned to it."""
+
+    root, context_id = _released(tmp_path, scenario)
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            opened = await _reached(
+                host, context_id, parked, "the queued Run to answer"
+            )
+        assert inference.request_count == 1
+        async with open_lane_host(root) as host:
+            again = await _reached(
+                host, context_id, parked, "the Context to open again and idle"
+            )
+        assert inference.request_count == 1
+    answered = opened.inferences[-1]
+    assert answered.lifecycle is not None
+    assert answered.lifecycle.phase is InferencePhase.SUCCEEDED
+    told = [
+        opened.ask(lambda rows, key=str(input_id): rows.get(INPUT, key))
+        for input_id in (
+            answered.origin.input_message_id,
+            *answered.additional_input_ids,
+        )
+    ]
+    ends = [
+        SyscallSucceeded.model_validate(entry.frame.payload).result.value
+        for entry in told
+        if entry is not None and entry.ended
+    ]
+    assert [end["exit_code"] for end in ends if isinstance(end, dict)] == exit_codes
+    assert len(again.inferences) == len(opened.inferences)
 
 
 async def test_a_paused_command_stays_paused_until_it_is_resumed(

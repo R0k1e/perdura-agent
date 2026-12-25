@@ -26,8 +26,9 @@ now, or removes them where nothing replaces them:
   a function that prints the original, from which the running Context tells the
   Agent once;
 - an inbox frame's payload takes the current shape of its Message. A frame
-  about a retired wait is removed with its deliveries, and the settlement of
-  an event `spawn` command is no longer a conversation input.
+  about a retired wait is removed with its deliveries. The end of an event
+  `spawn` command is claimed by the Run it was assigned to, which answers it;
+  one assigned to no Run is no input.
 
 Record payloads are read unpacked and written back packed as the current format
 stores them, with the digest of the unpacked canonical text. The log is
@@ -42,6 +43,7 @@ from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
 
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.syscall import OperationOriginKind
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
@@ -110,7 +112,7 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
             ),
             (
                 RetiredPartition.CONVERSATION_INPUT,
-                _without_messages(retired_frames | spawn_inputs),
+                partial(_conversation_input, retired_frames, spawn_inputs),
             ),
         )
         for partition, rewrite in rewrites:
@@ -498,6 +500,23 @@ def _without_messages(message_ids: frozenset[object]) -> _Rewrite:
         return None if record.get("message_id") in message_ids else record
 
     return rewrite
+
+
+def _conversation_input(
+    retired: frozenset[object], spawned: frozenset[object], record: _Payload
+) -> _Payload | None:
+    message_id = record.get("message_id")
+    if message_id in retired:
+        return None
+    if message_id not in spawned:
+        return record
+    run_id = record.get("assigned_run_id")
+    if run_id is None:
+        return None
+    return {
+        **record,
+        "claimed_by": {"kind": InputClaimKind.RUN.value, "consumer_id": run_id},
+    }
 
 
 def _inbox_frame(record: _Payload) -> _Payload | None:

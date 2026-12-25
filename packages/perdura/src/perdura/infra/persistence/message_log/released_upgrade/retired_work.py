@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, SandboxMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -91,6 +92,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationCommit,
     NamespaceLineageEntry,
 )
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.command import Command, default_fingerprint_projector
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
@@ -107,6 +109,7 @@ from perdura.kernel.syscall.commands import (
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -480,6 +483,24 @@ def _original_input(run: _Run, runs: Mapping[str, _Run]) -> str | None:
     return current.invocation.input_message_id
 
 
+def _claimed_command_ends(
+    connection: sqlite3.Connection,
+) -> dict[str, tuple[MessageId, ...]]:
+    """The ends of event commands each Run was given, in the order they came."""
+
+    ends: dict[str, tuple[MessageId, ...]] = {}
+    for _key, payload in _payloads(connection, RetiredPartition.INBOX_ENTRY):
+        entry = InboxEntry.model_validate(payload)
+        if (
+            entry.name in CALL_END_MESSAGE_NAMES
+            and entry.claimed_by is not None
+            and entry.claimed_by.kind is InputClaimKind.RUN
+        ):
+            run_id = entry.claimed_by.consumer_id
+            ends[run_id] = (*ends.get(run_id, ()), entry.message_id)
+    return ends
+
+
 def _admission(
     run: _Run,
     runs: Mapping[str, _Run],
@@ -488,6 +509,7 @@ def _admission(
     *,
     goal_revision: int,
     configured: _Configured,
+    ends: tuple[MessageId, ...],
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -506,6 +528,7 @@ def _admission(
             "admission_message_id": admitted,
             "admitted_at": run.admitted_at or run.started_at,
             "request_message_id": request,
+            "additional_input_ids": tuple(end for end in ends if end != original),
             "communication_origin": invocation.communication_origin,
             "model_id": run.driver.model_id or configured.model_id,
             "configuration_ref": RunConfigurationRef.model_validate(
@@ -1030,6 +1053,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         _archived(step, completions.get(step.step_id), lineage, summary_at)
         for step in steps
     )
+    ends = _claimed_command_ends(connection)
     return RetiredWork(
         admissions=tuple(
             admission
@@ -1044,6 +1068,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                     names.get(run_id),
                     goal_revision=revisions(run),
                     configured=configurations(run),
+                    ends=ends.get(run_id, ()),
                 )
             )
             is not None
