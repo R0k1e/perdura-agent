@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, SOURCE
 from helpers.conversation_rows import CONVERSATION
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.stored_cards import StoredCards, open_cards, operator_call
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.interaction_protocol import (
@@ -30,6 +31,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.interaction_use_cases import InteractionUseCases
 from perdura.contracts.public.interaction.responses import InteractionReply
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
@@ -136,7 +138,9 @@ async def _allow(
     cards: StoredCards, *writers: ContextId, revision: int = 0, operator: bool = True
 ):
     return await InteractionUseCases(
-        cards, approval_grants=HostApprovalGrants()
+        cards,
+        approval_grants=HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(InstanceWithEntries()),
     ).respond(
         CONTEXT,
         InteractionReply(

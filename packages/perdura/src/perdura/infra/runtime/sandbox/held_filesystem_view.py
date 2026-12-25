@@ -816,12 +816,14 @@ class HeldFilesystemTarget:
         extent: FilesystemObjectExtent,
         *,
         storage_profile: SandboxProfile | None = None,
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         self._view = view
         self._path = path
         self.identity = identity
         self.extent = extent
         self._storage_profile = storage_profile
+        self._on_close = on_close
 
     @property
     def canonical_path(self) -> str:
@@ -1009,6 +1011,9 @@ class HeldFilesystemTarget:
 
     def close(self) -> None:
         self._path.close()
+        ended, self._on_close = self._on_close, None
+        if ended is not None:
+            ended()
 
 
 class HeldProspectiveFilesystemTarget:
@@ -1509,9 +1514,14 @@ class HostFilesystemResources:
     Selecting this service requests Host-backed I/O. Its root descriptor proves
     source placement only; the caller still resolves every effect through the
     same current permission policy. No failed native lookup selects this service.
+
+    Resources given ``release_sources`` own their sources. Closing them admits
+    no further target, and the sources stay held until the last target closes:
+    a command that a call started checks its directory after the call returned.
     """
 
     _observation: _FilesystemSourceObservation
+    _release_sources: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -1520,7 +1530,11 @@ class HostFilesystemResources:
         instance_id: InstanceId | None = None,
         origin_intents: tuple[FilesystemBindIntent, ...] = (),
         storage_profile: SandboxProfile | None = None,
+        release_sources: Callable[[], None] | None = None,
     ) -> None:
+        self._targets_lock = RLock()
+        self._open_targets = 0
+        self._closing = False
         if native is None:
             if instance_id is None:
                 raise ValueError(
@@ -1628,6 +1642,7 @@ class HostFilesystemResources:
         except BaseException:
             self._root.close()
             raise
+        self._release_sources = release_sources
 
     def require_current(self) -> None:
         self._observation.require_current()
@@ -1924,7 +1939,12 @@ class HostFilesystemResources:
                 Path(str(target.canonical_path)), extent=extent
             ).identity
             return HeldFilesystemTarget(
-                self, target, identity, extent, storage_profile=storage_profile
+                self,
+                target,
+                identity,
+                extent,
+                storage_profile=storage_profile,
+                on_close=self._target_opened(),
             )
         except BaseException:
             target.close()
@@ -2005,8 +2025,35 @@ class HostFilesystemResources:
             missing.close()
             raise
 
+    def _target_opened(self) -> Callable[[], None] | None:
+        if self._release_sources is None:
+            return None
+        with self._targets_lock:
+            if self._closing:
+                raise PermissionError("The call that held these Host files has ended")
+            self._open_targets += 1
+        return self._target_closed
+
+    def _target_closed(self) -> None:
+        with self._targets_lock:
+            self._open_targets -= 1
+            self._end_when_unused()
+
+    def _end_when_unused(self) -> None:
+        if not self._closing or self._open_targets:
+            return
+        release, self._release_sources = self._release_sources, None
+        if release is not None:
+            self._root.close()
+            release()
+
     def close(self) -> None:
-        self._root.close()
+        if self._release_sources is None:
+            self._root.close()
+            return
+        with self._targets_lock:
+            self._closing = True
+            self._end_when_unused()
 
 
 def _mount_id_from_anchor(anchor: HeldDirectoryAnchor | HeldFileAnchor) -> int | None:

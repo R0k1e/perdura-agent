@@ -377,10 +377,10 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
     webhook, committed = _webhook_runtime_and_message()
 
     await CommunicationIngressService(
-        live, approval_grants=HostApprovalGrants()
+        live, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
     await CommunicationIngressService(
-        polling, approval_grants=HostApprovalGrants()
+        polling, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
 
     class _Planner:
@@ -449,7 +449,7 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
     )
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
 
     assert len(runtime.context_commands) == 1

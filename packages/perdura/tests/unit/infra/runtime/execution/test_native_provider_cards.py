@@ -373,6 +373,7 @@ class _ObservedIngress(CommunicationIngressService):
         super().__init__(
             runtime,
             approval_grants=approval_grants,
+            always_allow=None,
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
         )

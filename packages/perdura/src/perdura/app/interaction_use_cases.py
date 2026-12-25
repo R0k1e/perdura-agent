@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import NamedTuple, Protocol
 
@@ -32,6 +31,10 @@ from perdura.abi.plugin.interaction_protocol import (
 from perdura.abi.plugin.permission import (
     PermissionDisclosure,
     PermissionRuleLifetime,
+)
+from perdura.app.always_allow_settings import (
+    AlwaysAllowSettings,
+    saved_before_the_answer,
 )
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -312,6 +315,7 @@ class _PreparedAnswer(NamedTuple):
     # Why a positive answer would be refused now, for the rules of ancestors.
     source_refusal: str | None
     asked_by_code: bool
+    already_answered: bool
 
 
 def _result(
@@ -387,14 +391,13 @@ class InteractionUseCases:
         runtime: InteractionRuntime,
         *,
         approval_grants: HostApprovalGrants,
+        always_allow: AlwaysAllowSettings,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
-        remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-        | None = None,
     ) -> None:
         self._runtime = runtime
         self._approval_grants = approval_grants
         self._reopen_reclaimed = reopen_reclaimed
-        self._remember_always = remember_always
+        self._always_allow = always_allow
 
     async def respond(
         self,
@@ -441,12 +444,20 @@ class InteractionUseCases:
                     rows, rows.context, card.content, reply.reply_to_message_id
                 ),
                 asked_by_code=code_waits_on_card(rows, reply.reply_to_message_id),
+                already_answered=response_to(rows, reply.reply_to_message_id)
+                is not None,
             )
 
         async def answer() -> InteractionResponseReceipt:
             await self._runtime.require_context_access_held(context_id)
             occurred_at = self._runtime.command_time()
-            content, command, source_refusal, asked_by_code = await self._runtime.read(
+            (
+                content,
+                command,
+                source_refusal,
+                asked_by_code,
+                already_answered,
+            ) = await self._runtime.read(
                 call_context.call,
                 context_id,
                 lambda rows: prepared(rows, occurred_at),
@@ -454,10 +465,17 @@ class InteractionUseCases:
             sender = command.sender_endpoint_id
             planned: tuple[tuple[ContextId, Command], ...] = ()
             sandbox_entries: tuple[AlwaysAllowEntry, ...] = ()
+            always_entries: tuple[AlwaysAllowEntry, ...] = ()
             if isinstance(content.request, ApprovalRequest) and isinstance(
                 reply.response, ApprovalResponse
             ):
                 sandbox_entries = content.request.sandbox_entries_for(reply.response)
+                if (
+                    reply.response.decision is ApprovalDecision.ALWAYS
+                    and not already_answered
+                ):
+                    # Repeating a recorded answer brings back no entry removed since.
+                    always_entries = sandbox_entries
 
                 async def applied_digest(
                     writer_id: ContextId, command_id: CommandId
@@ -488,15 +506,28 @@ class InteractionUseCases:
                     subscription_id=content.subscription_id,
                     applied_digest=applied_digest,
                 )
-            await self._runtime.submit(
-                call_context,
-                context_id,
-                Command(
-                    command_id=command_id,
-                    name=RESOLVE_INTERACTION,
-                    data=command,
-                ),
-            )
+
+            async def recorded() -> bool:
+                receipt = await self._runtime.read_command_receipt(
+                    call_context.call, context_id, command_id
+                )
+                return receipt is not None
+
+            async with saved_before_the_answer(
+                self._always_allow,
+                always_entries,
+                seed=str(response_message_id),
+                recorded=recorded,
+            ):
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=RESOLVE_INTERACTION,
+                        data=command,
+                    ),
+                )
             if (
                 sandbox_entries
                 and isinstance(content.request, ApprovalRequest)
@@ -514,13 +545,6 @@ class InteractionUseCases:
                     decision=reply.response.decision,
                     entries=sandbox_entries,
                 )
-            if (
-                self._remember_always is not None
-                and isinstance(reply.response, ApprovalResponse)
-                and reply.response.decision is ApprovalDecision.ALWAYS
-                and sandbox_entries
-            ):
-                await self._remember_always(sandbox_entries, str(response_message_id))
             for writer_id, ancestor in planned:
                 await self._runtime.submit(call_context, writer_id, ancestor)
             await _read_through_request(
@@ -703,11 +727,9 @@ class InteractionUseCases:
                 )
             entry = matches[0]
             if grant.lifetime is PermissionRuleLifetime.CONTINUING:
-                if self._remember_always is None:
-                    raise ContextCommandRefused(
-                        "Continuing sandbox approval is unavailable"
-                    )
-                await self._remember_always((entry,), str(review.request_message_id))
+                await self._always_allow.save(
+                    (entry,), seed=str(review.request_message_id)
+                )
             else:
                 command_id = derive_ingress_command_id(
                     call_context.idempotency_key, GRANT_WORKSPACE

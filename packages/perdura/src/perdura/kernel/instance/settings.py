@@ -21,6 +21,7 @@ from perdura.kernel.instance.settings_models import (
     INSTANCE_SECRET_BINDING_REMOVED_NAME,
     INSTANCE_SECRET_BINDING_SET_NAME,
     INSTANCE_SETTINGS_CHANGED_NAME,
+    ChangeAlwaysAllow,
     ChangeInstanceSettings,
     InstanceModelRecord,
     InstanceModelSettings,
@@ -201,15 +202,38 @@ def apply_instance_settings_patch(
 def change_instance_settings(
     tx: InstanceTransaction, data: ChangeInstanceSettings
 ) -> None:
+    _apply_settings_patch(
+        tx, data.patch, message_id=data.message_id, caused_by=data.caused_by
+    )
+
+
+def change_always_allow(tx: InstanceTransaction, data: ChangeAlwaysAllow) -> None:
+    """Add and remove single entries; the fact states the whole list that results."""
+
+    held = tx.rows.settings.always_allow
+    kept = tuple(entry for entry in held if entry not in data.remove)
+    _apply_settings_patch(
+        tx,
+        InstanceSettingsPatch(always_allow=tuple(dict.fromkeys((*kept, *data.add)))),
+        message_id=data.message_id,
+        caused_by=data.caused_by,
+    )
+
+
+def _apply_settings_patch(
+    tx: InstanceTransaction,
+    patch: InstanceSettingsPatch,
+    *,
+    message_id: MessageId,
+    caused_by: MessageId | None,
+) -> None:
     tx.put_settings(
-        apply_instance_settings_patch(
-            tx.rows.settings, data.patch, message_id=data.message_id
-        )
+        apply_instance_settings_patch(tx.rows.settings, patch, message_id=message_id)
     )
     tx.fact(
         INSTANCE_SETTINGS_CHANGED_NAME,
-        InstanceSettingsChanged(patch=data.patch),
-        caused_by=data.caused_by,
+        InstanceSettingsChanged(patch=patch),
+        caused_by=caused_by,
     )
 
 
@@ -255,6 +279,7 @@ def remove_instance_secret_binding(
 
 __all__ = [
     "apply_instance_settings_patch",
+    "change_always_allow",
     "change_instance_settings",
     "instance_execution_settings",
     "instance_execution_settings_with_origin",

@@ -69,6 +69,11 @@ INSTANCE_COMMANDS: dict[CommandName, RowCommand[InstanceTransaction]] = {
         settings.change_instance_settings,
         _content_whatever_caused_it,
     ),
+    models.CHANGE_ALWAYS_ALLOW_NAME: row_command(
+        models.ChangeAlwaysAllow,
+        settings.change_always_allow,
+        _content_whatever_caused_it,
+    ),
     models.SET_INSTANCE_SECRET_BINDING_NAME: row_command(
         models.SetInstanceSecretBinding,
         settings.set_instance_secret_binding,

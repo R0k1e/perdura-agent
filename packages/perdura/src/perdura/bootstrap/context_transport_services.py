@@ -32,6 +32,7 @@ from perdura.abi.plugin.security import (
     SecretBindingMetadata,
     SecretResolverPort,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.config.service import resolve_instance_secret_value
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
@@ -57,7 +58,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.plugin_host.secret_resolver import SecretResolver
-from perdura.app.settings_use_cases import SettingsUseCases, remember_always_allow
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.webhook_ingress_saga import CommittedIMIngressEnricher
 from perdura.bootstrap.context_services import ContextServices
 from perdura.bootstrap.host_services import HostServices
@@ -222,14 +223,12 @@ def compose_im_services(
         ),
     )
 
-    def remember(entries, seed):
-        return remember_always_allow(runtime, entries, seed=seed)
-
+    always_allow = AlwaysAllowSettings(runtime)
     instance_ingress = CommunicationIngressService(
         context.runtime,
         approval_grants=host.approval_grants,
         workspaces=context.inbound_workspaces,
-        remember_always=remember,
+        always_allow=always_allow,
     )
     im_runtime = IMAdapterRuntime(
         builder=RestoredIMAdapterBuilder(
@@ -341,7 +340,7 @@ def compose_im_services(
             sessions=sessions,
             owner_context_id=ContextId(owner.owner_id),
             workspaces=context.inbound_workspaces,
-            remember_always=remember,
+            always_allow=always_allow,
         ),
         replay_configs=partial(
             _scoped_im_replay_configs, context.configurations, host.secret_backend

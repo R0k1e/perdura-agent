@@ -166,7 +166,9 @@ async def _asked(
 
 async def _allow(ingress: StoredIngress, *writers: ContextId) -> None:
     await CommunicationIngressService(
-        ingress, approval_grants=HostApprovalGrants()
+        ingress,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest_bound(
         NormalizedIngressEnvelope(
             profile=_PROFILE,

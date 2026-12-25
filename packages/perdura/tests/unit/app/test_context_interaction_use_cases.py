@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_store import CONTEXT
 from helpers.conversation_rows import CONVERSATION, PERSON
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.stored_cards import StoredCards, open_cards, operator_call
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -53,6 +54,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.interactions import router as interactions_router
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.interaction_use_cases import (
     InteractionUseCases,
     SecretInteractionUseCases,
@@ -130,7 +132,9 @@ async def _answers(
     grants: HostApprovalGrants | None = None,
 ):
     return await InteractionUseCases(
-        cards, approval_grants=grants or HostApprovalGrants()
+        cards,
+        approval_grants=grants or HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(InstanceWithEntries()),
     ).respond(CONTEXT, reply, call_context=operator_call(key))
 
 
@@ -331,7 +335,11 @@ def _http(cards: StoredCards) -> httpx.AsyncClient:
     app.include_router(interactions_router)
 
     class Services:
-        interactions = InteractionUseCases(cards, approval_grants=HostApprovalGrants())
+        interactions = InteractionUseCases(
+            cards,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(InstanceWithEntries()),
+        )
 
     app.dependency_overrides[get_application_services] = Services
 
@@ -539,7 +547,9 @@ async def test_a_refused_secret_answer_keeps_no_value(tmp_path: Path) -> None:
 
 async def _reviews(cards: StoredCards, **chosen: object):
     return await InteractionUseCases(
-        cards, approval_grants=HostApprovalGrants()
+        cards,
+        approval_grants=HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(InstanceWithEntries()),
     ).revise_recorded_block(
         CONTEXT,
         AuthorizationBlockReview.model_validate(

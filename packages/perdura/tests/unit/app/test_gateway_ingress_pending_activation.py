@@ -260,6 +260,7 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
         approval_grants=HostApprovalGrants(),
+        always_allow=None,
     )
     # This Context-only composition cannot preserve input in the Instance owner.
     with pytest.raises(InboundEventRefused):
@@ -348,6 +349,7 @@ async def test_cancelling_an_owned_handle_does_not_attach_a_later_discovery(
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
         approval_grants=HostApprovalGrants(),
+        always_allow=None,
     )
     with pytest.raises(InboundEventRefused):
         await ingress.ingest_provider_event(profile, _first_message())

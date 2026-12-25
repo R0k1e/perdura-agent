@@ -18,6 +18,7 @@ from helpers.conversation_rows import AGENT, CONVERSATION, PERSON, post
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
 from helpers.instance_rows import instance_rows, run_command
 from helpers.instance_state import build_empty_instance_settings
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.stored_cards import StoredCards
 from helpers.stored_ingress import StoredIngress
@@ -73,6 +74,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundarySourcePlane,
@@ -90,7 +92,7 @@ from perdura.app.interaction_use_cases import (
     InteractionUseCases,
     SecretInteractionUseCases,
 )
-from perdura.app.settings_use_cases import SettingsUseCases, remember_always_allow
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.public.interaction.responses import (
     InteractionReply,
     PlaintextSecretAnswer,
@@ -488,9 +490,7 @@ async def _provider_approval(
         ingress,
         sessions=_IngressSessions(),
         approval_grants=HostApprovalGrants(),
-        remember_always=lambda entries, seed: remember_always_allow(
-            ingress, entries, seed=seed
-        ),
+        always_allow=AlwaysAllowSettings(ingress),
     )
     return context, service, profile, event, ingress
 
@@ -693,7 +693,9 @@ async def _view(context: LivedContext, message_id: MessageId) -> ChannelMessageV
 
 async def _respond(cards: StoredCards, reply: InteractionReply, key: str):
     return await InteractionUseCases(
-        cards, approval_grants=HostApprovalGrants()
+        cards,
+        approval_grants=HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(InstanceWithEntries()),
     ).respond(_CONTEXT, reply, call_context=_mutation_context(key))
 
 

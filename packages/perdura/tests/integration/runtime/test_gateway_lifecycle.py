@@ -580,7 +580,7 @@ async def test_ingress_discovers_the_session_before_committing_one_routed_post()
     runtime = _bound_runtime()
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), _text_event())
 
     endpoint_id = _session_endpoint()
@@ -659,7 +659,7 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
     )
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), event)
 
     posted = _posted(runtime, 0)
@@ -686,7 +686,9 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
 @pytest.mark.anyio
 async def test_redelivered_event_is_idempotent_and_distinct_events_keep_order() -> None:
     runtime = _bound_runtime()
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
     first = _text_event(text="one", message_id="provider-1")
     second = _text_event(text="two", message_id="provider-2")
 
@@ -722,7 +724,9 @@ async def test_telegram_chats_keep_distinct_messages_with_equal_provider_numbers
     runtime = _GatewayRuntime(
         contexts={_CONTEXT: _context_state(_CONTEXT, communication)}
     )
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
     for chat, text in ((100, "first chat"), (200, "second chat")):
         event = parse_telegram_update(
             {
@@ -767,7 +771,7 @@ async def test_telegram_utf16_mention_after_emoji_addresses_the_context() -> Non
     assert event is not None
     event = event.model_copy(update={"source_account_identity": _verified_identity()})
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), event)
     assert _posted(runtime, 0).addressing is MessageAddressing.DIRECTED
 
@@ -885,7 +889,7 @@ async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered()
     ownerless = _GatewayRuntime(contexts={})
 
     result = await CommunicationIngressService(
-        ownerless, approval_grants=HostApprovalGrants()
+        ownerless, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest(
         normalize_im_event(_profile(), _text_event(), occurred_at=OccurredAt(10.0))
     )
@@ -914,12 +918,12 @@ async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered()
     )
     with pytest.raises(RuntimeError, match="ambiguous"):
         await CommunicationIngressService(
-            ambiguous, approval_grants=approval_grants
+            ambiguous, approval_grants=approval_grants, always_allow=None
         ).ingest_provider_event(_profile(), _text_event())
     assert ambiguous.context_commands == []
 
     result = await CommunicationIngressService(
-        ambiguous, approval_grants=approval_grants
+        ambiguous, approval_grants=approval_grants, always_allow=None
     ).ingest(
         normalize_im_event(_profile(), _text_event(), occurred_at=OccurredAt(10.0))
     )
@@ -931,7 +935,9 @@ async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered()
 @pytest.mark.anyio
 async def test_self_control_and_disallowed_ingress_is_dropped_with_a_reason() -> None:
     runtime = _bound_runtime()
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
     self_authored = _text_event(text="agent echo", message_id="self-1").model_copy(
         update={"role": _agent_role()}
     )
@@ -964,7 +970,9 @@ async def test_rebound_membership_sends_future_ingress_only_to_the_new_owner() -
             ),
         }
     )
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
 
     await service.ingest_provider_event(_profile(), _text_event(message_id="first"))
     assert [context_id for context_id, _ in runtime.context_commands] == [_CONTEXT]
@@ -1060,7 +1068,7 @@ async def test_typing_starts_only_after_accepted_delivery() -> None:
     async with IMAdapterRuntime(
         builder=_FixedAdapterBuilder({_profile().profile_id: adapter}),
         ingress=CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants(), always_allow=None
         ),
     ) as transport:
         await transport.connect(_profile())
@@ -1170,7 +1178,9 @@ async def test_form_and_approval_responses_preserve_request_identity_and_fields(
         at=1.5,
     )
     runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
 
     await service.ingest_provider_event(
         _profile(),
@@ -1220,7 +1230,9 @@ async def test_provider_callback_resolves_only_an_explicit_request_reference() -
         request=_INTERACTION_REQUEST.validate_python(_approval_request()),
     )
     runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
 
     for raw in (
         {"interaction_kind": "interaction_response", "response": _approve()},
@@ -1262,7 +1274,9 @@ async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
         request=_INTERACTION_REQUEST.validate_python(_approval_request()),
     )
     runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
 
     with pytest.raises(InboundEventRefused) as mismatched:
         await service.ingest_provider_event(
@@ -1330,7 +1344,7 @@ async def test_unreferenced_plain_text_remains_ordinary_inbound_content() -> Non
     runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(
         _profile(), _text_event(text="just chatting", message_id="plain-1")
     )
@@ -1460,7 +1474,7 @@ async def test_host_consumes_connections_only_through_the_public_adapter_port() 
     async with IMAdapterRuntime(
         builder=_FixedAdapterBuilder({_profile().profile_id: adapter}),
         ingress=CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants(), always_allow=None
         ),
     ) as transport:
         await transport.connect(_profile())

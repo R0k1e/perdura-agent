@@ -45,6 +45,7 @@ from perdura.api.http.dashboard.interactions import router as interactions_route
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.context_lifecycle import router as public_router
 from perdura.api.http.streaming import LiveStreamLifetime
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.application_boundary import BoundarySourcePlane, ForbiddenBoundaryError
 from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
@@ -160,7 +161,9 @@ def _dashboard_boundary(opened):
         )
         channels = ChannelUseCases(runtime)
         interactions = InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         )
         secret_interactions = SecretInteractionUseCases(runtime, opened.settings)
 

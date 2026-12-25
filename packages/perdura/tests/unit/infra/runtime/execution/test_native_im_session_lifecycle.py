@@ -456,6 +456,7 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
             approval_grants=HostApprovalGrants(),
+            always_allow=None,
         )
         result = await ingress.ingest(
             normalize_im_event(
@@ -761,7 +762,7 @@ async def test_later_ingress_enriches_an_existing_session_fact(tmp_path) -> None
             _session("main"), operation_id=OperationId("op-register-empty-session")
         )
         await CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants(), always_allow=None
         ).ingest(
             normalize_im_event(
                 _profile("main"),
@@ -809,6 +810,7 @@ async def test_catch_up_ingress_yields_the_same_canonical_messages_as_live(tmp_p
                 sessions=runtime.sessions,
                 owner_context_id=runtime.context_id,
                 approval_grants=HostApprovalGrants(),
+                always_allow=None,
             ).ingest_provider_event(_profile("main"), event)
             (command,) = tuple(
                 command
@@ -840,6 +842,7 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
             approval_grants=HostApprovalGrants(),
+            always_allow=None,
         )
         before = runtime.context.inbox.all_entries()
 

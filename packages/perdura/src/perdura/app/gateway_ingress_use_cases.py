@@ -45,6 +45,10 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.always_allow_settings import (
+    AlwaysAllowSettings,
+    saved_before_the_answer,
+)
 from perdura.app.authorization_review import (
     plan_ancestor_reviews,
     recorded_ancestor_digest,
@@ -434,18 +438,17 @@ class CommunicationIngressService:
         runtime: CommunicationIngressRuntime,
         *,
         approval_grants: HostApprovalGrants | None,
+        always_allow: AlwaysAllowSettings | None,
         sessions: GatewaySessionLifecyclePort | None = None,
         owner_context_id: ContextId | None = None,
         workspaces: InboundWorkspaces | None = None,
-        remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-        | None = None,
     ) -> None:
         self._runtime = runtime
         self._approval_grants = approval_grants
         self._sessions = sessions
         self._owner_context_id = owner_context_id
         self._workspaces = workspaces
-        self._remember_always = remember_always
+        self._always_allow = always_allow
 
     async def ingest_provider_event(
         self,
@@ -1000,6 +1003,7 @@ class CommunicationIngressService:
         reply_to, card = arrival
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
+        always_entries: tuple[AlwaysAllowEntry, ...] = ()
         answered_grants: (
             tuple[
                 HostApprovalGrants,
@@ -1061,9 +1065,9 @@ class CommunicationIngressService:
                     sandbox_entries,
                     response.decision,
                 )
-            always_entries = (
-                sandbox_entries if response.decision is ApprovalDecision.ALWAYS else ()
-            )
+            if response.decision is ApprovalDecision.ALWAYS and card.answer is None:
+                # A redelivered answer brings back no entry removed since.
+                always_entries = sandbox_entries
             command_id = derive_ingress_command_id(
                 envelope.idempotency_key, RESOLVE_INTERACTION
             )
@@ -1087,7 +1091,6 @@ class CommunicationIngressService:
                 ),
             )
         else:
-            always_entries = ()
             attachments = await self._register_attachments(context_id, envelope)
             command_id = derive_ingress_command_id(
                 envelope.idempotency_key, POST_MESSAGE
@@ -1167,6 +1170,30 @@ class CommunicationIngressService:
                         route_count=1,
                         submitted_effect_count=0,
                     )
+            elif always_entries:
+                always_allow = self._always_allow
+                if always_allow is None:
+                    raise RuntimeError(
+                        "An answer that allows for good requires the Settings it is saved in"
+                    )
+
+                async def recorded() -> bool:
+                    receipt = await self._runtime.read_command_receipt(
+                        context_id, command.command_id
+                    )
+                    return receipt is not None
+
+                async with saved_before_the_answer(
+                    always_allow,
+                    always_entries,
+                    seed=str(derive_message_id(command.command_id, 0)),
+                    recorded=recorded,
+                ):
+                    await submit(
+                        context_id,
+                        command,
+                        deadline=self._runtime.new_deadline(),
+                    )
             else:
                 await submit(
                     context_id,
@@ -1196,10 +1223,6 @@ class CommunicationIngressService:
                 message_id=str(reply_to),
                 decision=decision,
                 entries=entries,
-            )
-        if always_entries and self._remember_always is not None:
-            await self._remember_always(
-                always_entries, str(derive_message_id(command.command_id, 0))
             )
         return CommunicationIngressResult(
             endpoint_id=envelope.endpoint_id,

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { PermissionsSettings, PermissionPresetChoices, permissionPresetId } from "./PermissionsSettings";
+import type { ScopedSettingsPatch } from "@/generated/ui/schemas";
 import type { LocalizedSettingsDocument } from "./settingsPresentation";
 
 vi.mock("@/infra/query/backendSectionQuery", () => ({
@@ -68,7 +69,7 @@ it("names the network switch and keeps the label outside it", async () => {
   await act(async () => root.unmount());
 });
 
-async function renderPermissions(alwaysAllow: unknown[]) {
+async function renderPermissions(alwaysAllow: unknown[], onSave: (patch: ScopedSettingsPatch) => void = () => undefined) {
   const settings = {
     fields: [
       { key: "execution.sandbox", effective_value: "workspace-write" },
@@ -81,7 +82,7 @@ async function renderPermissions(alwaysAllow: unknown[]) {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<PermissionsSettings document={settings} onSave={() => undefined} readOnly={false} />);
+    root.render(<PermissionsSettings document={settings} onSave={onSave} readOnly={false} />);
   });
   return container;
 }
@@ -107,4 +108,12 @@ it("lists a permanently allowed action by what it allows and says so when there 
   expect(entry?.textContent).toContain("Write outside the workspace");
   expect(entry?.textContent).not.toContain("write-outside");
   expect(entry?.querySelector("code")?.textContent).toBe("/tmp/out");
+});
+
+it("revokes one action by naming it whole and says nothing about the others", async () => {
+  const command = { kind: "shell-external", target: "git push", extent: "containing", command: { argv: ["git", "push"], cwd: "/work", elevated: false } };
+  const save = vi.fn();
+  const listed = await renderPermissions([command, { kind: "network", target: "example.com" }], save);
+  await act(async () => listed.querySelector<HTMLElement>(".permission-allow-list li button")?.click());
+  expect(save.mock.calls).toEqual([[{ revoke_always_allow: [expect.objectContaining(command)] }]]);
 });

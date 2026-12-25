@@ -404,12 +404,21 @@ async def test_code_runs_one_command_in_and_outside_the_sandbox(
 
 
 @pytest.mark.parametrize(
-    ("before", "after"),
-    [("full-access", "read-only"), ("read-only", "full-access")],
-    ids=["narrowed", "widened"],
+    ("before", "after", "code_ends_first"),
+    [
+        ("full-access", "read-only", False),
+        # A narrower sandbox ends the running code; its call waits on.
+        ("full-access", "read-only", True),
+        ("read-only", "full-access", False),
+    ],
+    ids=["narrowed", "narrowed-and-the-code-ended", "widened"],
 )
 async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+    code_ends_first: bool,
 ) -> None:
     with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
         written = Path(directory).resolve() / "written"
@@ -428,6 +437,12 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 lambda state: bool(_asking(state)), "the card of the command"
             )
             await conversation.configure({"sandbox": after}, "sandbox-after")
+            if code_ends_first:
+                stopped = await conversation.wait(
+                    lambda state: bool(state.code_run_ends),
+                    "the narrower sandbox to end the code",
+                )
+                assert _asking(stopped) == _asking(asked)
             ((card, name),) = _asking(asked).items()
             assert name == "shell.sudo"
             await conversation.answer(card, "approve")
@@ -450,11 +465,16 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 for operation in ended.operations
                 if str(operation.request.name) == "shell.sudo"
             ]
-            assert len(commands) == 1, [
-                item.model_dump_json() for item in ended.operations
-            ]
-            assert f"command-started-as-{os.getuid()}" in commands[0]
-            assert written.exists() is (after == "full-access"), commands[0]
+            # A failure states every record in full: the launch of the command says
+            # there why it did not start, which no other place keeps.
+            told = "\n".join(
+                item.model_dump_json()
+                for item in (*ended.operations, *ended.code_run_ends)
+            )
+            assert len(commands) == 1, told
+            started = f"command-started-as-{os.getuid()}" in commands[0]
+            assert started, told
+            assert written.exists() is (after == "full-access"), told
 
 
 def _counting_server() -> FastMCP:

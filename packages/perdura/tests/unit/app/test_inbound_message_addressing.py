@@ -128,7 +128,7 @@ def _event(
 
 async def _ingest(runtime: StoredIngress, event: IMEvent) -> None:
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), event)
 
 

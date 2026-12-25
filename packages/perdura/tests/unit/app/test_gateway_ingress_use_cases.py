@@ -170,7 +170,9 @@ async def test_im_ingress_discovers_session_without_automatic_job_attachment(
     runtime = await _runtime(tmp_path)
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(
         normalize_im_event(_profile(), _event(), occurred_at=runtime.command_time())
     )
@@ -192,7 +194,9 @@ async def test_im_ingress_posts_only_through_the_unique_existing_membership(
     runtime = await _runtime(tmp_path, (_CONTEXT, _CHANNEL))
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(
         normalize_im_event(_profile(), _event(), occurred_at=runtime.command_time())
     )
@@ -215,7 +219,11 @@ async def test_im_ingress_redelivery_is_one_message(
     """A provider replay may re-enter the app, but commits nothing new."""
 
     runtime = await _runtime(tmp_path, (_CONTEXT, _CHANNEL))
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
+    )
 
     await service.ingest(
         normalize_im_event(_profile(), _event(), occurred_at=runtime.command_time())
@@ -240,7 +248,9 @@ async def test_im_ingress_rejects_ambiguous_cross_context_membership(
     )
 
     result = await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(
         normalize_im_event(_profile(), _event(), occurred_at=runtime.command_time())
     )
@@ -324,7 +334,9 @@ async def test_an_answer_pressed_on_a_card_names_the_rules_it_showed(
         }
     )
     arriving = CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
     if action == "unshown":
@@ -360,7 +372,9 @@ async def test_a_reply_in_a_chat_names_the_message_the_agent_sent(
     event = _event().model_copy(update={"reply_to_message_id": "provider-parent-99"})
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
     posted = PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
@@ -386,7 +400,9 @@ async def test_normalized_ingress_registers_media_before_message_commit(
     )
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
     posted = PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
@@ -469,7 +485,9 @@ async def test_a_response_that_names_no_request_of_the_job_is_refused(
 
     with pytest.raises(InboundEventRefused) as refused:
         await CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=None,
         ).ingest(
             normalize_im_event(_profile(), press, occurred_at=runtime.command_time())
         )
@@ -564,7 +582,9 @@ async def test_text_typed_on_a_feishu_choice_card_reaches_the_run_as_its_answer(
             anext(adapter.events()), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
         result = await CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=None,
         ).ingest(normalize_im_event(profile, event, occurred_at=runtime.command_time()))
         await adapter.acknowledge(event)
         await callback
@@ -640,7 +660,9 @@ async def test_an_option_pressed_on_a_telegram_choice_reaches_the_run_as_its_ans
     )
     assert event is not None
     result = await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(normalize_im_event(profile, event, occurred_at=runtime.command_time()))
 
     assert result is not None and result.submitted_effect_count == 1
@@ -663,13 +685,17 @@ async def test_a_refused_attachment_is_stated_to_the_routed_context_beside_its_m
         }
     )
 
-    await CommunicationIngressService(runtime, approval_grants=approval_grants).ingest(
-        normalize_im_event(_profile(), event, occurred_at=runtime.command_time())
-    )
+    await CommunicationIngressService(
+        runtime,
+        approval_grants=approval_grants,
+        always_allow=None,
+    ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
     # A redelivery of the same event states the refusal under the same identity.
-    await CommunicationIngressService(runtime, approval_grants=approval_grants).ingest(
-        normalize_im_event(_profile(), event, occurred_at=runtime.command_time())
-    )
+    await CommunicationIngressService(
+        runtime,
+        approval_grants=approval_grants,
+        always_allow=None,
+    ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
     names = [command.name for _context_id, command in runtime.submitted]
     assert names == [RECORD_SOURCE_FAILURE, POST_MESSAGE, RECORD_SOURCE_FAILURE]
@@ -698,7 +724,9 @@ async def test_an_event_whose_every_item_was_refused_still_reaches_its_context(
     )
 
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
     assert [command.name for _context_id, command in runtime.submitted] == [
@@ -716,7 +744,11 @@ async def test_a_dead_connection_is_stated_to_every_context_it_routes_to(
         (ContextId("context-2"), ChannelId("channel-2")),
     )
     other = _profile().model_copy(update={"connection_name": "other"})
-    service = CommunicationIngressService(runtime, approval_grants=HostApprovalGrants())
+    service = CommunicationIngressService(
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
+    )
 
     routed = await service.source_contexts(_profile())
     assert set(routed) == {_CONTEXT, ContextId("context-2")}
@@ -752,7 +784,10 @@ async def test_a_context_scoped_connection_states_its_owner_before_any_message(
 ) -> None:
     runtime = await _runtime(tmp_path, (_CONTEXT, ChannelId("c")))
     service = CommunicationIngressService(
-        runtime, owner_context_id=_CONTEXT, approval_grants=HostApprovalGrants()
+        runtime,
+        owner_context_id=_CONTEXT,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     )
 
     assert await service.source_contexts(
@@ -767,7 +802,9 @@ async def test_live_ingress_without_authenticated_account_is_explicitly_refused(
     runtime = await _runtime(tmp_path, (_CONTEXT, _CHANNEL))
     with pytest.raises(InboundEventRefused) as failure:
         await CommunicationIngressService(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=None,
         ).ingest_provider_event(_profile(), _event())
     assert failure.value.kind is InboundEventRefusalKind.DISCOVERY_PRESERVATION
     assert runtime.submitted == []

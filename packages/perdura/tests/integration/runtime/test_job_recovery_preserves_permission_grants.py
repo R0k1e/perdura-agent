@@ -27,7 +27,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
-from perdura.app.settings_use_cases import remember_always_allow
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
@@ -275,8 +275,8 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
         entry = AlwaysAllowEntry(
             kind=EscalationKind.NETWORK, target="api.example.com:443"
         )
-        await remember_always_allow(
-            first.instance, (entry,), seed="selected-network-leaving"
+        await AlwaysAllowSettings(first.instance).save(
+            (entry,), seed="selected-network-leaving"
         )
         assert first.instance.state.settings.always_allow == (entry,)
         covered = resolve_context_permissions(
