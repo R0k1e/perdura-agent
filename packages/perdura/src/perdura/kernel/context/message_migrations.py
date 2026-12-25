@@ -254,8 +254,6 @@ _FIELDS_OF_A_MESSAGE = (
     "origin",
     "addressing",
     "alert",
-    "code_run_id",
-    "request_flags",
 )
 _CHANGE_LINE_FIELDS: tuple[JsonFieldPath, ...] = tuple(
     ("context_change", "lines", SequenceWalk.EACH_ELEMENT, field)
@@ -292,7 +290,6 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 ("endpoints",),
                 ("members",),
                 ("attachments",),
-                ("request_flags",),
                 introduces=(("channel_id",),),
                 migrate=_named_channel,
             ),

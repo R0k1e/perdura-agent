@@ -266,7 +266,7 @@ class RowReader:
         return self._store.count(kind.name, (lookup, value), after or 0)
 
     def keys[RowT: BaseModel](
-        self, kind: RowKind[RowT], lookup: str, value: str
+        self, kind: StoredKind[RowT], lookup: str, value: str
     ) -> tuple[tuple[int, tuple[str, ...]], ...]:
         """The number and the identity of each row, without its body."""
 

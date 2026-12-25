@@ -8,11 +8,13 @@ from typing import Final, NamedTuple
 
 from perdura.abi.notice.message_history import MessageHistoryRecord, NamedObject
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.kernel.context.code_run_definitions import CODE_RUN_NAMESPACE_OBSERVED
 from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     DELEGATION,
     MESSAGE,
+    NAMESPACE_VIEW,
     OPERATION,
     WORK_ITEM,
     WORK_TERMINAL,
@@ -33,6 +35,9 @@ class _Names(NamedTuple):
     kind: StoredKind[BaseModel]
     key: Callable[[MessageHistoryRecord], str]
     since: int
+    # For the one row that each later fact replaces: the lookup that still finds
+    # it by `key`. An earlier fact is shown without it.
+    latest_by: str | None = None
 
 
 def _own_id(record: MessageHistoryRecord) -> str:
@@ -58,6 +63,9 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
     {
         MESSAGE_POSTED: _Names(MESSAGE, _own_id, since=2),
         CONTEXT_MESSAGE_RECEIVED: _Names(MESSAGE, _field("source_message_id"), since=2),
+        CODE_RUN_NAMESPACE_OBSERVED: _Names(
+            NAMESPACE_VIEW, _field("claim_id"), since=1, latest_by="claim"
+        ),
         WORK_CREATED: _Names(WORK_ITEM, _created_item, since=2),
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
         WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
@@ -77,15 +85,21 @@ def with_named_object(
     names = _NAMED.get(record.message_name)
     if names is None or record.schema_version < names.since:
         return record
-    named = _named_object(rows, names.kind, names.key(record))
+    identity = (names.key(record),)
+    if names.latest_by is not None:
+        found = rows.keys(names.kind, names.latest_by, *identity)
+        if not found:
+            return record
+        ((_number, identity),) = found
+    named = _named_object(rows, names.kind, identity)
     return record.model_copy(update={"named": named})
 
 
 def _named_object(
-    rows: RowReader, kind: StoredKind[BaseModel], key: str
+    rows: RowReader, kind: StoredKind[BaseModel], key: tuple[str, ...]
 ) -> NamedObject:
     try:
-        row = rows.get(kind, key)
+        row = rows.get(kind, *key)
     except StoredRowInvalid as error:
         return NamedObject(kind=kind.name, unreadable=str(error))
     if row is None:

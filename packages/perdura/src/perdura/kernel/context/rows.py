@@ -298,7 +298,12 @@ SECTION_ENTRY = RowKind(
 )
 
 NAMESPACE = RowKind("namespace", (NamespaceLineageEntry,), _only)
-NAMESPACE_VIEW = RowKind("namespace_view", (NamespaceView,), _only)
+NAMESPACE_VIEW = RowKind(
+    "namespace_view",
+    (NamespaceView,),
+    _only,
+    lookups={"claim": lambda row: str(row.claim_id)},
+)
 
 ENDPOINT = RowKind(
     "endpoint", (EndpointProjection,), lambda row: (str(row.endpoint.endpoint_id),)

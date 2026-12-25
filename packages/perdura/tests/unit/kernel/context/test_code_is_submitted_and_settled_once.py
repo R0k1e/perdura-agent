@@ -662,10 +662,17 @@ async def test_a_namespace_entry_says_only_what_the_code_changed(tmp_path) -> No
             )
         ]
         view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
+        history = await store.log.read_history(after=LogPosition(0), limit=100)
     finally:
         await store.log.close()
 
     assert view is not None
+    # Raw history shows the whole beside the entry it is the state after.
+    assert [
+        record.named and record.named.stored
+        for record in history.records
+        if record.message_name == CODE_RUN_NAMESPACE_OBSERVED
+    ] == [None, None, view.model_dump(mode="json")]
     assert {item.public_path for item in view.observed().variables} == set(left[2][1])
     changes = [
         AgentDataPlaneNamespaceObservation.model_validate(entry.changed)
