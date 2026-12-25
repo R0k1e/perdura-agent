@@ -54,6 +54,7 @@ from perdura.kernel.context.code_run_state import (
     TurnFigures,
     code_run_source,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     StoredContextEntry,
@@ -726,6 +727,7 @@ class ContextTransaction(Transaction):
     """One Command on one Context: its rows, and the facts that say why."""
 
     kinds = CONTEXT_KINDS
+    refusal = ContextCommandRefused
 
     def __init__(
         self,

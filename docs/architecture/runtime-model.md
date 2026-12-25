@@ -157,9 +157,11 @@ Context layout builder serves every containment depth.
 
 `ContextActor` owns a bounded mailbox. Expected domain refusals fail a request
 without faulting the owner. A refusal is a `CommandRefusal`. Every domain
-refusal type carries that marker, and the domain Command pipeline raises an
-untyped `ValueError` or `LookupError` from authorization, decision or
-pre-reduction as `CommandDecisionRefused`. Nothing has been appended at that
+refusal type carries that marker. The one place that runs a Command's handler
+raises its untyped `ValueError` or `LookupError` as `ContextCommandRefused`,
+because the stored rows did not allow the Command; callers that race another
+writer catch that type. A malformed Command is a `CommandDecisionRefused`.
+Nothing has been appended at that
 point, so the owner's state is untouched and faulting it would only make a
 repeatable request a permanently unavailable workspace. An unexpected writer failure marks that Context
 unavailable before faulting the mailbox. The supervisor contains the failure,

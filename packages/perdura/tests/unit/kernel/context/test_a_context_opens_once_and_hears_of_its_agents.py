@@ -37,7 +37,6 @@ from perdura.kernel.context.rows import (
     INPUT,
     context_record,
 )
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -66,7 +65,7 @@ async def test_a_new_context_has_its_conversations_and_opens_once(
     assert len(channels) == 2
     assert await context.read(lambda rows: rows.all(INPUT)) == ()
 
-    with pytest.raises(CommandDecisionRefused, match="already opened"):
+    with pytest.raises(ContextCommandRefused, match="already opened"):
         await context.happens(
             OPEN_CONTEXT,
             OpenContext(
@@ -99,7 +98,7 @@ async def test_a_prepared_creation_is_activated_once(tmp_path: Path) -> None:
             ),
         )
 
-    with pytest.raises(CommandDecisionRefused, match="it provisioned"):
+    with pytest.raises(ContextCommandRefused, match="it provisioned"):
         await activate("foreign", MessageId("another-provisioning"))
     await activate("activated", PROVISIONED)
     record = await context.read(context_record)
@@ -176,7 +175,7 @@ async def test_a_delivered_result_is_an_input_of_its_creator(tmp_path: Path) -> 
             ),
         )
 
-    with pytest.raises(CommandDecisionRefused, match="execution that created"):
+    with pytest.raises(ContextCommandRefused, match="execution that created"):
         await deliver("foreign", "another-run")
     await _came_from(context, inference, "released-run")
     await deliver("told", "released-run")

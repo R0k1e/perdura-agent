@@ -16,6 +16,7 @@ from functools import cached_property
 from typing import ClassVar, NamedTuple, Protocol
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT, Message
+from perdura.kernel.messaging.command_refusal import CommandRefusal
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.primitive.identities import LogPosition
@@ -297,6 +298,9 @@ class Transaction(RowReader):
     """
 
     kinds: ClassVar[KindTable]
+    # What a Command is refused with when the stored rows do not allow it, if
+    # the callers of this store tell that from other refusals.
+    refusal: ClassVar[type[CommandRefusal] | None] = None
 
     def __init__(self, store: RowStore, position: LogPosition) -> None:
         super().__init__(store)

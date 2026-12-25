@@ -85,7 +85,6 @@ from perdura.kernel.context.rows import (
     WORKSPACE_GRANTS,
     context_of,
 )
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     ChannelId,
     MessageId,
@@ -341,7 +340,7 @@ async def test_a_notice_belongs_to_a_new_card_and_never_asks(tmp_path) -> None:
         INTERACTION_COMMANDS,
         ADMIT_PERMISSION_APPROVAL,
         telling("card-2", says("told again")),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="changes nothing",
     )
     held = await store.read(lambda rows: rows.all(MESSAGE))
@@ -609,7 +608,7 @@ async def test_collected_secrets_are_bound_with_the_answer(tmp_path) -> None:
         store,
         answer.model_copy(update={"secret_bindings": ()}),
         "do not match request fields",
-        CommandDecisionRefused,
+        ContextCommandRefused,
     )
     revision = (await store.read(context_of)).revision
     assert await _resolve(store, answer) == (

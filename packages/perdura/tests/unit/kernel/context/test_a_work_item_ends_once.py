@@ -74,7 +74,6 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.state import WorkRefusal, WorkTransitionError
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended, wait_for
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
@@ -229,7 +228,7 @@ async def test_a_completed_item_reopens_and_a_cancelled_one_does_not(
         WORK_COMMANDS,
         START_WORK,
         _reopens("absent", "absent"),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="WorkItem does not exist; work_item_id='absent'",
     )
     await store.log.close()
@@ -397,7 +396,7 @@ async def test_each_delivery_of_a_path_is_its_next_version(tmp_path: Path) -> No
         completes(
             "plan", "plan-3", files=(delivered("c.md", resource("r9", body="x")),)
         ),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="Resource is not registered",
     )
     await store.log.close()

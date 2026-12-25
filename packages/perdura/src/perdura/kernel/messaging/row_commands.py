@@ -20,7 +20,7 @@ from perdura.kernel.messaging.command_registry import (
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.primitive.identities import CommandName, LogPosition
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 
 def command_content(data: BaseModel) -> object:
@@ -91,7 +91,9 @@ async def execute_command[TxT: Transaction](
     """Run one Command in the store's write transaction and commit it.
 
     A Command id that already committed returns its receipt and runs nothing.
-    A domain error refuses the request, and nothing is written.
+    A domain error refuses the request, and nothing is written. Rows that do not
+    allow the Command, as after another writer changed them, refuse it with the
+    type its transaction names; a malformed Command is a `CommandDecisionRefused`.
     """
 
     definition = commands.get(command.name)
@@ -100,23 +102,36 @@ async def execute_command[TxT: Transaction](
             f"No Command has this name; name={command.name!r}"
         )
 
+    def untyped(error: Exception) -> CommandDecisionRefused:
+        return CommandDecisionRefused(
+            f"Command refused; command_id={command.command_id!r} "
+            f"command_name={command.name!r} "
+            f"cause={type(error).__name__}: {error}"
+        )
+
+    try:
+        # The input is checked here, before any row is read.
+        fingerprint = definition.fingerprint(command)
+    except ValueError as error:
+        raise untyped(error) from error
+
     def run(rows: RowStore, position: LogPosition) -> TxT:
+        refusal: type[CommandRefusal] | None = None
         try:
             tx = begin(rows, position, command)
+            refusal = tx.refusal
             definition.write(tx, command.data)
             if not tx.facts:
                 raise ValueError("The Command changes nothing")
         except CommandRefusal:
             raise
         except (ValueError, LookupError) as error:
-            raise CommandDecisionRefused(
-                f"Command refused; command_id={command.command_id!r} "
-                f"command_name={command.name!r} "
-                f"cause={type(error).__name__}: {error}"
-            ) from error
+            if refusal is None or isinstance(error, ValidationError):
+                raise untyped(error) from error
+            raise refusal(str(error)) from error
         return tx
 
-    return await store.execute(command, definition.fingerprint(command), run)
+    return await store.execute(command, fingerprint, run)
 
 
 __all__ = [

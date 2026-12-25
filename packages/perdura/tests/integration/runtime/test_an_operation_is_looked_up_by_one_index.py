@@ -276,7 +276,7 @@ async def test_an_illegal_transition_is_refused_before_anything_is_appended(
                 command_id="syscall-success-unknown",
             ),
             error_type=ContextCommandRefused,
-            match="no requested operation",
+            match="Operation not found",
         )
 
         await job.commit(_started_command(operation_id, command_id="syscall-started"))
