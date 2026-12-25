@@ -444,69 +444,67 @@ async def test_a_handle_reads_typed_message_content_and_omits_response_values(
 ) -> None:
     store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
     try:
-        confirm = post("req-confirm", sender=AGENT).model_copy(
-            update={
-                "content": InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=CONTEXT,
-                    run_id=None,
-                    request=ConfirmationRequest(
-                        intent=InteractionIntent.CONFIRMATION,
-                        title="Approve production deploy?",
-                        body="Long body text that should not shadow the title",
-                    ),
-                )
-            }
-        )
-        confirm_reply = post("resp-confirm", sender=PERSON).model_copy(
-            update={
-                "reply_to": MessageId("req-confirm"),
-                "content": InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=ConfirmationResponse(
-                        intent=InteractionIntent.CONFIRMATION,
-                        confirmed=True,
-                        comment="RESPONSE_COMMENT_MUST_NOT_APPEAR",
-                    ),
+        confirm = post(
+            "req-confirm",
+            sender=AGENT,
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=CONTEXT,
+                run_id=None,
+                request=ConfirmationRequest(
+                    intent=InteractionIntent.CONFIRMATION,
+                    title="Approve production deploy?",
+                    body="Long body text that should not shadow the title",
                 ),
-            }
+            ),
         )
-        secret_req = post("req-secret", sender=AGENT).model_copy(
-            update={
-                "content": InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=CONTEXT,
-                    run_id=None,
-                    request=CollectSecretRequest(
-                        intent=InteractionIntent.COLLECT_SECRET,
-                        title="Provide API key",
-                        body="Paste the API key",
-                        fields=(SecretField(key="api_token", label="API token"),),
-                    ),
-                )
-            }
+        confirm_reply = post(
+            "resp-confirm",
+            sender=PERSON,
+            reply_to="req-confirm",
+            content=InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ConfirmationResponse(
+                    intent=InteractionIntent.CONFIRMATION,
+                    confirmed=True,
+                    comment="RESPONSE_COMMENT_MUST_NOT_APPEAR",
+                ),
+            ),
+        )
+        secret_req = post(
+            "req-secret",
+            sender=AGENT,
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=CONTEXT,
+                run_id=None,
+                request=CollectSecretRequest(
+                    intent=InteractionIntent.COLLECT_SECRET,
+                    title="Provide API key",
+                    body="Paste the API key",
+                    fields=(SecretField(key="api_token", label="API token"),),
+                ),
+            ),
         )
         secret_reply = post(
-            "resp-secret", sender=PERSON
-        ).model_copy(
-            update={
-                "reply_to": MessageId("req-secret"),
-                "content": InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=CollectSecretResponse(
-                        intent=InteractionIntent.COLLECT_SECRET,
-                        answers=(
-                            SecretReferenceAnswer(
-                                field_key="api_token",
-                                secret_name="prod_secret_token_name",  # pragma: allowlist secret
-                                secret_revision="rev-42",  # pragma: allowlist secret
-                            ),
+            "resp-secret",
+            sender=PERSON,
+            reply_to="req-secret",
+            content=InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=CollectSecretResponse(
+                    intent=InteractionIntent.COLLECT_SECRET,
+                    answers=(
+                        SecretReferenceAnswer(
+                            field_key="api_token",
+                            secret_name="prod_secret_token_name",  # pragma: allowlist secret
+                            secret_revision="rev-42",  # pragma: allowlist secret
                         ),
-                        scope=OwnerScopeKind.CONTEXT,
-                        comment="DO_NOT_LEAK_SECRET_COMMENT",
                     ),
+                    scope=OwnerScopeKind.CONTEXT,
+                    comment="DO_NOT_LEAK_SECRET_COMMENT",
                 ),
-            }
+            ),
         )
         await store.step(
             lambda tx: (
