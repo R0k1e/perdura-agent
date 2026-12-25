@@ -15,14 +15,22 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewaySession,
     GatewaySessionId,
 )
-from perdura.abi.plugin.permission import PUBLIC_PERMISSION_DISCLOSURE
+from perdura.abi.plugin.permission import (
+    PUBLIC_PERMISSION_DISCLOSURE,
+    PermissionRulesDraft,
+)
 from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
@@ -38,6 +46,7 @@ from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmissi
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import (
@@ -48,11 +57,13 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
+    RuntimeComponentId,
 )
 
 from helpers.actor_deadline import actor_test_deadline
@@ -250,6 +261,46 @@ class NativeIMRuntime:
                 display_name=display_name,
             ),
             operation_id=OperationId("session-discovered"),
+        )
+
+    async def permit(self, *targets, key: str = "native-im-authority") -> None:
+        """The operator allows these objects, continuing, by the product Command."""
+
+        command_id = CommandId(key)
+        record = (await self.view()).record
+        rules = [
+            {
+                "object": target.model_dump(mode="json"),
+                "level": "read_write",
+                "lifetime": "continuing",
+            }
+            for target in targets
+        ]
+        await self.submit(
+            self.context_id,
+            Command(
+                command_id=command_id,
+                name=CommandName("context.change_permissions"),
+                data=ChangeContextPermissions(
+                    context_id=self.context_id,
+                    expected_revision=record.revision,
+                    permissions=materialize_permission_rules(
+                        PermissionRulesDraft.model_validate({"rules": rules}),
+                        context_id=self.context_id,
+                        goal_epoch=record.permission_goal_epoch,
+                        command_id=command_id,
+                    ),
+                    edit_intent_digest=None,
+                    message_id=MessageId(f"{key}-changed"),
+                    occurred_at=OccurredAt(9),
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("native-im-fixture-operator"),
+                    ),
+                ),
+            ),
+            deadline=actor_test_deadline(),
         )
 
     async def start_later_code(self, label: str) -> None:

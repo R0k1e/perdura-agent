@@ -10,11 +10,6 @@ from helpers.native_im_run import (
 )
 from helpers.prepared_communication import prepared_provider_call
 from perdura.abi.context import ContextRevision
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -26,26 +21,17 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,
     MessagingCounterpartPermissionObject,
-    PermissionRulesDraft,
 )
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
 from perdura.primitive.identities import (
-    CommandId,
-    CommandName,
     ContextId,
-    MessageId,
-    OccurredAt,
     OperationId,
-    RuntimeComponentId,
 )
 
 
@@ -125,45 +111,7 @@ async def _discovered(runtime: NativeIMRuntime, connection: str) -> GatewayProfi
         counterpart_kind=MessagingCounterpartKind.CHAT,
         counterpart_id="chat-1",
     )
-    command_id = CommandId("activation-authority")
-    record = (await runtime.view()).record
-    await runtime.submit(
-        runtime.context_id,
-        Command(
-            command_id=command_id,
-            name=CommandName("context.change_permissions"),
-            data=ChangeContextPermissions(
-                context_id=runtime.context_id,
-                expected_revision=record.revision,
-                permissions=materialize_permission_rules(
-                    PermissionRulesDraft.model_validate(
-                        {
-                            "rules": [
-                                {
-                                    "object": target.model_dump(mode="json"),
-                                    "level": "read_write",
-                                    "lifetime": "continuing",
-                                }
-                                for target in (account, peer)
-                            ]
-                        }
-                    ),
-                    context_id=runtime.context_id,
-                    goal_epoch=record.permission_goal_epoch,
-                    command_id=command_id,
-                ),
-                edit_intent_digest=None,
-                message_id=MessageId("activation-permissions-changed"),
-                occurred_at=OccurredAt(9),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("activation-fixture-operator"),
-                ),
-            ),
-        ),
-        deadline=runtime.new_deadline(),
-    )
+    await runtime.permit(account, peer)
     return profile
 
 

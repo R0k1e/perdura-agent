@@ -17,11 +17,6 @@ from helpers.native_im_run import (
 from helpers.outbound_sends import OnePolicy, no_secrets
 from helpers.prepared_communication import prepared_channel, prepared_provider_call
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.plugin.channel import (
     ChannelOperation,
     IMSessionBindingStatus,
@@ -60,10 +55,8 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,
     MessagingCounterpartPermissionObject,
-    PermissionRulesDraft,
 )
 from perdura.abi.tool.handle_ready import IMActivationDelivery, IMActivationIdentity
-from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_im_event,
@@ -87,7 +80,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.instance.gateways import (
@@ -95,17 +87,12 @@ from perdura.kernel.instance.gateways import (
     UPDATE_GATEWAY_SESSION,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.execution_provider import IMExecutionProvider
 from perdura.primitive.identities import (
     ChannelId,
-    CommandId,
-    CommandName,
     ContextId,
-    MessageId,
     OccurredAt,
     OperationId,
-    RuntimeComponentId,
 )
 
 _PLATFORM = "telegram"
@@ -143,46 +130,7 @@ async def _grant_session_authority(runtime):
         counterpart_kind=MessagingCounterpartKind.CHAT,
         counterpart_id=_CHAT,
     )
-    command_id = CommandId("native-im-exact-account")
-    state = await runtime.view()
-    permissions = materialize_permission_rules(
-        PermissionRulesDraft.model_validate(
-            {
-                "rules": [
-                    {
-                        "object": target.model_dump(mode="json"),
-                        "level": "read_write",
-                        "lifetime": "continuing",
-                    }
-                    for target in (account, peer)
-                ]
-            }
-        ),
-        context_id=runtime.context_id,
-        goal_epoch=state.record.permission_goal_epoch,
-        command_id=command_id,
-    )
-    await runtime.submit(
-        runtime.context_id,
-        Command(
-            command_id=command_id,
-            name=CommandName("context.change_permissions"),
-            data=ChangeContextPermissions(
-                context_id=runtime.context_id,
-                expected_revision=state.record.revision,
-                permissions=permissions,
-                edit_intent_digest=None,
-                message_id=MessageId("native-im-permissions-changed"),
-                occurred_at=OccurredAt(9),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("native-im-fixture-operator"),
-                ),
-            ),
-        ),
-        deadline=runtime.new_deadline(),
-    )
+    await runtime.permit(account, peer)
 
 
 async def _channel(runtime, operation, arguments, *, suffix):
