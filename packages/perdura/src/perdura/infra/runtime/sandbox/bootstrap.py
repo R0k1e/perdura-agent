@@ -772,6 +772,10 @@ class TaskExecutionNamespace(dict):
         except KeyError:
             return default
 
+    def binds_kernel_name(self, name: str) -> bool:
+        """Whether the runtime, not the Agent, binds ``name`` in this namespace."""
+        return not name.startswith("_") and name in self._kernel_ns
+
     def hidden_runtime_names(self) -> dict[str, object]:
         """The Agent variables that hide a runtime name, by name."""
         return {

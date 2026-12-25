@@ -37,6 +37,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunShown,
 )
+from perdura.kernel.context.context_tail import settlement_extra_detail
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
@@ -372,8 +373,8 @@ def render_code_tool_result(
         body["stderr"] = settlement.stderr_tail
     if settlement.traceback:
         body["traceback"] = settlement.traceback
-    elif settlement.detail and settlement.outcome is not CodeRunOutcome.SUCCEEDED:
-        body["detail"] = settlement.detail
+    if (extra := settlement_extra_detail(settlement)) is not None:
+        body["detail"] = extra
     if settlement.decision is not None:
         body["needs_decision"] = settlement.decision.reason
     if settlement.write_receipt is not None:

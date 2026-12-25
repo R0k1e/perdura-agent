@@ -17,6 +17,7 @@ import ast
 import asyncio
 import builtins
 import contextvars
+import errno
 import faulthandler
 import inspect
 import io
@@ -66,6 +67,11 @@ from perdura.infra.runtime.sandbox.process_state import (
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_arguments
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, write_msg
+from perdura.infra.runtime.sandbox.syscall_refusal import (
+    explain_syscall_refusal,
+    operation_at_raise_site,
+    operation_named_in,
+)
 from perdura.kernel.context.code_run_state import (
     CODE_LOOP_BLOCKED_SECONDS,
     OUTPUT_TAIL_CHARS,
@@ -633,7 +639,73 @@ class _RuntimeNames(Protocol):
     def hidden_runtime_names(self) -> dict[str, object]: ...
 
 
-def _hidden_name_remedy(error: BaseException, ns: Mapping[str, object]) -> str | None:
+@runtime_checkable
+class _KernelNameQuery(Protocol):
+    def binds_kernel_name(self, name: str) -> bool: ...
+
+
+_NAME_ERROR_PATTERN = re.compile(
+    r"^(?:name '([A-Za-z_]\w*)' is not defined"
+    r"|cannot access (?:local|free) variable '([A-Za-z_]\w*)')"
+)
+
+
+def _failing_code_run_line(error: BaseException, filename: str) -> str:
+    """The innermost source line of the CodeRun that raised `error`, if any."""
+
+    for frame in reversed(traceback.extract_tb(error.__traceback__)):
+        if frame.filename == filename or frame.filename.startswith(
+            CODE_RUN_FILENAME_PREFIX
+        ):
+            if frame.line:
+                return frame.line
+            if frame.lineno is not None:
+                return linecache.getline(frame.filename, frame.lineno).strip()
+    return ""
+
+
+def _syscall_refusal_remedy(error: BaseException, line: str) -> str | None:
+    """Name the unadmitted syscall when code fails with EPERM on a mapped call."""
+
+    if not isinstance(error, OSError) or error.errno != errno.EPERM:
+        return None
+    operation = operation_at_raise_site(error) or operation_named_in(line)
+    if operation is None:
+        return None
+    return explain_syscall_refusal(operation)
+
+
+def _runtime_module_remedy(
+    error: BaseException, ns: Mapping[str, object]
+) -> str | None:
+    """Tell code that a runtime-provided module or name needs no import."""
+
+    if not isinstance(ns, _KernelNameQuery):
+        return None
+    candidate: str | None = None
+    if isinstance(error, ImportError):
+        raw_name = error.name
+        if isinstance(raw_name, str) and raw_name:
+            candidate = raw_name.split(".", 1)[0]
+    elif isinstance(error, NameError):
+        raw_name = getattr(error, "name", None)
+        if isinstance(raw_name, str) and raw_name:
+            candidate = raw_name
+        else:
+            match = _NAME_ERROR_PATTERN.match(str(error))
+            if match is not None:
+                candidate = match.group(1) or match.group(2)
+    if candidate is None or not ns.binds_kernel_name(candidate):
+        return None
+    return (
+        f"{candidate} is already provided by the runtime; "
+        f"use {candidate} directly without import."
+    )
+
+
+def _hidden_name_remedy(
+    error: BaseException, line: str, ns: Mapping[str, object]
+) -> str | None:
     """How to get back a runtime name that a variable of the Agent hides.
 
     A hidden runtime name shows itself as an attribute missing on the variable,
@@ -644,14 +716,6 @@ def _hidden_name_remedy(error: BaseException, ns: Mapping[str, object]) -> str |
         ns, _RuntimeNames
     ):
         return None
-    line = next(
-        (
-            frame.line or ""
-            for frame in reversed(traceback.extract_tb(error.__traceback__))
-            if frame.filename.startswith(CODE_RUN_FILENAME_PREFIX)
-        ),
-        "",
-    )
     used = [
         name
         for name, value in ns.hidden_runtime_names().items()
@@ -684,8 +748,19 @@ def failure_detail(
             f"{detail}. There is no top-level return: leave the value as the "
             "last expression."
         )
-    remedy = _hidden_name_remedy(error, ns)
-    return detail if remedy is None else f"{detail}\n{remedy}"
+    line = _failing_code_run_line(error, filename)
+    remedies = tuple(
+        item
+        for item in (
+            _syscall_refusal_remedy(error, line),
+            _runtime_module_remedy(error, ns),
+            _hidden_name_remedy(error, line, ns),
+        )
+        if item is not None
+    )
+    if not remedies:
+        return detail
+    return "\n".join((detail, *remedies))
 
 
 def _encode_value(value: object) -> bytes:

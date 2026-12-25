@@ -49,6 +49,21 @@ def code_entry(submission: CodeRunSubmission) -> ContextEntry:
     )
 
 
+def settlement_extra_detail(settlement: CodeRunSettlement) -> str | None:
+    """Guidance in `settlement.detail` not already present in `settlement.traceback`."""
+
+    if not settlement.detail or settlement.outcome.value == "succeeded":
+        return None
+    if not settlement.traceback:
+        return settlement.detail
+    if settlement.detail in settlement.traceback:
+        return None
+    first, sep, rest = settlement.detail.partition("\n")
+    if sep and first in settlement.traceback:
+        return rest or None
+    return settlement.detail
+
+
 def settlement_text(settlement: CodeRunSettlement) -> str:
     lines = [f"{settlement.claim.code_run_id} {settlement.outcome.value}"]
     if settlement.value_excerpt is not None:
@@ -60,8 +75,8 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
         lines.append(f"stderr:\n{settlement.stderr_tail}")
     if settlement.traceback:
         lines.append(settlement.traceback)
-    elif settlement.detail and settlement.outcome.value != "succeeded":
-        lines.append(settlement.detail)
+    if (extra := settlement_extra_detail(settlement)) is not None:
+        lines.append(extra)
     if settlement.decision is not None:
         lines.append(f"needs decision: {settlement.decision.reason}")
     for operation in settlement.operations:
@@ -136,5 +151,6 @@ __all__ = [
     "discard_maintenance",
     "fact_entry_id",
     "settlement_entry",
+    "settlement_extra_detail",
     "settlement_text",
 ]

@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import builtins
+import errno
+import json
+import linecache
+import os
+import shutil
 from pathlib import Path
 
 import pytest
+from helpers.lived_context import open_lived_context
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.app.code_run_submission import CodeSubmissionReceipt
+from perdura.app.code_tool_loop import render_code_tool_result
+from perdura.infra.runtime.sandbox import syscall_refusal
 from perdura.infra.runtime.sandbox.code_run_flow import failure_detail
 from perdura.infra.runtime.sandbox.patches import (
     PROCESS_CREATION_REFUSAL,
@@ -14,7 +24,14 @@ from perdura.infra.runtime.sandbox.patches import (
 )
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.kernel.config import SecurityConfig
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+)
+from perdura.kernel.context.context_tail import settlement_text
+from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT
+from perdura.primitive.identities import ContextId, MessageId, RunId
 
 _FILENAME = "<code-run>"
 
@@ -81,3 +98,160 @@ def test_a_host_storage_refusal_says_no_path_reaches_it(
     with pytest.raises(PermissionError) as protected:
         check(workdir / "protected" / "store.db", is_write=True)
     assert "No path or grant makes it writable" in str(protected.value)
+
+
+class _BoundRuntimeNamespace(dict[str, object]):
+    def __init__(self, runtime_names: frozenset[str]) -> None:
+        super().__init__()
+        self._runtime_names = runtime_names
+
+    def binds_kernel_name(self, name: str) -> bool:
+        return name in self._runtime_names
+
+
+def _exec_and_capture_detail(
+    code: str, ns: dict[str, object], filename: str = "<coderun:test>"
+) -> tuple[BaseException, str]:
+    lines = code.splitlines(keepends=True)
+    linecache.cache[filename] = (len(code), None, lines, filename)
+    try:
+        builtins.__dict__["exec"](compile(code, filename, "exec"), ns)
+    except BaseException as error:
+        return error, failure_detail(error, filename, ns)
+    raise AssertionError("Expected code to raise")
+
+
+def test_eperm_from_unadmitted_syscall_names_the_syscall(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.txt"
+    source.write_text("source", encoding="utf-8")
+    destination = tmp_path / "dest.txt"
+
+    def _refuse_utime(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(destination))
+
+    without_timestamps = tuple(
+        name
+        for name in syscall_refusal.SECCOMP_ADMITTED_SYSCALLS
+        if name not in {"utimensat", "utimes", "utime", "futimesat"}
+    )
+    monkeypatch.setattr(os, "utime", _refuse_utime)
+    monkeypatch.setattr(
+        syscall_refusal, "SECCOMP_ADMITTED_SYSCALLS", without_timestamps
+    )
+
+    _error, detail = _exec_and_capture_detail(
+        "copy(source, destination)\n",
+        {"copy": shutil.copy2, "source": str(source), "destination": str(destination)},
+    )
+    assert "utimensat" in detail
+
+    # With timestamps admitted again, no syscall refusal sentence is added.
+    monkeypatch.undo()
+    monkeypatch.setattr(os, "utime", _refuse_utime)
+    _error2, plain = _exec_and_capture_detail(
+        "copy(source, destination)\n",
+        {"copy": shutil.copy2, "source": str(source), "destination": str(destination)},
+    )
+    assert "utimensat" not in plain
+
+
+def test_eperm_on_unadmitted_os_chroot_names_chroot_and_enoent_stays_plain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def _refuse_chroot(_path: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(tmp_path))
+
+    monkeypatch.setattr(os, "chroot", _refuse_chroot)
+    _error, detail = _exec_and_capture_detail(
+        "os.chroot(target)\n",
+        {"os": os, "target": str(tmp_path)},
+    )
+    assert "chroot" in detail
+    assert "syscall" in detail
+
+    # A non-EPERM OSError on the same line gains no syscall refusal hint.
+    def _missing_chroot(_path: object) -> None:
+        raise FileNotFoundError(
+            errno.ENOENT, "No such file or directory", str(tmp_path)
+        )
+
+    monkeypatch.setattr(os, "chroot", _missing_chroot)
+    _enoent, enoent_detail = _exec_and_capture_detail(
+        "os.chroot(target)\n",
+        {"os": os, "target": str(tmp_path)},
+    )
+    assert "syscall" not in enoent_detail
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_name"),
+    (
+        ("import work\n", "work"),
+        ("from shell import run\n", "shell"),
+        ("shell\n", "shell"),
+        ("def f():\n    return work\n    import work\nf()\n", "work"),
+    ),
+)
+def test_failed_import_or_name_error_for_runtime_module_says_no_import_needed(
+    code: str, expected_name: str
+) -> None:
+    ns = _BoundRuntimeNamespace(frozenset({"work", "shell"}))
+    _error, detail = _exec_and_capture_detail(code, ns)
+    assert expected_name in detail
+    assert "without import" in detail
+
+
+def test_unknown_import_or_name_error_gets_no_runtime_module_hint() -> None:
+    ns = _BoundRuntimeNamespace(frozenset({"work", "shell"}))
+    _err1, missing_mod = _exec_and_capture_detail(
+        "import perdura_nonexistent_mod\n", ns
+    )
+    assert "without import" not in missing_mod
+    _err2, missing_name = _exec_and_capture_detail("unknown_symbol + 1\n", ns)
+    assert "without import" not in missing_name
+
+
+@pytest.mark.anyio
+async def test_failed_settlement_row_exposes_hint_beside_traceback(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        admission = await context.answers(await context.hears("Import work"))
+        claim = await context.runs("r_import", admission, code="import work")
+        ns = _BoundRuntimeNamespace(frozenset({"work"}))
+        _error, detail = _exec_and_capture_detail("import work\n", ns)
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "<coderun:r_import>", line 1, in <module>\n'
+            "ModuleNotFoundError: No module named 'work'\n"
+        )
+        await context.ends(
+            claim,
+            outcome=CodeRunOutcome.FAILED,
+            detail=detail,
+            traceback=tb,
+            exception_type="ModuleNotFoundError",
+        )
+        stored = await context.store.read(
+            lambda rows: rows.get(CODE_RUN_SETTLEMENT, "r_import")
+        )
+        assert isinstance(stored, CodeRunSettlement)
+        tail = settlement_text(stored)
+        assert "without import" in tail
+        tool_result = render_code_tool_result(
+            CodeSubmissionReceipt(
+                code_run_id=CodeRunId("r_import"),
+                message_id=MessageId("m-submit"),
+                call_id="call-1",
+                wait_seconds=30.0,
+            ),
+            stored,
+        )
+        assert isinstance(tool_result, str)
+        payload = json.loads(tool_result)
+        assert "without import" in payload["detail"]
+    finally:
+        await context.close()
