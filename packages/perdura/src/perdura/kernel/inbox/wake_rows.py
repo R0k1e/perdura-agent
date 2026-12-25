@@ -9,7 +9,17 @@ from __future__ import annotations
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
-from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.endpoint import (
+    EndpointKind,
+    context_endpoint_id,
+    parse_endpoint_id,
+)
+from perdura.abi.plugin.events import (
+    EventSourceValue,
+    EventSubscriptionOrigin,
+    FileEventSource,
+    MessageEventSource,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.communication.messages import MessagePosted
@@ -20,7 +30,13 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     InferencePhase,
 )
-from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.events.source_failure import (
+    SOURCE_FAILURE_MESSAGE_NAMES,
+    SourceIdentity,
+    SourceKind,
+    SourceRestored,
+    SourceUnavailable,
+)
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -28,8 +44,10 @@ from perdura.kernel.context.rows import (
     DELEGATION,
     GOAL_REVISION,
     INFERENCE,
+    MEMBERSHIP,
     MESSAGE,
     OPERATION,
+    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
 )
@@ -72,7 +90,11 @@ def entry_wakes(
     if name == CONTEXT_MESSAGE_RECEIVED:
         return _was_sent_by_another(rows, entry)
     if (
-        (name in SOURCE_FAILURE_MESSAGE_NAMES and work_has_ended(rows))
+        (
+            name in SOURCE_FAILURE_MESSAGE_NAMES
+            and work_has_ended(rows)
+            and not _watches_the_source(rows, entry, definitions)
+        )
         or (
             name in {RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED}
             and not _changed_a_begun_run(rows, entry, definitions)
@@ -109,8 +131,8 @@ def work_has_ended(rows: RowReader) -> bool:
 
     Its last turn answered or failed, and no code, call, WorkItem or delegated
     task of it is open. Such an Agent reads what a source reports about itself
-    with its next input: a connection that keeps failing would otherwise cost a
-    model request for every failure. A person talks to Personal directly, so
+    with its next input, unless it watches that source: a connection that keeps
+    failing would otherwise cost a model request for every failure. A person talks to Personal directly, so
     Personal is never done this way, nor is an Agent that has not begun.
     """
 
@@ -135,6 +157,58 @@ def work_has_ended(rows: RowReader) -> bool:
             isinstance(call.origin, CodeRunOperationOrigin)
             for call in rows.where(OPERATION, "open", "1")
         )
+    )
+
+
+def _watches_the_source(
+    rows: RowReader, entry: InboxEntry, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether the Agent waits on the source that went away or came back.
+
+    It does while an active subscription of its own depends on that source:
+    nothing else would tell it that what it watches for cannot arrive. Each
+    episode states both facts once, however often the source is retried.
+    """
+
+    _, message = entry.message(definitions)
+    if not isinstance(message.data, SourceUnavailable | SourceRestored):
+        return False
+    source = message.data.source
+    own = context_of(rows).context_id
+    return any(
+        _depends_on(rows, record.subscription.source, source)
+        for record in rows.where(SUBSCRIPTION, "live", "1")
+        if record.subscription.origin is EventSubscriptionOrigin.AGENT
+        and record.subscription.owner_context_id == own
+    )
+
+
+def _depends_on(
+    rows: RowReader, watched: EventSourceValue, source: SourceIdentity
+) -> bool:
+    if isinstance(watched, FileEventSource):
+        return source.kind is SourceKind.FILE_EVENTS
+    if not isinstance(watched, MessageEventSource) or source.kind is not SourceKind.IM:
+        return False
+    if watched.sender is not None:
+        return _is_reached_through(watched.sender, source)
+    channel = watched.channel
+    if channel is None:
+        answered = rows.get(MESSAGE, str(watched.reply_to))
+        channel = None if answered is None else str(answered.channel_id)
+    return channel is not None and any(
+        _is_reached_through(member.endpoint_id, source)
+        for member in rows.where(MEMBERSHIP, "channel", channel)
+    )
+
+
+def _is_reached_through(endpoint_id: str, connection: SourceIdentity) -> bool:
+    endpoint = parse_endpoint_id(endpoint_id)
+    return (
+        endpoint is not None
+        and endpoint.kind is EndpointKind.IM
+        and endpoint.platform == connection.platform
+        and endpoint.connection == connection.name
     )
 
 

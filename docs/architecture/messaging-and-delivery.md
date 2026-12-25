@@ -276,7 +276,13 @@ source refused an item, became unavailable or was restored. Its work has ended
 when its last inference other than Maintenance answered or failed and none of
 its code, calls, WorkItems or delegated tasks is open. The notice stays pending
 and is read with the next input that wakes the Agent; otherwise a connection
-that keeps failing would cost a model request for every failure. Personal,
+that keeps failing would cost a model request for every failure. An Agent with
+an active subscription of its own that depends on the source still waits for
+it: a file subscription depends on the file events of its Context, a message
+subscription on the IM connection its channel or sender is reached through.
+"Unavailable" and "restored" wake that Agent, each once per episode and not per
+retry; a refused item does not. A paused or cancelled subscription, or one of
+another Context, does not count. Personal,
 which people talk to directly, and an Agent that still waits are woken. The
 person sees the failing source on the Dashboard in every case.
 

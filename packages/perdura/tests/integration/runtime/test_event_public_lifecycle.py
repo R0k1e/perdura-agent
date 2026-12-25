@@ -673,7 +673,16 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
     root = tmp_path / "public-event-timers"
     async with scripted_inference(
         root, monkeypatch, (_TIMER_FAMILY, "The timers are registered.")
-    ):
+    ) as inference:
+        # A timer may fire before the pause and wakes the Context then.
+        for name, fires in (
+            ("absolute fire", 1),
+            ("bounded fire", 2),
+            ("cancelled_interval fire", 10),
+            ("fire after the registering execution settles", 10),
+        ):
+            for _ in range(fires):
+                inference.answer_when(name, "A timer fired.")
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "record Context timer fires")
             await _finish_current_work(host, context_id)
@@ -950,14 +959,17 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
     """
 
     watch_attempted = anyio.Event()
+    refusals = 0
     quota_freed = False
     granted = event_source_binding.NativeNotifications
 
     def quota_limited_notifications(
         roots: tuple[NativeNotificationRoot, ...],
     ) -> NativeNotifications:
+        nonlocal refusals
         watch_attempted.set()
         if not quota_freed:
+            refusals += 1
             raise OSError(
                 errno.ENOSPC, "inotify watch quota reached", str(roots[0].host_path)
             )
@@ -996,8 +1008,8 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 "event.source_unavailable",
             )
             assert await _dashboard_source_runtime(host, context_id) == "unavailable"
-            # The subscribing inference ends; the unread source fact admits
-            # the next inference.
+            # The Agent has answered and holds nothing open but its watch: that
+            # it can see nothing any more admits the next inference.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 2:
                     await anyio.sleep(0.05)
@@ -1005,6 +1017,16 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 root, context_id.root, "event.source_unavailable"
             )
             await _wait_for_idle_work(host, context_id, minimum_runs=2)
+            # Every further refusal belongs to the same episode: no retry tells
+            # the Agent again or starts another inference.
+            refused = refusals
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while refusals < refused + 2:
+                    await anyio.sleep(0.05)
+            assert _committed_source_facts(root, context_id.root) == (
+                "event.source_unavailable",
+            )
+            assert len(_admitted_wakes(root, context_id.root)) == 2
 
             quota_freed = True
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
