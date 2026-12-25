@@ -79,7 +79,6 @@ class TelegramPhone(Phone):
         self._files: dict[str, bytes] = {}
         self.pressed: list[str] = []
         self._refuse_send = False
-        self._taken = 0
 
     def answer(self, request: VendorRequest) -> VendorReply:
         if request.path.startswith(f"/file/bot{self.token}/"):
@@ -110,21 +109,12 @@ class TelegramPhone(Phone):
         with self.changed:
             self._refuse_send = True
 
-    async def delivered(self) -> None:
-        """Wait until the bot has confirmed everything written here."""
-
-        async def confirmed() -> bool | None:
-            return self._taken > int(str(self._updates[-1]["update_id"])) or None
-
-        await self.person.until(confirmed, "the message taken", context=self.agent)
-
     def _result(self, method: str, request: VendorRequest) -> object:
         if method == "getMe":
             return {"id": 123456, "is_bot": True, "username": "perdura_test_bot"}
         if method == "getUpdates":
             offset = int(request.query["offset"])
             with self.changed:
-                self._taken = offset
                 self.changed.wait_for(
                     lambda: any(
                         int(str(row["update_id"])) >= offset for row in self._updates

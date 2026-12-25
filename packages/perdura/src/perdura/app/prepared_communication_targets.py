@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
+from urllib.parse import urlencode
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
@@ -41,6 +42,7 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_definitions import continued_inference
@@ -62,6 +64,7 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     InstanceId,
+    MessageId,
     OperationId,
     PluginName,
     RunId,
@@ -265,6 +268,15 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
+@dataclass(frozen=True)
+class RequesterNotice:
+    """What one chat is told of an approval that waits on the Dashboard."""
+
+    channel_id: ChannelId
+    target: DirectDeliveryTarget
+    text: str
+
+
 # The execution whose requester is asked: a Run, or the Inference that
 # submitted the code that asks.
 ApprovalAsker = RunId | ContextInferenceOrigin
@@ -274,6 +286,10 @@ class RequesterApprovalTargets(Protocol):
     async def prepare(
         self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
     ) -> PreparedRequesterApprovalRoute | None: ...
+
+    async def notices(
+        self, state: ContextState, asker: ApprovalAsker, request_message_id: MessageId
+    ) -> tuple[RequesterNotice, ...]: ...
 
 
 def _inputs_read_by(
@@ -351,10 +367,8 @@ def _asking_inputs(
 ) -> tuple[RunCommunicationOrigin, tuple[InboxEntry, ...]] | None:
     """The message this work answers, and every input that asked for the work.
 
-    A message is the request of the Inference it opens; what the Agent's own
-    earlier work reports beside it asks for nothing. An Inference that only
-    such a report opened goes on with that work, so whoever asked for the work
-    asks still.
+    A report of the Agent's own earlier work may lead to more of that work, so
+    whoever asked for the work asks still, also beside a message.
     """
 
     origin: RunCommunicationOrigin | None = None
@@ -374,17 +388,26 @@ def _asking_inputs(
             earlier = _inference_carried_on(state, item)
             if earlier is None:
                 asked.append(item)
-            elif current.communication_origin is None:
+            else:
                 pending.append(earlier)
     if origin is None or origin.source_context_id != state.record.context_id:
         return None
     return origin, tuple(asked)
 
 
-def requester_approval_source(
-    state: ContextState, asker: ApprovalAsker
-) -> tuple[ChannelId, CommunicationEndpoint] | None:
-    """The one person's conversation that asked for this work, when it is proven."""
+@dataclass(frozen=True)
+class _Request:
+    """The message some work answers, and the conversations that asked for it."""
+
+    message: PostedCommunicationMessage
+    answering: EndpointId
+    # None beside the conversations: an input that no conversation sent.
+    asked_in: frozenset[ChannelId | None]
+    inputs: tuple[InboxEntry, ...]
+
+
+def _request(state: ContextState, asker: ApprovalAsker) -> _Request | None:
+    """What asked for the work of this execution, when its inputs prove it."""
 
     context_id = state.record.context_id
     communication = state.communication
@@ -433,14 +456,29 @@ def requester_approval_source(
         or message.code_run_id is not None
     ):
         return None
-    channel_id = message.channel_id
     # The notice that an earlier send ended asks for nothing.
-    if {
-        (item.source_context_id, item.channel_id)
+    asking = tuple(
+        item
         for item in inputs
         if item.name not in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}
-    } - {(context_id, channel_id)}:
+    )
+    if any(item.source_context_id != context_id for item in asking):
         return None
+    return _Request(
+        message=message,
+        answering=answering,
+        asked_in=frozenset((message.channel_id, *(item.channel_id for item in asking))),
+        inputs=asking,
+    )
+
+
+def _external_sender(
+    state: ContextState, message: PostedCommunicationMessage, answering: EndpointId
+) -> CommunicationEndpoint | None:
+    """Who wrote this message, when a chat outside the Dashboard can be answered."""
+
+    communication = state.communication
+    channel_id = message.channel_id
     channel = channel_by_id(communication, channel_id)
     if channel is None or not channel.is_open:
         return None
@@ -471,7 +509,63 @@ def requester_approval_source(
         return None
     if not communication.is_member(channel_id, answering):
         return None
-    return channel_id, sender
+    return sender
+
+
+def requester_approval_source(
+    state: ContextState, asker: ApprovalAsker
+) -> tuple[ChannelId, CommunicationEndpoint] | None:
+    """The one person's conversation that asked for this work, when it is proven."""
+
+    request = _request(state, asker)
+    if request is None or len(request.asked_in) != 1:
+        return None
+    sender = _external_sender(state, request.message, request.answering)
+    return None if sender is None else (request.message.channel_id, sender)
+
+
+def chats_sharing_a_request(
+    state: ContextState, asker: ApprovalAsker
+) -> tuple[tuple[ChannelId, CommunicationEndpoint], ...]:
+    """The chats that asked for work which others may have asked for too.
+
+    Its approval belongs to the Dashboard; these chats are told so.
+    """
+
+    request = _request(state, asker)
+    if request is None or len(request.asked_in) == 1:
+        return ()
+    told: dict[ChannelId, CommunicationEndpoint] = {}
+    for item in request.inputs:
+        message = message_by_id(state.communication, item.source_message_id)
+        if message is None or message.channel_id in told:
+            continue
+        sender = _external_sender(state, message, request.answering)
+        if sender is not None:
+            told[message.channel_id] = sender
+    return tuple(told.items())
+
+
+def approval_location(dashboard_base_url: str, context_id: ContextId) -> str:
+    """Where a person finds the cards of this Context."""
+
+    return (
+        f"{dashboard_base_url.rstrip('/')}/dashboard/ui?"
+        + urlencode(
+            {"center": "work", "connection": "local", "context": str(context_id)}
+        )
+        if dashboard_base_url
+        else f"Dashboard workspace {context_id}"
+    )
+
+
+def approval_review_notice(location: str, request_message_id: str) -> str:
+    """What a chat that cannot collect an approval is told of it."""
+
+    return (
+        f"Review this request on its Dashboard card: {location}\n"
+        f"Request: {request_message_id}\n"
+    )
 
 
 @dataclass(frozen=True)
@@ -481,14 +575,36 @@ class CurrentRequesterApprovalTargets:
     configurations: ContextRuntimeQueries
     operations: IMOperationPort
     secret_backend: SecretOperationPort
+    dashboard_base_url: str
 
-    async def prepare(
-        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
-    ) -> PreparedRequesterApprovalRoute | None:
-        selected = requester_approval_source(state, asker)
-        if selected is None:
-            return None
-        channel_id, sender = selected
+    async def notices(
+        self, state: ContextState, asker: ApprovalAsker, request_message_id: MessageId
+    ) -> tuple[RequesterNotice, ...]:
+        """What each chat that shares this work is told of its approval."""
+
+        location = approval_location(self.dashboard_base_url, state.record.context_id)
+        notices = []
+        for channel_id, sender in chats_sharing_a_request(state, asker):
+            target = await self._target(state, sender)
+            if target is not None:
+                notices.append(
+                    RequesterNotice(
+                        channel_id=channel_id,
+                        target=target,
+                        text=(
+                            "Approval needed\n\n"
+                            + approval_review_notice(location, request_message_id)
+                            + "A chat reply does not grant authority."
+                        ),
+                    )
+                )
+        return tuple(notices)
+
+    async def _target(
+        self, state: ContextState, sender: CommunicationEndpoint
+    ) -> DirectDeliveryTarget | None:
+        """The current, authenticated account that reaches this person."""
+
         descriptor = sender.descriptor
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
@@ -497,7 +613,6 @@ class CurrentRequesterApprovalTargets:
             or descriptor.session is None
         ):
             raise ValueError("Canonical requester has no exact IM profile")
-        communication = state.communication
         configuration = await self.configurations.configuration_for_held(state)
         view = self.configurations.runtime_for(configuration)
         config_service = project_context_runtime_config(
@@ -538,6 +653,29 @@ class CurrentRequesterApprovalTargets:
             account_identity=identity.principal,
             service_identity=identity.service,
         )
+        return DirectDeliveryTarget(
+            endpoint_id=sender.endpoint_id,
+            provider_target=ImDeliveryTarget(
+                kind=DeliveryTargetKind.IM,
+                provider=descriptor.platform,
+                chat_id=descriptor.session,
+                profile_id=descriptor.profile_id,
+                profile_owner=owner,
+                binding=PreparedAccountDeliveryBinding(account=account),
+            ),
+        )
+
+    async def prepare(
+        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
+    ) -> PreparedRequesterApprovalRoute | None:
+        selected = requester_approval_source(state, asker)
+        if selected is None:
+            return None
+        channel_id, sender = selected
+        target = await self._target(state, sender)
+        if target is None:
+            return None
+        communication = state.communication
         if (
             not isinstance(reader.descriptor, ImEndpointDescriptor)
             or reader.descriptor.platform != DASHBOARD_PLATFORM
@@ -559,17 +697,7 @@ class CurrentRequesterApprovalTargets:
         return PreparedRequesterApprovalRoute(
             channel_id=channel_id,
             targets=(
-                DirectDeliveryTarget(
-                    endpoint_id=sender.endpoint_id,
-                    provider_target=ImDeliveryTarget(
-                        kind=DeliveryTargetKind.IM,
-                        provider=descriptor.platform,
-                        chat_id=descriptor.session,
-                        profile_id=descriptor.profile_id,
-                        profile_owner=owner,
-                        binding=PreparedAccountDeliveryBinding(account=account),
-                    ),
-                ),
+                target,
                 DirectDeliveryTarget(
                     endpoint_id=reader.endpoint_id,
                     provider_target=ImDeliveryTarget(

@@ -222,13 +222,14 @@ permission reasons.
 
 An approval is posted in the external conversation that asked for the work, so
 the person who wrote there answers it there; in every other case it is posted on
-the operator Channel alone. The message that opened the Inference is what asked.
-An Inference opened only by a report of the Agent's own earlier work (settled or
-still running code, a full context) goes on with that work, so the route follows
-the report back to the messages the work began with. Beside a message such a
-report asks for nothing, and the notice that a delivery ended never does.
-Messages of two conversations leave no single requester.
-`requester_approval_source` owns this rule.
+the operator Channel alone. The messages the Inference read are what asked. A
+report of the Agent's own earlier work (settled or still running code, a full
+context) may lead to more of that work, so it counts as the messages that work
+began with; the notice that a delivery ended asks for nothing. Work that more
+than one conversation may have asked for belongs to the operator Channel, and
+each external chat among them gets a text without buttons that names the card
+and its address, not what it asks. `requester_approval_source` and
+`chats_sharing_a_request` own this rule.
 
 ## Routing
 

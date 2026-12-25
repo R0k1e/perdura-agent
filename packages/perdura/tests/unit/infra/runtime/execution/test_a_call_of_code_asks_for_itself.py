@@ -63,6 +63,7 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -72,7 +73,9 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
 from perdura.primitive.identities import (
+    ChannelId,
     ContextId,
+    EndpointId,
     InstanceId,
     MessageId,
     OccurredAt,
@@ -203,6 +206,41 @@ async def test_a_card_without_a_run_needs_the_call_that_asks(
         decide_admit_permission_approval(
             command.model_copy(update=change(command)), before
         )
+
+
+async def test_a_notice_belongs_to_a_new_card_and_never_asks(tmp_path: Path) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    before = boundary.state
+    await _ask(boundary, executor)
+    (command,) = (
+        item.data
+        for item in boundary.commands
+        if item.name == ADMIT_PERMISSION_APPROVAL
+    )
+    assert isinstance(command, AdmitPermissionApproval)
+    elsewhere = command.post.model_copy(
+        update={
+            "message_id": MessageId("notice"),
+            "channel_id": ChannelId("elsewhere"),
+            "content": TextMessageContent(
+                kind=MessageContentKind.TEXT, text="It waits on the Dashboard."
+            ),
+        }
+    )
+    for refused in (
+        elsewhere.model_copy(update={"content": command.post.content}),
+        elsewhere.model_copy(update={"channel_id": command.post.channel_id}),
+        elsewhere.model_copy(update={"sender_endpoint_id": EndpointId("another")}),
+    ):
+        with pytest.raises(ContextCommandRefused, match="notice of a card"):
+            decide_admit_permission_approval(
+                command.model_copy(update={"notices": (refused,)}), before
+            )
+    # The card is there already: nobody is told of it a second time.
+    assert not decide_admit_permission_approval(
+        command.model_copy(update={"notices": (elsewhere,)}), boundary.state
+    )
 
 
 async def test_code_does_not_wait_on_the_card_of_a_run(tmp_path: Path) -> None:

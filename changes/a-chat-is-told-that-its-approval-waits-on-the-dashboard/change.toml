@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-chat-is-told-that-its-approval-waits-on-the-dashboard"
+
+[change.source]
+kind = "human_direction"
+summary = "Review of the chat approval fix: work that a chat message and a Dashboard request may both have asked for must not be approved in the chat."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The defects that the feature proof found are fixed before the core is replaced, each with the test that shows it."
+
+[change.contract]
+version = 1
+approved_base = "187d245ef623d5cec85d161e7e298b7e9df9680a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "When more than one conversation may have asked for the work, its approval is asked for on the Dashboard alone, and each chat among them is told that it waits there."
+acceptance = ["A chat message read beside the end of work from the Dashboard gets a notice without buttons, and the answer on the Dashboard lets the call run."]
+
+[change.contract.autonomy]
+allowed = ["Change how the requester of an approval is chosen and what a chat is told", "Change its tests"]
+requires_confirmation = ["A change of the public interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Follow every report of earlier work to its askers, and post a notice with the address of the card to the chats that share the work."

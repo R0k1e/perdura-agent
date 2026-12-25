@@ -13,7 +13,10 @@ from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import gateway_profile_id
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.app.prepared_communication_targets import requester_approval_source
+from perdura.app.prepared_communication_targets import (
+    chats_sharing_a_request,
+    requester_approval_source,
+)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -351,9 +354,15 @@ def test_native_requester_uses_only_its_exact_inference_claims(
 
 @pytest.mark.parametrize("carried_by", ("settlement", "reminder", "full context"))
 @pytest.mark.parametrize(
-    "opened_by", ("report", "report of two requests", "message beside the report")
+    "opened_by",
+    (
+        "report",
+        "report of two requests",
+        "message beside the report",
+        "message beside a report of other work",
+    ),
 )
-def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
+def test_a_report_of_earlier_work_is_asked_for_by_whoever_began_the_work(
     carried_by: str, opened_by: str
 ) -> None:
     state, old_id, endpoint, channel = _source()
@@ -385,8 +394,13 @@ def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
     def claimed(by: str) -> InputClaim:
         return InputClaim(kind=InputClaimKind.INFERENCE, consumer_id=by)
 
+    led = opened_by.startswith("message")
     report = MessageId("a-report")
-    first = admission("first", asked.message_id, asked).model_copy(
+    first = admission(
+        "first",
+        MessageId("an-earlier-request") if led else asked.message_id,
+        None if led else asked,
+    ).model_copy(
         update={
             "lifecycle": InferenceLifecycle(
                 phase=InferencePhase.SUCCEEDED,
@@ -395,7 +409,6 @@ def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
             )
         }
     )
-    led = opened_by == "message beside the report"
     later = (
         admission("later", asked.message_id, asked)
         if led
@@ -440,6 +453,14 @@ def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
             claimed_by=claimed("later" if led else "first"),
         ),
         inbox_entry(
+            MessageId("an-earlier-request"),
+            source_context_id=owner,
+            channel_id=channel
+            if opened_by != "message beside a report of other work"
+            else ChannelId("another-channel"),
+            claimed_by=claimed("first"),
+        ),
+        inbox_entry(
             report,
             source_context_id=owner,
             position=LogPosition(2),
@@ -448,7 +469,7 @@ def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
             body=body,
         ),
     ]
-    if opened_by != "report":
+    if opened_by == "report of two requests":
         entries.append(
             inbox_entry(
                 MessageId("another-request"),
@@ -478,6 +499,12 @@ def test_a_report_of_earlier_work_asks_only_when_nothing_else_does(
             "inbox": InboxState(entries=tuple(entries)),
         }
     )
+    alone = opened_by in {"report", "message beside the report"}
     assert requester_approval_source(state, later.origin) == (
-        None if opened_by == "report of two requests" else (channel, endpoint)
+        (channel, endpoint) if alone else None
+    )
+    # Work that others may have asked for too waits on the Dashboard, and the
+    # chat among them is told.
+    assert chats_sharing_a_request(state, later.origin) == (
+        () if alone else ((channel, endpoint),)
     )
