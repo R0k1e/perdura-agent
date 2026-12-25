@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "tests-wait-for-what-the-product-does"
+
+[change.source]
+kind = "agent_direction"
+summary = "Tests fail on Linux because of what they expect or how they wait: they script too few model turns for behavior the product has, read an outcome between two inferences, depend on a command installed on the machine, use a form of code the runtime no longer has, or bound a whole burst by a fixed time."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the correction of these tests in one change without a change to the product. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7b20e16cd6424c82ec817369f0330167fedf7d60" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each listed test states what the product does, on Linux and macOS."
+acceptance = ["A scripted model holds a turn for every inference the product starts and none for one it does not start.", "An outcome is read after the work that the script drives has stopped.", "A test decides for itself which commands the Host finds.", "A test whose last program fails on purpose says so."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A burst of many Contexts is given up only when it stops advancing."
+acceptance = ["The test that starts the burst waits while the burst advances and fails when it does not."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers"]
+requires_confirmation = ["Any change to the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct each test by its cause and run on macOS what macOS can run."
