@@ -14,8 +14,17 @@ import json
 from collections.abc import Callable
 from enum import StrEnum, unique
 
+from perdura.abi.context_observation import (
+    ContextSubscriptionObservation,
+    subscription_line,
+)
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    SubscriptionHoldReason,
+    SubscriptionId,
+)
 from perdura.kernel.communication.card_queries import approval_still_applies
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
@@ -31,6 +40,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
+from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -40,6 +50,7 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     NAMESPACE,
     NAMESPACE_VIEW,
+    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
 )
@@ -60,6 +71,7 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import (
     Keep,
+    clip_cell,
     fold_text,
     next_call,
     omission_comment,
@@ -71,6 +83,7 @@ INBOX_KIND = "inbox"
 WORK_ITEM_KIND = "work_item"
 RUNNING_CODE_KIND = "running_code"
 CARD_KIND = "card"
+SUBSCRIPTION_KIND = "subscription"
 NEEDS_DECISION_KIND = "needs_decision"
 VARIABLE_KIND = "variable"
 FUNCTION_KIND = "function"
@@ -99,6 +112,10 @@ def _excerpt_of(text: str, record_id: object) -> str:
 
 # What all variables may hold together, as in render_variables_section.
 _VARIABLES_CHAR_LIMIT = 8_000
+# Bounds for [Current state] subscription entries; events.list_subscriptions() has the rest.
+_SUBSCRIPTION_LIMIT = 24
+_SUBSCRIPTION_LINE_CHARS = 320
+_SUBSCRIPTIONS_CHAR_LIMIT = 4_000
 
 StateElement = Callable[["StateReading"], tuple[ContextEntry, ...]]
 
@@ -208,6 +225,7 @@ class StateReading:
         workspaces: tuple[WorkspaceReading, ...] = (),
         namespace: AgentDataPlaneNamespaceObservation | None = None,
         initial_workspace: WorkdirListing | None = None,
+        timezone_name: str | None = None,
     ) -> None:
         self.rows = rows
         self.now = now
@@ -215,6 +233,7 @@ class StateReading:
         self.workspaces = workspaces
         self.namespace = namespace
         self.initial_workspace = initial_workspace
+        self.timezone_name = timezone_name
 
 
 def _entry(
@@ -352,6 +371,98 @@ def card_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                 (str(message.message_id),),
             )
         )
+    return tuple(entries)
+
+
+def _pause_status_text(reason: SubscriptionHoldReason | None) -> str:
+    """Plain reason a subscription is held and how the Agent resumes it."""
+
+    if reason is SubscriptionHoldReason.CONSECUTIVE_FAILURES:
+        cause = "paused: consecutive failures"
+    elif reason is SubscriptionHoldReason.OUTCOME_UNKNOWN:
+        cause = "paused: unknown outcome"
+    elif reason is not None:
+        cause = f"paused: {reason.value}"
+    else:
+        cause = "paused"
+    return f"{cause}; resume with subscription.resume()"
+
+
+def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Bounded active and paused Agent subscriptions, read from Context rows."""
+
+    candidates: list[ContextEntry] = []
+    seen: set[SubscriptionId] = set()
+    for record in reading.rows.where(SUBSCRIPTION, "paused", "1"):
+        subscription = record.subscription
+        if (
+            subscription.origin is not EventSubscriptionOrigin.AGENT
+            or subscription.subscription_id in seen
+        ):
+            continue
+        seen.add(subscription.subscription_id)
+        paused_row = ContextSubscriptionObservation(
+            subscription_id=subscription.subscription_id,
+            source=subscription.source,
+            action=subscription.action,
+            notify=subscription.notify,
+            origin=subscription.origin,
+            fire_count=record.fire_count,
+            name=subscription.name,
+            next_fire_at=None,
+        )
+        summary = clip_cell(
+            subscription_line(paused_row, timezone_name=reading.timezone_name),
+            _SUBSCRIPTION_LINE_CHARS,
+            at_word=True,
+        )
+        candidates.append(
+            _entry(
+                f"sub:{subscription.subscription_id}",
+                SUBSCRIPTION_KIND,
+                f"{subscription.subscription_id} "
+                f"[{_pause_status_text(record.hold)}] {summary}",
+                (str(subscription.subscription_id),),
+            )
+        )
+    for row in active_agent_subscriptions(reading.rows):
+        if row.subscription_id in seen:
+            continue
+        seen.add(row.subscription_id)
+        summary = clip_cell(
+            subscription_line(row, timezone_name=reading.timezone_name),
+            _SUBSCRIPTION_LINE_CHARS,
+            at_word=True,
+        )
+        candidates.append(
+            _entry(
+                f"sub:{row.subscription_id}",
+                SUBSCRIPTION_KIND,
+                f"{row.subscription_id} {summary}",
+                (str(row.subscription_id),),
+            )
+        )
+    entries: list[ContextEntry] = []
+    used = 0
+    for index, entry in enumerate(candidates):
+        if len(entries) >= _SUBSCRIPTION_LIMIT or (
+            entries and used + len(entry.text) > _SUBSCRIPTIONS_CHAR_LIMIT
+        ):
+            omitted = len(candidates) - index
+            entries.append(
+                _entry(
+                    "subscriptions:omitted",
+                    SUBSCRIPTION_KIND,
+                    omission_comment(
+                        omitted,
+                        "subscriptions",
+                        next_call("await events.list_subscriptions()"),
+                    ),
+                )
+            )
+            break
+        used += len(entry.text)
+        entries.append(entry)
     return tuple(entries)
 
 
@@ -565,6 +676,7 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     work_item_entries,
     running_code_entries,
     card_entries,
+    subscription_entries,
     namespace_entries,
     workspace_directory_entries,
     initial_workspace_entries,
@@ -607,6 +719,7 @@ __all__ = [
     "NEEDS_DECISION_KIND",
     "ROUTED_KIND",
     "RUNNING_CODE_KIND",
+    "SUBSCRIPTION_KIND",
     "VARIABLE_KIND",
     "WORKSPACE_ENTRY_PREFIX",
     "WORKSPACE_FILES_KIND",
@@ -618,6 +731,7 @@ __all__ = [
     "WorkspaceStatus",
     "current_state_entries",
     "overridden",
+    "subscription_entries",
     "unanswered_cards",
     "workspace_reading",
 ]

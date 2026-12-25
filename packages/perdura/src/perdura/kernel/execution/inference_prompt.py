@@ -454,6 +454,9 @@ def render_inference_prompt(
             if not maintenance and is_first_inference(rows, current_inference)
             else None
         ),
+        timezone_name=(
+            None if facts.plane is None else facts.plane.timezone_policy.user_timezone
+        ),
     )
     current_state = overridden(
         current_state_entries(reading), view.head.state_overrides
