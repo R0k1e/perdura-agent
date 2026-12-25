@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import pytest
 from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
 from perdura.infra.runtime.source_retries import WORKED_SECONDS, SourceRetries
+from perdura.infra.temporal import render_utc_iso_timestamp
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 
 pytestmark = pytest.mark.contract_family("runtime.events")
@@ -20,6 +21,9 @@ class _Clock:
         monkeypatch.setattr(
             "perdura.infra.runtime.source_retries.anyio.current_time", lambda: self.now
         )
+        monkeypatch.setattr(
+            "perdura.infra.runtime.source_retries.time.time", lambda: self.now
+        )
 
 
 @pytest.fixture
@@ -32,6 +36,7 @@ class _Lived:
     pauses: list[float] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
     restored: list[str] = field(default_factory=list)
+    kept_back: list[int] = field(default_factory=list)
 
 
 def _cut_again_and_again(clock: _Clock, *, up_for: float, within: float) -> _Lived:
@@ -42,7 +47,8 @@ def _cut_again_and_again(clock: _Clock, *, up_for: float, within: float) -> _Liv
     while clock.now < end:
         pause = retries.failed()
         if (episode := retries.episode_to_tell()) is not None:
-            lived.unavailable.append(episode)
+            lived.unavailable.append(episode.episode_id)
+            lived.kept_back.append(episode.kept_back)
         lived.pauses.append(pause)
         clock.now += pause
         if (episode := retries.started()) is not None:
@@ -61,6 +67,11 @@ def test_a_connection_cut_every_few_minutes_is_back_at_once_and_told_rarely(
     assert set(lived.pauses) == {FIRST}
     assert len(lived.unavailable) <= DAY / LONGEST + 10
     assert len(lived.unavailable) < len(lived.pauses)
+    # Every outage is told, or counted in a later notice.
+    assert 0 <= len(lived.pauses) - len(lived.unavailable) - sum(lived.kept_back)
+    assert len(lived.pauses) - len(lived.unavailable) - sum(lived.kept_back) < (
+        LONGEST / up_for + 1
+    )
     # Whoever was told that it went away is told that it is back.
     assert lived.restored == lived.unavailable
 
@@ -106,7 +117,7 @@ def test_an_outage_that_lasts_is_told_although_the_last_notice_was_recent(
         clock.now += retries.failed()
     assert clock.now - kept_back_at <= 2 * LONGEST
     assert retries.episode_to_tell() is None
-    assert retries.started() == episode
+    assert retries.started() == episode.episode_id
 
 
 def test_a_source_that_goes_before_anybody_heard_it_is_back_is_in_the_same_episode(
@@ -117,11 +128,11 @@ def test_a_source_that_goes_before_anybody_heard_it_is_back_is_in_the_same_episo
     episode = retries.episode_to_tell()
 
     assert episode is not None
-    assert retries.started() == episode
+    assert retries.started() == episode.episode_id
     # The notice was cut off by the next failure.
     clock.now += LONGEST + retries.failed()
     assert retries.episode_to_tell() is None
-    assert retries.started() == episode
+    assert retries.started() == episode.episode_id
 
 
 def test_the_wait_for_a_retry_is_not_time_the_source_was_up(clock: _Clock) -> None:
@@ -133,3 +144,41 @@ def test_the_wait_for_a_retry_is_not_time_the_source_was_up(clock: _Clock) -> No
     retries.started()
     clock.now += WORKED_SECONDS - 1
     assert retries.failed() == 16 * FIRST
+
+
+def test_the_next_notice_says_how_many_outages_were_kept_back_and_since_when(
+    clock: _Clock,
+) -> None:
+    retries = SourceRetries()
+    began: list[float] = []
+    while True:
+        began.append(clock.now)
+        pause = retries.failed()
+        episode = retries.episode_to_tell()
+        if episode is not None and episode.kept_back > 1:
+            break
+        if episode is not None:
+            began.clear()
+        # A second failed attempt is the same outage.
+        clock.now += pause
+        clock.now += retries.failed()
+        retries.started()
+        retries.told_restored()
+        clock.now += WORKED_SECONDS
+
+    earlier = began[:-1]
+    assert episode.kept_back == len(earlier)
+    assert episode.kept_back_since == earlier[0]
+    since = render_utc_iso_timestamp(earlier[0])
+    assert episode.reason("closed") == (
+        f"{len(earlier)} outages since {since} went unreported; now: closed"
+    )
+
+    # Told once: the notice after it counts from there.
+    retries.started()
+    retries.told_restored()
+    clock.now += OBSERVER_RESTART_POLICY.stable_seconds
+    retries.failed()
+    following = retries.episode_to_tell()
+    assert following is not None
+    assert following.reason("closed") == "closed"

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Never
@@ -52,6 +52,7 @@ from perdura.app.provider_request import SendAttempt
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     IMAdapterRuntime,
 )
+from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.gateways import GatewayProfile, GatewayProfileId
@@ -850,6 +851,76 @@ async def test_an_explicit_connect_waits_for_a_starting_background_reconnect(
 
     assert receivers.max_in_flight == 1
     assert receivers.running == 0
+
+
+@dataclass
+class _ToldContexts:
+    """The notices a connection sent to its one Context."""
+
+    told: list[tuple[SourceHandling, str]] = field(default_factory=list)
+
+    async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
+        del profile
+        return (ContextId("ctx-1"),)
+
+    async def state_source(
+        self,
+        profile: GatewayProfile,
+        context_ids: tuple[ContextId, ...],
+        *,
+        handling: SourceHandling,
+        occurrence: str,
+        reason: str = "",
+    ) -> None:
+        del profile, context_ids, occurrence
+        self.told.append((handling, reason))
+
+
+@dataclass
+class _SecondNoticeWaits:
+    """Every retry comes at once; the notice due after the first one waits an hour."""
+
+    # In the order asked: retry; retry and notice; retry and notice.
+    answers: Iterator[float] = field(
+        default_factory=lambda: iter((0.0, 0.0, 3600.0, 0.0, 0.0))
+    )
+
+    def delay(self, count: int) -> float:
+        del count
+        return next(self.answers)
+
+
+@pytest.mark.anyio
+async def test_a_notice_tells_the_context_which_outages_it_did_not_hear_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "perdura.infra.runtime.source_retries.SOURCE_RETRY_BACKOFF",
+        _SecondNoticeWaits(),
+    )
+    contexts = _ToldContexts()
+    # The connection fails three times and then stays.
+    runtime = IMAdapterRuntime(
+        builder=_HeldReceivers(
+            released_builds=frozenset({1, 2, 3, 4}),
+            failing_builds=frozenset({1, 2, 3}),
+        ),
+        ingress=_NoIngress(),
+        source_failures=contexts,
+    )
+
+    async with runtime:
+        await runtime.connect(_HELD_PROFILE)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while len(contexts.told) < 4:
+                await anyio.sleep(0.01)
+
+    away, back = SourceHandling.UNAVAILABLE, SourceHandling.RESTORED
+    assert [handling for handling, _reason in contexts.told] == [away, back] * 2
+    first, second = (reason for handling, reason in contexts.told if handling is away)
+    assert "unreported" not in first
+    assert second.startswith("1 outage since ")
+    assert second.endswith(f" went unreported; now: {first}")
 
 
 @pytest.mark.anyio

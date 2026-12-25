@@ -2268,8 +2268,8 @@ class _Binding:
         if episode is not None:
             await self._state_file_source(
                 SourceHandling.UNAVAILABLE,
-                episode,
-                reason=f"the OS refused the file watch: {error}",
+                episode.episode_id,
+                reason=episode.reason(f"the OS refused the file watch: {error}"),
             )
         task_group = self._task_group
         if task_group is not None:

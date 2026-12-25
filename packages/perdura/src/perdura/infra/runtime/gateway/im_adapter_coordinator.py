@@ -1129,8 +1129,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                             profile,
                             contexts,
                             SourceHandling.UNAVAILABLE,
-                            episode,
-                            reason,
+                            episode.episode_id,
+                            episode.reason(reason),
                         )
                     await anyio.sleep(delay)
                     try:

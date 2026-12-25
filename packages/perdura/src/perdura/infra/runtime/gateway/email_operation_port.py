@@ -326,7 +326,10 @@ class StandardEmailOperationPort(EmailOperationPort):
                 episode = retries.episode_to_tell()
                 if episode is not None:
                     await self._state_source(
-                        live.connection, SourceHandling.UNAVAILABLE, episode, reason
+                        live.connection,
+                        SourceHandling.UNAVAILABLE,
+                        episode.episode_id,
+                        episode.reason(reason),
                     )
                 await anyio.sleep(delay)
                 try:

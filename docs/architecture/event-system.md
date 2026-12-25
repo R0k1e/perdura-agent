@@ -489,7 +489,9 @@ exactly one of three ways:
    minute is tried again after one second. Its notices are limited apart from
    that: until it has stayed up for the stable time of `ObserverRestartPolicy`,
    each further one waits longer after the last, and an outage that lasts is
-   stated once that wait is over (`infra/runtime/source_retries.py`).
+   stated once that wait is over. The next notice that is told names how many
+   outages were kept back and since when, so the Agent can check what it may
+   have missed; a restart counts afresh (`infra/runtime/source_retries.py`).
 
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
