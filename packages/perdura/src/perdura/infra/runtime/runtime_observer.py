@@ -13,8 +13,12 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.execution.namespace_generation import NamespaceGenerationFailure
-from perdura.primitive.identities import InferenceAddress, LogPosition
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    ContextInferenceOrigin,
+    inference_public_id,
+)
+from perdura.primitive.identities import ContextId, LogPosition
 from returns.result import Result, Success
 
 _DIAGNOSTIC_TRUNCATION_MARKER = "…[truncated]…"
@@ -69,7 +73,7 @@ class LogAdvanceObservation:
 
 
 class NamespaceGenerationObservation:
-    """Log optional namespace-generation failures without affecting execution."""
+    """Report a namespace that could not be saved, beside the failure itself."""
 
     def __init__(
         self,
@@ -79,16 +83,23 @@ class NamespaceGenerationObservation:
         self._sink = sink
         self._clock = clock
 
-    def publish(self, failure: NamespaceGenerationFailure) -> None:
+    def publish(
+        self,
+        error: Exception,
+        *,
+        context_id: ContextId,
+        code_run_id: CodeRunId,
+        origin: ContextInferenceOrigin | None,
+    ) -> None:
+        """Name the CodeRun and, when a model asked for it, its Inference."""
+
         logger.warning(
-            "Namespace generation write failed | context_id={} run_id={} step_id={} "
-            "step_terminal_message_id={} error_type={} reason={}",
-            failure.context_id,
-            failure.run_id,
-            failure.step_id,
-            failure.step_terminal_message_id,
-            failure.error_type,
-            failure.reason,
+            "Namespace generation write failed | context_id={} code_run_id={} "
+            "error_type={} reason={}",
+            context_id,
+            code_run_id,
+            type(error).__name__,
+            error,
         )
         _publish_best_effort(
             self._sink,
@@ -96,13 +107,11 @@ class NamespaceGenerationObservation:
                 severity=RuntimeDiagnosticSeverity.WARNING,
                 code=RuntimeDiagnosticCode.NAMESPACE_GENERATION_WRITE_FAILED,
                 occurred_at=self._clock(),
-                summary=_bounded_diagnostic_summary(
-                    failure.error_type,
-                    failure.reason,
-                ),
-                context_id=failure.context_id,
-                inference_id=InferenceAddress(str(failure.run_id)),
-                code_run_id=str(failure.step_id),
+                summary=_bounded_diagnostic_summary(type(error).__name__, str(error)),
+                context_id=context_id,
+                inference_id=None if origin is None else inference_public_id(origin),
+                operation_id=None if origin is None else origin.operation_id,
+                code_run_id=str(code_run_id),
             ),
             location="NamespaceGenerationObservation.publish",
         )

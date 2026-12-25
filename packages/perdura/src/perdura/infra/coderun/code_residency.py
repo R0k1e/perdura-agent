@@ -167,6 +167,7 @@ from perdura.infra.runtime.execution.run_sandbox_profile import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
+from perdura.infra.runtime.runtime_observer import NamespaceGenerationObservation
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
@@ -1616,6 +1617,7 @@ class _ResidentCodeRuns:
         execute: ResidentCodeRunExecutor,
         process: SandboxProcess,
         publication: NamespacePublication,
+        publication_failures: NamespaceGenerationObservation,
         contexts: ContextSupervisor,
         owner: ContextId,
         value_limit: int,
@@ -1634,6 +1636,7 @@ class _ResidentCodeRuns:
         self._execute = execute
         self._process = process
         self._publication = publication
+        self._publication_failures = publication_failures
         self._contexts = contexts
         self._owner = owner
         self._commit = Lock()
@@ -1681,12 +1684,21 @@ class _ResidentCodeRuns:
                         self._owner, lambda rows: rows.get(NAMESPACE, "singleton")
                     )
                     command_id = code_run_settlement_command_id(claim.claim_id)
-                    reference, manifest = await self._publication.publish(
-                        self._process.dump_current_task_namespace,
-                        owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
-                        command_id=command_id,
-                        terminal_message_id=derive_message_id(command_id, 0),
-                    )
+                    try:
+                        reference, manifest = await self._publication.publish(
+                            self._process.dump_current_task_namespace,
+                            owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
+                            command_id=command_id,
+                            terminal_message_id=derive_message_id(command_id, 0),
+                        )
+                    except Exception as error:
+                        self._publication_failures.publish(
+                            error,
+                            context_id=self._owner,
+                            code_run_id=claim.code_run_id,
+                            origin=origin,
+                        )
+                        raise
                     bindings = manifest.handle_bindings
                     settlement = settlement.model_copy(
                         update={
@@ -2314,6 +2326,7 @@ class ContextCodeRuntimeFactory:
                 ),
                 process,
                 publication,
+                NamespaceGenerationObservation(runtime.diagnostics, runtime.clock),
                 runtime.contexts,
                 owner,
                 runtime.security.max_var_value_len,

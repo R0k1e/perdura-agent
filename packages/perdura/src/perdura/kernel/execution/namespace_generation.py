@@ -669,19 +669,6 @@ class NamespaceGenerationStore(Protocol):
         ...
 
 
-class NamespaceGenerationFailure(BaseModel):
-    """Typed observation of an optional cache attempt that did not persist."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_terminal_message_id: MessageId
-    error_type: str
-    reason: str
-
-
 __all__ = [
     "NAMESPACE_GENERATION_FORMAT_ID",
     "NAMESPACE_GENERATION_FORMAT_REVISION",
@@ -697,7 +684,6 @@ __all__ = [
     "NamespaceGenerationCorrupt",
     "NamespaceGenerationDiskManifest",
     "NamespaceGenerationError",
-    "NamespaceGenerationFailure",
     "NamespaceGenerationManifest",
     "NamespaceGenerationPayload",
     "NamespaceGenerationRead",
