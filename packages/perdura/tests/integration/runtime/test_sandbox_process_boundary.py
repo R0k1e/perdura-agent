@@ -1779,7 +1779,8 @@ async def test_a_death_between_turns_names_the_code_that_ran_last(
     sandbox = await _live_sandbox(root, process_registry)
     sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     core_dump_root(root / "runtime", _TASK_ID).mkdir(parents=True)
-    # The code that started first runs last: the second only wakes it and waits.
+    # The second code only wakes the first and waits, so the first runs last. The
+    # two start in no promised order: the second waits until the first can be woken.
     sources = {
         "resumed-last": """\
 import asyncio
@@ -1793,6 +1794,9 @@ asyncio.get_running_loop().call_soon(
 await asyncio.Event().wait()
 """,
         "started-last": """\
+import asyncio
+while "woken" not in globals():
+    await asyncio.sleep(0.01)
 woken.set()
 await asyncio.Event().wait()
 """,
