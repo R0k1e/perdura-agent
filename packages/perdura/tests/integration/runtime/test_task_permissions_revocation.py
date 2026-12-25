@@ -8,10 +8,16 @@ inheritance before and after revocation.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
+import socket
+import sqlite3
 import tempfile
+import threading
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing
 from pathlib import Path
 
 import anyio
@@ -47,12 +53,18 @@ from perdura.abi.plugin.events import (
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.api.http.deps import HostServerState
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.record_payload import pack_record_payload
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANT_REVOKED,
+    CONTEXT_WORKSPACE_GRANTED,
+)
+from perdura.primitive.identities import ContextId, LogPosition
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -954,3 +966,381 @@ async def test_listing_task_permissions_does_not_wake_idle_or_asleep_context(
                 assert residency.opened[ws_id] == 0
                 assert await inferences(host, ws_id) == inferences_before
                 assert inference.request_count == requests_before
+
+
+async def test_card_answer_for_task_and_revocation_lets_the_later_act_win(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "answer-vs-revoke-race"
+    with CountingOrigin() as origin:
+        entry = AlwaysAllowEntry(
+            kind=EscalationKind.NETWORK,
+            target=f"{origin.host}:{origin.port}",
+        ).model_dump(mode="json")
+        with QueuedInferenceServer(["Noted."] * 12) as inference:
+            await configure_local_provider(root, inference.port, monkeypatch)
+            inference.answer_when(
+                "order-1-grant",
+                execute_python_turn(
+                    "Fetch twice in one run.",
+                    _fetch(origin.base_url, "/order1-a")
+                    + _fetch(origin.base_url, "/order1-b")
+                    + return_expression("'order1'"),
+                ),
+            )
+            inference.answer_when(
+                "order-2-after-replay",
+                execute_python_turn(
+                    "Fetch after revoke and replay.",
+                    _fetch(origin.base_url, "/order2") + return_expression("'order2'"),
+                ),
+            )
+            inference.answer_when(
+                "order-3-after-race",
+                execute_python_turn(
+                    "Fetch after concurrent race.",
+                    _fetch(origin.base_url, "/order3") + return_expression("'order3'"),
+                ),
+            )
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                workspace_id = await _open_workspace(
+                    host, "Race between card answer and revoke", "race-ws"
+                )
+
+                # Order 1: revoke while the card is open, then answer for_task.
+                # The later act (for_task) wins.
+                await post_directed_message(host, workspace_id, "order-1-grant")
+                asked_1 = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_has_unanswered,
+                    what="first card for order 1",
+                )
+                [card_1] = _cards(asked_1)
+                early_revoke = await _revoke_task_permission(
+                    host, workspace_id, entry, "revoke-before-card-1"
+                )
+                assert early_revoke["revoked"] is False
+                await _respond(host, workspace_id, card_1, "for_task")
+                await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 1
+                    and _idle(current)
+                    and parked(current),
+                    what="both fetches completing after revoke-then-answer",
+                )
+                assert origin.paths == ["/order1-a", "/order1-b"]
+                listed_1 = await _list_task_permissions(host)
+                assert [group["context_id"] for group in listed_1["contexts"]] == [
+                    workspace_id
+                ]
+
+                # Order 2: revoke after for_task, then replay the same for_task
+                # answer idempotently. Revocation wins and replay must not
+                # resurrect the grant in Host memory.
+                after_revoke = await _revoke_task_permission(
+                    host, workspace_id, entry, "revoke-after-card-1"
+                )
+                assert after_revoke["revoked"] is True
+                await _respond(host, workspace_id, card_1, "for_task")
+                assert (await _list_task_permissions(host))["contexts"] == []
+
+                await post_directed_message(host, workspace_id, "order-2-after-replay")
+                asked_2 = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(_cards(current)) >= 2,
+                    what="second card proving revocation held after answer replay",
+                )
+                card_2 = _cards(asked_2)[-1]
+
+                # Order 3: concurrent card answer for_task and revocation race.
+                # Whichever fact committed later in the Context log wins.
+                async with anyio.create_task_group() as task_group:
+                    task_group.start_soon(
+                        _respond, host, workspace_id, card_2, "for_task"
+                    )
+                    task_group.start_soon(
+                        _revoke_task_permission,
+                        host,
+                        workspace_id,
+                        entry,
+                        "concurrent-race-revoke",
+                    )
+
+                await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) >= 2
+                    and _idle(current)
+                    and parked(current),
+                    what="second code run settling after concurrent race",
+                )
+                granted_facts = await state.services.runtime.contexts.read_by_name(
+                    ContextId(workspace_id),
+                    CONTEXT_WORKSPACE_GRANTED,
+                    after=LogPosition(0),
+                    limit=100,
+                )
+                revoked_facts = await state.services.runtime.contexts.read_by_name(
+                    ContextId(workspace_id),
+                    CONTEXT_WORKSPACE_GRANT_REVOKED,
+                    after=LogPosition(0),
+                    limit=100,
+                )
+                last_granted_pos = max(pos for pos, _, _ in granted_facts)
+                last_revoked_pos = max(pos for pos, _, _ in revoked_facts)
+                grant_won = last_granted_pos > last_revoked_pos
+
+                listed_after_race = await _list_task_permissions(host)
+                if grant_won:
+                    assert [
+                        group["context_id"] for group in listed_after_race["contexts"]
+                    ] == [workspace_id]
+                else:
+                    assert listed_after_race["contexts"] == []
+
+                await post_directed_message(host, workspace_id, "order-3-after-race")
+                if grant_won:
+                    ended_3 = await wait_for_context_state(
+                        state,
+                        context_id=workspace_id,
+                        predicate=lambda current: len(current.code_run_ends) >= 3
+                        and _idle(current)
+                        and parked(current),
+                        what="third fetch succeeding without a card when answer won",
+                    )
+                    assert len(_cards(ended_3)) == 2
+                    assert "/order3" in origin.paths
+                else:
+                    asked_3 = await wait_for_context_state(
+                        state,
+                        context_id=workspace_id,
+                        predicate=lambda current: len(_cards(current)) >= 3,
+                        what="third fetch asking again when revoke won",
+                    )
+                    assert len(_cards(asked_3)) == 3
+
+
+class _HoldingOrigin:
+    """Local origin answering /grant over HTTP and holding /hold open until EOF."""
+
+    def __init__(self, *, host: str = "0.0.0.0") -> None:
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind((host, 0))
+        self._listener.listen(8)
+        self.host = host
+        self.port = int(self._listener.getsockname()[1])
+        self.base_url = f"http://{self.host}:{self.port}"
+        self.connected = threading.Event()
+        self.disconnected = threading.Event()
+        self._stop = threading.Event()
+        self._sockets: list[socket.socket] = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> _HoldingOrigin:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._listener.close()
+        for sock in list(self._sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+        self._thread.join(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _addr = self._listener.accept()
+            except OSError:
+                break
+            self._sockets.append(conn)
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            data = conn.recv(4096)
+            if data.startswith(b"GET /hold "):
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello")
+                self.connected.set()
+                while not self._stop.is_set():
+                    chunk = conn.recv(64)
+                    if not chunk:
+                        self.disconnected.set()
+                        break
+                return
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+        except OSError:
+            if self.connected.is_set():
+                self.disconnected.set()
+        finally:
+            conn.close()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the loopback server host and port are quoted into this sleep-with-connection program.",
+)
+def _hold_open_connection_and_sleep(host: str, port: int) -> str:
+    base_url = f"http://{host}:{port}"
+    return (
+        f'page = await web.request("GET", {base_url + "/grant"!r})\n'
+        'assert page["status_code"] == 200, page\n'
+        f'held = web.request("GET", {base_url + "/hold"!r}, timeout=300)\n'
+        "import asyncio\n"
+        "await asyncio.sleep(300)\n"
+    )
+
+
+async def test_revoked_network_task_permission_closes_open_connection_while_code_sleeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "open-conn-revoke"
+    with _HoldingOrigin() as origin:
+        with QueuedInferenceServer(["Noted."] * 6) as inference:
+            await configure_local_provider(root, inference.port, monkeypatch)
+            inference.answer_when(
+                "open-and-sleep",
+                execute_python_turn(
+                    "Get grant, open a connection, and sleep.",
+                    _hold_open_connection_and_sleep(origin.host, origin.port),
+                ),
+            )
+            inference.answer_when(
+                "fetch-after-close",
+                execute_python_turn(
+                    "Try again after revoke.",
+                    _fetch(origin.base_url, "/after") + PARK_PROGRAM,
+                ),
+            )
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                workspace_id = await _open_workspace(
+                    host, "Open connection revoke workspace", "open-conn-ws"
+                )
+                await post_directed_message(host, workspace_id, "open-and-sleep")
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_has_unanswered,
+                    what="card for the holding origin",
+                )
+                await _respond(host, workspace_id, _cards(asked)[-1], "for_task")
+
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not origin.connected.is_set():
+                        current = await view_context(
+                            state.services.runtime, ContextId(workspace_id)
+                        )
+                        assert not current.code_run_ends, (
+                            f"CodeRun ended before opening /hold: {current.code_run_ends}"
+                        )
+                        await anyio.sleep(0.02)
+
+                entry = AlwaysAllowEntry(
+                    kind=EscalationKind.NETWORK,
+                    target=f"{origin.host}:{origin.port}",
+                ).model_dump(mode="json")
+                receipt = await _revoke_task_permission(
+                    host, workspace_id, entry, "revoke-sleeping-conn"
+                )
+                assert receipt["revoked"] is True
+
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not origin.disconnected.is_set():
+                        await anyio.sleep(0.02)
+
+                cancelled = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 1
+                    and _idle(current),
+                    what="sleeping code cancelled after revoke",
+                )
+                assert cancelled.code_run_ends[0].outcome is CodeRunOutcome.CANCELLED
+
+                await post_directed_message(host, workspace_id, "fetch-after-close")
+                asked_again = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(_cards(current)) >= 2,
+                    what="second card after open connection was revoked",
+                )
+                assert len(_cards(asked_again)) == 2
+
+
+_RELEASED_TWO_STEPS = (
+    Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1/two_steps"
+)
+
+
+async def test_upgraded_released_store_lists_workspace_grants_with_unknown_time_and_revokes_them(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "released-workspace-grants"
+    shutil.copytree(_RELEASED_TWO_STEPS / "instance", root)
+    identities = json.loads(
+        (_RELEASED_TWO_STEPS / "identities.json").read_text(encoding="utf-8")
+    )
+    context_id = str(identities["context_id"])
+    legacy_entry = AlwaysAllowEntry(
+        kind=EscalationKind.NETWORK,
+        target="legacy.example.test:443",
+    ).model_dump(mode="json")
+    body = json.dumps({"entries": [legacy_entry]}, sort_keys=True)
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    store_path = context_store_path(root, ContextId(context_id))
+    with closing(sqlite3.connect(store_path)) as connection:
+        (position,) = connection.execute(
+            "SELECT position FROM actor_state_root WHERE singleton = 1"
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO actor_state_partition (partition, record_count, last_changed_position) "
+            "VALUES (?, ?, ?)",
+            ("context.workspace_grants", 1, position),
+        )
+        connection.execute(
+            "INSERT INTO actor_state_record "
+            "(partition, record_key, ordinal, payload_json, payload_sha256, last_changed_position) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "context.workspace_grants",
+                "singleton",
+                0,
+                pack_record_payload(body),
+                digest,
+                position,
+            ),
+        )
+        connection.commit()
+
+    async with open_lane_host(root) as host:
+        listed = await _list_task_permissions(host)
+        groups = listed["contexts"]
+        assert isinstance(groups, list) and len(groups) == 1
+        assert groups[0]["context_id"] == context_id
+        [item] = groups[0]["entries"]
+        assert item["entry"] == legacy_entry
+        assert item["granted_at"] is None
+
+        receipt = await _revoke_task_permission(
+            host, context_id, legacy_entry, "revoke-upgraded-legacy"
+        )
+        assert receipt["revoked"] is True
+        assert (await _list_task_permissions(host))["contexts"] == []
+
+    async with open_lane_host(root) as host:
+        assert (await _list_task_permissions(host))["contexts"] == []

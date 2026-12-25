@@ -436,6 +436,8 @@ class InteractionUseCases:
                 )
                 return receipt is not None
 
+            already_recorded = await recorded()
+
             async with saved_before_the_answer(
                 self._always_allow,
                 always_entries,
@@ -452,7 +454,8 @@ class InteractionUseCases:
                     ),
                 )
             if (
-                sandbox_entries
+                not already_recorded
+                and sandbox_entries
                 and isinstance(content.request, ApprovalRequest)
                 and isinstance(reply.response, ApprovalResponse)
                 and not (

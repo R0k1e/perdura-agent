@@ -46,6 +46,7 @@ _COPIED = {
     "secret_disablement": "context.secret_disablement",  # pragma: allowlist secret
     "permission_rule": "context.permission_rule",
     "resource_grant": "context.resource_grant",
+    "workspace_grants": "context.workspace_grants",
     "namespace": "context.namespace_head",
     "endpoint": "context.communication_endpoint",
     "channel": "context.communication_channel",
