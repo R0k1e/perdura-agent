@@ -120,6 +120,20 @@ A reply routed to a lost owner is recorded as refused with the cause. A
 settled delegation reads its owner again while that owner is open, or after its
 metadata changed, to record a later end of a reopened item.
 
+What one Agent sends another is delivered by one commit in the store of the
+receiver. That commit holds the message and its input, so it is also the only
+record of the delivery: no Operation or queue stands beside it. A message in a
+Channel of the sender is owed until the receiver holds it, and what is owed is
+found by asking the receiver, on each advance of the sender and at Host start.
+The commit has an identity derived from the message and its receiver, so asking
+again repeats nothing. Messages of one Channel are handed over in its order.
+
+A Host lost before that commit delivers after its next start; one lost after it
+does not deliver again, and the input wakes its receiver once. A `send` straight
+into the Channel of a child Agent is that commit itself. When the Host is lost
+around it, the call of the sender ends with an unknown outcome and the Runtime
+does not send again.
+
 When an Agent is idle -- no running code, no pending input, no declared
 wait -- while its own WorkItems are open, the Runtime reminds it once and
 lists them.

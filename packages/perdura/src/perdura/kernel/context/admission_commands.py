@@ -445,13 +445,15 @@ def _skills(
     selected: tuple[InitialRunSkill | ExecutionSkillPin, ...] = (
         tx.context.creation_skills if last is None else last.effective_skills
     )
+    # A creation that perdura-agent 0.1.4 or older accepted may name one twice.
+    once = {item.name: item for item in selected}
     return tuple(
         ExecutionSkillPin(
             plugin_name=item.plugin_name,
             name=item.name,
             activation_message_id=data.message_id,
         )
-        for item in sorted(selected, key=lambda skill: skill.name)
+        for item in sorted(once.values(), key=lambda skill: skill.name)
         if skill_is_effective(data.configuration, item.plugin_name, item.name)
     )
 

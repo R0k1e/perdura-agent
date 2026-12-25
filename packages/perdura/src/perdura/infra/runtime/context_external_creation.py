@@ -1,5 +1,6 @@
 """Provision an operator workspace before activating its first actionable input."""
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -127,6 +128,15 @@ def creation_profile_binding(intent: ContextProvisioningIntent) -> SecretBinding
     )
 
 
+def _require_each_skill_once(names: tuple[str, ...]) -> None:
+    repeated = sorted(name for name, count in Counter(names).items() if count > 1)
+    if repeated:
+        raise ValueError(
+            f"skill_eager_activation names a Skill more than once: "
+            f"{', '.join(repeated)}. Name each Skill once."
+        )
+
+
 @dataclass(frozen=True)
 class LocalExternalContextCreation:
     directory: Callable[[], ContextDirectory]
@@ -189,6 +199,7 @@ class LocalExternalContextCreation:
                         )
                     intent = retained.intent
                 else:
+                    _require_each_skill_once(request.spec.skill_eager_activation)
                     admitted = self.folders.admit_requested(request.spec.folder)
                     if isinstance(admitted, Failure):
                         return Failure(admitted.failure())

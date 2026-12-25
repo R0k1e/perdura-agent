@@ -207,44 +207,6 @@ def unattachable_show_text(media_type: str) -> str:
     )
 
 
-def is_unattachable_show_result(value: object) -> bool:
-    """True when a show dict is the unattachable sentence and not a text file."""
-    if not isinstance(value, dict):
-        return False
-    media_type = value.get("media_type")
-    text = value.get("text")
-    if (
-        not isinstance(media_type, str)
-        or media_type.startswith("text/")
-        or not isinstance(text, str)
-        or text != unattachable_show_text(media_type)
-    ):
-        return False
-    presented = value.get("kind")
-    if presented is None:
-        presented = value.get("type")
-    return presented == "text"
-
-
-def is_directory_show_result(value: object) -> bool:
-    """True when a show dict is the one-level directory listing.
-
-    The listing is text and publishes no shown fact. Admission matches this
-    media type only, so a text file page is not admitted beside its fact.
-    """
-
-    if not isinstance(value, dict):
-        return False
-    if value.get("media_type") != DIRECTORY_SHOW_MEDIA_TYPE:
-        return False
-    if not isinstance(value.get("text"), str):
-        return False
-    presented = value.get("kind")
-    if presented is None:
-        presented = value.get("type")
-    return presented == "text"
-
-
 def _unattachable_show_dict(
     *,
     media_type: str,

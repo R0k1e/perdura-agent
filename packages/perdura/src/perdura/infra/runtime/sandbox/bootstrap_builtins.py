@@ -565,7 +565,7 @@ async def invoke_visible_tool_async(
             strip_implementation_traceback(exc)
             raise
         except BaseException:
-            # Control-flow signals (e.g. SuspendSignal) unwind the step: they are
+            # Control-flow signals (e.g. StepDeadlineExceeded) unwind the step: they are
             # not a call outcome, so neither plane records one.
             signal_exit = True
             raise

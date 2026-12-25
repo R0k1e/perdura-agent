@@ -202,14 +202,6 @@ class ContextFilesystemProjection(BaseModel):
             requested_path=requested_path, root=root, source=candidate, access=access
         )
 
-    def resolve_path(
-        self,
-        requested_path: Path,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-    ) -> Path:
-        return self.resolve(requested_path, required_access=required_access).source
-
 
 class ContextFilesystemRoots(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

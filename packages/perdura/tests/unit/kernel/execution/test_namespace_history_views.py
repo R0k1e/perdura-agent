@@ -11,6 +11,7 @@ import builtins
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.abi.plugin.media import MediaPresentationKind
 from perdura.abi.plugin.media_capabilities import (
     MediaCapability,
@@ -43,7 +44,7 @@ def _declared_handle_classes() -> None:
         WorkItemHandle,
         PackagesHandle,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 def _namespace(workdir: Path) -> TaskExecutionNamespace:
