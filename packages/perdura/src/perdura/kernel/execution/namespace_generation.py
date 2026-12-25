@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Callable, Iterator
+import pickle
+from collections.abc import Callable, Iterator, Mapping
 from enum import StrEnum, unique
 from hashlib import sha256
 from pickle import PickleBuffer
+from types import MappingProxyType
 from typing import Annotated, BinaryIO, NewType, Protocol, Self
 
 import cloudpickle
@@ -109,9 +111,188 @@ def dump_namespace_recording_memo(
     return pickler.memo.copy()
 
 
+_MOVED_NAMESPACE_GLOBALS: Mapping[tuple[str, str], tuple[str, str]] = MappingProxyType(
+    {
+        (
+            "perdura.kernel.context.code_run_state",
+            "CodeDecisionRequest",
+        ): (
+            "perdura.kernel.context.code_run_primitives",
+            "CodeDecisionRequest",
+        ),
+        (
+            "perdura.kernel.context.code_run_state",
+            "CodeRunStopPoint",
+        ): (
+            "perdura.kernel.context.code_run_primitives",
+            "CodeRunStopPoint",
+        ),
+        (
+            "perdura.kernel.context.code_run_state",
+            "NeedsDecision",
+        ): (
+            "perdura.kernel.context.code_run_primitives",
+            "NeedsDecision",
+        ),
+        (
+            "perdura.infra.runtime.instance_cache",
+            "CacheEntryLockTimeout",
+        ): (
+            "perdura.infra.runtime.cache_entry_lock",
+            "CacheEntryLockTimeout",
+        ),
+        (
+            "perdura.infra.runtime.instance_cache",
+            "hold_existing_cache_entry",
+        ): (
+            "perdura.infra.runtime.cache_entry_lock",
+            "hold_existing_cache_entry",
+        ),
+        (
+            "perdura.infra.persistence.context.layout",
+            "runtime_environment_root",
+        ): (
+            "perdura.abi.execution.workdir",
+            "runtime_environment_root",
+        ),
+        (
+            "perdura.infra.persistence.context.layout",
+            "writable_media_inputs_root",
+        ): (
+            "perdura.abi.execution.workdir",
+            "writable_media_inputs_root",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneBufferOverLimitOmission",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneBufferOverLimitOmission",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneFunction",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneFunction",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneHandleObservation",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneHandleObservation",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneHandleOperation",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneHandleOperation",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneNamespaceObservation",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneNamespaceObservation",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneUnserializableOmission",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneUnserializableOmission",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "AgentDataPlaneVariable",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "AgentDataPlaneVariable",
+        ),
+        (
+            "perdura.abi.notice.agent_context",
+            "CheckpointOmissionKind",
+        ): (
+            "perdura.abi.notice.data_plane_observation",
+            "CheckpointOmissionKind",
+        ),
+        (
+            "perdura.abi.execution.context_operations",
+            "ContextHostOperation",
+        ): (
+            "perdura.abi.execution.context_operation_names",
+            "ContextHostOperation",
+        ),
+        (
+            "perdura.abi.execution.run_owned_operations",
+            "OperationOperation",
+        ): (
+            "perdura.abi.execution.operation_names",
+            "OperationOperation",
+        ),
+        (
+            "perdura.abi.plugin.permission",
+            "PermissionLevel",
+        ): (
+            "perdura.abi.plugin.capability",
+            "PermissionLevel",
+        ),
+        (
+            "perdura.abi.plugin.permission",
+            "FilesystemObjectExtent",
+        ): (
+            "perdura.abi.plugin.capability",
+            "FilesystemObjectExtent",
+        ),
+        (
+            "perdura.abi.tool.handle_ready",
+            "HandleIdentityKind",
+        ): (
+            "perdura.abi.tool.handle_status",
+            "HandleIdentityKind",
+        ),
+        (
+            "perdura.abi.tool.catalog",
+            "reachable_handle_specs",
+        ): (
+            "perdura.abi.tool.surface_reachability",
+            "reachable_handle_specs",
+        ),
+        (
+            "perdura.abi.tool.catalog",
+            "absent_name_statement",
+        ): (
+            "perdura.abi.tool.surface_reachability",
+            "absent_name_statement",
+        ),
+    }
+)
+
+
+def resolve_moved_namespace_global(module: str, name: str) -> tuple[str, str]:
+    """Map an older persisted global ``(module, name)`` to its current home.
+
+    Namespaces persisted by earlier builds (including v0.1.4 and base commits
+    before lightweight sandbox module splits) name classes and functions by the
+    module they lived in when pickled. Relocating here keeps those stores
+    readable without keeping forwarding names or importing Host-only modules
+    into the sandbox process.
+    """
+
+    return _MOVED_NAMESPACE_GLOBALS.get((module, name), (module, name))
+
+
+class _NamespaceUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> object:
+        resolved_module, resolved_name = resolve_moved_namespace_global(module, name)
+        return super().find_class(resolved_module, resolved_name)
+
+
 def load_namespace(data: bytes) -> object:
     """Decode a Python graph inside the execution subprocess only."""
-    return cloudpickle.loads(data)
+    return _NamespaceUnpickler(io.BytesIO(data)).load()
 
 
 KernelBindingPath = tuple[str, ...]
@@ -711,4 +892,5 @@ __all__ = [
     "dump_namespace_recording_memo",
     "render_namespace_path",
     "resolve_kernel_binding",
+    "resolve_moved_namespace_global",
 ]
