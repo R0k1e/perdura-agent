@@ -7,18 +7,9 @@ from pathlib import Path
 import anyio
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_commands
-from helpers.context_execution import (
-    bind_responsible,
-    read_responsible,
-    responsible_descriptor,
-)
-from helpers.historical_step_commands import (
-    START_RUN,
-    RunOpeningFacts,
-    StartRun,
-    opening_brief_message_ids,
-)
+from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.instance_actor import running_instance
+from helpers.native_work import inference_admission
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -36,12 +27,16 @@ from perdura.infra.persistence.instance.store_layout import instance_message_log
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.commands import AdmitRun
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.commands import ADMIT_INFERENCE
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import (
-    ADMIT_RUN,
     context_message_definitions,
     select_context_resources,
+)
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
 )
 from perdura.kernel.context.lifecycle_commands import (
     FINALIZE_CONTEXT_CLOSE,
@@ -50,7 +45,7 @@ from perdura.kernel.context.lifecycle_commands import (
     RequestContextClose,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
@@ -60,7 +55,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
@@ -88,9 +82,7 @@ from perdura.kernel.resource.models import (
     ResourceScope,
     ResourceStoreLocator,
 )
-from perdura.kernel.run.commands import FailRun
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -223,70 +215,33 @@ async def _seed(
             await actor.ref.ask(
                 Command(
                     command_id=CommandId(f"admit-{run_id}"),
-                    name=ADMIT_RUN,
-                    data=AdmitRun(
-                        invocation=RunInvocation(
-                            context_id=context_id,
-                            run_id=run_id,
-                            operation_id=OperationId(f"invocation-{run_id}"),
-                        ),
-                        lineage=lineage,
-                        configuration=resolve_context(lineage),
-                        responsible=read_responsible(state),
-                        message_id=MessageId(f"admitted-{run_id}"),
-                        occurred_at=OccurredAt(1),
-                        source=source,
-                        system_recovery_ceiling=3,
-                    ),
-                ),
-                deadline=actor_test_deadline(),
-            )
-            await actor.ref.ask(
-                Command(
-                    command_id=CommandId(f"start-{run_id}"),
-                    name=START_RUN,
-                    data=StartRun(
-                        context_id=context_id,
-                        run_id=run_id,
-                        message_id=MessageId(f"started-{run_id}"),
-                        occurred_at=OccurredAt(2),
-                        source=source,
-                        opening_facts=RunOpeningFacts(),
-                        opening_brief_message_ids=opening_brief_message_ids(
-                            CommandId(f"start-{run_id}")
-                        ),
+                    name=ADMIT_INFERENCE,
+                    data=inference_admission(
+                        state, lineage, inference_id=OperationId(str(run_id))
                     ),
                 ),
                 deadline=actor_test_deadline(),
             )
             if include_work and run_id == run_ids[0]:
-                await _open_diagnostic_work(
-                    actor,
-                    context_id=context_id,
-                    run_id=run_id,
-                    source=source,
-                )
+                await _open_diagnostic_work(actor, context_id=context_id, run_id=run_id)
             if should_fail:
                 await actor.ref.ask(
                     Command(
                         command_id=CommandId(f"finish-{run_id}"),
-                        name="run.fail",
-                        data=FailRun(
+                        name=TERMINATE_INFERENCE,
+                        data=TerminateInference(
                             context_id=context_id,
-                            run_id=run_id,
-                            message_id=MessageId(f"finished-{run_id}"),
-                            occurred_at=OccurredAt(10),
-                            source=source,
-                            error=RunFailure(
+                            inference_id=OperationId(str(run_id)),
+                            phase=InferencePhase.FAILED,
+                            failure=RunFailure(
                                 category=ErrorCategory.SANDBOX_FAILED,
                                 developer=DeveloperDiagnostic(summary=failure_summary),
                                 agent_sentence="Diagnostic fixture completed",
                                 exit_code=1,
                             ),
-                            origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
-                            execution_evidence=StepExecutionEvidence(
-                                code_began=False, outcome_unknown_operation_ids=()
-                            ),
+                            message_id=MessageId(f"finished-{run_id}"),
+                            occurred_at=OccurredAt(10),
+                            source=source,
                         ),
                     ),
                     deadline=actor_test_deadline(),
@@ -326,7 +281,6 @@ async def _open_diagnostic_work(
     *,
     context_id: ContextId,
     run_id: RunId,
-    source: RuntimeMessageSource,
 ) -> None:
     work_item_id = WorkItemId("diagnostic-work")
     await actor.ref.ask(
@@ -642,5 +596,5 @@ def seed_canonical_context_tree(
         closed_run_id="closed-run",
         sibling_run_id="sibling-run",
         failure_message_id=f"finished-{failed_run_id}",
-        operation_id=f"invocation-{failed_run_id}",
+        operation_id=failed_run_id,
     )
