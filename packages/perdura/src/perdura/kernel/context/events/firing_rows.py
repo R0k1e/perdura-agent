@@ -469,7 +469,7 @@ def take_pending_firing(
     for firing in dispatchable_firings(tx):
         if (
             firing.subscription_id == submission.subscription_id
-            and submission.code_run_id in firing.code_run_ids
+            and submission.code_run_id == firing.code_run_id
             and submission.claimed_message_id == firing.claimed_message_id
         ):
             tx.delete(firing)

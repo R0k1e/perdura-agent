@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "code_run": PersistedStructure(
-        digest="29bf2f2a895249ba6c3b05195ebb5b9ded9ddb9dbfb62460c51a10db8633da2e"  # pragma: allowlist secret
+        digest="ede3402b652bc95abebd22497cb0606686f31ae3e090a5a980fc7bd9806e7bb9"  # pragma: allowlist secret
     ),
     "code_run_claim": PersistedStructure(
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret
@@ -25,13 +25,10 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("code_run.submitted"): PersistedStructure(
-        digest="88908117c8ef9b60fdbf74e3cd89c2a9c7d6ff9782ff617ed8dab3f5da0c63cd"  # pragma: allowlist secret
+        digest="5a0e756e5bbfd6da1d008615ca6dbab89e180737c5178d0de387ff1be057566a"  # pragma: allowlist secret
     ),
     MessageName("code_run.claimed"): PersistedStructure(
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret
-    ),
-    MessageName("code_run.released"): PersistedStructure(
-        digest="e9a82a528463df5e48c2abd2039ca2d434380b633172fbcb6b60325c6bb9cf76"  # pragma: allowlist secret
     ),
     MessageName("code_run.cancel_requested"): PersistedStructure(
         digest="eba68fceb40c13c56c770aacfd7c1f1ccdbba43e09f4c04ab56562c6e4a9e3b7"  # pragma: allowlist secret

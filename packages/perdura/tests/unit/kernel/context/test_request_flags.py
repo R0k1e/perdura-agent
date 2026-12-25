@@ -398,6 +398,7 @@ _FACTS = {
             },
             "input_message_id": "asked",
             "progress_chain": "chain",
+            "progress_limited": False,
             "maintenance_request_id": "maintain",
             "reason": "full",
         },

@@ -109,14 +109,11 @@ async def _fire(
     return pending
 
 
-async def _submit(
-    context: LivedContext, firing: PendingEventFiring, *, legacy: bool = False
-) -> CodeRunClaim:
+async def _submit(context: LivedContext, firing: PendingEventFiring) -> CodeRunClaim:
     """The code of a firing is submitted, and starts to run."""
 
-    modern_id, legacy_id = firing.code_run_ids
     return await context.runs(
-        str(legacy_id if legacy else modern_id),
+        str(firing.code_run_id),
         code=action_program(firing.action),
         subscription_id=firing.subscription_id,
         inputs=CodeRuntimePreparation(
@@ -174,8 +171,7 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         first = await _fire(context, "held", "first")
         await _settle(context, await _submit(context, first), CodeRunOutcome.SUCCEEDED)
         second = await _fire(context, "held", "second")
-        # Exercise the retained identity from before CodeRuns acquired short IDs.
-        running = await _submit(context, second, legacy=True)
+        running = await _submit(context, second)
         held = await _fire(context, "held", "third")
         await _settle(context, running, CodeRunOutcome.FAILED)
         assert (

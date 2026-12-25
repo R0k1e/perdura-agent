@@ -58,7 +58,6 @@ CANCEL_CODE_RUN = CommandName("code_run.cancel")
 END_INFERENCE = CommandName("inference.record_reply")
 RECORD_INFERENCE_REQUEST = CommandName("inference.record_request")
 END_FULL_INFERENCE = CommandName("inference.end_full")
-CODE_RUN_RELEASED = parse_message_name("code_run.released")
 CODE_RUN_SUBMITTED = parse_message_name("code_run.submitted")
 INFERENCE_ENDED = parse_message_name("inference.reply_recorded")
 INFERENCE_REQUEST_RECORDED = parse_message_name("inference.request_recorded")
@@ -201,19 +200,6 @@ class SubmitCodeRun(RecordCodeRunTransition):
 
 class ClaimCodeRun(RecordCodeRunTransition):
     claim: CodeRunClaim
-
-
-class CodeRunReleased(BaseModel):
-    """Historical: an inference stopped waiting for its CodeRun.
-
-    Earlier logs recorded the end of a code window this way; nothing records
-    it now, and replaying one changes nothing.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    code_run_id: CodeRunId
-    context_id: ContextId
 
 
 class CodeRunCancelRequested(BaseModel):

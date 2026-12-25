@@ -113,7 +113,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceExecution,
     InferencePhase,
-    code_run_id_forms,
+    code_run_id_of,
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -1033,7 +1033,7 @@ class ContextLanes:
                     isinstance(fired, EventFired)
                     and fired.subscription_id == submission.subscription_id
                     and submission.code_run_id
-                    in code_run_id_forms(event_code_command_id(message.meta.id))
+                    == code_run_id_of(event_code_command_id(message.meta.id))
                 ):
                     event = json.dumps(
                         event_task_argument(fired.source), ensure_ascii=False
@@ -1154,7 +1154,7 @@ class ContextLanes:
                 *map(str, subscription_ids),
             )
         )
-        code_run_id, _ = code_run_id_forms(command_id)
+        code_run_id = code_run_id_of(command_id)
         goal, submitted = await self._read(
             lambda rows: (
                 goal_revision(rows),
@@ -1198,7 +1198,7 @@ class ContextLanes:
         for fire, record in firings:
             subscription = record.subscription
             command_id = event_code_command_id(fire.message_id)
-            code_run_id, _ = fire.code_run_ids
+            code_run_id = fire.code_run_id
             program = action_program(fire.action)
             parsed = parse_agent_code(program)
             arguments = {"event": event_task_argument(fire.source)}

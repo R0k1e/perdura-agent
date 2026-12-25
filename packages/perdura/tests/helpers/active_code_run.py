@@ -18,7 +18,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSubmission,
-    code_run_id_forms,
+    code_run_id_of,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
@@ -69,7 +69,7 @@ async def admit_active_code(
     context_id = await create_native_context(opened, key=key)
     state = await view_context(opened.contexts, context_id)
     submit_id = CommandId(f"{context_id}:submit-code")
-    code_run_id, _ = code_run_id_forms(submit_id)
+    code_run_id = code_run_id_of(submit_id)
     submission = CodeRunSubmission(
         code_run_id=code_run_id,
         context_id=context_id,

@@ -427,6 +427,7 @@ async def test_maintenance_waits_for_code_unless_work_waits_for_it(
         inference_origin=_ended("first").origin,
         input_message_id=MessageId("input"),
         progress_chain="inference:first",
+        progress_limited=False,
         maintenance_request_id=asked,
         reason="Full",
     )

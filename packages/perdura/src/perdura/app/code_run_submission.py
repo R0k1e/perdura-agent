@@ -37,7 +37,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSubmission,
     ContextInferenceOrigin,
-    code_run_id_forms,
+    code_run_id_of,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.interrupted_request import OpenModelRequest
@@ -48,7 +48,6 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
-    message_id_forms,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.primitive.identities import (
@@ -364,19 +363,14 @@ async def read_model_inference(
 ) -> RecordedInference | None:
     command_id = _inference_submission_id(context_id, inference_id, turn)
     # An end or a request keys its Message by the command slot; a code submission by
-    # its CodeRun identity. Each is stored in the short form or, when recorded
-    # before it, in the long one.
-    message_id: MessageId | None = None
-    found: PositionedMessage | None = None
-    for slot in (command_id, CommandId(str(code_run_id_forms(command_id)[0]))):
-        for candidate in message_id_forms(slot, 0):
-            found = await reader.get_message(context_id, candidate)
-            if found is not None:
-                message_id = candidate
-                break
-        if found is not None:
-            break
-    if found is None or message_id is None:
+    # its CodeRun identity.
+    code_run_id = code_run_id_of(command_id)
+    found = await reader.get_message(
+        context_id, derive_message_id(command_id, 0)
+    ) or await reader.get_message(
+        context_id, derive_message_id(CommandId(str(code_run_id)), 0)
+    )
+    if found is None:
         return None
     fact = found[2].data
     if isinstance(fact, InferenceEnded):
@@ -403,7 +397,7 @@ async def read_model_inference(
         not isinstance(fact, CodeRunSubmitted)
         or fact.provider_completion is None
         or fact.context_id != context_id
-        or fact.code_run_id not in code_run_id_forms(command_id)
+        or fact.code_run_id != code_run_id
     ):
         raise ValueError("Recorded code submission does not match the inference")
     completion = ModelCompletion.model_validate(fact.provider_completion)
@@ -414,7 +408,7 @@ async def read_model_inference(
         completion=completion,
         receipt=CodeSubmissionReceipt(
             code_run_id=fact.code_run_id,
-            message_id=message_id,
+            message_id=found[2].meta.id,
             call_id=completion.tool_calls[0].call_id,
             wait_seconds=arguments.wait_seconds
             if fact.inference_turn is not None
@@ -470,9 +464,7 @@ async def record_inference_end(
         ),
         deadline=admission_deadline,
     )
-    if len(receipt.message_ids) != 1 or (
-        receipt.message_ids[0] not in message_id_forms(command_id, 0)
-    ):
+    if tuple(receipt.message_ids) != (message_id,):
         raise ValueError("Inference end returned another command's receipt")
 
 
@@ -655,7 +647,7 @@ async def submit_model_code(
 
     arguments: dict[str, object] = {}
     command_id = _inference_submission_id(context_id, inference_id, turn)
-    code_run_id = code_run_id_forms(command_id)[0]
+    code_run_id = code_run_id_of(command_id)
     not_cancelled = tuple(
         [
             cancelled
@@ -703,9 +695,7 @@ async def submit_model_code(
         ),
         deadline=admission_deadline,
     )
-    if len(receipt.message_ids) != 1 or (
-        receipt.message_ids[0] not in {message_id, *message_id_forms(command_id, 0)}
-    ):
+    if tuple(receipt.message_ids) != (message_id,):
         raise ValueError("Code submission returned another command's receipt")
     return CodeSubmissionReceipt(
         code_run_id=code_run_id,

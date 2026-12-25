@@ -76,20 +76,13 @@ CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
 
 
-def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
-    """Return the short CodeRun identity of a command and its pre-short form.
+def code_run_id_of(command_id: CommandId) -> CodeRunId:
+    """The identity of the CodeRun a command submits."""
 
-    A CodeRun submitted before the short form carries the command identity
-    itself; a retry or replay of it must keep resolving to that stored run.
-    """
-
-    return (
-        CodeRunId(
-            short_id_from_digest(
-                ObjectKind.CODE_RUN, sha256_hex(f"code-run\x00{command_id}")
-            )
-        ),
-        CodeRunId(str(command_id)),
+    return CodeRunId(
+        short_id_from_digest(
+            ObjectKind.CODE_RUN, sha256_hex(f"code-run\x00{command_id}")
+        )
     )
 
 
@@ -279,11 +272,8 @@ class InferenceContextFull(BaseModel):
     conversation_reply_to: MessageId | None = None
     # What the continuing inference counts its progress on.
     progress_chain: str = Field(min_length=1)
-    # Whether the chain closed its code tool before Maintenance. Earlier facts
-    # lack this verdict and the continuation reads it from the predecessor.
-    progress_limited: bool | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    # Whether the chain closed its code tool before Maintenance.
+    progress_limited: bool
     # The Maintenance it asks for, named by the inference's last model request:
     # this message is the input of the work, and Maintenance does not take it.
     maintenance_request_id: MessageId
@@ -331,39 +321,16 @@ class CodeRunSubmission(BaseModel):
     claimed_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # Historical: earlier logs stored whether the submitting inference waited
-    # inline. Ignored; the settlement decides it and records `claimed_inline`.
-    awaited_inline: bool = Field(default=False, exclude_if=lambda value: not value)
     # The turn of its inference's tool loop that called the code tool. None
     # for a submission that ended its inference.
     inference_turn: int | None = Field(default=None, ge=0)
     # Set once someone asked to cancel this CodeRun; the resident process
     # raises CancelledError in its tasks only.
     cancel_reason: str | None = Field(default=None, min_length=1, max_length=500)
-    # When the submission committed; absent from submissions committed before
-    # running CodeRuns showed their running time.
+    # When the submission committed; the commit states it in the row.
     submitted_at: OccurredAt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_retired_fields(cls, data: object) -> object:
-        # Submissions committed before CodeRuns lost their absolute deadline,
-        # and Maintenance code that read its revision from its arguments,
-        # still decode from history; neither field applies any more.
-        if isinstance(data, dict) and (
-            "deadline_at" in data or "maintenance_input" in data
-        ):
-            retired = data.get("maintenance_input") is not None
-            data = {
-                key: value
-                for key, value in data.items()
-                if key not in {"deadline_at", "maintenance_input"}
-            }
-            if retired:
-                data["maintenance"] = True
-        return data
 
     @property
     def origin(self) -> CodeRunOrigin:
@@ -600,22 +567,6 @@ class CodeRunSettlement(BaseModel):
     # Whether this settlement is an Inbox input for the model, decided once by
     # the wake table when the settlement commits.
     wakes: bool = False
-
-    @model_validator(mode="before")
-    @classmethod
-    def _derive_retired_wake(cls, data: object) -> object:
-        if isinstance(data, dict) and "maintenance_output" in data:
-            # Maintenance once returned its revision as the CodeRun's value.
-            data = {k: v for k, v in data.items() if k != "maintenance_output"}
-        # A settlement committed before the wake table woke its model exactly
-        # when it carried a judgment or a conversation anchor.
-        if isinstance(data, dict) and "wakes" not in data:
-            return {
-                **data,
-                "wakes": data.get("decision") is not None
-                or data.get("conversation_reply_to") is not None,
-            }
-        return data
 
     @model_validator(mode="after")
     def _validate_decision(self) -> CodeRunSettlement:

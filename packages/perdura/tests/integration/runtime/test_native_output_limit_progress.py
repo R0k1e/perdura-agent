@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -33,7 +32,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
 )
-from perdura.kernel.context.inference_commands import continuation_progress_limited
 
 pytestmark = pytest.mark.anyio
 
@@ -287,17 +285,6 @@ async def test_maintenance_preserves_rejected_answer_progress(
             if frame.meta.name == INFERENCE_CONTEXT_FULL
         )
         assert full.progress_limited is closed
-        earlier = InferenceContextFull.model_validate(
-            full.model_dump(exclude={"progress_limited"})
-        )
-        assert (
-            state.ask(
-                partial(
-                    continuation_progress_limited, continued=earlier, progress_limit=3
-                )
-            )
-            is closed
-        )
         assert [_offers_code(payload) for payload in inference.received_payloads] == (
             [True, True, True, False, True, False]
             if closed

@@ -622,26 +622,6 @@ def replied_to(rows: RowReader, message_id: MessageId) -> bool:
     )
 
 
-def continuation_progress_limited(
-    rows: RowReader, continued: InferenceContextFull, *, progress_limit: int
-) -> bool:
-    """Whether a continuing Inference begins with its code tool already closed."""
-
-    if continued.progress_limited is not None:
-        return continued.progress_limited
-    # Earlier full-inference facts kept only the chain. The predecessor's
-    # turns retain its last progress verdict, even after the continuation runs.
-    predecessor = str(continued.inference_origin.operation_id)
-    for turn in reversed(rows.where(TURN, "inference", predecessor)):
-        if turn.progress is not None:
-            return turn.progress.streak >= progress_limit
-        if turn.code_run_id is not None:
-            settlement = rows.get(CODE_RUN_SETTLEMENT, str(turn.code_run_id))
-            if settlement is not None:
-                return settlement.progress_limited
-    return False
-
-
 def work_input(tx: ContextTransaction, input_message_id: MessageId) -> MessageId:
     """The input an Inference's work answers, behind any that ran full."""
 
@@ -877,7 +857,6 @@ __all__ = [
     "INFERENCE_COMMANDS",
     "answered_work",
     "chain_progress",
-    "continuation_progress_limited",
     "continued_inference",
     "end_lifecycle",
     "inference_chain",

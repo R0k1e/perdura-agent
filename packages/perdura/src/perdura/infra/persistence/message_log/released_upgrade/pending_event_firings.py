@@ -214,10 +214,7 @@ def _outstanding(
         if (
             pending is None
             or skipped
-            or any(
-                record_key(str(identity)) in admitted
-                for identity in pending.code_run_ids
-            )
+            or record_key(str(pending.code_run_id)) in admitted
         ):
             continue
         yield pending

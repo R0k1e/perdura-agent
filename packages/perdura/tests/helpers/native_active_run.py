@@ -24,7 +24,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSubmission,
     InferenceAdmission,
-    code_run_id_forms,
+    code_run_id_of,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
@@ -83,7 +83,7 @@ async def start_native_code(
 
     state = await view_context(opened.contexts, context_id)
     submit_id = CommandId(f"{admission.origin.operation_id}:{label}:submit")
-    code_run_id, _ = code_run_id_forms(submit_id)
+    code_run_id = code_run_id_of(submit_id)
     submission = CodeRunSubmission(
         code_run_id=code_run_id,
         context_id=context_id,

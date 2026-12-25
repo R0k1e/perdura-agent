@@ -90,6 +90,7 @@ def _full(name: str, position: int, request: str) -> InboxEntry:
             inference_origin=_ended("first").origin,
             input_message_id=MessageId("first-input"),
             progress_chain="inference:first",
+            progress_limited=False,
             maintenance_request_id=MessageId(request),
             reason="Full",
         ).model_dump(mode="json"),

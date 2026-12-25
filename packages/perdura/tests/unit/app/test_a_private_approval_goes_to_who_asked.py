@@ -362,6 +362,7 @@ async def test_a_report_of_earlier_work_is_asked_for_by_whoever_began_the_work(
                     inference_origin=first.origin,
                     input_message_id=first.origin.input_message_id,
                     progress_chain="first",
+                    progress_limited=False,
                     maintenance_request_id=MessageId("maintenance"),
                     reason="The context is full.",
                 ),

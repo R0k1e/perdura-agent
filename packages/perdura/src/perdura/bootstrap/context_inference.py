@@ -39,7 +39,6 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
 )
 from perdura.kernel.context.inference_commands import (
-    continuation_progress_limited,
     continued_inference,
 )
 from perdura.kernel.context.now import ContextNow
@@ -106,7 +105,7 @@ class _InferenceInput(NamedTuple):
 
 
 def _inference_input(
-    rows: RowReader, *, admission: InferenceAdmission, progress_limit: int
+    rows: RowReader, *, admission: InferenceAdmission
 ) -> _InferenceInput:
     origin = admission.origin
     current = rows.get(INFERENCE, str(origin.operation_id))
@@ -128,10 +127,7 @@ def _inference_input(
         if continued is None
         else continued.input_message_id,
         continues=continued is not None,
-        progress_limited=continued is not None
-        and continuation_progress_limited(
-            rows, continued, progress_limit=progress_limit
-        ),
+        progress_limited=continued is not None and continued.progress_limited,
         namespace=rows.get(NAMESPACE_VIEW, "singleton"),
     )
 
@@ -210,7 +206,6 @@ class ContextCodeInferenceExecutor:
             partial(
                 _inference_input,
                 admission=admission,
-                progress_limit=self.execution.max_code_runs_without_progress,
             ),
         )
         model_id = admission.model_id

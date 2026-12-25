@@ -31,12 +31,10 @@ from perdura.kernel.context.carried_steps import STEPS_CARRIED, StepsCarried
 from perdura.kernel.context.change import CONTEXT_CHANGED, ContextChanged
 from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_NAMESPACE_OBSERVED,
-    CODE_RUN_RELEASED,
     CODE_RUN_SUBMITTED,
     INFERENCE_ENDED,
     INFERENCE_REQUEST_RECORDED,
     CodeRunCancelRequested,
-    CodeRunReleased,
     CodeRunSubmitted,
     InferenceEnded,
     InferenceRequestRecorded,
@@ -365,7 +363,6 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     INFERENCE_REQUEST_RECORDED: InferenceRequestRecorded,
     INFERENCE_CONTEXT_FULL: InferenceContextFull,
     CODE_RUN_CLAIMED: CodeRunClaim,
-    CODE_RUN_RELEASED: CodeRunReleased,
     CODE_RUN_STILL_RUNNING: CodeRunStillRunning,
     CODE_RUN_CANCEL_REQUESTED: CodeRunCancelRequested,
     CODE_RUN_SETTLED: CodeRunSettlement,

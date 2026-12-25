@@ -24,7 +24,7 @@ from perdura.kernel.context.code_run_state import (
     FIRING_CODE_FOLLOWS,
     FIRING_EVENT_FOLLOWS,
     CodeRunOutcome,
-    code_run_id_forms,
+    code_run_id_of,
     event_code_command_id,
 )
 from perdura.kernel.context.events.firing_rows import last_judged_firing, pending_timers
@@ -624,25 +624,20 @@ def _command_end(
 def _code_execution(
     rows: RowReader, fire: _RecordedFire
 ) -> tuple[EventCodeExecutionRecord, OperationOutcome | None]:
-    # A CodeRun of an older build keeps the longer id it was submitted under.
-    for code_run_id in code_run_id_forms(
-        event_code_command_id(MessageId(fire.message_id))
-    ):
-        settled = rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
-        if settled is not None:
-            outcome = _CODE_RUN_OUTCOMES[settled.outcome]
-            return EventCodeExecutionRecord(
-                phase=OperationPhase.SETTLED,
-                error=None
-                if outcome is OperationOutcome.SUCCEEDED
-                else settled.detail or None,
-            ), outcome
-        if rows.where(CODE_RUN_CLAIM, "code_run", str(code_run_id)):
-            return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
-        if rows.get(CODE_RUN, str(code_run_id)) is not None:
-            return EventCodeExecutionRecord(
-                phase=OperationPhase.REQUEST_COMMITTED
-            ), None
+    code_run_id = str(code_run_id_of(event_code_command_id(MessageId(fire.message_id))))
+    settled = rows.get(CODE_RUN_SETTLEMENT, code_run_id)
+    if settled is not None:
+        outcome = _CODE_RUN_OUTCOMES[settled.outcome]
+        return EventCodeExecutionRecord(
+            phase=OperationPhase.SETTLED,
+            error=None
+            if outcome is OperationOutcome.SUCCEEDED
+            else settled.detail or None,
+        ), outcome
+    if rows.where(CODE_RUN_CLAIM, "code_run", code_run_id):
+        return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
+    if rows.get(CODE_RUN, code_run_id) is not None:
+        return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None
     return EventCodeExecutionRecord(), None
 
 

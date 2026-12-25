@@ -31,7 +31,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="e2358472af1e67aad26ca2d879c9871285b5ab764d46de5736b0c2efa386a605"  # pragma: allowlist secret
     ),
     MessageName("inference.context_full"): PersistedStructure(
-        digest="82714a5f97574eba75db850002bcb1fc87755991d6e793dd1415130a091cd8fc"  # pragma: allowlist secret
+        digest="2f203993ae11329d0048473dba97129a8c2b8c566f6331e4b912b9b251a6bf9e"  # pragma: allowlist secret
     ),
     MessageName("inference.request_recorded"): PersistedStructure(
         digest="1b14caaaa255e7797861df75004cd4f7fa91b3ab11d28d4d0d4213cb881afec9"  # pragma: allowlist secret

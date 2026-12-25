@@ -11,7 +11,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
-    code_run_id_forms,
+    code_run_id_of,
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -34,8 +34,8 @@ class PendingEventFiring(BaseModel):
     goal_revision: int = Field(ge=0)
 
     @property
-    def code_run_ids(self) -> tuple[CodeRunId, CodeRunId]:
-        return code_run_id_forms(event_code_command_id(self.message_id))
+    def code_run_id(self) -> CodeRunId:
+        return code_run_id_of(event_code_command_id(self.message_id))
 
     @property
     def claimed_message_id(self) -> MessageId | None:

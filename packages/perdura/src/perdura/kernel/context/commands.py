@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from perdura.abi.notice.message import MessageSource
-from perdura.kernel.communication.history_import_commands import ImportChannelHistory
-from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.conversation import (
     InferenceInvocation,
@@ -58,9 +56,6 @@ class AdmitConversationInference(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     invocation: InferenceInvocation
     configuration: ResolvedContext
-    instruction: PostCommunicationMessage | None = None
-    imported_history: ImportChannelHistory | None = None
-    additional_inputs: tuple[PostCommunicationMessage, ...] = ()
     # Pending waking inputs the inference reads beside the message, such as
     # the settlements committed before it was admitted.
     claimed_input_ids: tuple[MessageId, ...] = ()

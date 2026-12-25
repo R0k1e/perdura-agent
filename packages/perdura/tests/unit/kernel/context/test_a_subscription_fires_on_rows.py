@@ -312,7 +312,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
     assert await _inputs(store) == []
     first, second = await store.read(dispatchable_firings)
     submission = CodeRunSubmission(
-        code_run_id=first.code_run_ids[0],
+        code_run_id=first.code_run_id,
         context_id=CONTEXT,
         canonical_code="pass",
         inputs=CodeRuntimePreparation(args=encoded_python_value({})),
