@@ -265,25 +265,34 @@ async def test_an_id_answers_only_the_call_it_was_given_to(contexts: _Contexts) 
     assert call.entered == 1
 
 
+def _report(contexts: _Contexts, returned: JsonValue) -> SandboxSyscallRequest:
+    outcome = ToolReturned(value=returned).model_dump(mode="json")
+    return _request(
+        contexts, TOOL_OUTCOME_SYSCALL, {TOOL_OUTCOME_ARGUMENT: outcome}
+    ).model_copy(update={"tool_name": "answer"})
+
+
 async def test_a_tool_outcome_is_one_commit(contexts: _Contexts) -> None:
     call = _Call(_answer)
     returned = {"signature": "await shell.new_session() -> ShellSessionHandle"}
-    reply = await _effects(contexts, call)(
-        _request(
-            contexts,
-            TOOL_OUTCOME_SYSCALL,
-            {
-                TOOL_OUTCOME_ARGUMENT: ToolReturned(value=returned).model_dump(
-                    mode="json"
-                )
-            },
-        ).model_copy(update={"tool_name": "answer"})
-    )
+    reply = await _effects(contexts, call)(_report(contexts, returned))
 
     # The report is the call's own result, so nothing in it is its own secret.
     assert _value(reply) == returned
     assert call.entered == 0
     assert (len(contexts.commands), contexts.ends) == (1, 1)
+
+
+async def test_a_tool_outcome_states_its_value_once(contexts: _Contexts) -> None:
+    effects = _effects(contexts, _Call(_answer))
+    first = await effects(_report(contexts, "the only copy"))
+
+    (command,) = contexts.commands
+    assert command.model_dump_json().count("the only copy") == 1
+    assert await effects(_report(contexts, "the only copy")) == first
+    with pytest.raises(ValueError, match="belongs to another call"):
+        await effects(_report(contexts, "another value"))
+    assert len(contexts.commands) == 1
 
 
 async def _pause(contexts: _Contexts) -> None:

@@ -114,6 +114,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     InferencePhase,
     code_run_id_of,
+    ended_without_result,
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -1110,10 +1111,13 @@ class ContextLanes:
             await self._interrupt_unstarted_code(claim)
             return True
         await self._settle_code_run(
-            CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.CANCELLED,
-                detail="The Context stopped or its goal changed before code execution",
+            ended_without_result(
+                claim,
+                CodeRunOutcome.CANCELLED,
+                "The Context stopped or its goal changed before code execution",
+                started=True,
+                exception_type=None,
+                stopped_at=None,
             )
         )
         return True
@@ -1450,11 +1454,13 @@ class ContextLanes:
                                     claim.claim_id,
                                 )
                                 await self._settle_code_run(
-                                    CodeRunSettlement(
-                                        claim=claim,
-                                        outcome=CodeRunOutcome.INTERRUPTED,
-                                        detail=_start_failure_detail(error),
+                                    ended_without_result(
+                                        claim,
+                                        CodeRunOutcome.INTERRUPTED,
+                                        _start_failure_detail(error),
                                         started=False,
+                                        exception_type=None,
+                                        stopped_at=None,
                                     )
                                 )
                                 break
@@ -1530,10 +1536,13 @@ class ContextLanes:
             # them; no runtime is opened and no code is sent to the sandbox.
             claim = await self._claim_code_run(submission, None)
             await self._settle_code_run(
-                CodeRunSettlement(
-                    claim=claim,
-                    outcome=CodeRunOutcome.CANCELLED,
-                    detail=reason,
+                ended_without_result(
+                    claim,
+                    CodeRunOutcome.CANCELLED,
+                    reason,
+                    started=True,
+                    exception_type=None,
+                    stopped_at=None,
                 )
             )
         await self._running_code_left()
@@ -1653,14 +1662,15 @@ class ContextLanes:
                         stopped_detail, death = _HOST_STOPPED, None
                     try:
                         await settle(
-                            CodeRunSettlement(
-                                claim=claim,
-                                outcome=(
+                            ended_without_result(
+                                claim,
+                                (
                                     CodeRunOutcome.CANCELLED
                                     if cancelled
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
-                                detail=active.cancellation_detail or stopped_detail,
+                                active.cancellation_detail or stopped_detail,
+                                started=True,
                                 exception_type=None if cancelled else death,
                                 stopped_at=stopped_at,
                             )
@@ -1795,11 +1805,13 @@ class ContextLanes:
             if not await active.execute.cancel(active.claim):
                 active.scope.cancel()
                 await settle(
-                    CodeRunSettlement(
-                        claim=active.claim,
-                        outcome=CodeRunOutcome.CANCELLED,
-                        detail=active.cancellation_detail or "",
+                    ended_without_result(
+                        active.claim,
+                        CodeRunOutcome.CANCELLED,
+                        active.cancellation_detail or "",
                         started=False,
+                        exception_type=None,
+                        stopped_at=None,
                     )
                 )
                 return
@@ -1987,10 +1999,12 @@ class ContextLanes:
                     claim, process_lives=False, host_lives=False
                 )
                 await self._settle_code_run(
-                    CodeRunSettlement(
-                        claim=claim,
-                        outcome=CodeRunOutcome.INTERRUPTED,
-                        detail=_HOST_STOPPED,
+                    ended_without_result(
+                        claim,
+                        CodeRunOutcome.INTERRUPTED,
+                        _HOST_STOPPED,
+                        started=True,
+                        exception_type=None,
                         stopped_at=positions.get(str(claim.claim_id)),
                     )
                 )

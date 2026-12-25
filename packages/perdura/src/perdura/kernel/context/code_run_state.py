@@ -590,6 +590,31 @@ class CodeRunSettlement(BaseModel):
         return self.model_copy(update={"source_reads": None, "captured_files": None})
 
 
+def ended_without_result(
+    claim: CodeRunClaim,
+    outcome: CodeRunOutcome,
+    detail: str,
+    *,
+    started: bool,
+    exception_type: str | None,
+    stopped_at: CodeRunStopPoint | None,
+) -> CodeRunSettlement:
+    """The end of a CodeRun whose program reported nothing: the Host states it.
+
+    Code that has not started is cancelled or cannot be sent; code that has lost
+    its process or was stopped in it.
+    """
+
+    return CodeRunSettlement(
+        claim=claim,
+        outcome=outcome,
+        detail=detail,
+        started=started,
+        exception_type=exception_type,
+        stopped_at=stopped_at,
+    )
+
+
 class InferenceNote(BaseModel):
     """The text one inference ended with: the model's own, sent to nobody."""
 

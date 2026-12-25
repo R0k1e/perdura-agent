@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.kernel.context import rows as kinds
 from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.rows import ContextTransaction
@@ -179,8 +180,21 @@ def _operations(connection: sqlite3.Connection) -> Iterator[StoredJson]:
         for record in released_records(connection, _OPEN_OPERATIONS)
     }
     for record in tuple(released_records(connection, _OPERATIONS)):
-        yield still_open.pop(record.key, record.fields)
+        yield _report_said_once(still_open.pop(record.key, record.fields))
     yield from still_open.values()
+
+
+def _report_said_once(operation: StoredJson) -> StoredJson:
+    """A Tool's recorded report without the argument its end repeats."""
+
+    request = operation["request"]
+    if (
+        not isinstance(request, dict)
+        or request.get("name") != TOOL_OUTCOME_SYSCALL
+        or operation.get("outcome") is None
+    ):
+        return operation
+    return {**operation, "request": {**request, "arguments": {}}}
 
 
 def _inputs(connection: sqlite3.Connection) -> Iterator[StoredJson]:

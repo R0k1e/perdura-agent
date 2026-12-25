@@ -178,6 +178,26 @@ def test_a_lost_result_body_does_not_keep_an_agent_from_opening(
     assert any("operation " in entry.text for entry in read_sections(rows).tail)
 
 
+@pytest.mark.parametrize("released", ["context.operation"], indirect=True)
+def test_a_released_tool_report_states_its_value_once(
+    released: sqlite3.Connection,
+) -> None:
+    reported = {
+        str(record.fields["operation_id"]): record.fields
+        for record in released_records(released, "context.operation")
+        if '"name":"tool.result"' in record.body.replace(" ", "")
+    }
+    assert reported
+
+    rows = _written(released)
+
+    for operation_id, before in reported.items():
+        after = rows.get(OPERATION, operation_id)
+        assert after is not None
+        assert after.request.arguments == {}
+        assert after.model_dump(mode="json")["result"] == before["result"]
+
+
 def test_a_summary_stands_for_the_steps_it_replaced(
     released: sqlite3.Connection,
 ) -> None:

@@ -366,6 +366,7 @@ class ContextEffects:
             or known.run_id is not None
             or known.origin != request.code_run_origin
             or known.request != recorded
+            or not self._reports_the_same(canonical, known)
         ):
             raise ValueError(
                 "This OperationId belongs to another call; "
@@ -399,6 +400,20 @@ class ContextEffects:
                 ),
                 operation_id=operation_id,
             )
+        )
+
+    def _reports_the_same(
+        self, request: SyscallRequest, known: NativeOperationRecord
+    ) -> bool:
+        """Whether a repeated report states the recorded end; other calls do not."""
+
+        if request.name != TOOL_OUTCOME_SYSCALL:
+            return True
+        end = self._end(reported_tool_outcome(request), request)
+        return (known.outcome, known.result, known.error) == (
+            end.outcome,
+            end.result,
+            end.error,
         )
 
     async def _not_admitted(
@@ -685,6 +700,10 @@ class ContextEffects:
         )
 
     def _recorded_request(self, request: SyscallRequest) -> SyscallRequest:
+        """The request as its row holds it; the value of a report is its result."""
+
+        if request.name == TOOL_OUTCOME_SYSCALL:
+            return request.model_copy(update={"arguments": {}})
         redacted = redact_syscall_request(request, self._secret_parameters(request))
         return redacted.model_copy(
             update={"arguments": self._spilled(redacted.arguments)}

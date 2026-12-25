@@ -5,6 +5,7 @@ from functools import partial
 from typing import Protocol
 
 from anyio import to_thread
+from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
@@ -21,6 +22,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStopPoint,
     CodeRunSubmission,
+    ended_without_result,
 )
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
@@ -173,80 +175,17 @@ class ResidentCodeRunExecutor:
                 else await self._file_limit(submission),
             )
         except SandboxCrashError as error:
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.INTERRUPTED,
-                detail=code_run_interruption_detail(error),
+            return ended_without_result(
+                claim,
+                CodeRunOutcome.INTERRUPTED,
+                code_run_interruption_detail(error),
+                started=True,
                 exception_type=code_run_death_type(error),
                 stopped_at=self._process.code_run_positions().get(token),
             )
         if on_namespace_reads is not None:
             on_namespace_reads(result.namespace_reads)
-        edit: ContextEdit | None = None
-        notes: tuple[str, ...] = ()
-        captured_files = (
-            CapturedFileOperations(writes=(), reads=result.file_reads)
-            if result.file_reads
-            else None
-        )
-        if result.context_edit is not None:
-            try:
-                edit = ContextEdit.model_validate(result.context_edit)
-            except ValidationError:
-                notes = (
-                    "me.context held something other than lists of entry dicts, "
-                    "so its edits did not apply.",
-                )
-        if result.exit is CodeRunExit.NEEDS_DECISION and result.decision is not None:
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.NEEDS_DECISION,
-                decision=result.decision,
-                stdout_tail=result.stdout_tail,
-                stderr_tail=result.stderr_tail,
-                context_edit=edit,
-                source_reads=result.source_reads,
-                captured_files=captured_files,
-                context_notes=notes,
-                workspace_changes=result.workspace_changes,
-            )
-        if result.exit is CodeRunExit.CANCELLED:
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.CANCELLED,
-                detail=submission.cancel_reason or result.detail,
-                stdout_tail=result.stdout_tail,
-                stderr_tail=result.stderr_tail,
-                context_edit=edit,
-                source_reads=result.source_reads,
-                captured_files=captured_files,
-                context_notes=notes,
-                workspace_changes=result.workspace_changes,
-            )
-        if result.exit is not CodeRunExit.SUCCEEDED:
-            line = result.failed_line
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.FAILED,
-                detail=result.detail,
-                traceback=result.traceback,
-                exception_type=result.exception_type,
-                stopped_at=(
-                    None
-                    if line is None
-                    else CodeRunStopPoint(
-                        line=line, text=_source_line(submission.canonical_code, line)
-                    )
-                ),
-                stdout_tail=result.stdout_tail,
-                stderr_tail=result.stderr_tail,
-                context_edit=edit,
-                source_reads=result.source_reads,
-                captured_files=captured_files,
-                context_notes=notes,
-                workspace_changes=result.workspace_changes,
-            )
-        value = result.value
+        value = result.value if result.exit is CodeRunExit.SUCCEEDED else None
         if isinstance(value, PythonValueGraph):
             value = await to_thread.run_sync(
                 partial(
@@ -260,18 +199,66 @@ class ResidentCodeRunExecutor:
                     created_at=self._clock(),
                 )
             )
-        return CodeRunSettlement(
-            claim=claim,
-            outcome=CodeRunOutcome.SUCCEEDED,
-            result=value,
-            value_excerpt=result.value_excerpt,
-            stdout_tail=result.stdout_tail,
-            stderr_tail=result.stderr_tail,
-            context_edit=edit,
-            source_reads=result.source_reads,
-            captured_files=captured_files,
-            context_notes=notes,
-            workspace_changes=result.workspace_changes,
+        return ended_with_result(submission, claim, result, value)
+
+
+def ended_with_result(
+    submission: CodeRunSubmission,
+    claim: CodeRunClaim,
+    result: SandboxCodeRunResult,
+    value: PythonValueRef | HandleResultRef | None,
+) -> CodeRunSettlement:
+    """The end of a CodeRun as its program reported it; `value` is stored."""
+
+    outcome = CodeRunOutcome(result.exit.value)
+    if outcome is CodeRunOutcome.NEEDS_DECISION and result.decision is None:
+        outcome = CodeRunOutcome.FAILED
+    succeeded = outcome is CodeRunOutcome.SUCCEEDED
+    failed = outcome is CodeRunOutcome.FAILED
+    detail = result.detail if failed else ""
+    if outcome is CodeRunOutcome.CANCELLED:
+        detail = submission.cancel_reason or result.detail
+    line = result.failed_line if failed else None
+    edit, notes = _context_edit(result)
+    return CodeRunSettlement(
+        claim=claim,
+        outcome=outcome,
+        detail=detail,
+        result=value,
+        value_excerpt=result.value_excerpt if succeeded else None,
+        decision=result.decision if outcome is CodeRunOutcome.NEEDS_DECISION else None,
+        traceback=result.traceback if failed else None,
+        exception_type=result.exception_type if failed else None,
+        stopped_at=None
+        if line is None
+        else CodeRunStopPoint(
+            line=line, text=_source_line(submission.canonical_code, line)
+        ),
+        stdout_tail=result.stdout_tail,
+        stderr_tail=result.stderr_tail,
+        context_edit=edit,
+        context_notes=notes,
+        source_reads=result.source_reads,
+        captured_files=CapturedFileOperations(writes=(), reads=result.file_reads)
+        if result.file_reads
+        else None,
+        workspace_changes=result.workspace_changes,
+    )
+
+
+def _context_edit(
+    result: SandboxCodeRunResult,
+) -> tuple[ContextEdit | None, tuple[str, ...]]:
+    """What the code left in me.context, or why it cannot apply."""
+
+    if result.context_edit is None:
+        return None, ()
+    try:
+        return ContextEdit.model_validate(result.context_edit), ()
+    except ValidationError:
+        return None, (
+            "me.context held something other than lists of entry dicts, "
+            "so its edits did not apply.",
         )
 
 
