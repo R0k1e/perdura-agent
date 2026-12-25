@@ -407,12 +407,14 @@ async def test_an_approval_that_dashboard_work_may_share_waits_on_the_dashboard(
         [card] = await chat.person.asked(chat.context)
 
         async def told() -> bool | None:
-            shown = [
-                payload
-                for payload in chat.script.received_payloads
-                if "Say one here" in str(payload)
-            ]
-            return len(shown) >= 2 or None
+            # Only a request made after the program ran shows the program.
+            return (
+                any(
+                    'justification="Say one."' in str(payload).replace("\\", "")
+                    for payload in chat.script.received_payloads
+                )
+                or None
+            )
 
         await chat.person.until(told, "the request after the program")
         await chat.person.approve(chat.context, card)

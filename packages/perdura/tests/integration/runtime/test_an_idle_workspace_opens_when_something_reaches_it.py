@@ -111,7 +111,7 @@ async def test_each_source_reaches_a_workspace_a_host_start_left_closed(
             await answer(host, personal, "Still there?")
             settings = f"/ui-api/v1/contexts/{ids['configured']}/settings"
             for page in (
-                "/ui-api/v1/contexts",
+                "/ui-api/v1/workspaces",
                 f"/ui-api/v1/contexts/{ids['read']}",
                 settings,
             ):
