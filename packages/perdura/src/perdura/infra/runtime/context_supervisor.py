@@ -101,6 +101,7 @@ from perdura.kernel.messaging.log_owner import (
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
+    LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
     MessageLogOperationFailed,
     MessageLogPage,
@@ -559,7 +560,7 @@ class ContextSupervisor:
             return read_context_rows(
                 context_store_path(self._instance_root, context_id), context_id, asked
             )
-        except MessageLogOperationFailed as error:
+        except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
             raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
         except (StoredRowInvalid, StoreRefused) as error:
             raise _unreadable(

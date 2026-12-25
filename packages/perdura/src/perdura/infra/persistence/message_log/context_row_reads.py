@@ -12,6 +12,7 @@ from perdura.infra.persistence.message_log.operation import translate_sqlite_err
 from perdura.infra.persistence.message_log.schema import (
     HIGH_WATER_QUERY,
     readonly_uri,
+    require_no_earlier_format,
     row_owner_on,
 )
 from perdura.kernel.context.reads import ContextRows
@@ -52,6 +53,10 @@ def read_context_rows[AnswerT](
             position = LogPosition(int(high_water))
             rows = SQLiteRows(connection, position, owner_database=owner_database)
             return question(ContextRows(rows, position))
+        except sqlite3.OperationalError:
+            # Says why nothing can be asked of it: its tables are older ones.
+            require_no_earlier_format(connection, path=path)
+            raise
         finally:
             connection.close()
 

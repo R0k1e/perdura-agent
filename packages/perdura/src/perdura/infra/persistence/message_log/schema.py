@@ -351,6 +351,21 @@ def read_store_generation(path: Path) -> int:
             connection.close()
 
 
+def require_no_earlier_format(connection: sqlite3.Connection, *, path: Path) -> None:
+    """Refuse a store no start has upgraded, which keeps no rows yet."""
+
+    generation = _generation_from_row(
+        connection.execute("PRAGMA user_version").fetchone(), path=path
+    )
+    if generation < CURRENT_MESSAGE_LOG_GENERATION:
+        _raise_legacy(
+            path=path,
+            tables=(),
+            actual_generation=generation,
+            reason="store_not_upgraded",
+        )
+
+
 def generation_tables(generation: int) -> tuple[str, ...]:
     """Return the exact structural table contract declared for a store revision."""
     tables = _EXPECTED_TABLES_BY_GENERATION.get(generation)
@@ -841,6 +856,7 @@ __all__ = [
     "initialize_store",
     "read_store_generation",
     "readonly_uri",
+    "require_no_earlier_format",
     "row_owner_on",
     "stored_scope_on",
     "validate_existing_store",
