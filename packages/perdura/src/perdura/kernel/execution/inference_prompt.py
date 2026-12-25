@@ -29,7 +29,6 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TimezonePolicy,
 )
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
@@ -66,13 +65,7 @@ from perdura.kernel.context.metadata_commands import (
     ContextMetadataChanged,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_SUCCEEDED,
-    DeliveryAbandoned,
-    DeliverySucceeded,
-)
-from perdura.kernel.delivery.transform import native_delivery_projection
+from perdura.kernel.delivery.notices import ended_send, send_notice
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -639,15 +632,11 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
             "message_id": str(message_id),
             "body": _idle_reminder_view(state, body),
         }
-    if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        payload_type = (
-            DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned
-        )
-        body = native_delivery_projection(
-            Message(meta=said.meta, data=payload_type.model_validate(body)), state
-        ).data
+    kind = str(said.name)
+    if (send := ended_send(state, said)) is not None:
+        kind, body = send_notice(state, send)
     return {
-        "kind": str(said.name),
+        "kind": kind,
         "message_id": str(message_id),
         "body": body,
     }
@@ -792,7 +781,7 @@ def _wake_input(
                 "instructions": revised.instructions,
             }
         }
-    if entry.name in CALL_END_MESSAGE_NAMES:
+    if entry.name in CALL_END_MESSAGE_NAMES and ended_send(state, entry) is None:
         # A call waited for an approval longer than its code lived.
         ended = _inbox_input(state, origin.input_message_id)
         operation = (

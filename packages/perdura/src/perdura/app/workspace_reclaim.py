@@ -66,8 +66,7 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.delivery.attention import unread_failed_sends
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.notices import unread_failed_sends
 from perdura.kernel.inbox.inputs import read_by_retained_run
 from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import (
@@ -96,9 +95,6 @@ class OwnedApplications(Protocol):
     async def owned_held(self, state: ContextState) -> tuple[PluginName, ...]:
         """The apps the Context itself owns, read under the admission hold."""
         ...
-
-
-_SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED})
 
 
 def _reclaimable(state: ContextState) -> bool:
@@ -143,16 +139,11 @@ def _quiet(
         for schedule in state.schedules.schedules
     ):
         return False
-    # Every unsettled Operation is current state.
+    # Every unsettled Operation is current state. A message still being sent is
+    # one, and it needs its connection open.
     if any(
         operation.phase is not OperationPhase.SETTLED
         for operation in state.current_operations.operations
-    ):
-        return False
-    # A message still being delivered needs its connection open.
-    if any(
-        delivery.phase not in _SETTLED_DELIVERIES
-        for delivery in state.delivery.deliveries
     ):
         return False
     # Open work, waiting or not, is unfinished.

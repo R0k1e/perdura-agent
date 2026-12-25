@@ -23,7 +23,6 @@ from perdura.abi.tool.handle_status import (
     ResultState,
     SessionState,
 )
-from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
@@ -39,7 +38,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.projection import project_work_item_handle_data
 from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work_ref_locations import work_ref_locations
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import Send, sends_of, shown_on_dashboard
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.primitive.identities import (
     ContextId,
@@ -319,11 +318,12 @@ class CommunicationMessageAuthority:
             if isinstance(content, TextMessageContent)
             else content.kind.value
         )
-        deliveries = tuple(
-            record.phase.value
-            for record in state.delivery.deliveries
-            if record.message_id == message.message_id
-        )
+        deliveries = [
+            send.progress
+            for send in sends_of(state.current_operations, message.message_id)
+        ]
+        if shown_on_dashboard(state.communication, message):
+            deliveries.append("succeeded")
         return DurableControlObservation(
             refresh_details=True,
             data={
@@ -369,7 +369,7 @@ class EventSubscriptionAuthority:
 def _interaction_request_result_state(
     *,
     answered: bool,
-    delivery_phases: tuple[DeliveryPhase, ...],
+    sends: tuple[Send, ...],
 ) -> ResultState:
     """Report whether one interaction request has an answer to read.
 
@@ -380,9 +380,7 @@ def _interaction_request_result_state(
 
     if answered:
         return ResultState.COMPLETED
-    if not delivery_phases:
-        return ResultState.PENDING
-    if delivery_phases[0] is DeliveryPhase.ABANDONED:
+    if any(send.settled and not send.delivered for send in sends):
         return ResultState.COMPLETED
     return ResultState.PENDING
 
@@ -418,23 +416,14 @@ class InteractionRequestAuthority:
             return None
         if request.content.request.intent is not self.intent:
             return None
-        records = tuple(
-            record
-            for record in state.delivery.deliveries
-            if record.message_id == request_message_id
-            and not (
-                isinstance(record.provider_target, ImDeliveryTarget)
-                and record.provider_target.provider == "dashboard"
-            )
-        )
-        if len(records) > 1:
+        found = sends_of(state.current_operations, request_message_id)
+        if len(found) > 1:
             raise ValueError(
                 "InteractionRequestAuthority.observe: one interaction request "
                 "carries more than one provider delivery record, so which "
                 "delivery governs its answer cannot be decided; "
                 f"context_id={self.context_id!r} request_message_id={raw_id!r} "
-                f"delivery_ids={[record.delivery_id for record in records]!r} "
-                f"phases={[record.phase.value for record in records]!r}"
+                f"operation_ids={[send.operation.operation_id for send in found]!r}"
             )
         return DurableControlObservation(
             data={"message_id": raw_id},
@@ -444,7 +433,7 @@ class InteractionRequestAuthority:
                         state.communication.interaction_response_for(request_message_id)
                         is not None
                     ),
-                    delivery_phases=tuple(record.phase for record in records),
+                    sends=found,
                 )
             ),
         )

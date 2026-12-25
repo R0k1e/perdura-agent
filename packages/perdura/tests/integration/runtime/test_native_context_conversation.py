@@ -11,7 +11,7 @@ import anyio
 import httpx
 import pytest
 from fastapi import FastAPI, Request
-from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_definitions import no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.context_view import view_context
@@ -123,7 +123,6 @@ class _Artifacts:
             *context_command_definitions(
                 message_definitions=definitions,
                 skill_is_effective=no_effective_skills,
-                delivery_policies=fixture_delivery_policy,
             ),
             *resource_command_definitions(
                 ResourceScope.CONTEXT,

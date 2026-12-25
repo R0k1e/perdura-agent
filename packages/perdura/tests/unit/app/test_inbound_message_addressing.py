@@ -21,6 +21,7 @@ from helpers.context_execution import bind_responsible, read_responsible
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
+from helpers.outbound_sends import outbound_send, outbound_sends
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
@@ -59,9 +60,6 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
     ProviderReceipt,
 )
 from perdura.kernel.instance.gateways import (
@@ -76,7 +74,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -211,37 +208,34 @@ def _runtime(
     ``provider-parent-99``, which is what makes a reply to it resolvable.
     """
 
-    delivery = DeliveryState()
+    sends = outbound_sends()
     if agent_sent is not None:
-        delivery = DeliveryState(
-            deliveries=(
-                DeliveryRecord(
-                    delivery_id=DeliveryId("delivery-1"),
-                    message_id=agent_sent,
-                    endpoint_id=_ENDPOINT,
-                    provider_target=ImDeliveryTarget(
-                        kind=DeliveryTargetKind.IM,
-                        provider="telegram",
-                        chat_id="chat-1",
-                        profile_id=gateway_profile_id(
-                            IMProfileOwner.instance(), "telegram", "main"
-                        ),
-                        profile_owner=IMProfileOwner.instance(),
-                        binding=prepared_im_delivery_binding(
-                            owner=IMProfileOwner.instance(),
-                            platform="telegram",
-                            name="main",
-                            identity=IMAccountPermissionIdentity(
-                                principal="addressing-fixture-bot",
-                                service="https://telegram.example.test",
-                            ),
+        sends = outbound_sends(
+            outbound_send(
+                context_id=_CONTEXT,
+                operation_id="delivery-1",
+                message_id=agent_sent,
+                endpoint_id=_ENDPOINT,
+                target=ImDeliveryTarget(
+                    kind=DeliveryTargetKind.IM,
+                    provider="telegram",
+                    chat_id="chat-1",
+                    profile_id=gateway_profile_id(
+                        IMProfileOwner.instance(), "telegram", "main"
+                    ),
+                    profile_owner=IMProfileOwner.instance(),
+                    binding=prepared_im_delivery_binding(
+                        owner=IMProfileOwner.instance(),
+                        platform="telegram",
+                        name="main",
+                        identity=IMAccountPermissionIdentity(
+                            principal="addressing-fixture-bot",
+                            service="https://telegram.example.test",
                         ),
                     ),
-                    phase=DeliveryPhase.SUCCEEDED,
-                    completed_attempts=1,
-                    provider_receipt=ProviderReceipt(receipt_id="provider-parent-99"),
                 ),
-            )
+                receipt=ProviderReceipt(receipt_id="provider-parent-99"),
+            ),
         )
     context = _admitted_context().model_copy(
         update={
@@ -277,7 +271,7 @@ def _runtime(
                     ChannelMembership(channel_id=_CHANNEL, endpoint_id=_ENDPOINT),
                 ),
             ),
-            "delivery": delivery,
+            "operations": sends,
         }
     )
     return _Runtime(

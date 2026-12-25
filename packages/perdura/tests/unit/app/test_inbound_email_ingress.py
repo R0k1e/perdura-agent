@@ -19,6 +19,7 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
 from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
+from helpers.outbound_sends import outbound_send, outbound_sends
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.email import (
     EmailAddress,
@@ -65,9 +66,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
     ProviderReceipt,
 )
 from perdura.kernel.instance.gateways import (
@@ -82,7 +80,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -214,33 +211,30 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
             ),
         )
         memberships = (ChannelMembership(channel_id=_CHANNEL, endpoint_id=endpoint_id),)
-    delivery = DeliveryState()
+    sends = outbound_sends()
     if agent_sent:
-        delivery = DeliveryState(
-            deliveries=(
-                DeliveryRecord(
-                    delivery_id=DeliveryId("delivery-1"),
-                    message_id=MessageId("canonical-parent-1"),
-                    endpoint_id=endpoint_id,
-                    provider_target=EmailDeliveryTarget(
-                        account=email_delivery_account("sender@example.test"),
-                        credential_selection=email_delivery_credentials(
-                            email_delivery_account("sender@example.test")
-                        ),
-                        kind=DeliveryTargetKind.EMAIL,
-                        route=EmailDeliveryRoute(
-                            owner=IMProfileOwner.instance(),
-                            name="main",
-                            execution=_EMAIL_EXECUTION_OWNER,
-                        ),
-                        subject="deploy window",
-                        to_endpoint_ids=(endpoint_id,),
+        sends = outbound_sends(
+            outbound_send(
+                context_id=_CONTEXT,
+                operation_id="delivery-1",
+                message_id=MessageId("canonical-parent-1"),
+                endpoint_id=endpoint_id,
+                target=EmailDeliveryTarget(
+                    account=email_delivery_account("sender@example.test"),
+                    credential_selection=email_delivery_credentials(
+                        email_delivery_account("sender@example.test")
                     ),
-                    phase=DeliveryPhase.SUCCEEDED,
-                    completed_attempts=1,
-                    provider_receipt=ProviderReceipt(receipt_id=agent_sent),
+                    kind=DeliveryTargetKind.EMAIL,
+                    route=EmailDeliveryRoute(
+                        owner=IMProfileOwner.instance(),
+                        name="main",
+                        execution=_EMAIL_EXECUTION_OWNER,
+                    ),
+                    subject="deploy window",
+                    to_endpoint_ids=(endpoint_id,),
                 ),
-            )
+                receipt=ProviderReceipt(receipt_id=agent_sent),
+            ),
         )
     return _Runtime(
         state=instance_rows(
@@ -259,7 +253,7 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
                 communication=CommunicationState(
                     endpoints=endpoints, memberships=memberships
                 ),
-                delivery=delivery,
+                operations=sends,
             )
         },
     )

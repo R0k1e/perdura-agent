@@ -9,9 +9,9 @@ awaits it, ends the waits it answers and appends it to the model context.
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.execution.workdir import attachment_relative_path
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
@@ -47,8 +47,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.messages import (
-    DELIVERY_REQUESTED,
-    DeliveryRequested,
     DeliveryTargetKind,
     EmailDeliveryTarget,
     HostControlDeliveryBinding,
@@ -82,6 +80,8 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.section_rows import append_to_tail
 from perdura.kernel.context.work.records import WorkWaitKind
+from perdura.kernel.delivery.models import OutboundDelivery
+from perdura.kernel.delivery.requests import send_request
 from perdura.kernel.inbox.claims import receive_input
 from perdura.kernel.messaging.row_commands import (
     RowCommand,
@@ -89,10 +89,12 @@ from perdura.kernel.messaging.row_commands import (
     row_command,
 )
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.syscall.messages import SYSCALL_REQUESTED
 from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
-from perdura.primitive.identities import CommandName, DeliveryId, EndpointId, MessageId
+from perdura.primitive.identities import CommandName, EndpointId, MessageId
 
 
 def response_to(
@@ -419,24 +421,51 @@ def _request_sends(
     )
     if len({target.endpoint_id for target in targets}) != len(targets):
         raise ValueError(
-            "decide_post_message: delivery planner returned duplicate DeliveryId; "
-            f"message_id={data.message_id!r} delivery_count={len(targets)}"
+            "A Message goes to each recipient once; "
+            f"message_id={data.message_id!r} send_count={len(targets)}"
         )
     for target in targets:
-        delivery_id = _digest("delivery", data.message_id, target.endpoint_id)
+        if _reads_the_message_itself(target):
+            continue
+        fact_id, request = send_request(
+            tx.context.context_id,
+            data.message_id,
+            OutboundDelivery(
+                endpoint_id=target.endpoint_id, provider_target=target.provider_target
+            ),
+        )
         state_communication(
             tx,
-            MessageId(_digest("delivery-fact", delivery_id)),
-            DELIVERY_REQUESTED,
-            DeliveryRequested(
-                delivery_id=DeliveryId(delivery_id),
-                message_id=data.message_id,
-                endpoint_id=target.endpoint_id,
-                provider_target=target.provider_target,
-            ),
+            fact_id,
+            SYSCALL_REQUESTED,
+            request,
             at=data.occurred_at,
             caused_by=data.message_id,
         )
+        tx.put(
+            NativeOperationRecord(
+                operation_id=request.operation_id,
+                context_id=request.context_id,
+                run_id=None,
+                host_handle_source_operation_id=None,
+                origin=request.origin,
+                request=request.request,
+                request_message_id=fact_id,
+                requested_at=data.occurred_at,
+                deadline_at=None,
+                phase=OperationPhase.REQUEST_COMMITTED,
+                delivery=request.delivery,
+            )
+        )
+
+
+def _reads_the_message_itself(target: DirectDeliveryTarget) -> bool:
+    """A Dashboard shows the stored Message, so nothing is sent to it."""
+
+    return (
+        isinstance(target.provider_target, ImDeliveryTarget)
+        and target.provider_target.provider == DASHBOARD_PLATFORM
+    )
 
 
 def _direct_targets(
@@ -512,10 +541,6 @@ def _require_checked_accounts(
         raise PermissionError(
             "A CodeRun's message to an external chat requires its checked account"
         )
-
-
-def _digest(domain: str, *parts: str) -> str:
-    return sha256("\x00".join((domain, *parts)).encode()).hexdigest()
 
 
 def post_message(tx: ContextTransaction, data: PostCommunicationMessage) -> None:

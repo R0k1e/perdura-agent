@@ -55,8 +55,8 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.delivery.models import DeliveryState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -201,7 +201,7 @@ def _state_with_open_request() -> CommunicationState:
 def test_a_request_with_missing_run_is_unanswerable() -> None:
     lifecycle = interaction_request_lifecycle(
         communication=_state_with_open_request(),
-        delivery=DeliveryState(),
+        operations=NativeOperationState(),
         request_message_id=_REQUEST,
         owning_run_phase=None,
     )
@@ -213,7 +213,7 @@ def test_a_request_with_missing_run_is_unanswerable() -> None:
 def test_any_recorded_run_leaves_its_request_awaiting(phase: RunPhase) -> None:
     lifecycle = interaction_request_lifecycle(
         communication=_state_with_open_request(),
-        delivery=DeliveryState(),
+        operations=NativeOperationState(),
         request_message_id=_REQUEST,
         owning_run_phase=phase,
     )
@@ -248,7 +248,7 @@ def test_an_answer_given_before_the_run_failed_still_reads_as_answered() -> None
 
     lifecycle = interaction_request_lifecycle(
         communication=answered,
-        delivery=DeliveryState(),
+        operations=NativeOperationState(),
         request_message_id=_REQUEST,
         owning_run_phase=RunPhase.FAILED,
     )

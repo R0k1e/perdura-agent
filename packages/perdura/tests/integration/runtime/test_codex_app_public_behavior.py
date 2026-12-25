@@ -11,10 +11,10 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import anyio
 import pytest
 from helpers.builtin_plugins import load_builtin_plugin
 from helpers.granted_objects import granted
+from helpers.handle_work import HandleWorkHost
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.json_narrowing import as_dict
 from helpers.mcp_sessions import invoke_prepared_mcp
@@ -22,6 +22,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.process_environment import HostExecutionPolicy
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.ownership import (
     INSTANCE_CONTRIBUTION_OWNER,
     IMProfileOwner,
@@ -44,11 +45,6 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-)
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -61,7 +57,7 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.mcp.codex_app_server import CodexAppServerSession
-from perdura.primitive.identities import ContextId, InstanceId, OperationId, RunId
+from perdura.primitive.identities import ContextId, InstanceId, RunId
 
 APP_ID = "asdk_app_fixturelinear"
 
@@ -87,33 +83,6 @@ class _LinearRuntimeConfiguration:
         return {}
 
     def read_plugin_config_value_sources(self) -> tuple[PluginConfigValueSource, ...]:
-        return ()
-
-
-class _RecordedOperations:
-    def __init__(self) -> None:
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.completions: list[HandleCompletion] = []
-        self.completed = anyio.Event()
-
-    async def submit_handle_operation(
-        self,
-        submission: HandleOperationSubmission,
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-
-    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
-        del operation_id
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        self.completed.set()
-
-    def handle_operation_record(self, operation_id: OperationId) -> None:
-        del operation_id
-        return None
-
-    def handle_operation_records(self) -> tuple[()]:
         return ()
 
 
@@ -238,7 +207,7 @@ async def test_linear_app_runs_through_existing_mcp_driver_contract(
         declaration=CodexAppDeclaration(app_key="linear", app_id=APP_ID),
         owner=IMProfileOwner.context(ContextId("context-linear")),
     )
-    operations = _RecordedOperations()
+    operations = HandleWorkHost()
 
     async def resolve_runtime_config(name: str) -> ToolRuntimeConfigServicePort:
         assert name == "tool-mcp"
@@ -356,8 +325,7 @@ async def test_linear_app_runs_through_existing_mcp_driver_contract(
         },
         context,
     )
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await operations.completed.wait()
+    ended = await operations.ended(submitted["operation_id"])
     await mcp_operations["mcp.close"](
         {"server_name": "linear/linear", "session_id": session_id},
         context,
@@ -367,12 +335,10 @@ async def test_linear_app_runs_through_existing_mcp_driver_contract(
     assert (
         as_dict(submitted, description="Codex App call")["tool"] == "linear.list_teams"
     )
-    assert len(operations.submissions) == 1
-    assert len(operations.completions) == 1
-    completion = operations.completions[0]
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status.value == "succeeded"
-    assert completion.result.value == {
+    assert len(operations.records) == 1
+    assert ended.outcome is OperationOutcome.SUCCEEDED
+    assert ended.result is not None
+    assert ended.result.value == {
         "content": [
             {
                 "type": "structured",

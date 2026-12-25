@@ -440,7 +440,10 @@ async def test_an_origin_slower_than_the_bound_times_out(
         await _call(
             _Origin(slow), tmp_path, "GET", "https://example.com/slow", timeout=timeout
         )
-    assert timed_out.value.error.category is SyscallErrorCategory.TIMEOUT
+    error = timed_out.value.error
+    assert error.category is SyscallErrorCategory.TIMEOUT
+    assert error.code == "web_request_timed_out"
+    assert "0.02 to wait for data" in error.agent_sentence
 
 
 @pytest.mark.asyncio

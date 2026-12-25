@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import cached_property
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
 from perdura.abi.plugin.events import FireOrdinal, SubscriptionId
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
 from perdura.primitive.identities import (
-    DeliveryId,
     MessageId,
     OccurredAt,
     ScheduleId,
@@ -19,7 +15,6 @@ from perdura.primitive.identities import (
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
     field_validator,
     model_validator,
 )
@@ -27,7 +22,6 @@ from pydantic import (
 
 class SchedulePurpose(StrEnum):
     EVENT_TIMER = "event_timer"
-    DELIVERY_RETRY = "delivery_retry"
 
 
 class SchedulePhase(StrEnum):
@@ -53,26 +47,7 @@ class EventTimerTarget(BaseModel):
     fire_ordinal: FireOrdinal
 
 
-class DeliveryRetryTarget(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    purpose: Literal[SchedulePurpose.DELIVERY_RETRY] = SchedulePurpose.DELIVERY_RETRY
-    delivery_id: DeliveryId
-    next_attempt: AttemptOrdinal
-
-    @field_validator("delivery_id")
-    @classmethod
-    def _validate_delivery_id(cls, value: DeliveryId) -> DeliveryId:
-        normalized = str(value).strip()
-        if normalized == "":
-            raise ValueError("DeliveryRetryTarget.delivery_id must be non-empty")
-        return DeliveryId(normalized)
-
-
-ScheduleTarget = Annotated[
-    EventTimerTarget | DeliveryRetryTarget,
-    Field(discriminator="purpose"),
-]
+ScheduleTarget = EventTimerTarget
 
 
 class RegisterSchedule(BaseModel):
@@ -247,7 +222,6 @@ class ScheduleState(BaseModel):
 
 __all__ = [
     "CancelSchedule",
-    "DeliveryRetryTarget",
     "EventTimerTarget",
     "FireOrdinal",
     "FireSchedule",

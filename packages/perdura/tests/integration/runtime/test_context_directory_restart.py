@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, Request
-from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_definitions import no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.context_view import view_context
 from helpers.dashboard_queries import dashboard_queries
@@ -34,7 +34,6 @@ from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.file_use_cases import FileUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -48,7 +47,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
@@ -469,13 +467,6 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     commands=ContextCommandAdmission(
                         actors=supervisor,
                         coordinator=coordinator,
-                        transports=ContextTransportPreparation(
-                            instance_state=lambda: actor.state,
-                            instance_policies=registry.resolve_delivery_policy,
-                            targets=ContextDeliveryTargets(supervisor),
-                            configurations=configurations,
-                            coordinator=coordinator,
-                        ),
                     ),
                     resources=ContextResourceServices(
                         tmp_path, supervisor, lambda: create_local_deadline(5)
@@ -656,7 +647,6 @@ class NativeArtifacts:
         for definition in context_command_definitions(
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
-            delivery_policies=fixture_delivery_policy,
         ):
             commands.register(definition)
         for definition in resource_command_definitions(

@@ -66,16 +66,12 @@ class _ScheduleReconciler:
         return None
 
 
-class _DeliveryCatchUp:
+class _OperationRecovery:
     def __init__(self) -> None:
         self.calls: list[ContextId] = []
 
     async def catch_up(self, context_id: ContextId) -> None:
         self.calls.append(context_id)
-
-
-class _OperationRecovery(_DeliveryCatchUp):
-    pass
 
 
 class _SourceBindings:
@@ -120,7 +116,7 @@ class _Clock:
 def _manager(
     factory: _SubscriptionFactory,
     schedules: _ScheduleReconciler,
-    deliveries: _DeliveryCatchUp,
+    deliveries: _ScheduleReconciler,
     source_bindings: _SourceBindings | None = None,
 ) -> ContextObserverSupervisor:
     return ContextObserverSupervisor(
@@ -130,7 +126,7 @@ def _manager(
         quarantine=ObserverQuarantine(),
         subscription_factory=factory,
         schedule_reconciler=schedules,
-        delivery_catch_up=deliveries,
+        communication=deliveries,
         schedule_clock=_Clock(),
         operation_recovery=_OperationRecovery(),
         source_bindings=_SourceBindings()
@@ -150,7 +146,7 @@ async def _wait_for_count(values: list[ContextId], expected: int) -> None:
 async def test_start_catches_up_then_one_subscription_fans_out_each_advance() -> None:
     factory = _SubscriptionFactory()
     schedules = _ScheduleReconciler()
-    deliveries = _DeliveryCatchUp()
+    deliveries = _ScheduleReconciler()
     context_id = ContextId("context-1")
     manager = _manager(factory, schedules, deliveries)
 
@@ -171,7 +167,7 @@ async def test_start_catches_up_then_one_subscription_fans_out_each_advance() ->
 @pytest.mark.anyio
 async def test_duplicate_start_rejects_without_second_subscription() -> None:
     factory = _SubscriptionFactory()
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp())
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler())
     context_id = ContextId("context-1")
 
     async with manager:
@@ -183,7 +179,7 @@ async def test_duplicate_start_rejects_without_second_subscription() -> None:
 @pytest.mark.anyio
 async def test_stop_is_idempotent_and_closes_context_subscription() -> None:
     factory = _SubscriptionFactory()
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp())
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler())
     context_id = ContextId("context-1")
 
     async with manager:
@@ -202,7 +198,7 @@ async def test_stop_keeps_context_registered_until_source_bindings_close() -> No
     manager = _manager(
         factory,
         _ScheduleReconciler(),
-        _DeliveryCatchUp(),
+        _ScheduleReconciler(),
         source_bindings,
     )
     context_id = ContextId("context-1")
@@ -226,7 +222,7 @@ async def test_stop_keeps_context_registered_until_source_bindings_close() -> No
 @pytest.mark.anyio
 async def test_close_stops_every_context_and_rejects_later_start() -> None:
     factory = _SubscriptionFactory()
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp())
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler())
     first = ContextId("context-1")
     second = ContextId("context-2")
 
@@ -249,7 +245,7 @@ async def test_close_stops_every_context_and_rejects_later_start() -> None:
 @pytest.mark.anyio
 async def test_startup_failure_closes_subscription_without_running_context() -> None:
     class _FailingDelivery:
-        async def catch_up(self, context_id: ContextId) -> None:
+        async def reconcile(self, context_id: ContextId) -> OccurredAt | None:
             raise ValueError(f"catch-up failed for {context_id}")
 
     factory = _SubscriptionFactory()
@@ -260,7 +256,7 @@ async def test_startup_failure_closes_subscription_without_running_context() -> 
         quarantine=ObserverQuarantine(),
         subscription_factory=factory,
         schedule_reconciler=_ScheduleReconciler(),
-        delivery_catch_up=_FailingDelivery(),
+        communication=_FailingDelivery(),
         schedule_clock=_Clock(),
         operation_recovery=_OperationRecovery(),
         source_bindings=_SourceBindings(),
@@ -280,7 +276,7 @@ async def test_startup_failure_closes_subscription_without_running_context() -> 
 @pytest.mark.anyio
 async def test_outer_cancellation_preserves_raii_and_cancel_scope_stack() -> None:
     factory = _SubscriptionFactory()
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp())
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler())
     context_id = ContextId("context-1")
 
     with anyio.CancelScope() as outer_scope:
@@ -318,7 +314,7 @@ async def test_real_log_hub_drives_pending_conversations_after_startup_and_resta
             quarantine=ObserverQuarantine(),
             subscription_factory=subscribe,
             schedule_reconciler=_ScheduleReconciler(),
-            delivery_catch_up=_DeliveryCatchUp(),
+            communication=_ScheduleReconciler(),
             schedule_clock=_Clock(),
             operation_recovery=recovery,
             source_bindings=sources,
@@ -357,7 +353,7 @@ async def test_pending_conversation_startup_failure_releases_subscription_for_re
         quarantine=ObserverQuarantine(),
         subscription_factory=factory,
         schedule_reconciler=_ScheduleReconciler(),
-        delivery_catch_up=_DeliveryCatchUp(),
+        communication=_ScheduleReconciler(),
         schedule_clock=_Clock(),
         operation_recovery=_OperationRecovery(),
         source_bindings=_SourceBindings(),
@@ -397,7 +393,7 @@ async def test_concurrent_start_during_recovery_does_not_duplicate_subscription(
         quarantine=ObserverQuarantine(),
         subscription_factory=factory,
         schedule_reconciler=_ScheduleReconciler(),
-        delivery_catch_up=_DeliveryCatchUp(),
+        communication=_ScheduleReconciler(),
         schedule_clock=_Clock(),
         operation_recovery=recovery,
         source_bindings=_SourceBindings(),
@@ -438,7 +434,7 @@ async def test_cancellation_during_startup_shields_release_and_allows_retry() ->
         quarantine=ObserverQuarantine(),
         subscription_factory=factory,
         schedule_reconciler=_ScheduleReconciler(),
-        delivery_catch_up=_DeliveryCatchUp(),
+        communication=_ScheduleReconciler(),
         schedule_clock=_Clock(),
         operation_recovery=recovery,
         source_bindings=sources,
@@ -462,7 +458,7 @@ async def test_cancellation_during_startup_shields_release_and_allows_retry() ->
 async def test_restart_reconciles_current_obligations_without_history_cursor() -> None:
     context_id = ContextId("context-1")
     first_schedules = _ScheduleReconciler()
-    first_deliveries = _DeliveryCatchUp()
+    first_deliveries = _ScheduleReconciler()
 
     async with _manager(
         _SubscriptionFactory(),
@@ -472,7 +468,7 @@ async def test_restart_reconciles_current_obligations_without_history_cursor() -
         await first.start(context_id)
 
     second_schedules = _ScheduleReconciler()
-    second_deliveries = _DeliveryCatchUp()
+    second_deliveries = _ScheduleReconciler()
     async with _manager(
         _SubscriptionFactory(),
         second_schedules,
@@ -489,7 +485,7 @@ async def test_start_reconciles_source_bindings_once_with_no_log_advance() -> No
     sources = _SourceBindings()
     context_id = ContextId("context-idle")
     manager = _manager(
-        _SubscriptionFactory(), _ScheduleReconciler(), _DeliveryCatchUp(), sources
+        _SubscriptionFactory(), _ScheduleReconciler(), _ScheduleReconciler(), sources
     )
 
     async with manager:
@@ -517,7 +513,7 @@ async def test_a_held_first_reconcile_neither_holds_start_nor_overlaps_an_advanc
     factory = _SubscriptionFactory()
     sources = HeldSources()
     context_id = ContextId("context-held")
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp(), sources)
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler(), sources)
 
     async with manager, anyio.create_task_group() as starting:
         started = anyio.Event()
@@ -592,7 +588,7 @@ class _Restarting:
         self.manager = ContextObserverSupervisor(
             subscription_factory=self.factory,
             schedule_reconciler=self.schedules,
-            delivery_catch_up=_DeliveryCatchUp(),
+            communication=_ScheduleReconciler(),
             schedule_clock=_Clock(),
             operation_recovery=self.recovery,
             source_bindings=sources,
@@ -749,7 +745,7 @@ async def test_a_failed_close_settles_the_other_context_and_keeps_its_error() ->
     first = ContextId("context-1")
     second = ContextId("context-2")
     sources = _BindingsStopFails(second)
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp(), sources)
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler(), sources)
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         with pytest.raises(RuntimeError, match="binding stop failed"):
@@ -769,7 +765,7 @@ async def test_a_cancelled_close_still_settles_on_the_next_close() -> None:
 
     factory = _SubscriptionFactory()
     sources = _SourceBindings(block_stop=True)
-    manager = _manager(factory, _ScheduleReconciler(), _DeliveryCatchUp(), sources)
+    manager = _manager(factory, _ScheduleReconciler(), _ScheduleReconciler(), sources)
     first = ContextId("context-1")
     second = ContextId("context-2")
 

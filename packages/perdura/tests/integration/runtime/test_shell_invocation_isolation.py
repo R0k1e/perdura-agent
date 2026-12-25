@@ -35,7 +35,6 @@ from perdura.infra.process.process_liveness import (
     process_identity_still_alive,
 )
 from perdura.infra.runtime.sandbox.shell import PersistentShell, ShellInvocation
-from perdura.plugins.builtin.shell.driver import ShellResource
 
 pytestmark = pytest.mark.contract_family("runtime.shell")
 
@@ -107,9 +106,8 @@ async def test_cancelled_session_close_is_joined_before_it_reports_release(
             task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
         )
         shell.start(str(tmp_path))
-        resource = ShellResource(close_session=shell.stop)
         invocation = await shell.spawn(("sleep", "600"), None)
-        first_close = asyncio.create_task(resource.close())
+        first_close = asyncio.create_task(shell.stop())
         second_close: asyncio.Task[None] | None = None
         try:
             async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -122,7 +120,7 @@ async def test_cancelled_session_close_is_joined_before_it_reports_release(
 
             async def join_close() -> None:
                 second_started.set()
-                await resource.close()
+                await shell.stop()
 
             second_close = asyncio.create_task(join_close())
             await second_started.wait()
