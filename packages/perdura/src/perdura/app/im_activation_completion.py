@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -22,7 +21,10 @@ from perdura.abi.plugin.gateway import (
     IMActivationResult,
     IMActivationStatus,
 )
-from perdura.abi.plugin.im_activation_error import im_activation_delivery_error
+from perdura.abi.plugin.im_activation_error import (
+    im_activation_delivery_error,
+    unconfirmed_greeting_sentence,
+)
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import (
     IMActivationDelivery,
@@ -204,11 +206,9 @@ def _unconfirmed_setup(greeted: _Greeted, *, now: OccurredAt) -> Command:
             category=SyscallErrorCategory.EXTERNAL,
             code=SyscallErrorCode("im_setup_confirmation_failed"),
             developer=DeveloperDiagnostic(summary=delivery.error_detail),
-            agent_sentence=stated_text_sentence(
-                None,
+            agent_sentence=unconfirmed_greeting_sentence(
                 delivery.error_detail,
-                FailureClause.DID_NOT_COMPLETE,
-                subject="The IM confirmation send",
+                possibly_delivered=delivery.possibly_delivered,
             ),
             details={
                 "platform": identity.platform,

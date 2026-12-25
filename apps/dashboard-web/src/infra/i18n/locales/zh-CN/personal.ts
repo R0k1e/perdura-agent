@@ -53,6 +53,7 @@ export const zhCNPersonal = {
       unanswerable: "无法回复",
     },
     "sendFailed": "发送失败：{excerpt}",
+    "sendUnconfirmed": "不确定是否已送达：{excerpt}",
   },
   apps: { title: "应用", description: "为你做的应用，每个都留在做出它的地方。", emptyTitle: "还没有应用", emptyBody: "Perdura 或工作区为你做出应用后，会出现在这里。", open: "打开{name}" },
   globalActivityDescription: "查看最近的进展、决定和交付，或打开完整记录。",

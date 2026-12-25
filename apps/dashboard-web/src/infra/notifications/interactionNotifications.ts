@@ -3,10 +3,11 @@ import { approvalTitle } from "@/infra/i18n/systemLabels";
 import { t } from "@/infra/i18n/t";
 import { plainMessagePreview } from "@/primitives/MarkdownBlock";
 
-/** What one alert says: the Message, or that sending it failed. */
+/** What one alert says: the Message, or that sending it failed or was never confirmed. */
 export const alertText = (alert: DashboardContextAlertViewOutput, paths?: ReadonlyMap<string, string>) => {
   const excerpt = plainMessagePreview(alert.excerpt, paths);
-  return alert.delivery_failed ? t("personal.briefing.sendFailed", { excerpt }) : excerpt;
+  if (!alert.delivery_failed) return excerpt;
+  return t(alert.possibly_delivered ? "personal.briefing.sendUnconfirmed" : "personal.briefing.sendFailed", { excerpt });
 };
 
 /** One Message that needs the person: a pending interaction request or an unread alert. */

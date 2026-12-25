@@ -60,6 +60,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.delivery.send_rows import unread_failed_sends
+from perdura.kernel.delivery.sends import Send
 from perdura.kernel.execution.agent_projection import message_preview
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import OccurredAt, WorkItemId
@@ -158,7 +159,10 @@ def _unread(rows: ContextRows) -> UnreadMessages:
 
 def _alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
     def alert(
-        message: PostedCommunicationMessage, at: OccurredAt, *, failed: bool = False
+        message: PostedCommunicationMessage,
+        at: OccurredAt,
+        *,
+        failed: Send | None = None,
     ) -> DashboardContextAlertView:
         return DashboardContextAlertView(
             context_id=rows.context.context_id,
@@ -166,7 +170,10 @@ def _alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
             message_id=message.message_id,
             excerpt=message_preview(rows, message),
             occurred_at=at,
-            delivery_failed=failed,
+            delivery_failed=failed is not None,
+            possibly_delivered=failed is not None
+            and failed.error is not None
+            and failed.error.possibly_delivered,
         )
 
     return (
@@ -175,7 +182,7 @@ def _alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
             for message in unread_alerts(rows, dashboard_endpoints(rows))
         ),
         *(
-            alert(message, send.operation.terminal_at, failed=True)
+            alert(message, send.operation.terminal_at, failed=send)
             for send in unread_failed_sends(rows)
             if send.operation.terminal_at is not None
             and (message := rows.get(MESSAGE, str(send.message_id))) is not None

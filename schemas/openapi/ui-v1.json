@@ -4768,7 +4768,7 @@
       },
       "DashboardContextAlertView": {
         "additionalProperties": false,
-        "description": "One alert its Dashboard reader has not yet seen.\n\nEither an alert Message an Agent sent, or, with `delivery_failed`, a\nMessage of Personal whose send failed and that no execution has read\nyet.",
+        "description": "One alert its Dashboard reader has not yet seen.\n\nEither an alert Message an Agent sent, or, with `delivery_failed`, a\nMessage of Personal whose send failed and that no execution has read\nyet. With `possibly_delivered` that send may have arrived all the same.",
         "properties": {
           "channel_id": {
             "minLength": 1,
@@ -4798,6 +4798,11 @@
             "minimum": 0.0,
             "title": "Occurred At",
             "type": "number"
+          },
+          "possibly_delivered": {
+            "default": false,
+            "title": "Possibly Delivered",
+            "type": "boolean"
           }
         },
         "required": [

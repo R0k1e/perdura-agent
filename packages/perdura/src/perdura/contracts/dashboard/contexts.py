@@ -491,7 +491,7 @@ class DashboardContextAlertView(_ContextView):
 
     Either an alert Message an Agent sent, or, with `delivery_failed`, a
     Message of Personal whose send failed and that no execution has read
-    yet.
+    yet. With `possibly_delivered` that send may have arrived all the same.
     """
 
     context_id: ContextId
@@ -500,6 +500,7 @@ class DashboardContextAlertView(_ContextView):
     excerpt: str
     occurred_at: OccurredAt
     delivery_failed: bool = False
+    possibly_delivered: bool = False
 
 
 class DashboardAttentionView(_ContextView):

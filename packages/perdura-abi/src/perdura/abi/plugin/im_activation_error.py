@@ -10,17 +10,34 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.plugin.gateway import IMActivationResult
 
 
+def unconfirmed_greeting_sentence(detail: str, *, possibly_delivered: bool) -> str:
+    """What the Agent reads of a greeting no provider acknowledged.
+
+    One that may have arrived is no failure, and a new activation reuses it.
+    """
+
+    if possibly_delivered:
+        return (
+            "The IM greeting may or may not have arrived: the service did not "
+            "confirm it. Activating again does not send it again."
+        )
+    return stated_text_sentence(
+        None,
+        detail,
+        FailureClause.DID_NOT_COMPLETE,
+        subject="The IM confirmation send",
+    )
+
+
 def im_activation_delivery_error(result: IMActivationResult) -> SyscallError:
     """Preserve the real transport evidence without guessing user-first support."""
     return SyscallError(
         category=SyscallErrorCategory.EXTERNAL,
         code=SyscallErrorCode("im_confirmation_delivery_failed"),
         developer=DeveloperDiagnostic(summary=result.verification_error),
-        agent_sentence=stated_text_sentence(
-            None,
+        agent_sentence=unconfirmed_greeting_sentence(
             result.verification_error,
-            FailureClause.DID_NOT_COMPLETE,
-            subject="The IM confirmation send",
+            possibly_delivered=result.verification_possibly_delivered,
         ),
         details=result.model_dump(mode="json"),
     )

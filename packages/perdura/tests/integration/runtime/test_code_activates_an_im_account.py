@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.context_store import open_context_store
 from helpers.context_view import ContextView
@@ -27,6 +28,7 @@ from perdura.abi.plugin.gateway import (
     IMDirectConversation,
     IMEvent,
 )
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
@@ -54,6 +56,14 @@ assert await activation == outcome
 [outcome["status"], outcome["attached_session_id"], outcome["verification_delivered"]]"""
 
 
+_ACTIVATE_UNANSWERED = """profile = next(p for p in await comms.list_configured() if p.name == "work")
+try:
+    ended = await profile.activate_for_context(greeting="Connection ready.")
+except Exception as error:
+    ended = [type(error).__name__, str(error)]
+ended"""
+
+
 class _ActivationInference(QueuedInferenceServer):
     def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
         response = super()._answer_outside_the_script(request)
@@ -67,6 +77,13 @@ async def _unsupported_first_send(
     self.greeting_texts.append(text)
     self.send_entered.set()
     return None
+
+
+async def _silent_first_send(
+    self: FeishuDouble, person: str, text: str, *, idempotency_key: str = ""
+) -> IMDirectConversation | None:
+    self.greeted.append(person)
+    await anyio.sleep_forever()
 
 
 async def _snapshot(host: LaneHost, context: str, predicate, what: str):
@@ -263,3 +280,63 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     )
                     == 1
                 )
+
+
+async def test_a_greeting_the_service_never_confirmed_is_no_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Agent reads an unknown outcome, the person that it may have arrived."""
+
+    scanned = threading.Event()
+    doubles = install_feishu_doubles(monkeypatch, scanned)
+    monkeypatch.setattr(FeishuDouble, "greet_setup_person", _silent_first_send)
+    declared = PluginRegistry.resolve_delivery_policy
+    monkeypatch.setattr(
+        PluginRegistry,
+        "resolve_delivery_policy",
+        lambda self, provider: declared(self, provider).model_copy(
+            update={"timeout_seconds": 1.0}
+        ),
+    )
+    with _ActivationInference(()) as inference:
+        inference.answer_when(
+            "Set up an account", code_tool_turn("Begin setup.", _BEGIN)
+        )
+        inference.answer_when(
+            "Activate this account",
+            code_tool_turn(
+                "Bind its conversation.", _ACTIVATE_UNANSWERED, background=True
+            ),
+        )
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Set up an account")
+            await _snapshot(
+                host,
+                context,
+                lambda state: len(state.code_run_ends) == 1,
+                "the setup challenge to be read",
+            )
+            scanned.set()
+            await _authorize_account(host, context)
+            await post_directed_message(host, context, "Activate this account")
+            final = await _snapshot(
+                host,
+                context,
+                lambda current: len(current.code_run_ends) >= 2,
+                "the unanswered activation to end",
+            )
+
+            ended = final.code_run_ends[-1]
+            assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
+            assert "OperationOutcomeUnknown" in ended.value_excerpt
+            assert "may or may not have arrived" in ended.value_excerpt
+            attention = await host.http.get("/ui-api/v1/attention")
+            assert attention.status_code == 200, attention.text
+            (alert,) = attention.json()["alerts"]
+            assert alert["excerpt"] == "Connection ready."
+            assert alert["possibly_delivered"] is True
+            assert [double.greeted for double in doubles if double.greeted] == [
+                [SCANNER_OPEN_ID]
+            ]

@@ -51,6 +51,7 @@ export const personal = {
       unanswerable: "Cannot be answered",
     },
     "sendFailed": "Send failed: {excerpt}",
+    "sendUnconfirmed": "May or may not have been delivered: {excerpt}",
   },
   apps: { title: "Apps", description: "Apps built for you, each kept where it was built.", emptyTitle: "No apps yet", emptyBody: "When Perdura or a workspace builds an app for you, it appears here.", open: "Open {name}" },
   globalActivityDescription: "Review progress, decisions and deliveries, or open the complete records.",
