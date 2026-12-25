@@ -27,6 +27,7 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.syscall import (
     HostOperationOrigin,
     OperationOutcome,
@@ -52,7 +53,7 @@ from perdura.kernel.context.rows import CODE_RUN_CLAIM, CODE_RUN_SETTLEMENT, OPE
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _RELEASED_V014 = (
     Path(__file__).parents[2]
@@ -282,13 +283,14 @@ async def test_the_command_line_and_running_host_exclude_each_other(
         "install",
         "feishu",
     ]
+    cli_env = subprocess_environment(PATH=os.environ["PATH"])
     app = create_test_http_app(root)
     async with app.router.lifespan_context(app), _client(app) as client:
         # Host installs while CLI tries to install on the same Instance.
         await _asked(client, action="install")
         await _waits(tools)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            refused_cli = await anyio.run_process(cli_argv, check=False)
+            refused_cli = await anyio.run_process(cli_argv, env=cli_env, check=False)
         assert refused_cli.returncode != 0
         assert (
             "another installation of Plugin dependencies is running"
@@ -298,7 +300,7 @@ async def test_the_command_line_and_running_host_exclude_each_other(
         (tools / "waiting").unlink(missing_ok=True)
 
         # CLI installs while the running Host tries to install from the Dashboard.
-        async with await anyio.open_process(cli_argv) as cli_process:
+        async with await anyio.open_process(cli_argv, env=cli_env) as cli_process:
             await _waits(tools)
             await _asked(client, action="install")
             failed = await _ended(client)
