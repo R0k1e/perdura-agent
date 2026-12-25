@@ -9,11 +9,13 @@ from pathlib import Path
 
 import cloudpickle
 import pytest
-from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import register_standard_plugins
-from helpers.handle_work import HandleWorkHost, NativeHandleWorkHost
-from helpers.native_handle_result import bind_handle_runtime
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.code_call_operations import (
+    CodeCallContext,
+    installed_runtime,
+    open_code_call_context,
+)
+from helpers.handle_work import HandleWorkHost, StoredHandleWorkHost
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
@@ -106,8 +108,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -273,7 +273,7 @@ class _ExternalShellFactory:
 
 def _kernel_context(
     *,
-    run_id: RunId,
+    run_id: RunId | None,
     workdir: Path,
     context_id: ContextId = _OWNER_CONTEXT,
     operations: RunOwnedOperationPort | None = None,
@@ -295,10 +295,10 @@ class _ShellSandbox(SandboxCtxBus):
         self,
         driver: ShellDriver,
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         workdir: Path,
         context_id: ContextId = _OWNER_CONTEXT,
-        boundary: NativeRunOperationBoundary | None = None,
+        code: CodeCallContext | None = None,
     ):
         process = _RecordingProcessContext(
             patch={"max_var_value_len": 100},
@@ -308,18 +308,13 @@ class _ShellSandbox(SandboxCtxBus):
             runtime_identity=f"{context_id}-{run_id}",
         )
         process.reports = []
-        step_id = (
-            boundary.template.step_id if boundary is not None else StepId("shell-step")
-        )
-        process.current_step_id = step_id
+        process.current_step_id = StepId("shell-step")
         super().__init__(process)
         self._prepare = {
             registration.name: registration.prepare for registration in driver.ops()
         }
-        self.boundary = boundary
-        self.host = (
-            HandleWorkHost() if boundary is None else NativeHandleWorkHost(boundary)
-        )
+        self.code = code
+        self.host = HandleWorkHost() if code is None else StoredHandleWorkHost(code)
         self.calls: list[tuple[str, JsonObject]] = []
 
     async def sys_call(
@@ -328,15 +323,18 @@ class _ShellSandbox(SandboxCtxBus):
         arguments: JsonObject = dict(args or {})
         self.calls.append((op, arguments))
         if op == OperationOperation.RESULT_READ.value:
-            if self.boundary is None:
+            if self.code is None:
                 raise AssertionError(
                     "A result read requires canonical operation records"
                 )
-            executor = self.boundary.executor(
-                op, arguments, operation_id=OperationId(f"source:{len(self.calls)}")
+            call = await self.code.records_call(
+                op, arguments, phase=OperationPhase.EXECUTING
+            )
+            executor = self.code.executor(
+                call, services={"configurations": installed_runtime(self.code)}
             )
             return await executor.operation(OperationOperation.RESULT_READ, arguments)
-        assert self.run_id is not None
+        assert self.code is not None or self.run_id is not None
         context = _kernel_context(
             context_id=self.context_id,
             run_id=self.run_id,
@@ -706,7 +704,7 @@ class _PendingInvocation:
     driver: ShellDriver
     handle: ShellInvocationHandle
     host: HandleWorkHost
-    access: NativeRunOperationBoundary
+    access: CodeCallContext
 
 
 async def _spawn_never_finishing_invocation(
@@ -719,16 +717,15 @@ async def _spawn_never_finishing_invocation(
     all is itself part of the evidence.
     """
 
-    access = NativeRunOperationBoundary(tmp_path)
-    bind_handle_runtime(access)
+    access = await open_code_call_context(tmp_path)
     driver = _driver(factory or _ExternalShellFactory(settle_invocations=False))
-    owner, context_id = access.template.run_id, access.template.context_id
+    owner, context_id = None, access.context_id
     session_id = await _open_session(
         driver,
         _kernel_context(context_id=context_id, run_id=owner, workdir=tmp_path),
     )
     sandbox = _ShellSandbox(
-        driver, context_id=context_id, run_id=owner, workdir=tmp_path, boundary=access
+        driver, context_id=context_id, run_id=owner, workdir=tmp_path, code=access
     )
     set_sandbox_ctx(sandbox)
     session = ShellSessionHandle(session_id=session_id, workdir=str(tmp_path))
@@ -741,27 +738,6 @@ async def _spawn_never_finishing_invocation(
     return _PendingInvocation(
         driver=driver, handle=handle, host=sandbox.host, access=access
     )
-
-
-class _RecoveryRuntime:
-    def __init__(self, boundary: NativeRunOperationBoundary):
-        self.boundary = boundary
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self.boundary.resident_state(context_id)
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(10_000)
-
-    def new_deadline(self):
-        return actor_test_deadline()
-
-    async def submit(self, context_id: ContextId, command: Command, *, deadline):
-        assert context_id == self.boundary.state.record.context_id
-        return await self.boundary.family.submit(command)
 
 
 def _syscall_error(summary: str) -> SyscallError:
@@ -830,14 +806,13 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 async def test_awaiting_an_async_result_raises_the_error_of_its_outcome(
     tmp_path: Path, outcome: OperationOutcome
 ) -> None:
-    access = NativeRunOperationBoundary(tmp_path)
-    bind_handle_runtime(access)
+    access = await open_code_call_context(tmp_path)
     sandbox = _ShellSandbox(
         _driver(_ExternalShellFactory()),
-        context_id=access.template.context_id,
-        run_id=access.template.run_id,
+        context_id=access.context_id,
+        run_id=None,
         workdir=tmp_path,
-        boundary=access,
+        code=access,
     )
     set_sandbox_ctx(sandbox)
     fields: JsonObject = {
@@ -865,8 +840,8 @@ async def test_awaiting_an_async_result_raises_the_error_of_its_outcome(
             "shell.spawn",
             {"command": ["false"]},
             _kernel_context(
-                context_id=access.template.context_id,
-                run_id=access.template.run_id,
+                context_id=access.context_id,
+                run_id=None,
                 workdir=tmp_path,
                 operations=sandbox.host,
             ),
@@ -884,15 +859,15 @@ async def test_a_restart_states_that_the_end_of_a_running_command_is_unknown(
     tmp_path: Path,
 ) -> None:
     pending = await _spawn_never_finishing_invocation(tmp_path)
-    context_id = pending.access.template.context_id
+    context_id = pending.access.context_id
     # The Host that ran the command is gone, and it wrote no end.
     await pending.host.running.release_context(context_id)
 
-    await RecordedOperationRecovery(_RecoveryRuntime(pending.access)).catch_up(
+    await RecordedOperationRecovery(StoredHandleWorkHost(pending.access)).catch_up(
         context_id
     )
 
-    operation = pending.access.state.operations.require(pending.handle.operation_id)
+    operation = await pending.access.held.call(pending.handle.operation_id)
     assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
 
 
@@ -1029,7 +1004,7 @@ async def test_a_finished_command_keeps_its_result_after_its_session_is_gone(
         await pending.host.ended(pending.handle.operation_id)
         result = await pending.handle
         assert result["exit_code"] == 0
-        await pending.driver.release_context(pending.access.template.context_id)
+        await pending.driver.release_context(pending.access.context_id)
         assert await pending.handle == result
     finally:
         await pending.driver.shutdown()

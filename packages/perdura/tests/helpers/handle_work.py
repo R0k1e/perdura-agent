@@ -38,8 +38,7 @@ from perdura.infra.runtime.effects.running import (
     HandedOver,
     RunningEffects,
 )
-from perdura.infra.runtime.effects.unrecorded import unrecorded_call
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
 from perdura.kernel.vfs.dispatcher import finished_work
@@ -51,12 +50,12 @@ from perdura.primitive.identities import (
     StepId,
 )
 
-from helpers.native_work import with_code
+from helpers.actor_deadline import actor_test_deadline
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 if TYPE_CHECKING:
-    from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+    from helpers.code_call_operations import CodeCallContext
 
 
 class _Row:
@@ -223,36 +222,50 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
         return record
 
 
-class NativeHandleWorkHost(HandleWorkHost):
-    """The same port over the committed Operations of one native Context."""
+class StoredHandleWorkHost(HandleWorkHost):
+    """The same port over the Operations of one stored Context.
 
-    def __init__(self, boundary: "NativeRunOperationBoundary") -> None:
+    The rows are written by the Host's own writer, for code that is running.
+    The Host that recovers lost work reads and submits through the same ports.
+    """
+
+    def __init__(self, code: "CodeCallContext") -> None:
         super().__init__()
-        self._boundary = boundary
-        if not boundary.state.code_runs.running:
-            boundary.state = with_code(boundary.state)
+        self._code = code
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        state, call = self._boundary.resident_state(context_id), unrecorded_call()
-        return state if call is None else call.view(state)
+    async def read(self, context_id: ContextId, question):
+        return await self._code.read(context_id, question)
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> object:
         del deadline
-        self._boundary.resident_state(context_id)
-        return await self._boundary.family.submit(command)
+        return await self._code.held.submit(context_id, command)
+
+    def command_time(self) -> OccurredAt:
+        return OccurredAt(10_000)
+
+    def new_deadline(self) -> LocalDeadline:
+        return actor_test_deadline()
 
     def handle_operation_record(
         self, operation_id: OperationId
     ) -> OperationRecord | None:
-        return self._boundary.state.operations.get(operation_id)
+        record = self._code.read_at_once(
+            self._code.context_id,
+            lambda rows: rows.get(OPERATION, str(operation_id)),
+        )
+        return None if record is None else record.public_record()
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]:
-        return self._boundary.state.operations.operations
+        return tuple(
+            record.public_record()
+            for record in self._code.read_at_once(
+                self._code.context_id, lambda rows: rows.all(OPERATION)
+            )
+        )
 
     def _row(self, record: OperationRecord) -> EffectRow:
-        running = self._boundary.state.code_runs.running
         return EffectRow(
             self,
             record.context_id,
@@ -262,15 +275,16 @@ class NativeHandleWorkHost(HandleWorkHost):
                 operation_id=record.operation_id,
                 context_id=record.context_id,
                 run_id=None,
-                origin=CodeRunOperationOrigin(claim_message_id=running[-1].claim_id),
+                origin=CodeRunOperationOrigin(
+                    claim_message_id=self._code.claim.claim_id
+                ),
                 request=record.request,
                 message_id=record.request_message_id,
                 occurred_at=record.requested_at,
                 deadline_at=None,
             ),
-            clock=lambda: OccurredAt(10),
-            admit=lambda _state, _operation: None,
+            clock=lambda: OccurredAt(self._code.held.time),
         )
 
 
-__all__ = ["HandleWorkHost", "NativeHandleWorkHost"]
+__all__ = ["HandleWorkHost", "StoredHandleWorkHost"]
