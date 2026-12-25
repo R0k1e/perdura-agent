@@ -804,6 +804,12 @@ WRITABLE_ROOTS_ONLY_SENTENCE = (
     "directory and /tmp; no approval exists to ask for"
 )
 
+NON_INTERACTIVE_REFUSAL_SENTENCE = (
+    "This run is non-interactive, so nobody can be asked for approval; "
+    "authorize the required permission beforehand through workspace or "
+    "instance permissions, or run interactively"
+)
+
 
 class PermissionDeniedError(PermissionError):
     def __init__(
@@ -860,12 +866,7 @@ class PermissionUnavailableError(PermissionError):
         self.reason = reason
         self.disclosure = disclosure
         super().__init__(
-            (
-                "This run is non-interactive, so nobody can be asked for "
-                "approval; authorize the required permission beforehand "
-                "through workspace or instance permissions, or run "
-                "interactively"
-            )
+            NON_INTERACTIVE_REFUSAL_SENTENCE
             if reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required authority"
         )
@@ -873,12 +874,7 @@ class PermissionUnavailableError(PermissionError):
     @property
     def agent_sentence(self) -> str:
         return permission_refusal_sentence(
-            (
-                "This run is non-interactive, so nobody can be asked for "
-                "approval; authorize the required permission beforehand "
-                "through workspace or instance permissions, or run "
-                "interactively."
-            )
+            f"{NON_INTERACTIVE_REFUSAL_SENTENCE}."
             if self.reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required permission.",
             pending=False,
@@ -957,6 +953,7 @@ def module_is_withdrawn(module: str | None, *, withdrawn: frozenset[str]) -> boo
 
 __all__ = [
     "FINAL_REFUSAL_STATEMENT",
+    "NON_INTERACTIVE_REFUSAL_SENTENCE",
     "PENDING_REFUSAL_STATEMENT",
     "PERMISSIONS_METHODS",
     "PERMISSIONS_TOOL_MODULE",
