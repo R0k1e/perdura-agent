@@ -23,6 +23,7 @@ import io
 import json
 import linecache
 import os
+import re
 import signal
 import sys
 import threading
@@ -32,7 +33,7 @@ import types
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Unpack
+from typing import IO, Any, Protocol, Unpack, runtime_checkable
 
 import greenback
 from loguru import logger
@@ -612,19 +613,65 @@ def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
 
 
 async def _settle_failure(
-    run: CodeRunTask, error: BaseException, report: dict[str, Any]
+    run: CodeRunTask,
+    error: BaseException,
+    report: dict[str, Any],
+    ns: Mapping[str, object],
 ) -> None:
     await _await_scope(run)
     rendered, line = _agent_traceback(error, run)
     report["exit"] = "failed"
     report["traceback"] = rendered
     report["exception_type"] = type(error).__name__
-    report["detail"] = failure_detail(error, run.filename)
+    report["detail"] = failure_detail(error, run.filename, ns)
     report["failed_line"] = line
 
 
-def failure_detail(error: BaseException, filename: str) -> str:
-    """The one line a failed CodeRun settles with, with its remedy when known."""
+@runtime_checkable
+class _RuntimeNames(Protocol):
+    def hidden_runtime_names(self) -> dict[str, object]: ...
+
+
+def _hidden_name_remedy(error: BaseException, ns: Mapping[str, object]) -> str | None:
+    """How to get back a runtime name that a variable of the Agent hides.
+
+    A hidden runtime name shows itself as an attribute missing on the variable,
+    or as a type error on a line of the Agent's code that uses it.
+    """
+
+    if not isinstance(error, AttributeError | TypeError) or not isinstance(
+        ns, _RuntimeNames
+    ):
+        return None
+    line = next(
+        (
+            frame.line or ""
+            for frame in reversed(traceback.extract_tb(error.__traceback__))
+            if frame.filename.startswith(CODE_RUN_FILENAME_PREFIX)
+        ),
+        "",
+    )
+    used = [
+        name
+        for name, value in ns.hidden_runtime_names().items()
+        if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", line)
+        and (not isinstance(error, AttributeError) or value is error.obj)
+    ]
+    return (
+        " ".join(
+            f"{name} is a variable of yours that hides the runtime {name}: "
+            f"run `del {name}` to use the runtime {name} again, or give your "
+            "variable a different name."
+            for name in used
+        )
+        or None
+    )
+
+
+def failure_detail(
+    error: BaseException, filename: str, ns: Mapping[str, object]
+) -> str:
+    """What a failed CodeRun settles with: its error, and its remedy when known."""
 
     detail = traceback.format_exception_only(type(error), error)[-1].strip()
     if (
@@ -636,7 +683,8 @@ def failure_detail(error: BaseException, filename: str) -> str:
             f"{detail}. There is no top-level return: leave the value as the "
             "last expression."
         )
-    return detail
+    remedy = _hidden_name_remedy(error, ns)
+    return detail if remedy is None else f"{detail}\n{remedy}"
 
 
 def _encode_value(value: object) -> bytes:
@@ -715,7 +763,7 @@ async def _run(
             report["detail"] = decision.request.reason
         except asyncio.CancelledError as error:
             if not run.cancel_requested:
-                await _settle_failure(run, error, report)
+                await _settle_failure(run, error, report, ns)
             else:
                 await _await_scope(run)
                 report["exit"] = "cancelled"
@@ -725,7 +773,7 @@ async def _run(
         except BaseException as error:
             # SystemExit raised by Agent code fails its own CodeRun; the
             # process and its namespace stay for the next one.
-            await _settle_failure(run, error, report)
+            await _settle_failure(run, error, report, ns)
         else:
             report["exit"] = "succeeded"
             if value is not None:
