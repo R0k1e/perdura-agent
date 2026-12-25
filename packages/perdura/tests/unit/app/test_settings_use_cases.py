@@ -5,9 +5,8 @@ from pathlib import Path
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
-from helpers.instance_rows import instance_receipt, run_command, with_views
+from helpers.instance_rows import instance_receipt, run_command, views, with_views
 from helpers.instance_state import build_empty_instance_state
-from helpers.native_work import INFERENCE
 from helpers.runtime_registries import (
     build_test_provider_registry,
     probe_builtin_plugin_registry,
@@ -60,7 +59,6 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
-    InferenceAddress,
     OccurredAt,
     PrincipalId,
     RequestId,
@@ -172,14 +170,7 @@ async def test_closed_context_settings_and_secrets_reject_before_any_write(
     context_id = ContextId(owner)
     state = runtime.states[context_id]
     closed_id = ContextId(closed_owner)
-    closed_state = runtime.states[closed_id]
-    runtime.states[closed_id] = closed_state.model_copy(
-        update={
-            "record": closed_state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(closed_id, lifecycle=ContextLifecycle.CLOSED)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
         runtime, config, settings=SettingsUseCases(backend, config)
@@ -224,14 +215,7 @@ async def test_closed_context_settings_read_remains_available(
     context_id = ContextId(owner)
     state = runtime.states[context_id]
     closed_id = ContextId(closed_owner)
-    closed_state = runtime.states[closed_id]
-    runtime.states[closed_id] = closed_state.model_copy(
-        update={
-            "record": closed_state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(closed_id, lifecycle=ContextLifecycle.CLOSED)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
         runtime, config, settings=SettingsUseCases(backend, config)
@@ -256,9 +240,8 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
         runtime, config, settings=SettingsUseCases(backend, config)
     )
     context_id = ContextId("leaf")
-    frozen_before = await service.read(
-        _call().call, context_id, InferenceAddress(str(INFERENCE))
-    )
+    inference = runtime.admit(context_id, "admitted")
+    frozen_before = await service.read(_call().call, context_id, inference)
     assert not isinstance(frozen_before, Failure)
     patched = await service.patch(
         _call("change-live"),
@@ -276,9 +259,7 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
     assert timezone.effective_value == "Asia/Tokyo"
     assert timezone.origin == live.lineage[-1]
     assert timezone.origin.revision == live.revision
-    frozen_after = await service.read(
-        _call().call, context_id, InferenceAddress(str(INFERENCE))
-    )
+    frozen_after = await service.read(_call().call, context_id, inference)
     assert not isinstance(frozen_after, Failure)
     assert frozen_after.unwrap() == frozen_before.unwrap()
     assert frozen_after.unwrap().read_only
@@ -414,7 +395,8 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
         IdempotencyKey("global-settings-create"),
     )
     first_commands = tuple(runtime.instance_commands)
-    first_state = runtime.state
+    # The runtime here runs a repeated Command again; only the position moves.
+    _position, *first_state = views(runtime.state)
     await use_cases.patch_instance_and_read(
         runtime,
         config,
@@ -422,7 +404,7 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
         IdempotencyKey("global-settings-create"),
     )
     assert tuple(runtime.instance_commands[2:]) == first_commands
-    assert runtime.state == first_state
+    assert [*views(runtime.state)][1:] == first_state
     original_reference = runtime.state.settings.models[0].api_key_ref
 
     await use_cases.patch_instance_and_read(

@@ -1,9 +1,11 @@
 """Plugin configuration reads distinguish live Context policy from frozen Runs."""
 
+from dataclasses import replace
+
 import anyio
 import pytest
-from helpers.context_execution import bind_responsible
-from helpers.native_work import INFERENCE, active_inference, with_inference
+from helpers.held_contexts import HeldContext, HeldContexts
+from helpers.work_rows import queued_inference
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
@@ -14,7 +16,6 @@ from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     NetworkNamespace,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRequirement,
     PermissionRuleLifetime,
@@ -26,30 +27,29 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.configuration_rows import keep_configuration
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.primitive.identities import ContextId, InferenceAddress
+from perdura.primitive.identities import ContextId, InferenceAddress, LogPosition
+from pydantic import BaseModel
 
-_ADMITTED = InferenceAddress(str(INFERENCE))
-
-
-def _admitted_configuration(state: ContextState) -> ResolvedContext:
-    return state.inference_configuration(
-        active_inference(state).configuration_ref.sha256
-    )
+ROOT = ContextId("root")
+CHILD = ContextId("child")
+_ADMITTED = InferenceAddress("admitted")
 
 
-class Snapshots:
-    def __init__(self):
+class Stored(HeldContexts):
+    """A child admitted an Inference before its parent moved to another time zone."""
+
+    def __init__(self) -> None:
         root = ContextRecord(
-            context_id=ContextId("root"),
+            context_id=ROOT,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Root",
@@ -59,68 +59,59 @@ class Snapshots:
             ),
         )
         child = ContextRecord(
-            context_id=ContextId("child"),
-            parent_context_id=root.context_id,
+            context_id=CHILD,
+            parent_context_id=ROOT,
             layer=AgentRole.WORKSPACE,
             title="Child",
             instructions="",
         )
-        initial = ContextState(
-            record=child,
+        super().__init__((HeldContext(root), HeldContext(child)))
+        self.admitted = resolve_context(ContextLineage(nodes=(root, child)))
+        self.at(CHILD).write(
+            lambda tx: tx.put(
+                queued_inference(
+                    str(_ADMITTED),
+                    context_id=CHILD,
+                    configuration_ref=keep_configuration(tx, self.admitted),
+                )
+            )
         )
-        initial = bind_responsible(initial)
-        child = initial.record
-        admitted = with_inference(initial, ContextLineage(nodes=(root, child)))
-        self.states = {
-            root.context_id: ContextState(
-                record=root.model_copy(
-                    update={
-                        "revision": 1,
-                        "declarations": ContextDeclarations(
-                            settings=ExecutionSettings(user_timezone="Asia/Tokyo")
-                        ),
-                    }
-                ),
-            ),
-            child.context_id: admitted,
-        }
-        self.reads = []
+        self.declare(ROOT, ExecutionSettings(user_timezone="Asia/Tokyo"), revision=1)
 
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
+    def declare(
+        self, context_id: ContextId, *declared: BaseModel, **fields: object
+    ) -> None:
+        """What a person changed: declarations, and fields of the Context itself."""
 
-    async def snapshot(self, context_id):
-        self.reads.append(context_id)
-        return self.states[context_id]
+        self.at(context_id).write(
+            lambda tx: tx.put(tx.context.model_copy(update=fields), *declared)
+        )
 
 
 @pytest.mark.anyio
 async def test_live_configuration_reads_complete_lineage_but_an_inference_uses_its_own_snapshot():
-    port = Snapshots()
+    port = Stored()
     queries = ContextRuntimeQueries(
         port,
         coordinator=ContextAdmissionCoordinator(),
         defaults=ExecutionSettings(),
         materializer=Materializer(),
     )
-    live = await queries.plugin_configuration(ContextId("child"), None)
+    live = await queries.plugin_configuration(CHILD, None)
     assert live.settings.user_timezone == "Asia/Tokyo"
     assert tuple(item.context_id for item in live.lineage) == (
-        ContextId("root"),
-        ContextId("child"),
+        ROOT,
+        CHILD,
     )
-    port.reads.clear()
-    frozen = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
+    frozen = await queries.plugin_configuration(CHILD, _ADMITTED)
     assert frozen.settings.user_timezone == "UTC"
     with pytest.raises(LookupError):
-        await queries.plugin_configuration(
-            ContextId("child"), InferenceAddress("foreign")
-        )
+        await queries.plugin_configuration(CHILD, InferenceAddress("foreign"))
 
 
 @pytest.mark.anyio
 async def test_runtime_configuration_inside_admission_keeps_current_access_checks():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     materializer = Materializer()
     queries = ContextRuntimeQueries(
@@ -130,31 +121,22 @@ async def test_runtime_configuration_inside_admission_keeps_current_access_check
         materializer=materializer,
     )
     async with coordinator.hold():
-        await queries.require_context_access(ContextId("child"))
-        live = await queries.plugin_configuration(ContextId("child"), None)
-        frozen = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
+        await queries.require_context_access(CHILD)
+        live = await queries.plugin_configuration(CHILD, None)
+        frozen = await queries.plugin_configuration(CHILD, _ADMITTED)
         assert live.settings.user_timezone == "Asia/Tokyo"
         assert frozen.settings.user_timezone == "UTC"
         with pytest.raises(LookupError):
-            await queries.plugin_configuration(
-                ContextId("child"), InferenceAddress("foreign")
-            )
-        root = port.states[ContextId("root")]
-        port.states[ContextId("root")] = root.model_copy(
-            update={
-                "record": root.record.model_copy(
-                    update={"lifecycle": ContextLifecycle.CLOSED}
-                )
-            }
-        )
+            await queries.plugin_configuration(CHILD, InferenceAddress("foreign"))
+        port.declare(ROOT, lifecycle=ContextLifecycle.CLOSED)
         with pytest.raises(ContextAccessDenied):
-            await queries.require_context_access(ContextId("child"))
+            await queries.require_context_access(CHILD)
     assert materializer.configurations == [live, frozen]
 
 
 @pytest.mark.anyio
 async def test_live_resolution_uses_current_instance_defaults_without_mutating_old_reads():
-    port = Snapshots()
+    port = Stored()
     current = [
         instance_execution_settings_with_origin(
             InstanceSettingsState(
@@ -170,14 +152,14 @@ async def test_live_resolution_uses_current_instance_defaults_without_mutating_o
         materializer=Materializer(),
     )
 
-    earlier = await queries.read_configuration(port.states[ContextId("child")])
+    earlier = await queries.read_configuration(port.now_at_once(CHILD))
     current[0] = instance_execution_settings_with_origin(
         InstanceSettingsState(
             default_model_id="model-later",
             explicit_fields=(InstanceSettingField.DEFAULT_MODEL_ID,),
         )
     )
-    later = await queries.read_configuration(port.states[ContextId("child")])
+    later = await queries.read_configuration(port.now_at_once(CHILD))
 
     assert earlier.settings.default_model_id == "model-earlier"
     assert later.settings.default_model_id == "model-later"
@@ -198,15 +180,8 @@ class Materializer:
 
 @pytest.mark.anyio
 async def test_dispatch_access_rejects_closed_ancestor_but_history_remains_readable():
-    port = Snapshots()
-    root = port.states[ContextId("root")]
-    port.states[ContextId("root")] = root.model_copy(
-        update={
-            "record": root.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    port = Stored()
+    port.declare(ROOT, lifecycle=ContextLifecycle.CLOSED)
     materializer = Materializer()
     queries = ContextRuntimeQueries(
         port,
@@ -215,15 +190,15 @@ async def test_dispatch_access_rejects_closed_ancestor_but_history_remains_reada
         materializer=materializer,
     )
     with pytest.raises(ContextAccessDenied):
-        await queries.require_context_access(ContextId("child"))
-    configuration = await queries.plugin_configuration(ContextId("child"), _ADMITTED)
+        await queries.require_context_access(CHILD)
+    configuration = await queries.plugin_configuration(CHILD, _ADMITTED)
     assert materializer.configurations == [configuration]
 
 
 @pytest.mark.anyio
 async def test_configuration_projection_accepts_newer_runtime_facts_for_same_owner():
-    port = Snapshots()
-    stale = port.states[ContextId("child")].model_copy(update={"log_position": 1})
+    port = Stored()
+    stale = replace(port.now_at_once(CHILD), position=LogPosition(1))
     materializer = Materializer()
     queries = ContextRuntimeQueries(
         port,
@@ -238,18 +213,17 @@ async def test_configuration_projection_accepts_newer_runtime_facts_for_same_own
 
 @pytest.mark.anyio
 async def test_configuration_projection_refuses_changed_owner_settings():
-    port = Snapshots()
-    current = port.states[ContextId("child")]
-    stale = current.model_copy(
-        update={
-            "record": current.record.model_copy(
-                update={
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="Asia/Singapore")
-                    )
-                }
-            )
-        }
+    port = Stored()
+    current = port.now_at_once(CHILD)
+    stale = replace(
+        current,
+        record=current.record.model_copy(
+            update={
+                "declarations": ContextDeclarations(
+                    settings=ExecutionSettings(user_timezone="Asia/Singapore")
+                )
+            }
+        ),
     )
     materializer = Materializer()
     queries = ContextRuntimeQueries(
@@ -265,20 +239,13 @@ async def test_configuration_projection_refuses_changed_owner_settings():
 
 @pytest.mark.anyio
 async def test_frozen_execution_configuration_ignores_later_context_controls_and_settings():
-    port = Snapshots()
-    previous = port.states[ContextId("child")]
-    port.states[ContextId("child")] = previous.model_copy(
-        update={
-            "record": previous.record.model_copy(
-                update={
-                    "paused": True,
-                    "control_revision": 1,
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="Asia/Singapore")
-                    ),
-                }
-            )
-        }
+    port = Stored()
+    previous = port.now_at_once(CHILD)
+    port.declare(
+        CHILD,
+        ExecutionSettings(user_timezone="Asia/Singapore"),
+        paused=True,
+        control_revision=1,
     )
     materializer = Materializer()
     queries = ContextRuntimeQueries(
@@ -290,14 +257,14 @@ async def test_frozen_execution_configuration_ignores_later_context_controls_and
 
     configuration = await queries.configuration_for(previous, _ADMITTED)
 
-    assert configuration == _admitted_configuration(previous)
+    assert configuration == port.admitted
     assert configuration.settings.user_timezone == "UTC"
     assert materializer.configurations == [configuration]
 
 
 @pytest.mark.anyio
 async def test_held_configuration_query_uses_the_existing_coordinator_once():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     materializer = Materializer()
     queries = ContextRuntimeQueries(
@@ -306,16 +273,16 @@ async def test_held_configuration_query_uses_the_existing_coordinator_once():
         defaults=ExecutionSettings(),
         materializer=materializer,
     )
-    state = port.states[ContextId("child")]
+    state = port.now_at_once(CHILD)
     async with coordinator.hold():
         resolved = await queries.configuration_for_held(state, _ADMITTED)
-    assert resolved == _admitted_configuration(state)
+    assert resolved == port.admitted
     assert materializer.configurations == [resolved]
 
 
 @pytest.mark.anyio
 async def test_held_lineage_query_accepts_newer_runtime_facts_for_same_owner():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     queries = ContextRuntimeQueries(
         port,
@@ -323,14 +290,14 @@ async def test_held_lineage_query_accepts_newer_runtime_facts_for_same_owner():
         defaults=ExecutionSettings(),
         materializer=Materializer(),
     )
-    state = port.states[ContextId("child")].model_copy(update={"log_position": 1})
+    state = replace(port.now_at_once(CHILD), position=LogPosition(1))
 
     async with coordinator.hold():
         lineage = await queries.lineage_for_held(state)
 
     assert tuple(item.context_id for item in lineage.nodes) == (
-        ContextId("root"),
-        ContextId("child"),
+        ROOT,
+        CHILD,
     )
 
 
@@ -339,7 +306,7 @@ async def test_held_lineage_query_accepts_newer_runtime_facts_for_same_owner():
 async def test_canonical_configuration_read_preserves_provenance_without_resources(
     run_id,
 ):
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     materializer = Materializer()
     queries = ContextRuntimeQueries(
@@ -348,7 +315,7 @@ async def test_canonical_configuration_read_preserves_provenance_without_resourc
         defaults=ExecutionSettings(),
         materializer=materializer,
     )
-    state = port.states[ContextId("child")]
+    state = port.now_at_once(CHILD)
     read = await queries.read_configuration(state, run_id)
     async with coordinator.hold():
         held = await queries.read_configuration_held(state, run_id)
@@ -363,7 +330,7 @@ async def test_canonical_configuration_read_preserves_provenance_without_resourc
 
 @pytest.mark.anyio
 async def test_live_permission_lineage_reuses_current_admission_and_fresh_records():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     queries = ContextRuntimeQueries(
         port,
@@ -371,11 +338,9 @@ async def test_live_permission_lineage_reuses_current_admission_and_fresh_record
         defaults=ExecutionSettings(),
         materializer=Materializer(),
     )
-    live = ContextLivePermissions(ContextId("child"), queries)
+    live = ContextLivePermissions(CHILD, queries)
     requirement = PermissionRequirement(
-        object=ContextPermissionObject(
-            instance_id=LOCAL_INSTANCE_ID, context_id=ContextId("child")
-        ),
+        object=ContextPermissionObject(instance_id=LOCAL_INSTANCE_ID, context_id=CHILD),
         level=PermissionLevel.READ,
     )
     async with coordinator.hold():
@@ -383,31 +348,18 @@ async def test_live_permission_lineage_reuses_current_admission_and_fresh_record
         initial = await live.resolve((requirement,), ownership=(requirement,))
         assert not initial.denied and not initial.missing
         assert coordinator.held_by_current_task()
-        root = port.states[ContextId("root")]
         rule = ObjectPermissionRule(
             id="current-parent-none",
             object=requirement.object,
             level=PermissionLevel.NONE,
             lifetime=PermissionRuleLifetime.CONTINUING,
-            owner_context_id=root.record.context_id,
+            owner_context_id=ROOT,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        port.states[root.record.context_id] = root.model_copy(
-            update={
-                "record": root.record.model_copy(
-                    update={
-                        "declarations": root.record.declarations.model_copy(
-                            update={
-                                "permissions": PermissionConfiguration(rules=(rule,)),
-                            }
-                        )
-                    }
-                )
-            }
-        )
+        port.declare(ROOT, rule)
         account = MessagingAccountPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
-            owner=IMProfileOwner.context(ContextId("child")),
+            owner=IMProfileOwner.context(CHILD),
             platform="example",
             profile_name="main",
             account_identity="acct",
@@ -424,24 +376,10 @@ async def test_live_permission_lineage_reuses_current_admission_and_fresh_record
             object=account,
             level=PermissionLevel.READ,
             lifetime=PermissionRuleLifetime.CONTINUING,
-            owner_context_id=root.record.context_id,
+            owner_context_id=ROOT,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        port.states[root.record.context_id] = root.model_copy(
-            update={
-                "record": root.record.model_copy(
-                    update={
-                        "declarations": root.record.declarations.model_copy(
-                            update={
-                                "permissions": PermissionConfiguration(
-                                    rules=(rule, account_rule)
-                                ),
-                            }
-                        )
-                    }
-                )
-            }
-        )
+        port.declare(ROOT, account_rule)
         current = await live.resolve((requirement,))
         owned = await live.resolve((account_requirement,))
         assert current.allowed == (requirement,)
@@ -470,7 +408,7 @@ async def test_live_permission_lineage_reuses_current_admission_and_fresh_record
         ),
         level=PermissionLevel.READ_WRITE,
     )
-    offline = await ContextLivePermissions(ContextId("child"), secure).resolve(
+    offline = await ContextLivePermissions(CHILD, secure).resolve(
         (requirement, endpoint)
     )
     assert offline.allowed == (requirement,)
@@ -480,7 +418,7 @@ async def test_live_permission_lineage_reuses_current_admission_and_fresh_record
 
 @pytest.mark.anyio
 async def test_file_authority_survives_an_unrelated_context_record_update():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     queries = ContextRuntimeQueries(
         port,
@@ -488,7 +426,7 @@ async def test_file_authority_survives_an_unrelated_context_record_update():
         defaults=ExecutionSettings(),
         materializer=Materializer(),
     )
-    state = port.states[ContextId("child")]
+    state = port.now_at_once(CHILD)
     entered = anyio.Event()
 
     async def freeze():
@@ -501,14 +439,12 @@ async def test_file_authority_survives_an_unrelated_context_record_update():
         async with coordinator.hold():
             group.start_soon(freeze)
             await entered.wait()
-            port.states[ContextId("child")] = state.model_copy(
-                update={"record": state.record.model_copy(update={"title": "Renamed"})}
-            )
+            port.declare(CHILD, title="Renamed")
 
 
 @pytest.mark.anyio
 async def test_execution_file_authority_joins_concurrent_admission_before_reading():
-    port = Snapshots()
+    port = Stored()
     coordinator = ContextAdmissionCoordinator()
     queries = ContextRuntimeQueries(
         port,
@@ -521,7 +457,7 @@ async def test_execution_file_authority_joins_concurrent_admission_before_readin
 
     async def freeze():
         entered.set()
-        current, policy = await queries.runtime_file_authority(ContextId("child"))
+        current, policy = await queries.runtime_file_authority(CHILD)
         assert current.record == policy.lineage.nodes[-1]
         assert policy.goal_epoch == 1
         assert current.record.title == "Concurrent change"
@@ -531,43 +467,24 @@ async def test_execution_file_authority_joins_concurrent_admission_before_readin
         async with coordinator.hold():
             group.start_soon(freeze)
             await entered.wait()
-            state = port.states[ContextId("child")]
-            port.states[ContextId("child")] = state.model_copy(
-                update={
-                    "record": state.record.model_copy(
-                        update={
-                            "title": "Concurrent change",
-                            "permission_goal_epoch": 1,
-                        }
-                    )
-                }
-            )
+            port.declare(CHILD, title="Concurrent change", permission_goal_epoch=1)
             assert not completed.is_set()
         await completed.wait()
 
 
 @pytest.mark.anyio
 async def test_file_authority_refuses_a_stale_permission_epoch_and_closed_lineage():
-    port = Snapshots()
+    port = Stored()
     queries = ContextRuntimeQueries(
         port,
         coordinator=ContextAdmissionCoordinator(),
         defaults=ExecutionSettings(),
         materializer=Materializer(),
     )
-    state = port.states[ContextId("child")]
-    port.states[ContextId("child")] = state.model_copy(
-        update={"record": state.record.model_copy(update={"permission_goal_epoch": 1})}
-    )
+    state = port.now_at_once(CHILD)
+    port.declare(CHILD, permission_goal_epoch=1)
     with pytest.raises(ContextCommandRefused):
         await queries.runtime_file_policy(state)
-    root = port.states[ContextId("root")]
-    port.states[ContextId("root")] = root.model_copy(
-        update={
-            "record": root.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    port.declare(ROOT, lifecycle=ContextLifecycle.CLOSED)
     with pytest.raises(ContextCommandRefused):
-        await queries.runtime_file_authority(ContextId("child"))
+        await queries.runtime_file_authority(CHILD)
