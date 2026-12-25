@@ -20,6 +20,7 @@ from perdura.app.config.scoped_settings_document import ScopedSettingsPatchRejec
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.settings_models import (
     CHANGE_ALWAYS_ALLOW_NAME,
+    CHANGE_INSTANCE_SETTINGS_NAME,
     ChangeAlwaysAllow,
 )
 from perdura.kernel.messaging.command import Command
@@ -27,9 +28,9 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.message_log import AppendReceipt, CommandIdReuseDetected
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import CommandId, OccurredAt
 
 
 class AlwaysAllowRuntime(Protocol):
@@ -62,6 +63,26 @@ class AlwaysAllowSettings:
         await self._change(add=entries, seed=seed)
         return tuple(entry for entry in entries if entry not in before)
 
+    async def save_once(
+        self, entries: tuple[AlwaysAllowEntry, ...], *, seed: str
+    ) -> None:
+        """Add the entries the first time only, whatever was removed since.
+
+        The identity is the one version 0.1.4 stored such entries under. Its
+        command held the whole list, so meeting it is refused as another
+        command under the same identity: the entries were stored then.
+        """
+
+        key = IdempotencyKey(sha256(f"always-allow:{seed}".encode()).hexdigest())
+        try:
+            await _submit_change(
+                self.runtime,
+                derive_ingress_command_id(key, CHANGE_INSTANCE_SETTINGS_NAME),
+                add=entries,
+            )
+        except CommandIdReuseDetected:
+            return
+
     async def take_back(
         self, entries: tuple[AlwaysAllowEntry, ...], *, seed: str
     ) -> None:
@@ -92,7 +113,21 @@ async def change_always_allow(
     add: tuple[AlwaysAllowEntry, ...] = (),
     remove: tuple[AlwaysAllowEntry, ...] = (),
 ) -> None:
-    command_id = derive_ingress_command_id(idempotency_key, CHANGE_ALWAYS_ALLOW_NAME)
+    await _submit_change(
+        runtime,
+        derive_ingress_command_id(idempotency_key, CHANGE_ALWAYS_ALLOW_NAME),
+        add=add,
+        remove=remove,
+    )
+
+
+async def _submit_change(
+    runtime: AlwaysAllowRuntime,
+    command_id: CommandId,
+    *,
+    add: tuple[AlwaysAllowEntry, ...] = (),
+    remove: tuple[AlwaysAllowEntry, ...] = (),
+) -> None:
     await runtime.submit_instance(
         Command(
             command_id=command_id,
