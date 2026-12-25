@@ -1,57 +1,26 @@
 """A missing Context store does not prevent sibling communication setup."""
 
+from functools import partial
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.context_owner import bare_context_artifacts
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.infra.runtime.context_supervisor import (
-    ContextActorArtifacts,
-    ContextSupervisor,
-)
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
+from perdura.kernel.communication.channel_rows import is_member
 from perdura.kernel.communication.context_opening import parent_context_channel_id
-from perdura.kernel.context.definitions import (
-    context_command_definitions,
-    context_message_definitions,
-)
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
 )
-from perdura.kernel.messaging.command import CommandDefinitionRegistry
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
-
-
-class _Artifacts:
-    async def build(self) -> ContextActorArtifacts:
-        messages = MessageDefinitionRegistry()
-        for definition in context_message_definitions():
-            messages.register(definition)
-        messages.close()
-        effective = EffectiveMessageDefinitionRegistry(messages)
-        commands = CommandDefinitionRegistry()
-        for definition in context_command_definitions(
-            message_definitions=effective,
-            skill_is_effective=no_effective_skills,
-        ):
-            commands.register(definition)
-        commands.close()
-        return ContextActorArtifacts(
-            commands=commands,
-            message_definitions=effective,
-            require_packages=lambda state: None,
-        )
 
 
 def _intent(
@@ -89,7 +58,7 @@ async def test_missing_ready_child_store_does_not_block_sibling_parent_channel(
         instance_root=tmp_path,
         activity=LogAdvanceHub(location="Context communication isolation"),
         directory=lambda: directory,
-        artifacts=_Artifacts(),
+        artifacts=bare_context_artifacts(tmp_path),
         clock=lambda: OccurredAt(1),
         mailbox_capacity=4,
         command_timeout_seconds=5,
@@ -127,7 +96,7 @@ async def test_missing_ready_child_store_does_not_block_sibling_parent_channel(
         )
 
         with pytest.raises(ContextRuntimeUnavailableError):
-            await supervisor.snapshot(missing_id)
+            await supervisor.now(missing_id)
 
         healthy_entry = directory.entries[2]
         opened = await supervisor.ensure_context(healthy_entry)
@@ -137,8 +106,13 @@ async def test_missing_ready_child_store_does_not_block_sibling_parent_channel(
             healthy_entry.provisioning_message_id,
             opened,
         )
-        state = await supervisor.snapshot(healthy_id)
-
-    channel = parent_context_channel_id(healthy_id, parent_id)
-    assert state.communication.is_member(channel, context_endpoint_id(healthy_id))
-    assert state.communication.is_member(channel, context_endpoint_id(parent_id))
+        channel = parent_context_channel_id(healthy_id, parent_id)
+        for member in (healthy_id, parent_id):
+            assert await supervisor.read(
+                healthy_id,
+                partial(
+                    is_member,
+                    channel_id=channel,
+                    endpoint_id=context_endpoint_id(member),
+                ),
+            )
