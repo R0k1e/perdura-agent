@@ -205,6 +205,15 @@ class RowReader:
             for value in self._store.values(kind.name, "figures")
         )
 
+    def greatest[RowT: BaseModel](
+        self, kind: RowKind[RowT], lookup: str
+    ) -> RowT | None:
+        """The row with the greatest value of a lookup, the last one of equals."""
+
+        self._require_lookup(kind, lookup)
+        value = max(self._store.values(kind.name, lookup), default=None)
+        return None if value is None else self.where(kind, lookup, value)[-1]
+
     def count[RowT: BaseModel](
         self, kind: RowKind[RowT], lookup: str, value: str, *, after: int | None = None
     ) -> int:

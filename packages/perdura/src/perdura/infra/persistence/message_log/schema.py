@@ -9,7 +9,6 @@ from pathlib import Path
 
 import aiosqlite
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
     ActorStateOwnerId,
@@ -40,13 +39,6 @@ from .message_index import (
 from .object_rows import OBJECT_SCHEMA_SQL, OBJECT_TABLES, SQLiteRows
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
 from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
-from .receipt_work import (
-    RECEIPT_BUCKET_TABLE,
-    RECEIPT_BUCKET_TABLE_SQL,
-    RECEIPT_WORK_TABLE,
-    RECEIPT_WORK_TABLE_SQL,
-    write_receipt_work_on,
-)
 from .record_payload import pack_record_payload
 from .work_terminal import (
     WORK_TERMINAL_INDEX,
@@ -167,6 +159,32 @@ _RELEASED_TABLES = (
 CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
 # A store of rows holds its objects and its log, next to derived tables.
 ROW_TABLES = ("message_log", *OBJECT_TABLES)
+# Totals a released Context kept for its receipts. Receipts are summed from the
+# rows, so the next open drops these tables.
+_RELEASED_RECEIPT_TABLES = {
+    "receipt_work": """
+        CREATE TABLE receipt_work (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            position INTEGER NOT NULL CHECK (position >= 0),
+            structure_digest TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        )
+    """,
+    "receipt_bucket": """
+        CREATE TABLE receipt_bucket (
+            start INTEGER PRIMARY KEY,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            payload_json TEXT NOT NULL
+        )
+    """,
+    "receipt_step": """
+        CREATE TABLE receipt_step (
+            step_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            payload_json TEXT NOT NULL
+        )
+    """,
+}
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision. The upgrade
 # creates the object tables, and validates the copy once it has.
@@ -196,8 +214,6 @@ async def initialize_store(
             await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
             await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
         if plan is not None or first_rows is not None:
-            await connection.execute(RECEIPT_WORK_TABLE_SQL)
-            await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_INDEX_SQL)
@@ -221,15 +237,6 @@ async def initialize_store(
         if first_rows is not None:
             await run_on_connection_thread(
                 connection, partial(_write_first_rows, first_rows, owner_id)
-            )
-        if plan is not None or first_rows is not None:
-            await run_on_connection_thread(
-                connection,
-                partial(
-                    write_receipt_work_on,
-                    position=LogPosition(0),
-                    history=ReceiptWorkHistory(),
-                ),
             )
         await connection.execute(
             f"PRAGMA user_version = {CURRENT_MESSAGE_LOG_GENERATION}"
@@ -272,23 +279,13 @@ async def initialize_auxiliary_storage(
         )
         scope = await run_on_connection_thread(connection, stored_scope_on)
         if scope is MessageScope.CONTEXT:
-            async with connection.execute(
-                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
-                (RECEIPT_BUCKET_TABLE,),
-            ) as cursor:
-                had_buckets = await cursor.fetchone() is not None
-            for statement in (
-                RECEIPT_WORK_TABLE_SQL,
-                RECEIPT_BUCKET_TABLE_SQL,
-                PROMPT_SECTION_TABLE_SQL,
-            ):
-                await connection.execute(
-                    statement.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+            await connection.execute(
+                PROMPT_SECTION_TABLE_SQL.replace(
+                    "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
                 )
-            if not had_buckets:
-                # A missing bucket table also loses evidence that may
-                # have no settled Step, such as a scheduled shell span.
-                await connection.execute("DELETE FROM receipt_work")
+            )
+            for table in _RELEASED_RECEIPT_TABLES:
+                await connection.execute(f"DROP TABLE IF EXISTS {table}")
         await run_on_connection_thread(
             connection,
             partial(
@@ -520,8 +517,10 @@ def _validate_store_on_connection(
             """,
             MessageScope.INSTANCE,
         ),
-        RECEIPT_WORK_TABLE: (RECEIPT_WORK_TABLE_SQL, MessageScope.CONTEXT),
-        RECEIPT_BUCKET_TABLE: (RECEIPT_BUCKET_TABLE_SQL, MessageScope.CONTEXT),
+        **{
+            table: (sql, MessageScope.CONTEXT)
+            for table, sql in _RELEASED_RECEIPT_TABLES.items()
+        },
         HISTORY_CHECK_TABLE: (HISTORY_CHECK_TABLE_SQL, None),
         # What recorded requests said; unlike the rows above, nothing rebuilds it.
         PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
@@ -529,16 +528,6 @@ def _validate_store_on_connection(
         # Derived from the Message records; written with them.
         MESSAGE_INDEX_TABLE: (MESSAGE_INDEX_TABLE_SQL, MessageScope.CONTEXT),
         MESSAGE_CHANNEL_TABLE: (MESSAGE_CHANNEL_TABLE_SQL, MessageScope.CONTEXT),
-        "receipt_step": (
-            """
-            CREATE TABLE receipt_step (
-                step_id TEXT PRIMARY KEY,
-                position INTEGER NOT NULL CHECK (position >= 0),
-                payload_json TEXT NOT NULL
-            )
-            """,
-            MessageScope.CONTEXT,
-        ),
     }
     if (
         tuple(table for table in tables if table not in auxiliary_tables)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from functools import partial
 from typing import Protocol
 
 from perdura.abi.observability import (
@@ -18,12 +19,12 @@ from perdura.abi.observability import (
     UsageView,
 )
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelPrices,
     UsageTally,
-    recorded_requests,
 )
 from perdura.primitive.identities import ContextId, InferenceAddress
 
@@ -31,11 +32,13 @@ type ModelIdentityResolver = Callable[[str], tuple[str, str]]
 
 
 class ContextHistoryPort(Protocol):
-    """Exact MessageLog-derived state needed by usage diagnostics."""
+    """Whoever can put a question to every Context of the Instance."""
 
     def context_ids(self) -> tuple[ContextId, ...]: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT: ...
 
 
 _HISTORY_BUCKET_SECONDS = 300
@@ -65,13 +68,9 @@ async def build_usage_view(
         for index in range(latest - _HISTORY_BUCKETS + 1, latest + 1)
     }
     for owner in (context_id,) if context_id is not None else runtime.context_ids():
-        state = await runtime.snapshot(owner)
-        selected = (
-            state.code_runs.canonical_inference_address(inference_id)
-            if inference_id is not None
-            else None
-        )
-        for request in recorded_requests(state, selected):
+        for request in await runtime.read(
+            owner, partial(recorded_requests, inference_id=inference_id)
+        ):
             total.add_calls(request.calls)
             for call in request.calls:
                 identity = (

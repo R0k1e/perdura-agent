@@ -8,6 +8,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     MessageOperationOrigin,
     OperationOrigin,
+    OperationOutcome,
     OperationRecord,
     OperationState,
     RecordedSyscallSuccess,
@@ -15,6 +16,7 @@ from perdura.abi.execution.syscall import (
     SyscallName,
     recorded_failure_outcome,
 )
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.execution.web_transfer_admission import (
     WebTransferAdmission,
     WebTransferKind,
@@ -22,8 +24,15 @@ from perdura.abi.execution.web_transfer_admission import (
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.delivery.models import OutboundDelivery
-from perdura.primitive.identities import ContextId, LogPosition, OperationId, RunId
-from pydantic import Field, model_validator
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+)
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .result_storage import ResultValueRef
 
@@ -153,6 +162,37 @@ def validate_native_source(
                 raise ValueError(
                     "Web transfer admission differs from its native Context or execution"
                 )
+
+
+class OperationFigures(BaseModel):
+    """What a sum over the calls of code needs of each one, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+    name: str
+    invocation_key: str | None = None
+    # A Tool's own record of how a call went, beside what the call did.
+    reports_outcome: bool = False
+    requested_at: OccurredAt
+    terminal_at: OccurredAt | None = None
+    outcome: OperationOutcome | None = None
+
+
+def operation_figures(row: NativeOperationRecord) -> str | None:
+    """The figures of a call of code; no other Operation has any."""
+
+    if not isinstance(row.origin, CodeRunOperationOrigin):
+        return None
+    return OperationFigures(
+        claim_id=row.origin.claim_message_id,
+        name=str(row.request.tool_name or row.request.name),
+        invocation_key=row.request.invocation_key,
+        reports_outcome=row.request.name == TOOL_OUTCOME_SYSCALL,
+        requested_at=row.requested_at,
+        terminal_at=row.terminal_at,
+        outcome=row.outcome,
+    ).model_dump_json(exclude_defaults=True)
 
 
 def project_operation_result(record: OperationRecord) -> JsonValue:

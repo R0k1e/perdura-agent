@@ -1,9 +1,9 @@
 """What an Agent did in a CodeRun a released build ran as a Step.
 
 The upgrade of a released store keeps each Step's CodeRun record and
-settlement in current state and its code, output, calls and reply in the
-archive, which only a read of history holds. These views read the archive
-where a native CodeRun reads its submission and its model request.
+settlement as rows and its code, output, calls and reply in an archive row of
+its own. These views read the archive where a native CodeRun reads its
+submission and its model request.
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ import json
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationOutcomeCertainty,
-    OperationRecord,
 )
 from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import code_run_operations
 from perdura.app.operation_views import operation_view, payload_excerpt
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
@@ -30,30 +30,21 @@ from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRunError,
     ArchivedToolCall,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import CODE_RUN_ARCHIVE
 from perdura.kernel.execution.observation_render import executed_line_count
-from perdura.primitive.derived_index import DerivedIndex
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import MessageId, OccurredAt
 
-_ARCHIVE: DerivedIndex[ContextState, dict[str, ArchivedCodeRun]] = DerivedIndex()
 
+def archived_code_run(rows: RowReader, code_run_id: str) -> ArchivedCodeRun | None:
+    """The archive of one CodeRun, None for one the native runtime ran."""
 
-def archived_code_run(state: ContextState, code_run_id: str) -> ArchivedCodeRun | None:
-    """The archive of one CodeRun, None for one the native runtime ran.
-
-    It reads history: a current state without it refuses.
-    """
-
-    archive = state.archived_code_runs
-    if not archive:
-        return None
-    return _ARCHIVE.of(state, lambda: {item.code_run_id: item for item in archive}).get(
-        code_run_id
-    )
+    return rows.get(CODE_RUN_ARCHIVE, code_run_id)
 
 
 def archived_operations(
-    state: ContextState, archived: ArchivedCodeRun, fact: CodeRunFact
+    rows: RowReader, archived: ArchivedCodeRun, fact: CodeRunFact
 ) -> tuple[DashboardOperationView, ...]:
     """Its calls, then the Operations no recorded call raised.
 
@@ -61,14 +52,11 @@ def archived_operations(
     Operation settled.
     """
 
-    operations = (
-        () if fact.claim_id is None else state.operations.of_code_run(fact.claim_id)
-    )
     recorded = frozenset(call.key for call in archived.tool_calls)
     committed: dict[str, list[MessageId]] = {}
-    settled_later: dict[str, OperationRecord] = {}
-    unattributed: list[OperationRecord] = []
-    for operation in operations:
+    settled_later: dict[str, NativeOperationRecord] = {}
+    unattributed: list[NativeOperationRecord] = []
+    for operation in code_run_operations(rows, fact):
         key = operation.request.invocation_key
         if key is None or key not in recorded:
             unattributed.append(operation)
@@ -99,7 +87,7 @@ def archived_operations(
 def _call_view(
     call: ArchivedToolCall,
     committed: tuple[MessageId, ...],
-    settled_later: OperationRecord | None,
+    settled_later: NativeOperationRecord | None,
 ) -> DashboardOperationView:
     if settled_later is not None:
         return operation_view(settled_later).model_copy(
@@ -179,20 +167,10 @@ def archived_text(archived: ArchivedCodeRun) -> str:
     return "\n".join(parts)
 
 
-def archived_reply(state: ContextState, code_run_id: str | None) -> str | None:
-    """What the model answered with a CodeRun's code, when it is archived."""
-
-    if code_run_id is None:
-        return None
-    archived = archived_code_run(state, code_run_id)
-    return None if archived is None or not archived.reply else archived.reply.strip()
-
-
 __all__ = [
     "archived_code_run",
     "archived_detail",
     "archived_error",
     "archived_operations",
-    "archived_reply",
     "archived_text",
 ]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_execution import bind_responsible
-from helpers.dashboard_queries import StateReceipts, dashboard_queries
+from helpers.dashboard_queries import StateRows, dashboard_queries
 from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
@@ -44,7 +44,7 @@ def _call() -> BoundaryCallContext:
     )
 
 
-class _ReadPort(StateReceipts):
+class _ReadPort(StateRows):
     def __init__(self, state: ContextState) -> None:
         self.state = state
 

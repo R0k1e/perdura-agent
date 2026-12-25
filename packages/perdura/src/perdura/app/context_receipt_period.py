@@ -1,41 +1,35 @@
-"""Indexed facts for the Dashboard's dated reading of work."""
+"""What a receipt states about any range of time, read from the rows of a Context."""
+
+from __future__ import annotations
 
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from fractions import Fraction
+from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
 from typing import TypedDict
 
 from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis
-from perdura.app.channel_use_cases import reader_endpoints
-from perdura.app.receipt_buckets import (
-    ReceiptBuckets,
-    ReceiptScopeBucket,
-    ReceiptTotals,
-    Scope,
-    overlap,
+from perdura.app.receipt_sums import (
+    Group,
+    ReceiptMeasures,
+    ReceiptSums,
+    work_facts,
 )
-from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
+from perdura.app.receipt_times import exchange_times, result_times
 from perdura.contracts.dashboard.contexts import DashboardJobCostBasis
 from perdura.contracts.dashboard.receipts import DashboardReceiptPeriod
-from perdura.kernel.communication.attention_queries import is_delivery
-from perdura.kernel.communication.models import InteractionResponseContent
-from perdura.kernel.communication.read_index import communication_index
-from perdura.kernel.communication.stored_messages import ExchangeTimes
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.code_run_state import NamingFigures
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelCall,
     ModelPrices,
     UsageTally,
-    named_inferences,
 )
-from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
 
@@ -43,340 +37,98 @@ def _range(values: tuple[float, ...], since: float, until: float) -> int:
     return bisect_left(values, until) - bisect_left(values, since)
 
 
-def _charge_slice(
-    charges: tuple[ReceiptCharge, ...], since: float, until: float
-) -> tuple[int, int]:
-    return (
-        bisect_left(charges, since, key=lambda charge: charge.terminal_at),
-        bisect_left(charges, until, key=lambda charge: charge.terminal_at),
-    )
-
-
-@dataclass(frozen=True)
-class ReceiptMeasures:
-    """Exact measures of one group over a range.
-
-    Whole buckets come from the running totals at two boundaries; at most two
-    edge buckets contribute their exact evidence inside the range.
-    """
-
-    buckets: ReceiptBuckets
-    scope: Scope | None
-    # The CodeRuns still running, by number.
-    live: tuple[ReceiptCodeRunFact, ...]
-    naming: tuple[tuple[float, RunNameRecord], ...]
-    code_only: bool = False
-
-    def _matches(self, part: ReceiptScopeBucket) -> bool:
-        if self.scope is None:
-            return True
-        if not self.scope:
-            return not part.scope
-        return self.scope[0] in part.scope
-
-    def _whole(self, since: float, until: float) -> ReceiptTotals:
-        return self.buckets.whole_totals(self.scope, since, until)
-
-    def code_run_count(self, since: float, until: float) -> int:
-        return self._whole(since, until).code_runs + sum(
-            _range(part.terminal, since, until)
-            for bucket in self.buckets.edges(since, until)
-            for part in bucket.scopes
-            if self._matches(part)
-        )
-
-    def _settled_seconds(self, since: float, until: float) -> float:
-        whole = self._whole(since, until)
-        edges = self.buckets.edges(since, until)
-        if self.scope is None:
-            total = whole.active if self.code_only else whole.combined
-            for bucket in edges:
-                spans = (
-                    bucket.active
-                    if self.code_only or bucket.combined is None
-                    else bucket.combined
-                )
-                total += Fraction(overlap(spans.spans, since, until))
-            return float(total)
-        total = whole.active
-        for bucket in edges:
-            for part in bucket.scopes:
-                if self._matches(part):
-                    spans = part.active if self.scope else part.unowned_active
-                    total += Fraction(overlap(spans.spans, since, until))
-        return float(total)
-
-    def seconds(self, since: float, until: float) -> float:
-        if self.live:
-            start = max(since, min(live.started_at for live in self.live))
-            if self.scope == ():
-                start = max(start, self.buckets.latest_at)
-            if start < until:
-                # The live intervals cover every instant from its start
-                # to the observation bound, including any settled overlap.
-                return self._settled_seconds(since, start) + (until - start)
-        return self._settled_seconds(since, until)
-
-    def elapsed(self, since: float, until: float) -> float:
-        """Elapsed time of the group; for the Context, the time any item held.
-
-        Each instant enters one scope part, so the Context counts it once
-        however many items it served.
-        """
-        exact = self._whole(since, until).elapsed
-        for bucket in self.buckets.edges(since, until):
-            for part in bucket.scopes:
-                if self._matches(part):
-                    exact += Fraction(overlap(part.elapsed.spans, since, until))
-        total = float(exact)
-        held = tuple(live for live in self.live if self.scope or live.work_item_ids)
-        if held:
-            through = self.buckets.latest_at
-            started = max(through, min(live.started_at for live in held))
-            # The gap before the live CodeRuns belongs to an item both they and
-            # the latest settled one served; for the Context, to any such item.
-            carried = (
-                self.scope[0] in self.buckets.last_scope
-                if self.scope
-                else any(
-                    owner in self.buckets.last_scope
-                    for live in held
-                    for owner in live.work_item_ids
-                )
-            )
-            start = through if carried else started
-            total += max(0.0, until - max(start, since))
-        return total
-
-    def usage(self, since: float, until: float) -> UsageTally:
-        tally = UsageTally()
-        tally.add_totals(self._whole(since, until).usage)
-        for bucket in self.buckets.edges(since, until):
-            for part in bucket.scopes:
-                if self._matches(part):
-                    first, last = _charge_slice(part.charges, since, until)
-                    for charge in part.charges[first:last]:
-                        tally.add_calls(charge.calls)
-        for live in self.live:
-            for charge in live.charges:
-                if since <= charge.terminal_at < until:
-                    tally.add_calls(charge.calls)
-        for at, name in self.naming:
-            if since <= at < until:
-                tally.add_calls((ModelCall(model_id=name.model_id, usage=name.usage),))
-        return tally
-
-    def spend(self, prices: ModelPrices, since: float, until: float) -> JobSpend:
-        return self.usage(since, until).spend(prices)
-
-
 @dataclass(frozen=True)
 class ReceiptPeriodFacts:
-    buckets: ReceiptBuckets
-    measures: ReceiptMeasures
-    named_runs: tuple[tuple[InferenceAddress, float, RunNameRecord], ...]
+    sums: ReceiptSums
+    # The naming of each released Run, a model call of its own.
+    named: tuple[tuple[InferenceAddress, float, ModelCall], ...]
     received: tuple[float, ...]
     answered: tuple[float, ...]
+    # Everything a day is marked for that is neither a CodeRun nor an answer.
     recorded: tuple[float, ...]
 
-    @cached_property
-    def work_code_run_bounds(self) -> Mapping[WorkItemId, tuple[str, str]]:
-        bounds = dict(self.buckets.work_bounds)
-        for live in self.measures.live:
-            if live.code_run_id is None:
-                continue
-            ref = (live.number, live.code_run_id)
-            for owner in live.work_item_ids:
-                first, last = bounds.get(owner, (ref, ref))
-                bounds[owner] = min(ref, first), max(ref, last)
-        return {owner: (first[1], last[1]) for owner, (first, last) in bounds.items()}
-
-    @cached_property
-    def _naming_by_scope(
-        self,
-    ) -> Mapping[Scope, tuple[tuple[float, RunNameRecord], ...]]:
-        if not self.named_runs:
-            return {}
-        names = {run_id for run_id, _, _ in self.named_runs}
-        by_run = {
-            run_id: scope
-            for run_id in names
-            if (scope := self.buckets.run_scopes.get(run_id)) is not None
-        }
-        for live in self.measures.live:
-            if live.inference_id is None or live.inference_id not in names:
-                continue
-            prior = by_run.get(live.inference_id, live.work_item_ids)
-            by_run[live.inference_id] = tuple(
-                owner for owner in prior if owner in live.work_item_ids
-            )
-        naming: defaultdict[Scope, list[tuple[float, RunNameRecord]]] = defaultdict(
-            list
+    @classmethod
+    def of(cls, rows: ContextRows) -> ReceiptPeriodFacts:
+        received, answered = exchange_times(rows)
+        return cls(
+            sums=ReceiptSums.of(work_facts(rows)),
+            named=tuple(
+                (
+                    InferenceAddress(str(naming.run_id)),
+                    float(naming.at),
+                    ModelCall(model_id=naming.model_id, usage=naming.usage),
+                )
+                for naming in rows.figures(INFERENCE, NamingFigures)
+            ),
+            received=received,
+            answered=answered,
+            recorded=tuple(
+                sorted(
+                    (
+                        *received,
+                        *answered,
+                        *result_times(rows),
+                    )
+                )
+            ),
         )
-        for run_id, at, record in self.named_runs:
-            # Each item every CodeRun of the Run served counts its naming in full.
-            scope = by_run.get(run_id, ())
-            for group in ((owner,) for owner in scope) if scope else ((),):
-                naming[group].append((at, record))
-        return {scope: tuple(entries) for scope, entries in naming.items()}
 
     @cached_property
-    def work_measures(self) -> Mapping[WorkItemId, ReceiptMeasures]:
-        naming = self._naming_by_scope
-        owners = self.work_code_run_bounds.keys() | {
-            scope[0] for scope in naming if scope
-        }
-        live = self.measures.live
-        return {
-            owner: ReceiptMeasures(
-                self.buckets,
-                (owner,),
-                tuple(fact for fact in live if owner in fact.work_item_ids),
-                naming.get((owner,), ()),
-            )
-            for owner in owners
-        }
+    def _naming(self) -> Mapping[Group, tuple[tuple[float, ModelCall], ...]]:
+        """The namings by item; one whose Run served several counts for each."""
+
+        naming: defaultdict[Group, list[tuple[float, ModelCall]]] = defaultdict(list)
+        for inference_id, at, call in self.named:
+            scope = self.sums.inference_scopes.get(inference_id, ())
+            for group in (None, *(((owner,) for owner in scope) if scope else ((),))):
+                naming[group].append((at, call))
+        return {group: tuple(calls) for group, calls in naming.items()}
+
+    def _measures(self, group: Group) -> ReceiptMeasures:
+        return ReceiptMeasures(self.sums, group, self._naming.get(group, ()))
+
+    @cached_property
+    def measures(self) -> ReceiptMeasures:
+        return self._measures(None)
 
     @property
     def unowned(self) -> ReceiptMeasures:
-        return ReceiptMeasures(
-            self.buckets,
-            (),
-            tuple(fact for fact in self.measures.live if not fact.work_item_ids),
-            self._naming_by_scope.get((), ()),
-        )
+        return self._measures(())
+
+    @cached_property
+    def work_measures(self) -> Mapping[WorkItemId, ReceiptMeasures]:
+        owners = {
+            group[0] for group in (*self.sums.groups, *self._naming) if group
+        } | self.sums.bounds.keys()
+        return {owner: self._measures((owner,)) for owner in owners}
 
     @property
-    def code_run_measures(self) -> ReceiptMeasures:
-        return replace(self.measures, code_only=True)
+    def work_code_run_bounds(self) -> Mapping[WorkItemId, tuple[str, str]]:
+        return {
+            owner: (first[1], last[1])
+            for owner, (first, last) in self.sums.bounds.items()
+        }
 
     @property
     def latest_code_run_at(self) -> OccurredAt | None:
-        started = [live.started_at for live in self.measures.live]
-        if not started and self.buckets.last_number is None:
-            return None
-        return OccurredAt(max((self.buckets.latest_terminal_at, *started)))
+        times = [fact.started_at for fact in self.sums.live]
+        if self.sums.latest_settled_at is not None:
+            times.append(self.sums.latest_settled_at)
+        return OccurredAt(max(times)) if times else None
 
     @property
     def latest_recorded_at(self) -> float | None:
-        shell = self.buckets.latest_shell_at
-        last = max(
-            (*self.recorded[-1:], *(() if shell is None else (shell,))), default=None
-        )
-        if self.buckets.last_number is None:
-            return last
-        return max(self.buckets.latest_at, last if last is not None else 0.0)
+        times = [
+            *self.recorded[-1:],
+            *(fact.started_at for fact in self.sums.live),
+            *((self.sums.latest_at,) if self.sums.groups else ()),
+        ]
+        return max(times, default=None)
 
     def has_recording(self, since: float, until: float) -> bool:
-        if _range(self.recorded, since, until):
-            return True
-        if self.buckets.whole_totals(None, since, until).events:
-            return True
-        return any(
-            _range(bucket.shell_started, since, until)
-            or any(
-                _range(part.started, since, until)
-                or _range(part.terminal, since, until)
-                or _range(part.answered, since, until)
-                for part in bucket.scopes
-            )
-            for bucket in self.buckets.edges(since, until)
+        return _range(self.recorded, since, until) > 0 or self.sums.has_event(
+            since, until
         )
-
-    def has_work_activity(
-        self, owner: WorkItemId, since: float, until: float, now: float
-    ) -> bool:
-        if any(
-            owner in live.work_item_ids
-            and (
-                since <= live.started_at < until
-                or max(since, live.started_at) < min(now, until)
-                or any(since <= charge.terminal_at < until for charge in live.charges)
-            )
-            for live in self.measures.live
-        ):
-            return True
-        measures = self.work_measures.get(owner)
-        if measures is not None and any(
-            since <= at < until for at, _ in measures.naming
-        ):
-            return True
-        if self.buckets.whole_totals((owner,), since, until).markers:
-            return True
-        for bucket in self.buckets.edges(since, until):
-            for part in bucket.scopes:
-                if owner not in part.scope:
-                    continue
-                first, last = _charge_slice(part.charges, since, until)
-                if (
-                    first < last
-                    or _range(part.started, since, until)
-                    or _range(part.terminal, since, until)
-                    or overlap(part.active.spans, since, until) > 0
-                ):
-                    return True
-        return False
-
-    @classmethod
-    def from_state(
-        cls,
-        state: ContextState,
-        kept: ReceiptBuckets,
-        exchange: ExchangeTimes | None = None,
-    ) -> "ReceiptPeriodFacts":
-        """The period facts of one state.
-
-        `exchange` is what the readers were sent and answered, read from the
-        store for a current view; a complete state derives it itself.
-        """
-        live = tuple(
-            ReceiptCodeRunFact.from_record(state, record)
-            for record in state.code_runs.records
-            if record.settled_at is None
-        )
-        received, answered = _exchange_times(state) if exchange is None else exchange
-
-        recorded: set[float] = {*received, *answered}
-        recorded.update(fact.started_at for fact in live)
-        recorded.update(
-            version.occurred_at for version in work_results(state).versions()
-        )
-        recorded.update(
-            head.completed_at for item in state.work.items for head in item.results
-        )
-
-        named_runs = tuple(
-            item for item in named_inferences(state) if item[2].usage is not None
-        )
-        return cls(
-            buckets=kept,
-            measures=ReceiptMeasures(
-                kept, None, live, tuple((at, record) for _, at, record in named_runs)
-            ),
-            named_runs=named_runs,
-            received=tuple(sorted(received)),
-            answered=tuple(sorted(answered)),
-            recorded=tuple(sorted(recorded)),
-        )
-
-
-def _exchange_times(state: ContextState) -> ExchangeTimes:
-    index = communication_index(state.communication)
-    readers = reader_endpoints(state)
-    received: list[OccurredAt] = []
-    answered: list[OccurredAt] = []
-    for message in state.communication.all_messages():
-        if index.members(message.channel_id).isdisjoint(readers):
-            continue
-        if is_delivery(index, message, state.record.context_id):
-            received.append(message.occurred_at)
-        elif (
-            isinstance(message.content, InteractionResponseContent)
-            and not message.content.answered_by_policy
-            and message.sender_endpoint_id in readers
-        ):
-            answered.append(message.occurred_at)
-    return ExchangeTimes(tuple(received), tuple(answered))
 
 
 def _cost_basis(spend: JobSpend) -> DashboardJobCostBasis:

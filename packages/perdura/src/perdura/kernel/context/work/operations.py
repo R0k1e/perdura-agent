@@ -45,4 +45,18 @@ def operation_work_item_id(operation: OperationRecord) -> WorkItemId | None:
     return WorkItemId(identity)
 
 
-__all__ = ["WORK_CHANGES", "operation_work_item_id", "work_change"]
+def changed_work_item(operation: OperationRecord) -> str | None:
+    """What the row of a Work change is found by; it refuses no malformed one."""
+
+    try:
+        return operation_work_item_id(operation)
+    except ValueError:
+        return None
+
+
+__all__ = [
+    "WORK_CHANGES",
+    "changed_work_item",
+    "operation_work_item_id",
+    "work_change",
+]

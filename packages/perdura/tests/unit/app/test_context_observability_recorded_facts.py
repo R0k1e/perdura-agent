@@ -6,6 +6,7 @@ from helpers.long_context_reads import LongContextObservabilityReads
 from helpers.upgraded_history import upgraded, upgraded_state
 from perdura.abi.execution.syscall import OperationState
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.kernel.context.models import ContextLifecycle
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.primitive.identities import OccurredAt, RunId
@@ -144,3 +145,22 @@ async def test_a_measured_zero_duration_remains_zero() -> None:
         LongContextObservabilityReads(LongContext(state=state, log={}))
     ).inference_series(LONG_CONTEXT_ID, RunId("run-0"))
     assert view.summary.compute_ms == 0
+
+
+@pytest.mark.anyio
+async def test_a_closed_context_still_shows_its_telemetry() -> None:
+    fixture = upgraded(long_context(runs=1, steps_per_run=2, messages_per_run=0))
+    record = fixture.state.record.model_copy(
+        update={"lifecycle": ContextLifecycle.CLOSED}
+    )
+    closed = LongContext(
+        state=fixture.state.model_copy(update={"record": record}), log=fixture.log
+    )
+    open_view = await ObservabilityQueryProvider(
+        LongContextObservabilityReads(fixture)
+    ).context_summary(LONG_CONTEXT_ID)
+    closed_view = await ObservabilityQueryProvider(
+        LongContextObservabilityReads(closed)
+    ).context_summary(LONG_CONTEXT_ID)
+    assert closed_view.code_run_count == 2
+    assert closed_view.inferences == open_view.inferences

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import partial
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from anyio import to_thread
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.observability import (
     AttentionGroupView,
@@ -43,42 +43,56 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import code_run_facts
+from perdura.app.code_run_facts import code_run_fact, require_code_run
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.contracts.dashboard.code_runs import DashboardOperationView
 from perdura.infra.telemetry.resource_sampler import ResourceSample
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
 from perdura.kernel.context.code_run_state import (
+    CodeRunFigures,
+    CodeRunRecord,
     ContextInferenceOrigin,
+    InferenceAdmission,
+    InferencePhase,
+    InferenceTurnRecord,
+    TurnFigures,
     inference_public_id,
 )
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.request_rows import recorded_requests
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    INFERENCE,
+    OPERATION,
+    TURN,
+    addressed_inference,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
     JobSpend,
     UsageTally,
-    recorded_requests,
-    run_compute_ms,
     sum_failed_calls,
+    turn_duration_ms,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.primitive.identities import ContextId, InferenceAddress
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import OperationFigures
+from perdura.primitive.identities import ContextId, InferenceAddress, MessageId
 
 
 class ObservabilityReadPort(Protocol):
     """Narrow canonical reads required by native diagnostics."""
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT: ...
 
     async def context_storage(
         self, context_id: ContextId
@@ -424,27 +438,29 @@ class ObservabilityQueryProvider:
     async def inference_series(
         self, context_id: ContextId, inference_id: InferenceAddress
     ) -> InferenceObservabilityView:
-        state = await self._reads.snapshot(context_id)
-        inference_id = state.code_runs.canonical_inference_address(inference_id)
-        if not any(
-            run.inference_id == inference_id for run in inference_read_facts(state)
-        ):
-            raise ValueError(f"Inference {inference_id} is not in Context {context_id}")
-        admission = state.code_runs.inference_for_public_id(inference_id)
-        if admission is None:
-            diagnostics = await self._reads.diagnostics(
-                context_id=context_id, inference_id=inference_id
+        work = await self._reads.read(
+            context_id, partial(_inference_work, inference_id=inference_id)
+        )
+        shown = work.inference_id
+        diagnostics = (
+            await self._reads.inference_diagnostics(
+                context_id=context_id,
+                inference_ids=(shown,),
+                native_inferences=(work.admission.origin,),
             )
-        else:
-            diagnostics = (
-                await self._reads.inference_diagnostics(
-                    context_id=context_id,
-                    inference_ids=(inference_id,),
-                    native_inferences=(admission.origin,),
+        ).get(shown, ())
+        return InferenceObservabilityView(
+            summary=_inference_summary(work, diagnostics),
+            diagnostics=tuple(
+                InferenceDiagnosticView(
+                    code=item.code,
+                    severity=item.severity,
+                    summary=item.summary,
+                    occurred_at=item.occurred_at,
+                    code_run_id=item.code_run_id,
                 )
-            ).get(inference_id, ())
-        return await to_thread.run_sync(
-            partial(_inference_view, state, inference_id, diagnostics)
+                for item in diagnostics
+            ),
         )
 
     async def context_summary(self, context_id: ContextId) -> ContextObservabilityView:
@@ -453,25 +469,19 @@ class ObservabilityQueryProvider:
         Public: this is the sole computation authority behind the host-owned
         `GET /ui-api/v1/contexts/{context_id}/observability` route.
         """
-        state = await self._reads.snapshot(context_id)
+        works, others = await self._reads.read(context_id, _context_work)
         storage = await self._reads.context_storage(context_id)
-        inference_ids = tuple(run.inference_id for run in inference_read_facts(state))
-        native_inferences = tuple(
-            admission.origin
-            for admission in state.code_runs.admissions
-            if admission.lifecycle is not None
-        )
         diagnostics = (
             await self._reads.inference_diagnostics(
                 context_id=context_id,
-                inference_ids=inference_ids,
-                native_inferences=native_inferences,
+                inference_ids=tuple(work.inference_id for work in works),
+                native_inferences=tuple(work.admission.origin for work in works),
             )
-            if inference_ids
+            if works
             else {}
         )
         return await to_thread.run_sync(
-            partial(_context_view, state, diagnostics, storage)
+            partial(_context_view, context_id, works, others, diagnostics, storage)
         )
 
 
@@ -511,74 +521,167 @@ def diagnostic_records_for_executions(
     return merged
 
 
-def _inference_view(
-    state: ContextState,
-    inference_id: InferenceAddress,
-    diagnostics: tuple[RuntimeDiagnosticRecord, ...],
-) -> InferenceObservabilityView:
-    facts = tuple(
-        fact for fact in code_run_facts(state) if fact.inference_id == inference_id
-    )
-    run = next(
-        item
-        for item in inference_read_facts(state)
-        if item.inference_id == inference_id
-    )
-    return InferenceObservabilityView(
-        summary=_inference_summary(
-            state,
-            run,
-            facts=facts,
-            spend=_spend_by_inference(state, inference_id)[inference_id].spend(),
-            diagnostics=diagnostics,
-        ),
-        diagnostics=tuple(
-            InferenceDiagnosticView(
-                code=item.code,
-                severity=item.severity,
-                summary=item.summary,
-                occurred_at=item.occurred_at,
-                code_run_id=item.code_run_id,
+class _Call(NamedTuple):
+    """One settled call of code: what an Operation total counts."""
+
+    name: str
+    succeeded: bool
+    duration_ms: float
+
+
+@dataclass
+class _CodeWork:
+    """What code ran and called, for one Inference or for none."""
+
+    code_runs: int = 0
+    failed: int = 0
+    measured_ms: list[int] = field(default_factory=list)
+    calls: list[_Call] = field(default_factory=list)
+
+
+@dataclass
+class _InferenceWork(_CodeWork):
+    """One Inference: its lifecycle, its model requests and its code."""
+
+    admission: InferenceAdmission = field(kw_only=True)
+    spent: UsageTally = field(default_factory=UsageTally)
+
+    @property
+    def inference_id(self) -> InferenceAddress:
+        return inference_public_id(self.admission.origin)
+
+
+def _inference_work(
+    rows: ContextRows, *, inference_id: InferenceAddress
+) -> _InferenceWork:
+    """What one Inference did, from the rows it is found by."""
+
+    admission = addressed_inference(rows, inference_id)
+    if admission is None:
+        raise ValueError(
+            f"Inference {inference_id} is not in Context {rows.context.context_id}"
+        )
+    identity = str(admission.origin.operation_id)
+    work = _InferenceWork(admission=admission)
+    for request in recorded_requests(rows, work.inference_id):
+        work.spent.add_calls(request.calls)
+    _add_turns(work, rows.where(TURN, "inference", identity))
+    for record in rows.where(CODE_RUN_RECORD, "inference", identity):
+        fact = code_run_fact(rows, record)
+        _add_code_run(work, record, failed=fact.failed)
+        work.calls.extend(_stated_calls(rows, fact))
+    return work
+
+
+def _context_work(
+    rows: ContextRows,
+) -> tuple[tuple[_InferenceWork, ...], _CodeWork]:
+    """What every Inference did, and what code no Inference submitted did.
+
+    Sums read figures, never the rows they stand beside. The calls of a CodeRun
+    a released build ran are in its archive, which no longer grows.
+    """
+
+    works = {
+        admission.origin.operation_id: _InferenceWork(admission=admission)
+        for admission in rows.all(INFERENCE)
+    }
+    others = _CodeWork()
+    by_address = {work.inference_id: work for work in works.values()}
+    for request in recorded_requests(rows):
+        by_address[request.inference_id].spent.add_calls(request.calls)
+    for turn in rows.figures(TURN, TurnFigures):
+        _add_turns(works[turn.inference_id], (turn,))
+    failed = {
+        code_run_id
+        for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
+    }
+    archived = {archive.code_run_id for archive in rows.all(CODE_RUN_ARCHIVE)}
+    calls: dict[MessageId, list[OperationFigures]] = defaultdict(list)
+    for call in rows.figures(OPERATION, OperationFigures):
+        calls[call.claim_id].append(call)
+    for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures):
+        work = others if run.inference_id is None else works[run.inference_id]
+        _add_code_run(work, run, failed=str(run.code_run_id) in failed)
+        if run.code_run_id in archived:
+            work.calls.extend(
+                _stated_calls(rows, require_code_run(rows, str(run.code_run_id)))
             )
-            for item in diagnostics
-        ),
+        elif run.claim_id is not None:
+            work.calls.extend(_figured_calls(calls[run.claim_id]))
+    return tuple(works.values()), others
+
+
+def _add_turns(
+    work: _InferenceWork, turns: Iterable[InferenceTurnRecord | TurnFigures]
+) -> None:
+    work.measured_ms.extend(
+        spent for turn in turns if (spent := turn_duration_ms(turn)) is not None
     )
+
+
+def _add_code_run(
+    work: _CodeWork, run: CodeRunRecord | CodeRunFigures, *, failed: bool
+) -> None:
+    work.code_runs += 1
+    work.failed += failed
+    if run.started_at is not None and run.settled_at is not None:
+        work.measured_ms.append(round((run.settled_at - run.started_at) * 1000))
+
+
+def _stated_calls(rows: RowReader, fact: CodeRunFact) -> Iterator[_Call]:
+    for operation in stated_operations(rows, fact):
+        if operation.outcome is not None:
+            yield _Call(
+                operation.name,
+                operation.outcome is OperationOutcome.SUCCEEDED,
+                operation.duration_ms or 0.0,
+            )
+
+
+def _figured_calls(calls: list[OperationFigures]) -> Iterator[_Call]:
+    """The calls of one CodeRun, each once, as `stated_operations` states them."""
+
+    raised = {call.invocation_key for call in calls if not call.reports_outcome}
+    for call in calls:
+        if call.outcome is None or call.terminal_at is None:
+            continue
+        if call.reports_outcome and call.invocation_key in raised:
+            continue
+        yield _Call(
+            call.name,
+            call.outcome is OperationOutcome.SUCCEEDED,
+            float(max(0, round((call.terminal_at - call.requested_at) * 1000))),
+        )
 
 
 def _context_view(
-    state: ContextState,
+    context_id: ContextId,
+    works: tuple[_InferenceWork, ...],
+    others: _CodeWork,
     diagnostics: Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]],
     storage: tuple[StoreBytesView, StoreBytesView, int],
 ) -> ContextObservabilityView:
-    facts = code_run_facts(state)
-    submitted: dict[InferenceAddress | None, list[CodeRunFact]] = defaultdict(list)
-    for fact in facts:
-        submitted[fact.inference_id].append(fact)
-    calls = _spend_by_inference(state, None)
     total = UsageTally()
-    for tally in calls.values():
-        total.add_totals(tally.totals())
+    for work in works:
+        total.add_totals(work.spent.totals())
     inferences = tuple(
-        _inference_summary(
-            state,
-            run,
-            facts=tuple(submitted.get(run.inference_id, ())),
-            spend=calls[run.inference_id].spend(),
-            diagnostics=diagnostics.get(run.inference_id, ()),
-        )
-        for run in inference_read_facts(state)
+        _inference_summary(work, diagnostics.get(work.inference_id, ()))
+        for work in works
     )
     state_bytes, subtree_state_bytes, subtree_context_count = storage
     return ContextObservabilityView(
-        context_id=state.record.context_id,
+        context_id=context_id,
         inference_count=len(inferences),
-        code_run_count=len(facts),
+        code_run_count=sum(work.code_runs for work in (*works, others)),
         failed_inference_count=sum(
             item.status is ObservedInferencePhase.FAILED for item in inferences
         ),
-        failed_code_run_count=sum(fact.failed for fact in facts),
+        failed_code_run_count=sum(work.failed for work in (*works, others)),
         usage=_usage_totals(total.spend()),
-        operations=_operation_totals(state, facts),
+        operations=_operation_totals(
+            call for work in (*works, others) for call in work.calls
+        ),
         warning_count=sum(item.warning_count for item in inferences),
         error_count=sum(item.error_count for item in inferences),
         state_bytes=state_bytes,
@@ -589,30 +692,23 @@ def _context_view(
 
 
 def _inference_summary(
-    state: ContextState,
-    run: InferenceReadFacts,
-    *,
-    facts: tuple[CodeRunFact, ...],
-    spend: JobSpend,
-    diagnostics: tuple[RuntimeDiagnosticRecord, ...],
+    work: _InferenceWork, diagnostics: tuple[RuntimeDiagnosticRecord, ...]
 ) -> InferenceObservabilitySummaryView:
+    lifecycle = work.admission.lifecycle
+    phase = InferencePhase.QUEUED if lifecycle is None else lifecycle.phase
     return InferenceObservabilitySummaryView(
-        context_id=state.record.context_id,
-        inference_id=run.inference_id,
-        # The observability view uses waiting for suspended execution and
-        # running while a pause is still being settled.
-        status=(
-            ObservedInferencePhase.WAITING
-            if run.phase is RunPhase.PAUSED
-            else ObservedInferencePhase.RUNNING
-            if run.phase is RunPhase.PAUSING
-            else ObservedInferencePhase(run.phase.value)
-        ),
-        usage=_usage_totals(spend),
-        operations=_operation_totals(state, facts),
-        compute_ms=run_compute_ms(state, run.inference_id),
-        code_run_count=len(facts),
-        failed_code_run_count=sum(fact.failed for fact in facts),
+        context_id=work.admission.context_id,
+        inference_id=work.inference_id,
+        # The observability view uses waiting for suspended execution.
+        status=ObservedInferencePhase.WAITING
+        if phase is InferencePhase.PAUSED
+        else ObservedInferencePhase(phase.value),
+        usage=_usage_totals(work.spent.spend()),
+        operations=_operation_totals(work.calls),
+        # None means nothing was measured, which differs from measuring zero.
+        compute_ms=sum(work.measured_ms) if work.measured_ms else None,
+        code_run_count=work.code_runs,
+        failed_code_run_count=work.failed,
         warning_count=_severity_count(diagnostics, RuntimeDiagnosticSeverity.WARNING),
         error_count=_severity_count(diagnostics, RuntimeDiagnosticSeverity.ERROR),
     )
@@ -623,17 +719,6 @@ def _severity_count(
     severity: RuntimeDiagnosticSeverity,
 ) -> int:
     return sum(item.severity is severity for item in diagnostics)
-
-
-def _spend_by_inference(
-    state: ContextState, inference_id: InferenceAddress | None
-) -> defaultdict[InferenceAddress, UsageTally]:
-    """What the provider calls of every Inference spent, or of one."""
-
-    spent: defaultdict[InferenceAddress, UsageTally] = defaultdict(UsageTally)
-    for request in recorded_requests(state, inference_id):
-        spent[request.inference_id].add_calls(request.calls)
-    return spent
 
 
 def _usage_totals(spend: JobSpend) -> UsageTotalsView:
@@ -655,17 +740,13 @@ def _usage_totals(spend: JobSpend) -> UsageTotalsView:
     )
 
 
-def _operation_totals(
-    state: ContextState, facts: Iterable[CodeRunFact]
-) -> OperationTotalsView:
-    named: dict[str, list[DashboardOperationView]] = defaultdict(list)
-    for fact in facts:
-        for operation in stated_operations(state, fact):
-            if operation.outcome is not None:
-                named[operation.name].append(operation)
+def _operation_totals(calls: Iterable[_Call]) -> OperationTotalsView:
+    named: dict[str, list[_Call]] = defaultdict(list)
+    for call in calls:
+        named[call.name].append(call)
     rows = tuple(
-        _operation_row(name, operations)
-        for name, operations in sorted(
+        _operation_row(name, held)
+        for name, held in sorted(
             named.items(), key=lambda item: (-len(item[1]), item[0])
         )
     )
@@ -677,19 +758,15 @@ def _operation_totals(
     )
 
 
-def _operation_row(
-    name: str, operations: list[DashboardOperationView]
-) -> OperationStatisticsRowView:
-    durations = sorted(operation.duration_ms or 0.0 for operation in operations)
-    succeeded = sum(
-        operation.outcome is OperationOutcome.SUCCEEDED for operation in operations
-    )
+def _operation_row(name: str, calls: list[_Call]) -> OperationStatisticsRowView:
+    durations = sorted(call.duration_ms for call in calls)
+    succeeded = sum(call.succeeded for call in calls)
     total = math.fsum(durations)
     return OperationStatisticsRowView(
         name=name,
-        call_count=len(operations),
+        call_count=len(calls),
         succeeded_count=succeeded,
-        failed_count=len(operations) - succeeded,
+        failed_count=len(calls) - succeeded,
         total_duration_ms=total,
         mean_duration_ms=total / len(durations),
         p95_duration_ms=durations[math.ceil(len(durations) * 0.95) - 1],

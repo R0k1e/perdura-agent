@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
@@ -20,11 +20,12 @@ from perdura.abi.observability import (
 from perdura.abi.plugin.provider import ProviderCapabilityResolver
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
-from perdura.infra.diagnostics.attention import ContextOpenedAt, build_attention_view
-from perdura.infra.diagnostics.inference_usage import (
-    ContextHistoryPort,
-    build_usage_view,
+from perdura.infra.diagnostics.attention import (
+    AttentionReadPort,
+    ContextOpenedAt,
+    build_attention_view,
 )
+from perdura.infra.diagnostics.inference_usage import build_usage_view
 from perdura.infra.diagnostics.observability_query import (
     ObservabilityReadPort,
     diagnostic_records_for_executions,
@@ -35,12 +36,16 @@ from perdura.infra.runtime.config.model_price import read_configured_model_price
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+)
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import addressed_inference
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 
-class ObservabilityRuntime(ContextHistoryPort, InstanceSettingsRuntime, Protocol):
+class ObservabilityRuntime(AttentionReadPort, InstanceSettingsRuntime, Protocol):
     """Reads from the same Instance and Context actors."""
 
 
@@ -59,8 +64,20 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
     context_opened_at: ContextOpenedAt
     resolve_capability: ProviderCapabilityResolver = lambda _provider: None
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.runtime.snapshot(context_id)
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.runtime.read(context_id, question)
+
+    async def inference_origin(
+        self, context_id: ContextId, inference_id: InferenceAddress
+    ) -> ContextInferenceOrigin | None:
+        """Which Inference this address names, if the Context holds it."""
+
+        named = await self.read(
+            context_id, partial(addressed_inference, address=inference_id)
+        )
+        return None if named is None else named.origin
 
     async def context_storage(
         self, context_id: ContextId
@@ -132,14 +149,11 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
     ) -> tuple[TraceSummary, ...]:
         aliases: tuple[InferenceAddress, ...] = ()
         if context_id is not None and inference_id is not None:
-            state = await self.snapshot(context_id)
-            inference_id = state.code_runs.canonical_inference_address(inference_id)
-            admission = state.code_runs.inference_for_public_id(inference_id)
-            if admission is not None:
-                direct = InferenceAddress(str(admission.origin.operation_id))
-                if direct != inference_id:
-                    state.code_runs.canonical_inference_address(direct)
-                    aliases = (direct,)
+            origin = await self.inference_origin(context_id, inference_id)
+            if origin is not None:
+                inference_id = inference_public_id(origin)
+                if origin.run_id is not None:
+                    aliases = (InferenceAddress(str(origin.operation_id)),)
         store = self.span_reader
         if store is None:
             return ()
@@ -165,17 +179,16 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         inference_id: InferenceAddress | None,
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
         if context_id is not None and inference_id is not None:
-            state = await self.snapshot(context_id)
-            inference_id = state.code_runs.canonical_inference_address(inference_id)
-            admission = state.code_runs.inference_for_public_id(inference_id)
-            if admission is not None:
+            origin = await self.inference_origin(context_id, inference_id)
+            if origin is not None:
+                shown = inference_public_id(origin)
                 return (
                     await self.inference_diagnostics(
                         context_id=context_id,
-                        inference_ids=(inference_id,),
-                        native_inferences=(admission.origin,),
+                        inference_ids=(shown,),
+                        native_inferences=(origin,),
                     )
-                ).get(inference_id, ())
+                ).get(shown, ())
         return await to_thread.run_sync(
             partial(
                 self.runtime_diagnostic_store.list_records,

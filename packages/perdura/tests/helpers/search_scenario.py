@@ -18,7 +18,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.file_use_cases import FileRuntime, FileUseCases
-from perdura.app.receipt_work_history import ReceiptWorkHistory, ReceiptWorkItemHistory
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -38,7 +37,12 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult, ResultStore
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
+from perdura.kernel.context.work.records import (
+    WorkClock,
+    WorkItemRecord,
+    WorkPhase,
+    WorkState,
+)
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -64,6 +68,7 @@ from helpers.communication_state import (
     with_messages,
 )
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import StateRows
 from helpers.dated_receipt_history import dated_workspace
 from helpers.long_context_history import long_context
 from helpers.upgraded_history import upgraded_state
@@ -99,22 +104,29 @@ def _message(
     )
 
 
-def _item(context_id: ContextId, item_id: str, goal: str, phase: WorkPhase):
+def _item(
+    context_id: ContextId,
+    item_id: str,
+    goal: str,
+    phase: WorkPhase,
+    updated_at: float | None = None,
+) -> WorkItemRecord:
     return WorkItemRecord(
         work_item_id=WorkItemId(item_id),
         context_id=context_id,
         goal=goal,
         phase=phase,
+        clock=WorkClock(
+            updated_at=None if updated_at is None else OccurredAt(updated_at)
+        ),
     )
 
 
 @dataclass
-class SearchScenario:
+class SearchScenario(StateRows):
     states: dict[ContextId, ContextState]
-    receipts: dict[ContextId, ReceiptWorkHistory]
     roots: dict[ContextId, ContextFilesystemRoots]
     instance_dir: Path
-    snapshot_reads: int = 0
     # Contexts whose owner cannot serve, each with the refusal a read meets.
     unavailable: dict[ContextId, ContextRuntimeUnavailableError] = field(
         default_factory=dict
@@ -145,14 +157,6 @@ class SearchScenario:
             ),
         )
 
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        refusal = self.unavailable.get(context_id)
-        if refusal is not None:
-            raise refusal
-        return self.states[context_id].current_view()
-
     async def stored_title(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> str | None:
@@ -161,13 +165,10 @@ class SearchScenario:
     async def snapshot(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
-        self.snapshot_reads += 1
+        refusal = self.unavailable.get(context_id)
+        if refusal is not None:
+            raise refusal
         return self.states[context_id]
-
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None:
-        return self.receipts.get(state.record.context_id, ReceiptWorkHistory())
 
     async def configuration_for(
         self, state: ContextState, run_id: RunId | None = None
@@ -271,9 +272,15 @@ def search_scenario(root: Path) -> SearchScenario:
         workspace_messages,
     )
     items = (
-        _item(WORKSPACE, "build", "Build the Hacker News app", WorkPhase.COMPLETED),
         _item(
-            WORKSPACE, "refresh", "Refresh Hacker News each morning", WorkPhase.ACTIVE
+            WORKSPACE, "build", "Build the Hacker News app", WorkPhase.COMPLETED, 2_900
+        ),
+        _item(
+            WORKSPACE,
+            "refresh",
+            "Refresh Hacker News each morning",
+            WorkPhase.ACTIVE,
+            3_100,
         ),
         _item(WORKSPACE, "other", "Tidy the notes", WorkPhase.ACTIVE),
     )
@@ -320,7 +327,11 @@ def search_scenario(root: Path) -> SearchScenario:
         work=WorkState(
             items=(
                 _item(
-                    CHILD, "child-test", "Test the Hacker News page", WorkPhase.ACTIVE
+                    CHILD,
+                    "child-test",
+                    "Test the Hacker News page",
+                    WorkPhase.ACTIVE,
+                    1_500,
                 ),
             )
         ),
@@ -350,25 +361,6 @@ def search_scenario(root: Path) -> SearchScenario:
 
     return SearchScenario(
         states={PERSONAL: personal_state, WORKSPACE: workspace, CHILD: child},
-        receipts={
-            WORKSPACE: ReceiptWorkHistory(
-                items=(
-                    ReceiptWorkItemHistory(
-                        item_id=WorkItemId("build"), updated_at=OccurredAt(2_900)
-                    ),
-                    ReceiptWorkItemHistory(
-                        item_id=WorkItemId("refresh"), updated_at=OccurredAt(3_100)
-                    ),
-                )
-            ),
-            CHILD: ReceiptWorkHistory(
-                items=(
-                    ReceiptWorkItemHistory(
-                        item_id=WorkItemId("child-test"), updated_at=OccurredAt(1_500)
-                    ),
-                )
-            ),
-        },
         roots={
             PERSONAL: roots(personal_dir, "personal"),
             WORKSPACE: roots(workspace_dir, "workspace"),

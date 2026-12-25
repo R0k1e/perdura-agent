@@ -9,7 +9,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
     EventExecutionKind,
-    EventSourceKind,
     FileEventSource,
     SubscriptionId,
     TimerEventSource,
@@ -154,38 +153,38 @@ class ActivityFactReads(Protocol):
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
 
-    def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
+    async def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
 
     async def work_item_ids(
         self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]: ...
 
-    def work_change_source(
+    async def work_change_source(
         self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
     ) -> CodeRunFact | None: ...
 
-    def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
+    async def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
 
     async def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
 
-    def waits_for_code(
+    async def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool: ...
 
-    def inference_wake_message_id(
+    async def inference_wake_message_id(
         self, run_id: InferenceAddress
     ) -> MessageId | None: ...
 
-    def event_source(
+    async def event_source(
         self, event_id: SubscriptionId
-    ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None: ...
+    ) -> TimerEventSource | FileEventSource | None: ...
 
-    def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
+    async def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
-    def request_handling(
-        self, message_id: MessageId, run_id: InferenceAddress | None
+    async def request_handling(
+        self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleState | None: ...
 
 
@@ -212,7 +211,7 @@ async def project_activity_fact(
     ):
         result = published_result_view(
             payload,
-            facts.resource_media_type(payload.file.resource.resource_id),
+            await facts.resource_media_type(payload.file.resource.resource_id),
             title=payload.title,
             work_item_id=payload.work_item_id,
         )
@@ -278,11 +277,11 @@ async def project_activity_fact(
             positioned, context_id=context_id, facts=facts, associations=associations
         )
     if message.meta.name == EVENT_FIRED:
-        return _project_event_fired(
+        return await _project_event_fired(
             positioned, context_id=context_id, associations=associations, facts=facts
         )
     if message.meta.name == EVENT_SOURCE_CONDITION_FAILED:
-        return _project_event_rejected(
+        return await _project_event_rejected(
             positioned, context_id=context_id, associations=associations, facts=facts
         )
     return None
@@ -309,7 +308,7 @@ async def _project_settled(
         identity = str(payload.claim.code_run_id)
     else:
         raise ValueError("Execution outcome requires its typed settlement fact")
-    fact = facts.code_run(identity)
+    fact = await facts.code_run(identity)
     if fact is None or fact.status not in _UNSUCCESSFUL:
         return None
     work_ids = await facts.work_item_ids(fact, high_water)
@@ -343,7 +342,9 @@ async def _project_inference_ended(
     origin = payload.inference_origin
     # An Inference that left code running is not done: the one its CodeRun
     # wakes carries the answer.
-    if origin is None or facts.waits_for_code(origin.operation_id, message.meta.at):
+    if origin is None or await facts.waits_for_code(
+        origin.operation_id, message.meta.at
+    ):
         return None
     return await _returned(positioned, context_id, inference_public_id(origin), facts)
 
@@ -451,7 +452,7 @@ async def _project_code_run(
         raise ValueError("CodeRun activity requires its typed submission")
     if owner != context_id:
         return None
-    fact = facts.code_run(identity)
+    fact = await facts.code_run(identity)
     if fact is None:
         raise ValueError("A recorded CodeRun is absent from its Context")
     settled = None
@@ -471,7 +472,7 @@ async def _project_code_run(
         origin=fact.origin,
         inference_wake_message_id=None
         if fact.inference_id is None
-        else facts.inference_wake_message_id(fact.inference_id),
+        else await facts.inference_wake_message_id(fact.inference_id),
         title=fact.title,
         work_item_ids=work_ids,
         terminal=None if settled is None else _terminal(settled, fact),
@@ -480,7 +481,7 @@ async def _project_code_run(
     )
 
 
-def _recorded_result(
+async def _recorded_result(
     payload: WorkCompleted,
     context_id: ContextId,
     message_id: MessageId,
@@ -492,7 +493,7 @@ def _recorded_result(
     media_types: dict[ResourceId, str | None] = {}
     if payload.result is not None:
         for attachment in payload.result.resources:
-            media_types[attachment.resource_id] = facts.resource_media_type(
+            media_types[attachment.resource_id] = await facts.resource_media_type(
                 attachment.resource_id
             )
     return recorded_result_view(
@@ -502,14 +503,6 @@ def _recorded_result(
         payload=payload,
         media_types=media_types,
     )
-
-
-def _current_handling(
-    facts: ActivityFactReads, message_id: MessageId, run_id: InferenceAddress | None
-) -> InteractionRequestLifecycleState | None:
-    """Current request handling, or unavailable when this read cannot compute it."""
-
-    return facts.request_handling(message_id, run_id)
 
 
 async def _project_submission(
@@ -548,7 +541,7 @@ async def _project_submission(
         detail=DashboardWorkActivityResultDetail(
             context_id=context_id, result_id=message.meta.id
         ),
-        result=_recorded_result(
+        result=await _recorded_result(
             payload, context_id, message.meta.id, message.meta.at, facts
         ),
     )
@@ -584,13 +577,7 @@ async def _project_interaction(
             request_kind=content.request.intent,
             title=content.request.title,
             permissions=_request_permissions(content.request),
-            current_handling=_current_handling(
-                facts,
-                message.meta.id,
-                None
-                if content.run_id is None
-                else InferenceAddress(str(content.run_id)),
-            ),
+            current_handling=await facts.request_handling(message.meta.id, content),
             detail=detail,
         )
     if not isinstance(content, InteractionResponseContent):
@@ -635,7 +622,7 @@ async def _project_interaction(
     )
 
 
-def _project_event_fired(
+async def _project_event_fired(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -654,7 +641,7 @@ def _project_event_fired(
         associations=associations,
         event_id=payload.subscription_id,
         source_kind=payload.source.kind,
-        source=_event_source_of(facts, payload.subscription_id),
+        source=await facts.event_source(payload.subscription_id),
         action_kind=EventExecutionKind.WAKE
         if payload.action is None
         else EventExecutionKind.CODE,
@@ -666,7 +653,7 @@ def _project_event_fired(
     )
 
 
-def _project_event_rejected(
+async def _project_event_rejected(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -685,7 +672,7 @@ def _project_event_rejected(
         associations=associations,
         event_id=payload.subscription_id,
         source_kind=payload.source.kind,
-        source=_event_source_of(facts, payload.subscription_id),
+        source=await facts.event_source(payload.subscription_id),
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,
@@ -746,14 +733,14 @@ async def _project_work_change(
     if isinstance(payload, WorkExecutionTrace):
         step_id = payload.step_id
     source = (
-        facts.work_change_source(work_ids[0], message.meta.name, message.meta.at)
+        await facts.work_change_source(work_ids[0], message.meta.name, message.meta.at)
         if step_id is None
-        else facts.code_run(str(step_id))
+        else await facts.code_run(str(step_id))
     )
     if isinstance(payload, WorkUpdated):
         goal = payload.goal
     if goal is None:
-        goal = facts.work_goal(work_ids[0])
+        goal = await facts.work_goal(work_ids[0])
     if isinstance(payload, WorkCancelled):
         cancellation_outcome = payload.result
         note = payload.note
@@ -775,13 +762,6 @@ async def _project_work_change(
             message_id=message.meta.id,
         ),
     )
-
-
-def _event_source_of(
-    facts: ActivityFactReads, event_id: SubscriptionId
-) -> TimerEventSource | FileEventSource | None:
-    source = facts.event_source(event_id)
-    return None if source is None else source[1]
 
 
 def _request_permissions(request: InteractionRequest) -> tuple[PermissionRequest, ...]:

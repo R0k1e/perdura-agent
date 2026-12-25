@@ -727,8 +727,7 @@ outside execution.
 A Work item's receipt counts every Inference and CodeRun that served it, in
 full: one shared by several items adds its time, tokens and cost to each of
 their receipts, without an estimated division. Workspace totals and global
-statistics count each once from the Context's own kept totals and never add
+statistics count each once from the Context's own rows and never add
 item rows; the unattributed figures hold executions with no item and the time
-no item held. Kept receipt totals keep one running total per item, updated for
-every item of a settlement in the commit that records it, so a read stays
-independent of history length.
+no item held. No total is stored: one pass over the figures of the turns and
+CodeRuns answers every item of a page.

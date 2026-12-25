@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from helpers.aging_context import aging_definitions
+from helpers.history_rows import HeldRows
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
@@ -29,10 +30,9 @@ from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
-from perdura.app.code_run_facts import code_run_facts
+from perdura.app.code_run_facts import code_run_figures
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
-from perdura.app.context_receipt_projection import opening_receipt_item
-from perdura.app.receipt_buckets import ReceiptBuckets
+from perdura.app.receipt_rows import ReceiptGround, opening_item
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -42,7 +42,6 @@ from perdura.infra.persistence.message_log.codec import (
     stored_row,
 )
 from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_on,
     read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.record_payload import (
@@ -64,9 +63,7 @@ from perdura.kernel.context.carried_steps import carried_sections, steps_to_carr
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
 from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
-    assemble_current_context_state,
 )
 from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.inference_admission import (
@@ -74,15 +71,20 @@ from perdura.kernel.context.inference_admission import (
     InferenceTerminated,
 )
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.execution.conversation_model import previous_conversation_model
-from perdura.kernel.execution.usage import job_spend, recorded_requests, turn_calls
+from perdura.kernel.execution.usage import (
+    ModelPrices,
+    job_spend,
+    recorded_requests,
+    turn_calls,
+)
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_current_state import KIND_BAND_BITS
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.display_name import inference_displays
+from perdura.kernel.run.display_name import inference_display
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.kernel.syscall.messages import SYSCALL_CANCELLED, SYSCALL_OUTCOME_UNKNOWN
@@ -688,14 +690,16 @@ async def test_every_reader_finds_the_name_of_a_released_run(tmp_path: Path) -> 
     assert admission.name is not None
     ended = float(admission.lifecycle.settled_at)
 
-    ((_, display),) = inference_displays(state)
+    display = HeldRows.of(state).ask(lambda rows: inference_display(rows, admission))
     assert display.name == "Add up the ledger"
     assert display.recorded == admission.name
 
     # The naming call counts once, when the work it named ended.
-    assert ReceiptPeriodFacts.from_state(
-        state, ReceiptBuckets.from_state(state)
-    ).named_runs == ((named, ended, admission.name),)
+    ((address, counted_at, naming),) = (
+        HeldRows.of(state).ask(ReceiptPeriodFacts.of).named
+    )
+    assert (address, counted_at) == (named, ended)
+    assert naming.usage == admission.name.usage
     calls = [
         (request.inference_id, request.completed_at, call.usage)
         for request in recorded_requests(state, named)
@@ -725,43 +729,25 @@ async def test_a_released_turn_that_names_no_model_leaves_it_unknown(
     assert previous_conversation_model(unnamed) is None
 
 
-def _current(store: Path) -> CurrentContextState:
-    """The state a Context opens with: reading a history field raises."""
-
-    with closing(sqlite3.connect(store)) as connection:
-        return assemble_current_context_state(
-            read_current_state_on(
-                connection,
-                path=store,
-                scope=MessageScope.CONTEXT,
-                omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
-            )
-        )
-
-
-async def test_the_upgraded_workspace_is_read_through_its_code_runs_only(
+async def test_the_receipt_of_an_upgraded_workspace_carries_its_opening_item(
     tmp_path: Path,
 ) -> None:
     stores = await _upgraded_from(tmp_path, _RELEASED / "work_fact_before_receipt")
-    (store,) = (store for store in stores if _state(store).work.items)
-    current = _current(store)
+    (state,) = (state for store in stores if (state := _state(store)).work.items)
+    rows = HeldRows.of(state)
 
-    # Neither read reaches the history, which a current state does not hold.
-    records = _state(store).code_runs.records
-    assert current.code_runs.records == records
-    assert [fact.code_run_id for fact in code_run_facts(current)] == [
-        str(record.code_run_id) for record in records
-    ]
+    assert [
+        run.code_run_id for run in rows.ask(lambda held: code_run_figures(held, None))
+    ] == [record.code_run_id for record in state.code_runs.records]
     # The Task the workspace opened with created its one item, so the
     # receipt carries that item.
-    (item,) = current.work.items
-    assert (
-        await opening_receipt_item(
-            current,
-            opening_words=(),
-            opened_at=OccurredAt(1.0),
-            instructions_revised=False,
-            agent_opened=False,
-        )
-        == item.work_item_id
+    (item,) = state.work.items
+    ground = ReceiptGround(
+        now=OccurredAt(2.0),
+        prices=ModelPrices(),
+        created_at=OccurredAt(1.0),
+        originating_requests=(),
+        agent_opened=False,
+        pending=(),
     )
+    assert rows.ask(lambda held: opening_item(held, ground)) == item.work_item_id

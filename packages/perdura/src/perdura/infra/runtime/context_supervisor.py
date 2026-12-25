@@ -40,8 +40,6 @@ from perdura.app.context_builtin_upgrade import (
     ContextBuiltinSnapshot,
     builtin_snapshot,
 )
-from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_resources_root,
@@ -586,18 +584,6 @@ class ContextSupervisor:
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
         return self._answer_here(self._entry(context_id), question)
-
-    async def read_receipt_work(
-        self, context_id: ContextId, through: LogPosition
-    ) -> ReceiptWorkHistory | None:
-        async with self._log(context_id) as log:
-            return await log.read_receipt_work(through)
-
-    async def read_receipt_buckets(
-        self, context_id: ContextId, through: LogPosition
-    ) -> ReceiptBuckets | None:
-        async with self._log(context_id) as log:
-            return await log.read_receipt_buckets(through)
 
     async def receipt_message_positions(
         self,

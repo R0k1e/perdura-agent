@@ -2,9 +2,11 @@
 
 import json
 from base64 import b64decode, urlsafe_b64encode
+from collections.abc import Callable
 
 import pytest
 from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.history_rows import HeldRows
 from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
@@ -50,6 +52,7 @@ from perdura.kernel.context.messages import (
     ContextOpened,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_COMPLETED
@@ -204,28 +207,32 @@ class IndexedFacts:
         self.has_return = False
         self.operations: tuple[NativeOperationRecord, ...] = ()
         self.high_water = max((row[0] for row in rows), default=LogPosition(0))
-        self.snapshot_count = 0
+        self.read_count = 0
         self.page_sizes: list[int] = []
         self.exact_reads: list[MessageId] = []
         self.denied = False
-        self.foreign_snapshot = False
+        self.foreign_owner = False
         self.bad_page: tuple[PositionedMessage, ...] | None = None
         self.exact_override: PositionedMessage | None = None
 
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         raise NotImplementedError("This fixture exercises exact Context reads")
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        self.snapshot_count += 1
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        self.read_count += 1
         if self.denied:
             raise PermissionError("Read denied")
+        return HeldRows.of(self.history(context_id)).ask(question)
+
+    def history(self, context_id: ContextId) -> ContextState:
         state = ContextState(
             record=ContextRecord(
-                context_id=ContextId("foreign")
-                if self.foreign_snapshot
-                else context_id,
+                context_id=ContextId("foreign") if self.foreign_owner else context_id,
                 parent_context_id=None,
                 layer=self.layer,
                 title="Work",
@@ -334,7 +341,8 @@ async def test_recorded_time_order_survives_equal_and_decreasing_clocks_and_crea
         MessageId("m4"),
         MessageId("m1"),
     ]
-    assert port.snapshot_count == 4
+    # Each of the four pages asks for its owner, each result for its file.
+    assert port.read_count == 4 + 3
 
 
 @pytest.mark.anyio
@@ -437,7 +445,7 @@ async def test_authorization_denial_propagates_and_stored_owner_mismatch_is_inte
     with pytest.raises(PermissionError):
         await ContextActivityQueries(port).page(CALL, OWNER)
     port.denied = False
-    port.foreign_snapshot = True
+    port.foreign_owner = True
     with pytest.raises(RuntimeError):
         await ContextActivityQueries(port).page(CALL, OWNER)
 
@@ -681,10 +689,13 @@ class GlobalFacts:
             ),
         )
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        return await self.ports[context_id].snapshot(call, context_id)
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        return await self.ports[context_id].read(call, context_id, question)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -843,20 +854,23 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
             self.steps = steps
             self.operations = (operation,)
 
-        async def snapshot(
-            self, call: BoundaryCallContext, context_id: ContextId
-        ) -> ContextState:
-            state = await super().snapshot(call, context_id)
-            return state.model_copy(
-                update={
-                    "work": WorkState(
-                        items=(
-                            WorkItemRecord(
-                                work_item_id=work_id, context_id=OWNER, goal="Review"
-                            ),
-                        )
-                    ),
-                }
+        def history(self, context_id: ContextId) -> ContextState:
+            return (
+                super()
+                .history(context_id)
+                .model_copy(
+                    update={
+                        "work": WorkState(
+                            items=(
+                                WorkItemRecord(
+                                    work_item_id=work_id,
+                                    context_id=OWNER,
+                                    goal="Review",
+                                ),
+                            )
+                        ),
+                    }
+                )
             )
 
     port = StepFacts()

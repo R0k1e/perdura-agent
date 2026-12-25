@@ -1,5 +1,6 @@
 """Dashboard transport uses the real activity use case and canonical problems."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,6 +8,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
+from helpers.history_rows import HeldRows
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
@@ -28,6 +30,8 @@ from perdura.infra.runtime.context_activity_reads import LocalContextActivityRea
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import (
@@ -38,6 +42,28 @@ from perdura.kernel.messaging.message_log import (
 from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 
 
+def _rows(*, opening: MessageId | None = None, position: int = 0) -> HeldRows:
+    return HeldRows.of(
+        ContextState(
+            record=ContextRecord(
+                context_id=ContextId("work"),
+                parent_context_id=None,
+                layer=AgentRole.PERSONAL,
+                title="Work",
+                instructions="Goal",
+                opened_message_id=opening,
+            ),
+            log_position=LogPosition(position),
+        )
+    )
+
+
+def _supervisor(rows: HeldRows) -> MagicMock:
+    contexts = MagicMock(spec=ContextSupervisor)
+    contexts.read = AsyncMock(side_effect=lambda _, question: rows.ask(question))
+    return contexts
+
+
 @dataclass
 class Reads:
     failure: Exception | None = None
@@ -46,27 +72,21 @@ class Reads:
         LocalOperatorContextReads.authorize_operator_call(call)
         return ContextDirectory()
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
         LocalOperatorContextReads.authorize_operator_call(call)
         if self.failure is not None:
             raise self.failure
-        return ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Work",
-                instructions="Goal",
-            ),
-            log_position=LogPosition(0),
-        )
+        return _rows().ask(question)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
-        await self.snapshot(call, context_id)
+        await self.read(call, context_id, context_now)
         return None
 
     async def named_time_page(
@@ -80,7 +100,7 @@ class Reads:
         not_before: OccurredAt | None,
         limit: int,
     ) -> tuple[PositionedMessage, ...]:
-        await self.snapshot(call, context_id)
+        await self.read(call, context_id, context_now)
         return ()
 
 
@@ -167,19 +187,7 @@ def test_read_only_global_post_uses_the_same_operator_read_boundary() -> None:
 def test_actual_adapter_reports_missing_index_capability_as_unavailable(
     tmp_path,
 ) -> None:
-    contexts = MagicMock(spec=ContextSupervisor)
-    contexts.snapshot = AsyncMock(
-        return_value=ContextState(
-            record=ContextRecord(
-                context_id=ContextId("work"),
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Work",
-                instructions="Goal",
-            ),
-            log_position=LogPosition(0),
-        )
-    )
+    contexts = _supervisor(_rows())
     contexts.read_named_before_time = AsyncMock(
         side_effect=MessageLogCapabilityUnavailable(
             location="SQLiteMessageLog.read_named_before_time",
@@ -202,19 +210,8 @@ def test_actual_adapter_reports_missing_index_capability_as_unavailable(
 def test_actual_adapter_never_labels_a_damaged_stored_message_as_client_input(
     opening_known, tmp_path
 ) -> None:
-    contexts = MagicMock(spec=ContextSupervisor)
-    contexts.snapshot = AsyncMock(
-        return_value=ContextState(
-            record=ContextRecord(
-                context_id=ContextId("work"),
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Work",
-                instructions="Goal",
-                opened_message_id=MessageId("opening") if opening_known else None,
-            ),
-            log_position=LogPosition(1),
-        )
+    contexts = _supervisor(
+        _rows(opening=MessageId("opening") if opening_known else None, position=1)
     )
     failure = MessageLogDecodeFailed(
         path=tmp_path / "domain.db",

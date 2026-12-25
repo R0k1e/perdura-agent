@@ -1,4 +1,4 @@
-"""One CodeRun as the Dashboard states it, from current Context state."""
+"""One CodeRun as the Dashboard states it, from its rows."""
 
 from __future__ import annotations
 
@@ -26,16 +26,17 @@ from perdura.contracts.dashboard.code_runs import (
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.context.code_run_state import (
-    CodeRunId,
     NamespaceWriter,
     code_run_public_execution_id,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD, NAMESPACE_VIEW
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
 from perdura.kernel.execution.usage import (
     turn_calls,
     turn_duration_ms,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import OccurredAt
 
 _TRANSITIONS = {
@@ -47,7 +48,7 @@ _TRANSITIONS = {
 }
 
 
-def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunView:
+def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
     turn = fact.turn
     return DashboardCodeRunView(
         context_id=fact.context_id,
@@ -64,14 +65,14 @@ def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunVie
         usage=None if turn is None else usage_view(turn_calls(turn)),
         inference_ms=None if turn is None else turn_duration_ms(turn),
         execution_ms=fact.execution_ms,
-        operations=stated_operations(state, fact),
-        work_item_transitions=work_transitions(state, fact),
+        operations=stated_operations(rows, fact),
+        work_item_transitions=work_transitions(rows, fact),
         error=fact.error,
     )
 
 
 def stated_operations(
-    state: ContextState, fact: CodeRunFact
+    rows: RowReader, fact: CodeRunFact
 ) -> tuple[DashboardOperationView, ...]:
     """The Operations one CodeRun committed, each stated once, in order.
 
@@ -79,16 +80,10 @@ def stated_operations(
     record is shown only for a call nothing else in the ledger shows.
     """
 
-    # The calls of a CodeRun a released build ran are in its archive, which
-    # only a read of history holds; current state shows its Operations.
-    archived = (
-        archived_code_run(state, str(fact.code_run_id))
-        if state.holds_whole_history
-        else None
-    )
+    archived = archived_code_run(rows, str(fact.code_run_id))
     if archived is not None:
-        return archived_operations(state, archived, fact)
-    operations = code_run_operations(state, fact)
+        return archived_operations(rows, archived, fact)
+    operations = code_run_operations(rows, fact)
     raised = {
         operation.request.invocation_key
         for operation in operations
@@ -103,13 +98,13 @@ def stated_operations(
 
 
 def work_transitions(
-    state: ContextState, fact: CodeRunFact
+    rows: RowReader, fact: CodeRunFact
 ) -> tuple[DashboardWorkItemTransitionView, ...]:
     return tuple(
         DashboardWorkItemTransitionView(
             work_item_id=work_item_id, transition=_TRANSITIONS[change]
         )
-        for operation in code_run_operations(state, fact)
+        for operation in code_run_operations(rows, fact)
         if (change := work_change(operation)) is not None
         and (work_item_id := operation_work_item_id(operation)) is not None
     )
@@ -130,32 +125,35 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
 
 
 def namespace_view(
-    state: ContextState, observed_at: OccurredAt
+    rows: ContextRows, observed_at: OccurredAt
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
-    current = state.code_runs.namespace_view
+    current = rows.get(NAMESPACE_VIEW, "singleton")
+    context_id = rows.context.context_id
     if current is None:
         return DashboardNamespaceView(
-            context_id=state.record.context_id,
-            cursor=encode_message_log_cursor(state.log_position),
+            context_id=context_id,
+            cursor=encode_message_log_cursor(rows.position),
             observed_at=observed_at,
             left_by=None,
         )
-    record = state.code_runs.record_for_claim(current.claim_id)
+    record = next(
+        iter(rows.where(CODE_RUN_RECORD, "claim", str(current.claim_id))), None
+    )
     return _namespace(
-        state,
+        rows,
         current.observed(),
         observed_at=observed_at,
         left_by=None
         if record is None
         else DashboardCodeRunRef(
-            context_id=state.record.context_id,
+            context_id=context_id,
             inference_id=code_run_public_execution_id(record),
             code_run_id=DashboardCodeRunId(str(record.code_run_id)),
         ),
         writers={
-            str(writer.claim_id): (_writer_ref(state, writer), writer.title)
+            str(writer.claim_id): (_writer_ref(rows, writer), writer.title)
             for writer in current.writers
         },
     )
@@ -164,17 +162,17 @@ def namespace_view(
 type _Writers = dict[str, tuple[DashboardCodeRunRef, str | None]]
 
 
-def _writer_ref(state: ContextState, writer: NamespaceWriter) -> DashboardCodeRunRef:
-    record = state.code_runs.record(CodeRunId(str(writer.code_run_id)))
+def _writer_ref(rows: ContextRows, writer: NamespaceWriter) -> DashboardCodeRunRef:
+    record = rows.get(CODE_RUN_RECORD, str(writer.code_run_id))
     return DashboardCodeRunRef(
-        context_id=state.record.context_id,
+        context_id=rows.context.context_id,
         inference_id=None if record is None else code_run_public_execution_id(record),
         code_run_id=DashboardCodeRunId(str(writer.code_run_id)),
     )
 
 
 def _namespace(
-    state: ContextState,
+    rows: ContextRows,
     observation: AgentDataPlaneNamespaceObservation,
     *,
     observed_at: OccurredAt,
@@ -210,8 +208,8 @@ def _namespace(
             )
         )
     return DashboardNamespaceView(
-        context_id=state.record.context_id,
-        cursor=encode_message_log_cursor(state.log_position),
+        context_id=rows.context.context_id,
+        cursor=encode_message_log_cursor(rows.position),
         observed_at=observed_at,
         left_by=left_by,
         variables=tuple(variables),

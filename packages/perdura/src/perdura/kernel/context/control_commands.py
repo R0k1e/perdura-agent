@@ -25,6 +25,7 @@ from perdura.kernel.context.control import (
     ControlContext,
 )
 from perdura.kernel.context.declaration_commands import open_context
+from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     InferenceTerminated,
@@ -44,7 +45,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
-from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import CommandName, MessageId, OccurredAt
 
 
@@ -197,15 +197,10 @@ def _failed_inference(
         raise ContextCommandRefused("The Context is already working")
     if context.paused:
         raise ContextCommandRefused("A paused Context resumes instead")
-    page = RowPage(limit=1, newest_first=True)
-    latest = next((row for _number, row in tx.page(INFERENCE, page)), None)
-    if (
-        latest is None
-        or latest.lifecycle is None
-        or latest.lifecycle.phase is not InferencePhase.FAILED
-    ):
+    failed = failed_inference(tx)
+    if failed is None:
         raise ContextCommandRefused("Only a Context whose latest work failed retries")
-    return latest
+    return failed
 
 
 def _paused_inference(

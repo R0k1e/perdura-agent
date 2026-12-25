@@ -15,7 +15,6 @@ from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ContextLineage
@@ -218,12 +217,6 @@ def ready_context_entry(
     if entry.phase is not ContextProvisioningPhase.READY:
         raise ContextRuntimeUnavailableError(context_id)
     return entry
-
-
-def require_context_store_owner(
-    state: ContextNow, entry: ContextDirectoryEntry
-) -> None:
-    require_context_metadata_owner(state.record, entry)
 
 
 def require_context_metadata_owner(

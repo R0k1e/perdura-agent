@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 from helpers.communication_state import complete_communication, with_messages
+from helpers.history_rows import HeldRows
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -11,11 +14,15 @@ from perdura.abi.plugin.endpoint import (
     im_session_endpoint_id,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_delivery_page import DeliverySource, delivery_page
+from perdura.app.context_delivery_page import (
+    DeliverySource,
+    delivery_excerpts,
+    delivery_page,
+)
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
-from perdura.kernel.communication.attention_queries import (
+from perdura.kernel.communication.deliveries import (
     DELIVERY_ENTRY_BOUND,
-    delivered_messages_for_reader,
+    delivered_messages,
 )
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
@@ -139,36 +146,44 @@ def _state(
     )
 
 
-def _sources(*states: ContextState) -> tuple[DeliverySource, ...]:
+type _Sources = tuple[tuple[DeliverySource, HeldRows], ...]
+
+
+def _sources(*states: ContextState) -> _Sources:
+    held = {state.record.context_id: HeldRows.of(state) for state in states}
     return tuple(
-        DeliverySource(
-            state=state,
-            deliveries=delivered_messages_for_reader(
-                state.communication,
-                frozenset({_READER}),
-                owner=state.record.context_id,
-            ),
-        )
-        for state in states
+        (DeliverySource(context_id, rows.ask(delivered_messages)), rows)
+        for context_id, rows in held.items()
     )
 
 
 def _page(
-    sources: tuple[DeliverySource, ...],
+    sources: _Sources,
     *,
     since: float | None = None,
     until: float | None = None,
     limit: int = 50,
     cursor: str | None = None,
+    unreadable: bool = False,
 ) -> DashboardDeliveryPage:
-    return delivery_page(
-        sources,
-        unreadable=0,
-        observed_at=OccurredAt(1000),
+    page = delivery_page(
+        tuple(source for source, _ in sources),
         since=since,
         until=until,
         limit=limit,
         cursor=cursor,
+    )
+    rows = {source.context_id: held for source, held in sources}
+    return page.view(
+        {
+            (owner, entry.message_id): text
+            for _, owner, entry in page.entries
+            for text in rows[owner]
+            .ask(partial(delivery_excerpts, identities=(entry.message_id,)))
+            .values()
+        },
+        unreadable=unreadable,
+        observed_at=OccurredAt(1000),
     )
 
 
@@ -180,9 +195,7 @@ def test_the_persons_own_posts_are_not_deliveries_and_the_cursor_decides_unread(
     None
 ):
     state = _state("work", (1, 2, 3, 4), read_through=1, person_at=(2,))
-    delivered = delivered_messages_for_reader(
-        state.communication, frozenset({_READER}), owner=state.record.context_id
-    )
+    delivered = HeldRows.of(state).ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-3"]
     assert [str(entry.message_id) for entry in delivered.read] == ["work-0", "work-1"]
     assert not delivered.truncated
@@ -212,9 +225,7 @@ def test_another_agents_message_in_the_conversation_is_not_a_delivery() -> None:
             )
         }
     )
-    delivered = delivered_messages_for_reader(
-        state.communication, frozenset({_READER}), owner=state.record.context_id
-    )
+    delivered = HeldRows.of(state).ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-0", "work-1"]
 
 
@@ -275,19 +286,13 @@ def test_a_context_with_more_than_the_bound_states_the_answer_is_not_complete() 
         "many", tuple(float(index) for index in range(DELIVERY_ENTRY_BOUND + 5))
     )
     sources = _sources(many)
-    assert sources[0].deliveries.truncated
-    assert len(sources[0].deliveries.unread) == DELIVERY_ENTRY_BOUND
+    assert sources[0][0].deliveries.truncated
+    assert len(sources[0][0].deliveries.unread) == DELIVERY_ENTRY_BOUND
     assert _page(sources).incomplete
     # A period that starts after the oldest examined message loses nothing.
     assert not _page(sources, since=float(DELIVERY_ENTRY_BOUND)).incomplete
-    assert delivery_page(
-        sources,
-        unreadable=1,
-        observed_at=OccurredAt(1),
-        since=float(DELIVERY_ENTRY_BOUND),
-        until=None,
-        limit=1,
-        cursor=None,
+    assert _page(
+        sources, since=float(DELIVERY_ENTRY_BOUND), limit=1, unreadable=True
     ).incomplete
 
 

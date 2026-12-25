@@ -7,6 +7,7 @@ from helpers.communication_state import (
     merge_communication_states,
     operator_channel_state,
 )
+from helpers.history_rows import HeldRows
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
@@ -118,18 +119,22 @@ def _state(*waits: WorkWait | None) -> ContextState:
     )
 
 
+def _waits(state: ContextState) -> bool:
+    return HeldRows.of(state).ask(waits_only_for_reply)
+
+
 def _message(target: str) -> WorkWait:
     return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=target)
 
 
 def test_an_agent_with_nothing_open_waits_for_nothing() -> None:
-    assert not waits_only_for_reply(_state())
+    assert not _waits(_state())
 
 
 def test_open_work_waiting_on_a_card_or_a_question_to_a_person_waits_only_for_a_reply() -> (
     None
 ):
-    assert waits_only_for_reply(_state(_message("card"), _message("question")))
+    assert _waits(_state(_message("card"), _message("question")))
 
 
 @pytest.mark.parametrize(
@@ -146,4 +151,4 @@ def test_open_work_waiting_on_a_card_or_a_question_to_a_person_waits_only_for_a_
 def test_open_work_awaiting_anything_but_a_person_is_more_than_a_reply(
     wait: WorkWait | None,
 ) -> None:
-    assert not waits_only_for_reply(_state(_message("card"), wait))
+    assert not _waits(_state(_message("card"), wait))

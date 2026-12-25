@@ -1,6 +1,7 @@
 """Attention navigation preserves canonical diagnostic owner and Step identity."""
 
 import pytest
+from helpers.history_rows import HeldContexts
 from perdura.abi.observability import AttentionKind, ContextUnavailableCause
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -17,23 +18,20 @@ from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 _HOST_RUN = "application-current"
 
 
-class Reads:
-    def context_ids(self):
-        return (ContextId("one"), ContextId("two"))
-
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id):
-        return ContextState(
+_READS = HeldContexts.of(
+    *(
+        ContextState(
             record=ContextRecord(
-                context_id=context_id,
+                context_id=ContextId(context_id),
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
                 instructions="Inspect",
             ),
         )
+        for context_id in ("one", "two")
+    )
+)
 
 
 @pytest.mark.anyio
@@ -52,7 +50,7 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
         for owner in ("one", "two", "temporarily-unavailable")
     )
     view = await build_attention_view(
-        Reads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
+        _READS, host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
     )
     assert {
         (
@@ -68,7 +66,7 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
     }
     assert all(item.occurrence_count == 1 for item in view)
     scoped = await build_attention_view(
-        Reads(),
+        _READS,
         host_runtime_id=_HOST_RUN,
         diagnostics=records,
         limit=20,
@@ -77,14 +75,12 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
     assert tuple(item.context_id for item in scoped) == (ContextId("one"),)
 
 
-class UnavailableReads(Reads):
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
+class UnavailableReads(HeldContexts):
+    """The rows of `one` answer as ever; its owner is known to have failed."""
 
-    async def snapshot(self, context_id):
+    def require_available(self, context_id):
         if context_id == ContextId("one"):
             raise ContextRuntimeUnavailableError(context_id)
-        return await super().snapshot(context_id)
 
 
 @pytest.mark.anyio
@@ -121,7 +117,10 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         )
     )
     view = await build_attention_view(
-        UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
+        UnavailableReads(_READS.held),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=records,
+        limit=20,
     )
     assert {(item.context_id, item.inference_id, item.subject) for item in view} == {
         (ContextId("one"), None, RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED.value),
@@ -133,7 +132,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         ),
     }
     scoped = await build_attention_view(
-        UnavailableReads(),
+        UnavailableReads(_READS.held),
         host_runtime_id=_HOST_RUN,
         diagnostics=records,
         limit=20,
@@ -146,7 +145,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     # A Run of an owner that cannot open has no readable state to report.
     assert (
         await build_attention_view(
-            UnavailableReads(),
+            UnavailableReads(_READS.held),
             host_runtime_id=_HOST_RUN,
             diagnostics=records,
             limit=20,
@@ -158,7 +157,10 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     # Without a recorded fault the unavailable owner is still one item, never a
     # failed query.
     (only,) = await build_attention_view(
-        UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=(), limit=20
+        UnavailableReads(_READS.held),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(),
+        limit=20,
     )
     assert (only.kind, only.context_id, only.unavailable_context_id) == (
         AttentionKind.CONTEXT_UNAVAILABLE,

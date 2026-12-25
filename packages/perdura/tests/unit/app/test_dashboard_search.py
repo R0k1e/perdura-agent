@@ -1,4 +1,4 @@
-"""Search groups what the person can open and reads only current state."""
+"""Search groups what the person can open ."""
 
 import os
 from collections.abc import Iterator
@@ -242,16 +242,6 @@ async def test_each_group_keeps_its_newest_results_up_to_the_limit(
     ]
     assert len(view.messages) == 2
     assert view.truncated is True
-
-
-@pytest.mark.anyio
-async def test_search_reads_no_history(tmp_path: Path) -> None:
-    scenario = search_scenario(tmp_path)
-    # Current views refuse every history read, so a search that needed one
-    # would fail rather than return groups.
-    view = (await scenario.search().search(call_context(), QUERY)).unwrap()
-    assert view.work_items and view.messages and view.files
-    assert scenario.snapshot_reads == 0
 
 
 @pytest.mark.anyio

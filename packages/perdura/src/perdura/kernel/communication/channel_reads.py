@@ -50,6 +50,25 @@ class Unread(NamedTuple):
     first: MessageId | None
 
 
+def read_through(
+    rows: RowReader, channel_id: ChannelId, readers: frozenset[EndpointId]
+) -> int | None:
+    """The number of the last Message the person read here, None without a cursor.
+
+    One person can hold several endpoints in a Channel but reads it once.
+    """
+
+    return max(
+        (
+            cursor.through_index
+            for reader in readers
+            if (cursor := rows.get(READ_CURSOR, str(channel_id), str(reader)))
+            is not None
+        ),
+        default=None,
+    )
+
+
 def shown_channels(rows: RowReader) -> frozenset[ChannelId]:
     """The Channels the Dashboard shows: those the person is in."""
 
@@ -149,20 +168,11 @@ def unread_messages(
 ) -> Unread:
     """What came after the person's furthest cursor and is not their own.
 
-    One person can hold several endpoints in a Channel but reads it once.
     `cards` are the numbered interaction requests of the Context, which wait
     for an answer and not for a reader.
     """
 
-    after = max(
-        (
-            cursor.through_index
-            for reader in readers
-            if (cursor := rows.get(READ_CURSOR, str(channel_id), str(reader)))
-            is not None
-        ),
-        default=None,
-    )
+    after = read_through(rows, channel_id, readers)
     count = (
         rows.count(MESSAGE, "channel", str(channel_id), after=after)
         - sum(
@@ -190,6 +200,55 @@ def unread_messages(
             ):
                 return Unread(count, message.message_id)
     return Unread(0, None)
+
+
+def last_unread(
+    rows: RowReader, channel_id: ChannelId, readers: frozenset[EndpointId]
+) -> tuple[int, PostedCommunicationMessage] | None:
+    """The newest Message here the person has not read, and its number."""
+
+    after = read_through(rows, channel_id, readers)
+    before: int | None = None
+    while page := rows.page(
+        MESSAGE,
+        RowPage(
+            lookup=("channel", str(channel_id)),
+            after=after,
+            before=before,
+            limit=_UNREAD_PAGE,
+            newest_first=True,
+        ),
+    ):
+        for number, message in page:
+            before = number
+            if message.sender_endpoint_id not in readers and not isinstance(
+                message.content, InteractionRequestContent
+            ):
+                return number, message
+    return None
+
+
+def unread_alerts(
+    rows: RowReader, readers: frozenset[EndpointId]
+) -> tuple[PostedCommunicationMessage, ...]:
+    """The unread Messages that also notify the person, oldest first.
+
+    One stops being an alert exactly when the person's cursor covers it.
+    """
+
+    found = [
+        numbered
+        for channel_id in shown_channels(rows)
+        for numbered in rows.page(
+            MESSAGE,
+            RowPage(
+                lookup=("alert", str(channel_id)),
+                after=read_through(rows, channel_id, readers),
+            ),
+        )
+        if numbered[1].sender_endpoint_id not in readers
+    ]
+    return tuple(message for _, message in sorted(found, key=lambda row: row[0]))
 
 
 def _replies_below(rows: RowReader, root_id: MessageId) -> tuple[MessageId, ...]:
@@ -231,9 +290,12 @@ __all__ = [
     "ReplyThread",
     "Unread",
     "channel_messages",
+    "last_unread",
+    "read_through",
     "reply_count",
     "reply_thread",
     "shown_channels",
     "thread_root",
+    "unread_alerts",
     "unread_messages",
 ]

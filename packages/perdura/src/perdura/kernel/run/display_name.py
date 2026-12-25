@@ -17,19 +17,20 @@ direct its Agent rather than state a request, the nearest earlier Run that has i
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.conversation import RunCommunicationOrigin
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_projection import message_preview_text
-from perdura.kernel.inbox.entries import inbox_entry
-from perdura.kernel.inbox.inputs import inbox_id
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    INFERENCE,
+    MESSAGE,
+    context_of,
+)
+from perdura.kernel.execution.agent_projection import message_preview
+from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.name_record import RunNameRecord
-from perdura.primitive.identities import MessageId
 
 # An absolute path of at least two segments; a Message another Context sent
 # often cites the file it wrote by its place on the Host.
@@ -49,33 +50,26 @@ class RunDisplay:
     recorded: RunNameRecord | None
 
 
-def _input_text(
-    state: ContextState,
-    wake_id: MessageId | None,
-    origin: RunCommunicationOrigin | None,
-) -> str | None:
-    if origin is None:
-        entry = None if wake_id is None else inbox_entry(state, wake_id)
-        if entry is None:
-            return None
-        payload = entry.body
-        if isinstance(payload, dict):
-            action = payload.get("action")
-            if isinstance(action, dict) and isinstance(action.get("text"), str):
-                return action["text"]
-        return None
-    trigger = message_by_id(state.communication, origin.message_id)
-    return (
-        None
-        if trigger is None
-        else _without_host_paths(
-            message_preview_text(trigger, communication=state.communication)
+def _own_text(rows: RowReader, admission: InferenceAdmission) -> str | None:
+    """What this Inference itself was asked, or None when nothing said it."""
+
+    origin = admission.communication_origin
+    if origin is not None:
+        trigger = rows.get(MESSAGE, str(origin.message_id))
+        return (
+            None
+            if trigger is None
+            else _without_host_paths(message_preview(rows, trigger))
         )
-    )
+    entry = find_input(rows, admission.origin.input_message_id)
+    payload = None if entry is None else entry.body
+    action = payload.get("action") if isinstance(payload, dict) else None
+    text = action.get("text") if isinstance(action, dict) else None
+    return text if isinstance(text, str) else None
 
 
 def _answered_code_run_title(
-    state: ContextState, wake_id: MessageId | None
+    rows: RowReader, admission: InferenceAdmission
 ) -> str | None:
     """The title of the CodeRun whose end opened this Inference.
 
@@ -83,17 +77,10 @@ def _answered_code_run_title(
     when that input has settled.
     """
 
-    if wake_id is None:
-        return None
-    record = next(
-        (
-            record
-            for record in reversed(state.code_runs.records)
-            if record.settled_message_id == wake_id
-        ),
-        None,
-    )
-    return None if record is None else record.title
+    entry = find_input(rows, admission.origin.input_message_id)
+    settled = admission.origin.input_message_id if entry is None else entry.message_id
+    ended = rows.where(CODE_RUN_RECORD, "settled", str(settled))
+    return ended[-1].title if ended else None
 
 
 def _display(
@@ -114,41 +101,71 @@ def _display(
     return RunDisplay(name=name, excerpt=excerpt, recorded=recorded)
 
 
-def inference_displays(
-    state: ContextState,
-) -> Iterator[tuple[InferenceAdmission, RunDisplay]]:
-    earlier: RunDisplay | None = None
-    for admission in state.code_runs.admissions:
-        if admission.lifecycle is None:
-            continue
-        origin = admission.communication_origin
-        own = _input_text(
-            state, inbox_id(state, admission.origin.input_message_id), origin
-        )
-        recorded = admission.name
-        follows = (
-            own is None and origin is None and state.record.layer is AgentRole.PERSONAL
-        )
-        excerpt = earlier.excerpt if follows and earlier is not None else own
-        if excerpt is None and not follows and origin is None:
-            excerpt = state.record.instructions or None
-        display = _display(
-            state.record.instructions,
-            recorded,
-            excerpt,
-            earlier.name if follows and earlier is not None else None,
-        )
+class InferenceDisplays:
+    """The names of the Inferences one question shows.
+
+    An Inference that follows an earlier one looks back for it, and those it
+    passed need not look again.
+    """
+
+    def __init__(self, rows: RowReader) -> None:
+        self._rows = rows
+        context = context_of(rows)
+        self._instructions = context.instructions
+        self._personal = context.layer is AgentRole.PERSONAL
+        self._served: dict[int, RunDisplay | None] = {}
+
+    def of(self, admission: InferenceAdmission) -> RunDisplay:
+        own = _own_text(self._rows, admission)
         if own is not None:
-            earlier = display
-        title = _answered_code_run_title(
-            state, inbox_id(state, admission.origin.input_message_id)
-        )
-        if recorded is None and title is not None:
-            display = replace(display, name=title)
-        yield admission, display
+            display = _display(self._instructions, admission.name, own, None)
+        elif admission.communication_origin is not None:
+            display = _display(self._instructions, admission.name, None, None)
+        elif self._personal:
+            earlier = self._earlier(admission)
+            display = _display(
+                self._instructions,
+                admission.name,
+                None if earlier is None else earlier.excerpt,
+                None if earlier is None else earlier.name,
+            )
+        else:
+            display = _display(
+                self._instructions, admission.name, self._instructions or None, None
+            )
+        if admission.name is None:
+            title = _answered_code_run_title(self._rows, admission)
+            if title is not None:
+                return replace(display, name=title)
+        return display
+
+    def _earlier(self, admission: InferenceAdmission) -> RunDisplay | None:
+        """The nearest earlier Inference that has a text of its own."""
+
+        before = self._rows.number(INFERENCE, str(admission.origin.operation_id))
+        passed: list[int] = []
+        found: RunDisplay | None = None
+        while before is not None:
+            if before in self._served:
+                found = self._served[before]
+                break
+            passed.append(before)
+            page = self._rows.page(
+                INFERENCE, RowPage(before=before, limit=1, newest_first=True)
+            )
+            if not page:
+                break
+            before, earlier = page[0]
+            own = _own_text(self._rows, earlier)
+            if own is not None:
+                found = _display(self._instructions, earlier.name, own, None)
+                break
+        self._served.update(dict.fromkeys(passed, found))
+        return found
 
 
-__all__ = [
-    "RunDisplay",
-    "inference_displays",
-]
+def inference_display(rows: RowReader, admission: InferenceAdmission) -> RunDisplay:
+    return InferenceDisplays(rows).of(admission)
+
+
+__all__ = ["InferenceDisplays", "RunDisplay", "inference_display"]

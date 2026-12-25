@@ -201,25 +201,19 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
                 ),
             )
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
         async def snapshot(
             self, call: BoundaryCallContext, context_id: ContextId
         ) -> ContextState:
             return snapshots[context_id]
 
         async def pending_requests(
-            self, call: BoundaryCallContext, state: ContextState
+            self, call: BoundaryCallContext, context_id: ContextId
         ) -> tuple[PostedCommunicationMessage, ...]:
             return ()
 
     class AgedActivityReads:
         async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
             return await AgedDirectoryReads(fixture).directory(call)
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
 
         async def snapshot(
             self, call: BoundaryCallContext, context_id: ContextId

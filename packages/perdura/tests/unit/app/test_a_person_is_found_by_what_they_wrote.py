@@ -4,7 +4,7 @@ from pathlib import Path
 
 from helpers.context_store import open_context_store
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.app.context_receipt_projection import anyone_wrote
+from perdura.app.receipt_rows import anyone_wrote
 from perdura.kernel.communication.models import (
     MessageAddressing,
     MessageContentKind,

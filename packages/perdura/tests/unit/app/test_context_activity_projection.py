@@ -17,7 +17,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
-    EventSourceKind,
     FileEventSource,
     FireOrdinal,
     ScheduleId,
@@ -165,24 +164,26 @@ class ExactFacts:
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
 
-    def work_goal(self, work_item_id: WorkItemId) -> str | None:
+    async def work_goal(self, work_item_id: WorkItemId) -> str | None:
         return self.goals.get(work_item_id)
 
-    def resource_media_type(self, resource_id: ResourceId) -> str | None:
+    async def resource_media_type(self, resource_id: ResourceId) -> str | None:
         return None
 
-    def request_handling(
-        self, message_id: MessageId, run_id: InferenceAddress
+    async def request_handling(
+        self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleState | None:
         return None
 
-    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
+    async def inference_wake_message_id(
+        self, run_id: InferenceAddress
+    ) -> MessageId | None:
         return None
 
-    def code_run(self, code_run_id: str) -> CodeRunFact | None:
+    async def code_run(self, code_run_id: str) -> CodeRunFact | None:
         return self.code_runs.get(code_run_id)
 
-    def work_change_source(
+    async def work_change_source(
         self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
     ) -> CodeRunFact | None:
         return None
@@ -192,16 +193,15 @@ class ExactFacts:
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         raise AssertionError("No Inference returns in these facts")
 
-    def waits_for_code(
+    async def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool:
         return False
 
-    def event_source(
+    async def event_source(
         self, event_id: SubscriptionId
-    ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None:
-        source = self.sources.get(event_id)
-        return None if source is None else (source.kind, source)
+    ) -> TimerEventSource | FileEventSource | None:
+        return self.sources.get(event_id)
 
     async def work_item_ids(
         self, fact: CodeRunFact, high_water: LogPosition
@@ -594,10 +594,12 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
 
 
 class _AnsweredFacts(ExactFacts):
-    def request_handling(
-        self, message_id: MessageId, run_id: InferenceAddress
+    async def request_handling(
+        self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleState:
-        assert (message_id, run_id) == (MessageId("request"), RunId("run"))
+        posted = request()[2].data
+        assert isinstance(posted, MessagePosted)
+        assert (message_id, content) == (MessageId("request"), posted.content)
         return InteractionRequestLifecycleState.ANSWERED
 
 

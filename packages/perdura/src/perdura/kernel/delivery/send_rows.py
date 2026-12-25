@@ -58,13 +58,24 @@ def sends_of(rows: RowReader, message_id: MessageId) -> tuple[Send, ...]:
 
 
 def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
-    """Each send that failed and whose end the Agent has not read, oldest first."""
+    """Each send that failed and whose end the Agent has not read, oldest first.
 
-    return tuple(
-        send
+    An end the Agent is told of is unread until its input is claimed. Nobody
+    but the person reads any other: a card, or what a retired Run sent.
+    """
+
+    unread = {
+        send.operation.operation_id: send
         for entry in rows.where(INPUT, "unclaimed", "1")
         if (send := ended_send(rows, entry.name, entry.body)) is not None
         and not send.delivered
+    }
+    for operation in rows.where(OPERATION, "failed_unread", "1"):
+        send = send_of(operation)
+        if send is not None and not _is_told(rows, send):
+            unread[operation.operation_id] = send
+    return tuple(
+        sorted(unread.values(), key=lambda send: float(send.operation.terminal_at or 0))
     )
 
 
@@ -120,11 +131,7 @@ def tell_sender(tx: ContextTransaction, send: Send) -> None:
     until the person writes: that notice names the action somebody owes.
     """
 
-    greets = send.delivery.activation is not None
-    action = refused_before_inbound(send) if greets else None
-    if context_of(tx).lifecycle is not ContextLifecycle.OPEN or (
-        action is None and (greets or not _code_sent(tx, send))
-    ):
+    if context_of(tx).lifecycle is not ContextLifecycle.OPEN or not _is_told(tx, send):
         return
     receive_own_fact(tx)
     kind, body = send_notice(tx, send)
@@ -163,6 +170,14 @@ def ended_send(rows: RowReader, name: MessageName, body: JsonValue) -> Send | No
     if name not in CALL_END_MESSAGE_NAMES or not isinstance(body, dict):
         return None
     return send_of(rows.get(OPERATION, str(body["operation_id"])))
+
+
+def _is_told(rows: RowReader, send: Send) -> bool:
+    """Whether the end of a send is an input of the Context that made it."""
+
+    if send.delivery.activation is not None:
+        return refused_before_inbound(send) is not None
+    return _code_sent(rows, send)
 
 
 def _code_sent(rows: RowReader, send: Send) -> bool:

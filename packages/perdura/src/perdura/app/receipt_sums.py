@@ -265,6 +265,17 @@ class ReceiptSums:
     def group(self, group: Group) -> _GroupSums:
         return self.groups.get(group, _NOTHING)
 
+    def has_event(self, since: float, until: float) -> bool:
+        """Whether code started or settled, or a model answered, in the range."""
+
+        whole = self.group(None)
+        return (
+            _within(whole.started, since, until) > 0
+            or _within(whole.settled, since, until) > 0
+            or any(True for _ in whole.charged(since, until))
+            or any(since <= fact.started_at < until for fact in self.live)
+        )
+
 
 @dataclass(frozen=True)
 class ReceiptMeasures:
@@ -274,8 +285,6 @@ class ReceiptMeasures:
     group: Group
     # When an Inference of the group was named, and the call that named it.
     naming: tuple[tuple[float, ModelCall], ...] = ()
-    # Scheduled shell commands, which count as the Context's time alone.
-    shells: tuple[Span, ...] = ()
 
     @property
     def live(self) -> tuple[WorkFact, ...]:
@@ -294,8 +303,6 @@ class ReceiptMeasures:
         """Time the group was at work; what runs side by side counts once."""
 
         spans = self.sums.group(self.group).active
-        if self.shells:
-            spans = merged((*spans, *self.shells))
         if not self.live:
             return _overlap(spans, since, until)
         start = max(since, min(fact.started_at for fact in self.live))

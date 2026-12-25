@@ -23,6 +23,7 @@ from perdura.kernel.communication.pending_requests import (
     unanswered_requests,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN,
@@ -194,16 +195,10 @@ def person_waits(rows: RowReader) -> bool:
     """
 
     context = context_of(rows)
-    last = latest(rows, INFERENCE)
     return bool(
         context.paused
         or rows.page(SUBSCRIPTION, RowPage(lookup=("paused", "1"), limit=1))
-        or (
-            context.lifecycle is not ContextLifecycle.CLOSED
-            and last is not None
-            and last.lifecycle is not None
-            and last.lifecycle.phase is InferencePhase.FAILED
-        )
+        or failed_inference(rows) is not None
         or any(
             isinstance(card.content, InteractionRequestContent)
             and card.content.context_id == context.context_id

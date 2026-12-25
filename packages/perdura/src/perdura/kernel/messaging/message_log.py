@@ -298,7 +298,6 @@ class MessageLog(Protocol):
         messages: tuple[Message, ...],
         state_plan: ActorStateCommitPlan,
         tombstones: tuple[MessageTombstone, ...] = (),
-        next_state: BaseModel | None = None,
     ) -> AppendReceipt:
         """Commit the batch; `tombstones` are rewritten in the same transaction."""
         ...

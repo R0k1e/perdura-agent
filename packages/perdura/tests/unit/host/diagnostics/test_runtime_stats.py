@@ -6,6 +6,7 @@ import datetime
 
 import pytest
 from helpers.conversation_state import conversation_of
+from helpers.history_rows import HeldContexts
 from helpers.long_context_history import long_context
 from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.process_boundary import (
@@ -98,20 +99,6 @@ def _context_state(
     )
 
 
-class _Runtime:
-    def __init__(self, states: dict[ContextId, ContextState]) -> None:
-        self._states = states
-
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return tuple(self._states)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self._states[context_id]
-
-
 def _step(index: int, *, at: float, settled_at: float) -> StepProjection:
     return StepProjection(
         step_id=StepId(f"step-{index}"),
@@ -176,7 +163,7 @@ async def test_a_code_run_counts_on_the_day_it_settled() -> None:
             )
         ),
     )
-    runtime = _Runtime({ContextId("long-context"): state})
+    runtime = HeldContexts.of(state)
 
     view = await build_runtime_stats_view(
         runtime,
@@ -191,7 +178,7 @@ async def test_a_code_run_counts_on_the_day_it_settled() -> None:
 
 @pytest.mark.anyio
 async def test_a_degraded_boundary_reports_why_it_degraded() -> None:
-    runtime = _Runtime({})
+    runtime = HeldContexts.of()
     degraded = ResolvedProcessBoundary(
         kind=ProcessBoundaryKind.MANAGED_PROCESS,
         guarantees=(
@@ -230,7 +217,7 @@ async def test_strict_boundary_projects_strict_file_enforcement() -> None:
     )
 
     view = await build_runtime_stats_view(
-        _Runtime({}),
+        HeldContexts.of(),
         boundary,
         _STORAGE,
         _STARTUP,
@@ -256,7 +243,7 @@ def _managed_degraded_boundary() -> ResolvedProcessBoundary:
 @pytest.mark.anyio
 async def test_managed_process_projects_degraded_python_only() -> None:
     view = await build_runtime_stats_view(
-        _Runtime({}),
+        HeldContexts.of(),
         _managed_degraded_boundary(),
         _STORAGE,
         _STARTUP,
@@ -272,7 +259,7 @@ async def test_managed_process_projects_degraded_python_only() -> None:
 @pytest.mark.anyio
 async def test_an_empty_instance_reports_zero_rather_than_failing() -> None:
     view = await build_runtime_stats_view(
-        _Runtime({}),
+        HeldContexts.of(),
         _BOUNDARY,
         _STORAGE,
         _STARTUP,
@@ -286,7 +273,7 @@ async def test_an_empty_instance_reports_zero_rather_than_failing() -> None:
 @pytest.mark.anyio
 async def test_the_host_process_is_read_live() -> None:
     view = await build_runtime_stats_view(
-        _Runtime({}),
+        HeldContexts.of(),
         _BOUNDARY,
         _STORAGE,
         _STARTUP,
@@ -318,7 +305,9 @@ async def test_linux_without_bwrap_projects_managed_python_confinement() -> None
             detail="bwrap is not installed",
         ),
     )
-    view = await build_runtime_stats_view(_Runtime({}), boundary, _STORAGE, _STARTUP)
+    view = await build_runtime_stats_view(
+        HeldContexts.of(), boundary, _STORAGE, _STARTUP
+    )
     assert view.process_boundary.kind is ProcessBoundaryKind.MANAGED_PROCESS
     assert view.process_boundary.isolation_released is False
     assert view.process_boundary.mode is SandboxMode.WORKSPACE_WRITE
@@ -352,7 +341,7 @@ async def test_runtime_stats_project_the_in_memory_startup_snapshot() -> None:
         ),
     )
     view = await build_runtime_stats_view(
-        _Runtime({}),
+        HeldContexts.of(),
         _BOUNDARY,
         _STORAGE,
         recorded,

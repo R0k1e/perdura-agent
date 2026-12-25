@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
-from helpers.long_context_history import long_context
+from helpers.long_context_history import LongContext, long_context
 from helpers.long_context_reads import LongContextObservabilityReads
 from perdura.abi.observability import (
     AttentionGroupView,
@@ -61,28 +61,19 @@ async def test_native_diagnostics_refuses_nonoperator_planes_before_read(
 
 
 class _Reads(LongContextObservabilityReads):
-    def __init__(self, *, with_run: bool = False) -> None:
-        super().__init__(long_context(runs=1, steps_per_run=2, messages_per_run=0))
-        self.calls: list[tuple[str, object]] = []
-        base = self.fixture.state
-        self.spans: tuple[SpanRecord, ...] = ()
-        self.state = (
-            base
-            if with_run
-            else ContextState(
-                record=base.record,
-                communication=base.communication,
+    def __init__(self) -> None:
+        fixture = long_context(runs=1, steps_per_run=2, messages_per_run=0)
+        super().__init__(
+            LongContext(
+                state=ContextState(
+                    record=fixture.state.record,
+                    communication=fixture.state.communication,
+                ),
+                log=fixture.log,
             )
         )
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        self.calls.append(("snapshot", context_id))
-        if context_id != self.state.record.context_id:
-            raise LookupError("Unknown Context")
-        return self.state
+        self.calls: list[tuple[str, object]] = []
+        self.spans: tuple[SpanRecord, ...] = ()
 
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None

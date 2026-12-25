@@ -1,54 +1,33 @@
-"""Authorized native navigation over Context current state and canonical evidence."""
+"""The Dashboard's pages of Contexts, each asked of the rows it shows.
 
-from bisect import bisect_left
+A page asks one question of each Context it covers. What the rows do not hold,
+such as who opened a Context or where a fact stands in its log, is read beside it.
+"""
+
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import pairwise
+from math import inf
 from typing import Protocol
 
-from anyio import Lock, to_thread
+from anyio import to_thread
 from anyio.lowlevel import checkpoint
-from loguru import logger
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextHostOperation
-from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
-    OperationPhase,
-)
-from perdura.abi.notice.message import Message, MessageAuthority
+from perdura.abi.notice.message import Message
 from perdura.abi.observability import (
     ContextUnavailableCause,
 )
-from perdura.abi.plugin.events import (
-    EventSubscriptionStatus,
-)
-from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticRecord,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.application_boundary import BoundaryCallContext
-from perdura.app.channel_use_cases import (
-    channel_attention,
-    endpoint_identity,
-    reader_endpoints,
-)
-from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import (
-    code_run_fact,
-    code_run_facts,
-    find_code_run,
-    inference_code_runs,
-    require_code_run,
-    require_inference,
-    work_item_code_runs,
-)
-from perdura.app.code_run_views import code_run_view
+from perdura.app.code_run_facts import require_code_run
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
@@ -56,51 +35,46 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_conversation_dispatch import PersonalRequestDelegation
 from perdura.app.context_delivery_page import (
     DeliverySource,
+    delivery_excerpts,
     delivery_page,
-    delivery_page_entries,
 )
 from perdura.app.context_receipt_period import (
-    ReceiptMeasures,
     ReceiptPeriodFacts,
     receipt_period,
-    spend_fields,
 )
-from perdura.app.context_receipt_projection import (
-    ReceiptCodeRunIndex,
-    opening_receipt_item,
-    receipt_code_run_groups,
-    receipt_outcome,
-)
+from perdura.app.context_receipt_projection import receipt_code_run_groups
 from perdura.app.context_result_page import ResultSource, read_result_page
 from perdura.app.context_result_queries import (
     ContextResultQueries,
-    published_result_view,
 )
-from perdura.app.model_failure_view import dashboard_model_failure
-from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_work_history import ReceiptWorkHistory
+from perdura.app.context_work_now import LiveInference, request_views
+from perdura.app.directory_rows import (
+    DirectoryFacts,
+    HomeFacts,
+    directory_facts,
+    home_facts,
+    progress,
+    responsible,
+)
+from perdura.app.inference_views import inference_detail, inference_list
+from perdura.app.receipt_rows import (
+    ReceiptDirectory,
+    ReceiptGround,
+    newest_evidence,
+    opening_words,
+    range_summary,
+    receipt_directory,
+    served_code_runs,
+    summary,
+)
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
-from perdura.app.stored_message_views import (
-    agent_endpoints,
-    holding,
-    holding_settled_inputs,
-    readers_channels,
-    stored_attention_facts,
-    stored_channel_attention,
-    stored_delivered,
-    stored_messages_source,
-)
+from perdura.app.work_item_views import work_item_detail
 from perdura.contracts.dashboard.activity import (
-    DashboardWorkActivityItem,
     validate_activity_time_bounds,
 )
-from perdura.contracts.dashboard.code_runs import DashboardWorkTransitionKind
 from perdura.contracts.dashboard.contexts import (
     DashboardApplicationListView,
     DashboardAttentionView,
-    DashboardCodeExecutionView,
-    DashboardCodeWait,
-    DashboardContextAlertView,
     DashboardContextApplicationListView,
     DashboardContextApplicationView,
     DashboardContextAvailability,
@@ -108,45 +82,26 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextDetailView,
     DashboardContextDirectoryItemView,
     DashboardContextDirectoryView,
-    DashboardContextEvidenceRefView,
-    DashboardContextPlanCountsView,
     DashboardContextProgressView,
     DashboardContextRequestView,
     DashboardContextResultDetailView,
     DashboardContextResultListView,
     DashboardContextResultView,
     DashboardContextSummaryView,
-    DashboardContextWorkItemView,
     DashboardContextWorkPhase,
     DashboardOriginatingRequestView,
     DashboardPersonalContextView,
     DashboardProviderRetryView,
     DashboardResponsibleBindingView,
-    DashboardUnreadLocationView,
     DashboardWorkspaceFolderView,
     DashboardWorkspaceResultListView,
     DashboardWorkspaceResultSourceView,
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
-from perdura.contracts.dashboard.inference_configuration import (
-    DashboardInferenceConfigurationView,
-    DashboardInferencePermissionSnapshotView,
-    DashboardInferencePluginSnapshotView,
-    DashboardInferenceSecretSnapshotView,
-    DashboardInferenceSettingOriginView,
-)
 from perdura.contracts.dashboard.inferences import (
-    DashboardCodeRunRef,
     DashboardInferenceDetailView,
-    DashboardInferenceFailureCause,
-    DashboardInferenceLimit,
     DashboardInferenceListView,
-    DashboardInferenceNameSource,
-    DashboardInferenceNamingUsageView,
-    DashboardInferencePhase,
-    DashboardInferenceSummaryView,
 )
-from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.dashboard.receipts import (
     DashboardHomeWork,
     DashboardHomeWorkspace,
@@ -162,220 +117,48 @@ from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
     DashboardDelegationUnavailable,
     DashboardPersonalDelegationView,
-    DashboardWorkItemRefView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
-from perdura.kernel.communication.attention_queries import (
-    CommunicationAttentionSummary,
-    DeliveredMessages,
-    delivered_messages_for_reader,
-    stored_unread_alerts,
-    unread_alerts_for_reader,
-)
+from perdura.kernel.communication.deliveries import delivered_messages
 from perdura.kernel.communication.models import (
-    CommunicationEndpoint,
-    ContextEndpointDescriptor,
-    InteractionRequestContent,
-    MessageAddressing,
     PostedCommunicationMessage,
-    TextMessageContent,
 )
-from perdura.kernel.communication.queries import (
-    interaction_response_for,
-    message_by_id,
-)
-from perdura.kernel.communication.read_index import communication_index
-from perdura.kernel.communication.stored_messages import (
-    ExchangeTimes,
-    StoredMessageReads,
-)
-from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
-    InferenceAdmission,
-    InferencePhase,
     inference_public_id,
 )
 from perdura.kernel.context.display_title import context_display_title
-from perdura.kernel.context.events.projections import (
-    next_agent_timer_fire_at,
-    next_fire_at_for_subscription,
-)
-from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.reply_wait import waits_only_for_reply
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.rows import ENDPOINT, addressed_inference
-from perdura.kernel.context.run_attention import (
-    inference_needing_attention,
-    latest_inference,
-)
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.rows import addressed_inference
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
-    WorkWaitKind,
 )
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.workspace import workspace_of
-from perdura.kernel.delivery.notices import unread_failed_sends
-from perdura.kernel.execution.agent_projection import message_preview_text
-from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.usage import (
-    JobSpend,
     ModelPrices,
-    UsageTally,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
+    ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.dashboard_seen import InstanceDashboardSeenState
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.display_name import (
-    RunDisplay,
-    inference_displays,
-)
-from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
-    ChannelId,
     CommandId,
     ContextId,
-    EndpointId,
     InferenceAddress,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     WorkItemId,
 )
-from perdura.primitive.text import clip_cell
-
-
-def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
-    queue = state.code_runs
-    if not queue.pending:
-        return None
-    running = {claim.claim_id for claim in queue.running}
-    waits: set[DashboardCodeWait] = set()
-    if running:
-        current = state.current_operations
-        for operation in current.operations:
-            if (
-                operation.phase is not OperationPhase.EXECUTING
-                or not isinstance(operation.origin, CodeRunOperationOrigin)
-                or operation.origin.claim_message_id not in running
-            ):
-                continue
-            if operation.request.name == AWAIT_MESSAGE_REPLY:
-                waits.add(DashboardCodeWait.REPLY)
-            elif operation.request.name == "work.await_completion":
-                waits.add(DashboardCodeWait.WORK_ITEM)
-            elif operation.request.name == "operation.result.read":
-                arguments = operation.request.arguments
-                if (
-                    not isinstance(arguments, dict)
-                    or arguments.get("settle_seconds") == 0
-                ):
-                    continue
-                identity = arguments.get("operation_id")
-                target = (
-                    current.get(OperationId(identity))
-                    if isinstance(identity, str)
-                    else None
-                )
-                waits.add(
-                    DashboardCodeWait.DOWNLOAD
-                    if target is not None and target.request.name == "web.download"
-                    else DashboardCodeWait.OPERATION
-                )
-    return DashboardCodeExecutionView(
-        active=bool(running),
-        queued=len(queue.pending) - len(running),
-        waits=tuple(sorted(waits)),
-    )
-
-
-def _first_unread(
-    state: ContextState,
-    attention: Mapping[ChannelId, CommunicationAttentionSummary],
-) -> DashboardUnreadLocationView | None:
-    """The earliest of the Channels' first unread Messages, in Message order."""
-
-    communication = state.communication
-    found = [
-        message
-        for summary in attention.values()
-        if summary.first_unread_info_message_id is not None
-        and (
-            message := communication.find_message(summary.first_unread_info_message_id)
-        )
-        is not None
-    ]
-    if not found:
-        return None
-    first = min(found, key=lambda item: communication.message_order(item.message_id))
-    return DashboardUnreadLocationView(
-        channel_id=first.channel_id, message_id=first.message_id
-    )
-
-
-def _message_start(message: PostedCommunicationMessage) -> str:
-    return " ".join(message_preview_text(message).split())[:120]
-
-
-def _latest_unread_excerpt(
-    state: ContextState,
-    attention: Mapping[ChannelId, CommunicationAttentionSummary],
-) -> str | None:
-    communication = state.communication
-    found = [
-        message
-        for summary in attention.values()
-        if summary.latest_unread_info_message_id is not None
-        and (
-            message := communication.find_message(summary.latest_unread_info_message_id)
-        )
-        is not None
-    ]
-    return (
-        None
-        if not found
-        else _message_start(
-            max(found, key=lambda item: communication.message_order(item.message_id))
-        )
-    )
-
-
-def _union_length(spans: list[tuple[float, float]]) -> float:
-    """Total length covered by the spans, counting overlaps once."""
-
-    total = 0.0
-    covered_to: float | None = None
-    for start, end in sorted(spans):
-        if covered_to is None or start > covered_to:
-            total += end - start
-            covered_to = end
-        elif end > covered_to:
-            total += end - covered_to
-            covered_to = end
-    return total
-
-
-def _work_ended_at(state: ContextState, now: OccurredAt) -> OccurredAt:
-    """When the Context's last Inference ended, or now while one is open."""
-
-    settled = [
-        item.lifecycle.settled_at
-        for item in state.code_runs.admissions
-        if item.lifecycle is not None and item.lifecycle.settled_at is not None
-    ]
-    active = state.code_runs.active_inference() is not None
-    return now if active or not settled else min(now, max(settled))
 
 
 class ContextDashboardReadPort(Protocol):
@@ -383,15 +166,6 @@ class ContextDashboardReadPort(Protocol):
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> Message: ...
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        """Current state; a `CurrentContextState` until history is loaded."""
-        ...
-
     async def read[AnswerT](
         self,
         call: BoundaryCallContext,
@@ -407,7 +181,7 @@ class ContextDashboardReadPort(Protocol):
         owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]: ...
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]: ...
     async def workspace_folder(
         self, call: BoundaryCallContext, context_id: ContextId
@@ -424,149 +198,54 @@ class ContextDashboardReadPort(Protocol):
         """
         ...
 
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None:
-        """The work history up to this state; None once the store is past it."""
-        ...
-
-    async def read_receipt_buckets(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptBuckets | None:
-        """The totals up to this state; None once the store is past it."""
-        ...
-
-    async def receipt_message_positions(
+    async def receipt_positions(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
+        context_id: ContextId,
+        through: LogPosition,
         identities: tuple[MessageId, ...],
-    ) -> dict[MessageId, int]: ...
+    ) -> tuple[int, dict[MessageId, int]]:
+        """Where the Context last changed what it declares, and each fact named."""
+        ...
+
+    async def work_ends(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        through: LogPosition,
+    ) -> tuple[WorkTerminal, ...]:
+        """Every time a WorkItem ended, the first first."""
+        ...
 
 
 @dataclass(frozen=True)
-class _StoredRowFacts:
-    """What a row of a current view reads of its Messages from the store."""
+class _Read[AnswerT]:
+    """What one Context of the directory answered, or why it cannot be read."""
 
-    attention: Mapping[ChannelId, CommunicationAttentionSummary]
-    alerts: tuple[PostedCommunicationMessage, ...]
-    deliveries: DeliveredMessages
-    exchange: ExchangeTimes
+    entry: ContextDirectoryEntry
+    answer: AnswerT | None
+    error: ContextRuntimeUnavailableError | None = None
 
 
 @dataclass(frozen=True)
-class _DirectoryRow:
+class _Row[AnswerT]:
+    """One Context as the directory lists it, and what else its page asked."""
+
     item: DashboardContextDirectoryItemView
-    state: ContextState | None
+    # None for a Context that cannot be read.
+    facts: DirectoryFacts | None = None
+    results: tuple[DashboardContextResultView, ...] = ()
     pending_requests: tuple[DashboardContextRequestView, ...] = ()
-    alerts: tuple[DashboardContextAlertView, ...] = ()
-    submissions: tuple[DashboardContextResultView, ...] = ()
-    request_sources: tuple[PostedCommunicationMessage, ...] = ()
-    failed_runs: tuple[DashboardInferenceSummaryView, ...] = ()
-    deliveries: DeliveredMessages | None = None
-    period: ReceiptPeriodFacts | None = None
-    # Perdura reclaimed this closed workspace; a message reopens it.
-    reclaimed: bool = False
-
-
-def _latest_served(state: ContextState, item: WorkItemRecord) -> CodeRunFact | None:
-    """The newest CodeRun that served an item, from current state."""
-
-    owner = item.work_item_id
-    record = next(
-        (
-            record
-            for record in reversed(state.code_runs.records)
-            if owner in served_work_item_ids(state, record)
-        ),
-        None,
-    )
-    if record is not None:
-        return find_code_run(state, str(record.code_run_id))
-    if not item.activity_step_ids:
-        return None
-    return find_code_run(state, str(item.activity_step_ids[-1]))
-
-
-def _posting_code_run(
-    state: ContextState, message: PostedCommunicationMessage
-) -> str | None:
-    """The CodeRun of this Context that posted a Message, if one did."""
-
-    if message.code_run_id is not None:
-        return message.code_run_id
-    origin = message.origin
-    if origin is None or origin.context_id != state.record.context_id:
-        return None
-    return str(origin.step_id)
-
-
-def _receipt_question_seconds(
-    state: ContextState,
-    requests: list[PostedCommunicationMessage],
-    pending: set[MessageId],
-    start: float,
-    end: float,
-) -> float:
-    spans: list[tuple[float, float]] = []
-    for request in requests:
-        response = interaction_response_for(state.communication, request.message_id)
-        if response is None and request.message_id not in pending:
-            continue
-        until = min(end, end if response is None else response.occurred_at)
-        since = max(start, request.occurred_at)
-        if since < until:
-            spans.append((since, until))
-    return _union_length(spans)
-
-
-_NO_SPEND = JobSpend(UsageMetrics(), None, CostBasis.NONE)
-
-
-def _bucket_summary(
-    base: DashboardContextSummaryView,
-    *,
-    elapsed: float | None = 0.0,
-    active: float = 0.0,
-    code_runs: int = 0,
-    spend: JobSpend | None = None,
-    created: OccurredAt | None = None,
-    outcome_at: OccurredAt | None = None,
-    requests: tuple[DashboardOriginatingRequestView, ...] = (),
-    asked: int = 0,
-    pending: int = 0,
-    waiting: float = 0,
-) -> DashboardContextSummaryView:
-    return DashboardContextSummaryView(
-        context_id=base.context_id,
-        cursor=base.cursor,
-        observed_at=base.observed_at,
-        created_at=created,
-        originating_requests=requests,
-        outcome_at=outcome_at,
-        elapsed_seconds=elapsed,
-        waiting_on_person_seconds=waiting,
-        active_seconds=active,
-        code_run_count=code_runs,
-        request_count=asked,
-        open_request_count=pending,
-        **spend_fields(spend or _NO_SPEND),
-    )
+    more: AnswerT | None = None
 
 
 @dataclass(frozen=True)
-class _ReceiptDirectory:
-    state: ContextState
-    prices: ModelPrices
-    period: ReceiptPeriodFacts
-    view: DashboardWorkspaceReceipts
-    opening_item: WorkItemId | None
-    by_item: dict[WorkItemId, DashboardReceiptRow]
-    messages: dict[WorkItemId, tuple[MessageId, ...]]
-    cancellation_notes: dict[WorkItemId, str]
-    event_times: tuple[tuple[OccurredAt, WorkItemId], ...]
-    open_items: tuple[WorkItemId, ...]
-    result_positions: dict[MessageId, int]
+class _ReceiptPage:
+    directory: ReceiptDirectory
+    position: LogPosition
+    # Where the facts that move a receipt stand in the log.
+    positions: Mapping[MessageId, int]
 
 
 def _personal_delegation_row(
@@ -604,33 +283,14 @@ def _personal_delegation_row(
     )
 
 
-def _responsible_binding(
-    endpoint: CommunicationEndpoint,
-) -> DashboardResponsibleBindingView:
-    descriptor = endpoint.descriptor
-    if not isinstance(descriptor, ContextEndpointDescriptor):
-        raise ValueError("Context responsible endpoint has another descriptor kind")
-    return DashboardResponsibleBindingView(
-        endpoint_id=endpoint.endpoint_id,
-        display_name=descriptor.display_name,
-        role=descriptor.role,
-        driver=descriptor.driver,
-    )
+def _nothing_more(_rows: ContextRows) -> None:
+    """A page that shows only what the directory row states."""
 
 
 def _who_answers(
     rows: ContextRows,
 ) -> tuple[ContextNow, DashboardResponsibleBindingView | None]:
-    """A Context and the endpoint that speaks for it, once it has opened."""
-
-    now = context_now(rows)
-    owner = now.record.responsible_endpoint_id
-    if owner is None:
-        return now, None
-    known = rows.get(ENDPOINT, str(owner))
-    if known is None:
-        raise LookupError(f"Communication endpoint does not exist: {owner}")
-    return now, _responsible_binding(known.endpoint)
+    return context_now(rows), responsible(rows)
 
 
 def _shown_inference(
@@ -662,11 +322,6 @@ class ContextDashboardQueries:
             Awaitable[tuple[PersonalRequestDelegation, ...]],
         ]
         | None = None,
-        read_operation: Callable[
-            [BoundaryCallContext, ContextId, OperationId],
-            Awaitable[NativeOperationRecord | None],
-        ]
-        | None = None,
         observers_stopped: Callable[[ContextId], str | None] = lambda _context: None,
         dashboard_seen: Callable[
             [], InstanceDashboardSeenState
@@ -682,22 +337,176 @@ class ContextDashboardQueries:
         self._results = result_queries
         self._work_handoffs = work_handoffs
         self._receipt_activity = activity_queries
-        self._read_operation = read_operation
-        self._receipt_lock = Lock()
-        self._receipt_rows: dict[ContextId, _ReceiptDirectory] = {}
         self._observers_stopped = observers_stopped
         self._dashboard_seen = dashboard_seen
         self._read_model_prices = read_model_prices
         self._redact_failure = redact_failure
         self._inference_diagnostic = inference_diagnostic
-        self._row_lock = Lock()
-        self._rows: dict[ContextId, _DirectoryRow] = {}
-        self._home_records: dict[ContextId, tuple[ContextState, DashboardHomeWork]] = {}
+
+    async def _each[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        read: Callable[[ContextId], Awaitable[AnswerT]],
+    ) -> tuple[_Read[AnswerT], ...]:
+        """Ask every Context of the directory; one that cannot answer says so."""
+
+        answers: list[_Read[AnswerT]] = []
+        for entry in (await self._port.directory(call)).entries:
+            await checkpoint()
+            if entry.phase is ContextProvisioningPhase.DELETING:
+                continue
+            try:
+                answers.append(_Read(entry, await read(entry.intent.context_id)))
+            except ContextRuntimeUnavailableError as error:
+                answers.append(_Read(entry, None, error))
+        return tuple(answers)
+
+    async def _rows[AnswerT](
+        self, call: BoundaryCallContext, also: Callable[[ContextRows], AnswerT]
+    ) -> tuple[_Row[AnswerT], ...]:
+        """The directory, and what a page asks of each Context at the same position."""
+
+        async def read(owner: ContextId) -> _Row[AnswerT]:
+            cards = await self._port.pending_requests(call, owner)
+            facts, more = await self._ask(
+                call,
+                owner,
+                lambda rows: (
+                    directory_facts(rows, redact=self._redact_failure),
+                    also(rows),
+                ),
+            )
+            return await self._row(call, facts, cards, more)
+
+        rows: list[_Row[AnswerT]] = []
+        for asked in await self._each(call, read):
+            if asked.answer is not None:
+                rows.append(asked.answer)
+            else:
+                item = await self._unavailable(call, asked.entry, asked.error)
+                rows.append(_Row(item))
+        return tuple(rows)
+
+    async def _row[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        facts: DirectoryFacts,
+        cards: tuple[PostedCommunicationMessage, ...],
+        more: AnswerT,
+    ) -> _Row[AnswerT]:
+        record = facts.now.record
+        owner = record.context_id
+        results = (await self._results.listing(call, owner, facts.delivered)).items
+        pending = request_views(owner, cards)
+        # What it asks is shown before what it delivered.
+        preview = (
+            min(pending, key=lambda request: str(request.message_id))
+            if pending
+            else max(
+                results,
+                key=lambda result: (result.committed_at, str(result.result_id)),
+                default=None,
+            )
+        )
+        stopped = self._observers_stopped(owner)
+        return _Row(
+            item=DashboardContextDirectoryItemView(
+                context_id=owner,
+                parent_context_id=record.parent_context_id,
+                layer=record.layer,
+                title=context_display_title(record),
+                title_is_fallback=record.title is None,
+                instructions=record.instructions,
+                lifecycle=record.lifecycle,
+                revision=record.revision,
+                availability=DashboardContextAvailability.AVAILABLE
+                if stopped is None
+                else DashboardContextAvailability.UNAVAILABLE,
+                unavailable_reason=stopped,
+                created_at=await self._created_at(call, record),
+                latest_activity_at=facts.latest_activity_at,
+                cursor=encode_message_log_cursor(facts.now.position),
+                responsible=facts.responsible,
+                latest_inference=facts.latest_inference,
+                pending_request_count=len(pending),
+                unread_count=facts.unread.count,
+                first_unread=facts.unread.first,
+                latest_unread_excerpt=facts.unread.latest_excerpt,
+                failed_inference_count=int(facts.needs_attention),
+                active_work_item_count=facts.open_items,
+                result_head_count=len(results),
+                contextual_preview=preview,
+                next_timer_fire_at=facts.next_timer_fire_at,
+                waits_only_for_reply=facts.work.waits_only_for_reply,
+                code_execution=facts.work.code,
+                paused=record.paused,
+                provider_retry=self._provider_retry(owner, facts.work.live),
+            ),
+            facts=facts,
+            results=results,
+            pending_requests=pending,
+            more=more,
+        )
+
+    async def _unavailable(
+        self,
+        call: BoundaryCallContext,
+        entry: ContextDirectoryEntry,
+        error: ContextRuntimeUnavailableError | None,
+    ) -> DashboardContextDirectoryItemView:
+        if error is None:
+            raise ValueError("A Context that did not answer states why")
+        owner = entry.intent.context_id
+        inherited = error.context_id != owner
+        return DashboardContextDirectoryItemView(
+            context_id=owner,
+            parent_context_id=entry.intent.parent_context_id,
+            layer=entry.intent.layer,
+            # Its owner cannot serve; its stored current record may still name it.
+            title=await self._port.stored_title(call, owner),
+            instructions=None,
+            lifecycle=None,
+            revision=None,
+            availability=DashboardContextAvailability.UNAVAILABLE,
+            unavailable_reason="Context current state is unavailable",
+            unavailable_context_id=error.context_id,
+            unavailable_cause=ContextUnavailableCause.PARENT_UNAVAILABLE
+            if inherited
+            else error.cause,
+            unavailable_failure=None if inherited else error.failure,
+            unavailable_plugins=() if inherited else error.plugins,
+        )
+
+    def _provider_retry(
+        self, context_id: ContextId, live: LiveInference | None
+    ) -> DashboardProviderRetryView | None:
+        """The model request the live Inference waits to send again, if one does.
+
+        The retry loop records each failed attempt with the wait before the
+        next; it is current until that request settles. An Inference that runs
+        its code as CodeRuns stays queued until it ends.
+        """
+
+        if live is None:
+            return None
+        record = self._inference_diagnostic(context_id, live.inference_id)
+        if (
+            record is None
+            or record.code is not RuntimeDiagnosticCode.INFERENCE_RETRY
+            or record.attempt is None
+            or record.delay_ms is None
+            or (live.answered_at is not None and live.answered_at >= record.occurred_at)
+        ):
+            return None
+        return DashboardProviderRetryView(
+            attempts=record.attempt,
+            next_attempt_at=OccurredAt(record.occurred_at + record.delay_ms / 1000),
+        )
 
     async def directory(
         self, call: BoundaryCallContext
     ) -> DashboardContextDirectoryView:
-        rows = await self._directory_rows(call)
+        rows = await self._rows(call, _nothing_more)
         return DashboardContextDirectoryView(
             observed_at=self._clock(), items=tuple(row.item for row in rows)
         )
@@ -705,7 +514,12 @@ class ContextDashboardQueries:
     async def workspaces(
         self, call: BoundaryCallContext, *, include_home: bool = False
     ) -> DashboardWorkspaceDirectoryView:
-        rows = await self._directory_rows(call)
+        rows = await self._rows(
+            call,
+            lambda context: home_facts(context)
+            if include_home and context.context.lifecycle is ContextLifecycle.OPEN
+            else None,
+        )
         children: dict[ContextId, list[ContextId]] = {}
         for row in rows:
             parent = row.item.parent_context_id
@@ -723,146 +537,111 @@ class ContextDashboardQueries:
                     update={"descendant_context_ids": tuple(descendants)}
                 )
             )
-        now = self._clock()
-        if not include_home:
-            return DashboardWorkspaceDirectoryView(
-                observed_at=now, items=tuple(workspaces)
-            )
-        prices = await to_thread.run_sync(self._read_model_prices)
-        by_owner = {row.item.context_id: row for row in rows}
-        sources = {
-            workspace.context_id: tuple(
-                by_owner[owner]
-                for owner in (
-                    workspace.context_id,
-                    *(workspace.descendant_context_ids or ()),
+        home: list[DashboardHomeWorkspace] = []
+        if include_home:
+            prices = await to_thread.run_sync(self._read_model_prices)
+            by_owner = {row.item.context_id: row for row in rows}
+            for workspace in workspaces:
+                group = tuple(
+                    source
+                    for owner in (
+                        workspace.context_id,
+                        *(workspace.descendant_context_ids or ()),
+                    )
+                    if (source := by_owner[owner]).more is not None
+                    and source.item.availability
+                    is DashboardContextAvailability.AVAILABLE
                 )
-                if by_owner[owner].item.lifecycle is ContextLifecycle.OPEN
-                and by_owner[owner].item.availability
-                is DashboardContextAvailability.AVAILABLE
-            )
-            for workspace in workspaces
-            if workspace.lifecycle is ContextLifecycle.OPEN
-        }
-        if sources:
-            totals = await to_thread.run_sync(self._home_totals, sources, prices, now)
-        else:
-            totals = {}
-        home = []
-        for owner, group in sources.items():
-            if group:
-                home.append(
-                    await self._home_workspace(call, owner, group, totals[owner])
-                )
+                if group and workspace.lifecycle is ContextLifecycle.OPEN:
+                    home.append(
+                        await self._home_workspace(
+                            call, workspace.context_id, group, prices
+                        )
+                    )
         return DashboardWorkspaceDirectoryView(
-            observed_at=now, items=tuple(workspaces), home=tuple(home)
+            observed_at=self._clock(), items=tuple(workspaces), home=tuple(home)
         )
-
-    @staticmethod
-    def _home_totals(
-        sources: dict[ContextId, tuple[_DirectoryRow, ...]],
-        prices: ModelPrices,
-        now: OccurredAt,
-    ) -> dict[ContextId, DashboardReceiptPeriod]:
-        return {
-            owner: receipt_period(
-                tuple(row.period for row in group if row.period is not None),
-                prices,
-                now,
-                since=0,
-                until=float(now),
-                day_starts=(),
-                incomplete=any(row.period is None for row in group),
-            )
-            for owner, group in sources.items()
-        }
 
     async def _home_workspace(
         self,
         call: BoundaryCallContext,
         owner: ContextId,
-        sources: tuple[_DirectoryRow, ...],
-        totals: DashboardReceiptPeriod,
+        sources: tuple[_Row[HomeFacts | None], ...],
+        prices: ModelPrices,
     ) -> DashboardHomeWorkspace:
+        now = self._clock()
         active = False
-        selected: tuple[ContextState, WorkItemRecord] | None = None
+        selected: tuple[ContextId, WorkItemRecord] | None = None
         triggers: list[DashboardContextContinuationView] = []
-        updated: list[OccurredAt] = []
+        updated: list[OccurredAt | None] = []
+        periods: list[ReceiptPeriodFacts] = []
         for row in sources:
-            state = row.state
-            if state is None:
+            if row.facts is None or (home := row.more) is None:
                 continue
+            work = row.facts.work
             triggers.extend(
-                condition
-                for condition in self._continuation_conditions(state)
-                if condition.next_fire_at is not None
+                rule for rule in work.triggers if rule.next_fire_at is not None
             )
-            running = not state.record.paused and (
-                state.code_runs.active_inference() is not None
-            )
+            running = work.live is not None and not row.item.paused
             active |= running
-            for at in (
-                row.item.created_at,
-                row.item.latest_activity_at,
-                state.record.control_occurred_at,
-                None
-                if (latest_message := state.communication.latest_message()) is None
-                else latest_message.occurred_at,
-                OccurredAt(last_recorded)
-                if row.period is not None
-                and (last_recorded := row.period.latest_recorded_at) is not None
-                else None,
-            ):
-                if at is not None:
-                    updated.append(at)
-            if not running and row.item.waits_only_for_reply:
-                continue
-            for item in state.work.open_items(state.record.context_id):
-                outcome = receipt_outcome(state, item, _latest_served(state, item), 0)
-                if outcome in (
-                    DashboardReceiptOutcome.RUNNING,
-                    DashboardReceiptOutcome.WAITING,
-                ):
-                    selected = selected or (state, item)
-        work = None
-        if selected is not None and not any(row.pending_requests for row in sources):
-            state, item = selected
-            work = await self._home_work(call, state, item)
+            updated.extend(
+                (row.item.created_at, row.item.latest_activity_at, home.updated_at)
+            )
+            periods.append(home.period)
+            if selected is None and home.running is not None:
+                if running or not work.waits_only_for_reply:
+                    selected = row.item.context_id, home.running
         return DashboardHomeWorkspace(
             context_id=owner,
-            updated_at=max(updated, default=None),
-            totals=totals,
+            updated_at=max((at for at in updated if at is not None), default=None),
+            totals=await to_thread.run_sync(
+                partial(
+                    receipt_period,
+                    tuple(periods),
+                    prices,
+                    now,
+                    since=0,
+                    until=float(now),
+                    day_starts=(),
+                    incomplete=False,
+                )
+            ),
             working=active or selected is not None,
-            work=work,
+            work=None
+            if selected is None or any(row.pending_requests for row in sources)
+            else await self._home_work(call, *selected),
             triggers=tuple(triggers),
         )
 
     async def _home_work(
-        self, call: BoundaryCallContext, state: ContextState, item: WorkItemRecord
+        self, call: BoundaryCallContext, owner: ContextId, item: WorkItemRecord
     ) -> DashboardHomeWork:
-        owner = state.record.context_id
-        cached = self._home_records.get(owner)
-        if (
-            cached is not None
-            and cached[0] is state
-            and cached[1].work_item_id == item.work_item_id
-        ):
-            return cached[1]
-        work_history = await self._port.read_receipt_work(call, state)
-        activity = (
-            ()
-            if work_history is None
-            else await self._home_activity(call, state, item, work_history)
+        ground = await self._ground(call, owner)
+        position, evidence = await self._ask(
+            call,
+            owner,
+            partial(newest_evidence, ground=ground, work_item_id=item.work_item_id),
         )
-        work = DashboardHomeWork(
+        ended: tuple[MessageId, ...] = ()
+        if item.clock.terminal_at is not None:
+            ends = await self._port.work_ends(call, owner, item.work_item_id, position)
+            newest = {
+                end.phase: end.terminal_message_id
+                for end in ends
+                if end.phase is WorkPhase.CANCELLED
+                or end.publication is not None
+                or end.legacy_result is not None
+            }
+            ended = tuple(newest.values())
+        return DashboardHomeWork(
             context_id=owner,
             work_item_id=item.work_item_id,
             goal=item.goal,
-            activity=activity,
+            activity=await self._receipt_activity.receipt_facts(
+                call, owner, (*ended, *evidence), high_water=position
+            ),
             code_run_counts={},
         )
-        self._home_records[owner] = state, work
-        return work
 
     async def personal_delegations(
         self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
@@ -893,496 +672,28 @@ class ContextDashboardQueries:
             )
         return tuple(rows)
 
-    async def _home_activity(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        item: WorkItemRecord,
-        history: ReceiptWorkHistory,
-    ) -> tuple[DashboardWorkActivityItem, ...]:
-        owner = item.work_item_id
-        recorded = next(
-            (entry for entry in history.items if entry.item_id == owner), None
-        )
-        kept = (
-            ()
-            if recorded is None
-            else tuple(activity.positioned() for activity in recorded.recent_activity)
-        )
-        single_opening = (
-            len(state.work.items) == 1 and state.record.layer is AgentRole.WORKSPACE
-        )
-        source = state
-        if isinstance(state, CurrentContextState) and self._read_operation is None:
-            source = await self._snapshot(call, state.record.context_id)
-        person_wrote = self._person_wrote(call, source)
-        source, requests = await self._held_requests(call, source)
-        identities: list[MessageId] = []
-        opening = None
-        if single_opening:
-            opening = await opening_receipt_item(
-                source,
-                opening_words=await self._originating_requests(call, source),
-                opened_at=await self._created_at(call, source.record, kept=history),
-                instructions_revised=history.instructions_revised,
-                agent_opened=await self._agent_opened(call, source),
-                person_wrote=person_wrote,
-            )
-        questions = (self._receipt_questions(source, opening, requests=requests)).get(
-            owner, ()
-        )
-        latest_question = max(
-            questions, key=lambda message: message.occurred_at, default=None
-        )
-        if latest_question is not None:
-            identities.append(latest_question.message_id)
-        responses = (
-            response
-            for question in questions
-            if (
-                response := interaction_response_for(
-                    source.communication, question.message_id
-                )
-            )
-            is not None
-        )
-        latest_response = max(
-            responses, key=lambda message: message.occurred_at, default=None
-        )
-        if latest_response is not None:
-            identities.append(latest_response.message_id)
-        result = max(
-            work_results(source).of_work_item(owner),
-            key=lambda version: version.occurred_at,
-            default=None,
-        )
-        if result is not None:
-            identities.append(result.ref.version_id)
-        return await self._receipt_activity.receipt_facts(
-            call,
-            source,
-            tuple(identities),
-            kept=kept,
-            read_operation=self._read_operation,
-        )
-
-    @staticmethod
-    def _receipt_questions(
-        state: ContextState,
-        opening_item: WorkItemId | None,
-        *,
-        requests: tuple[PostedCommunicationMessage, ...] | None = None,
-    ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
-        """The cards of each WorkItem, and under None the ones nothing links to one.
-
-        An item that declares it waits for a card owns it. Otherwise a card
-        belongs to the one item the CodeRun that asked it serves. `requests`
-        are every card, read from the store for a current view.
-        """
-
-        asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
-            defaultdict(list)
-        )
-        declared = {
-            item.waiting_for.target_id: item.work_item_id
-            for item in state.work.items
-            if item.waiting_for is not None
-            and item.waiting_for.kind is WorkWaitKind.MESSAGE
-        }
-        for message in (
-            state.communication.all_messages() if requests is None else requests
-        ):
-            if not isinstance(message.content, InteractionRequestContent):
-                continue
-            owner = declared.get(str(message.message_id), opening_item)
-            posted_by = _posting_code_run(state, message)
-            if owner is None and posted_by is not None:
-                fact = find_code_run(state, posted_by)
-                served = () if fact is None else fact.work_item_ids
-                if len(served) == 1:
-                    owner = served[0]
-            asked[owner].append(message)
-        return asked
-
-    async def _directory_rows(
-        self, call: BoundaryCallContext
-    ) -> tuple[_DirectoryRow, ...]:
-        async with self._row_lock:
-            return await self._read_directory_rows(call)
-
-    async def _read_directory_rows(
-        self, call: BoundaryCallContext
-    ) -> tuple[_DirectoryRow, ...]:
-        directory = await self._port.directory(call)
-        owners = {
-            entry.intent.context_id
-            for entry in directory.entries
-            if entry.phase is ContextProvisioningPhase.READY
-        }
-        self._rows = {
-            owner: row for owner, row in self._rows.items() if owner in owners
-        }
-        self._home_records = {
-            owner: record
-            for owner, record in self._home_records.items()
-            if owner in owners
-        }
-        items: list[_DirectoryRow] = []
-        for entry in directory.entries:
-            await checkpoint()
-            owner = entry.intent.context_id
-            if entry.phase is ContextProvisioningPhase.DELETING:
-                continue
-            try:
-                state = await self._current(call, owner)
-                requests = await self._port.pending_requests(call, state)
-                cached = self._rows.get(owner)
-                if (
-                    cached is not None
-                    and cached.state is not None
-                    and cached.state.log_position == state.log_position
-                    and cached.request_sources == requests
-                ):
-                    row = cached
-                else:
-                    self._home_records.pop(owner, None)
-                    row = await self._available_directory_row(call, state, requests)
-                    self._rows[owner] = row
-            except ContextRuntimeUnavailableError as error:
-                self._rows.pop(owner, None)
-                self._home_records.pop(owner, None)
-                inherited = error.context_id != owner
-                items.append(
-                    _DirectoryRow(
-                        item=DashboardContextDirectoryItemView(
-                            context_id=owner,
-                            parent_context_id=entry.intent.parent_context_id,
-                            layer=entry.intent.layer,
-                            # Its owner cannot serve; its stored current
-                            # record may still name it.
-                            title=await self._port.stored_title(call, owner),
-                            instructions=None,
-                            lifecycle=None,
-                            revision=None,
-                            availability=DashboardContextAvailability.UNAVAILABLE,
-                            unavailable_reason="Context current state is unavailable",
-                            unavailable_context_id=error.context_id,
-                            unavailable_cause=(
-                                ContextUnavailableCause.PARENT_UNAVAILABLE
-                                if inherited
-                                else error.cause
-                            ),
-                            unavailable_failure=None if inherited else error.failure,
-                            unavailable_plugins=() if inherited else error.plugins,
-                        ),
-                        state=None,
-                    )
-                )
-                continue
-            except ContextHistoryNotLoaded as error:
-                # A row that reads history its Context has not loaded is a
-                # defect of that row's read: it is logged and the row says it
-                # cannot be read, and every other row is still listed.
-                logger.exception(
-                    "A directory row read history its Context has not loaded; "
-                    "context_id={} subject={}",
-                    owner,
-                    error.subject,
-                )
-                self._rows.pop(owner, None)
-                self._home_records.pop(owner, None)
-                items.append(
-                    _DirectoryRow(
-                        item=DashboardContextDirectoryItemView(
-                            context_id=owner,
-                            parent_context_id=entry.intent.parent_context_id,
-                            layer=entry.intent.layer,
-                            title=await self._port.stored_title(call, owner),
-                            instructions=None,
-                            lifecycle=None,
-                            revision=None,
-                            availability=DashboardContextAvailability.UNAVAILABLE,
-                            unavailable_reason="Context row could not be read",
-                            unavailable_context_id=owner,
-                        ),
-                        state=None,
-                    )
-                )
-                continue
-            items.append(
-                self._stating_provider_retry(self._stating_stopped_observers(row))
-            )
-        return tuple(items)
-
-    def _stating_provider_retry(self, row: _DirectoryRow) -> _DirectoryRow:
-        """State the retry a row's live Inference waits on, leaving the cache as it is.
-
-        A retried model request commits nothing, so a row cached at the same
-        log position cannot carry it.
-        """
-
-        retry = None if row.state is None else self._provider_retry(row.state)
-        if retry is None:
-            return row
-        return replace(row, item=row.item.model_copy(update={"provider_retry": retry}))
-
-    def _stating_stopped_observers(self, row: _DirectoryRow) -> _DirectoryRow:
-        """Mark a row whose Context can no longer be woken, leaving the cache as it is.
-
-        This fact is not in the Context log, so a cached row cannot carry it.
-        """
-
-        reason = self._observers_stopped(row.item.context_id)
-        if reason is None:
-            return row
-        return replace(
-            row,
-            item=row.item.model_copy(
-                update={
-                    "availability": DashboardContextAvailability.UNAVAILABLE,
-                    "unavailable_reason": reason,
-                }
-            ),
-        )
-
-    async def _available_directory_row(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        requests: tuple[PostedCommunicationMessage, ...],
-    ) -> _DirectoryRow:
-        submissions = (await self._results.list_snapshot(call, state)).items
-        kept_work = (
-            None
-            if state.record.opened_message_id is None
-            else await self._port.read_receipt_work(call, state)
-        )
-        created_at = await self._created_at(call, state.record, kept=kept_work)
-        kept_buckets = await self._port.read_receipt_buckets(call, state)
-        # The reclaim receipt commits before the workspace closes, so a row
-        # cached at the same log position keeps this answer.
-        reclaimed = (
-            state.record.layer is AgentRole.WORKSPACE
-            and state.record.lifecycle is ContextLifecycle.CLOSED
-            and await was_reclaimed(
-                state,
-                lambda owner, command_id: self._port.command_receipt(
-                    call, owner, command_id
-                ),
-            )
-        )
-        stored = None
-        reads = await self._message_reads(call, state)
-        if reads is not None:
-            stored, state = await self._stored_row_facts(reads, state, requests)
-        row = await to_thread.run_sync(
-            self._project_directory_row,
-            state,
-            requests,
-            submissions,
-            created_at,
-            kept_buckets,
-            stored,
-        )
-        return replace(row, reclaimed=reclaimed)
-
-    async def _message_reads(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> StoredMessageReads | None:
-        """Paged reads of what a current view lacks; None for a complete one.
-
-        A view lacks the Messages it did not load, and the settled inputs that
-        name an Inference when it opened without the Inbox history.
-        """
-
-        if state.communication.is_complete and state.inbox.history_loaded:
-            return None
-        source = stored_messages_source(self._port)
-        return None if source is None else await source.stored_messages(call, state)
-
-    @staticmethod
-    async def _stored_row_facts(
-        reads: StoredMessageReads,
-        state: ContextState,
-        requests: tuple[PostedCommunicationMessage, ...],
-    ) -> tuple[_StoredRowFacts, ContextState]:
-        """A row's Message facts from the store, and the state holding what it shows.
-
-        Unread Messages are counted in the store; only the first and latest
-        unread, the unread alerts, the pending requests and the failed sends a
-        row shows are read.
-        """
-
-        readers = reader_endpoints(state)
-        facts = await stored_attention_facts(reads, state, readers)
-        attention = await stored_channel_attention(reads, facts, requests)
-        alerts = stored_unread_alerts(facts)
-        shown = {
-            identity
-            for summary in attention.values()
-            for identity in (
-                summary.first_unread_info_message_id,
-                summary.latest_unread_info_message_id,
-            )
-            if identity is not None
-        }
-        shown.update(request.message_id for request in requests)
-        shown.update(message.message_id for message in alerts)
-        shown.update(send.message_id for send in unread_failed_sends(state))
-        state = await holding(reads, state, (await reads.by_id(shown)).values())
-        # A row names each inference by the input that opened it, settled or not.
-        state = await holding_settled_inputs(
-            reads,
-            state,
-            frozenset(
-                admission.origin.input_message_id
-                for admission in state.code_runs.admissions
-            ),
-        )
-        return (
-            _StoredRowFacts(
-                attention=attention,
-                alerts=alerts,
-                deliveries=await stored_delivered(reads, state, readers),
-                exchange=await reads.exchange_times(
-                    readers_channels(state, readers),
-                    agents=agent_endpoints(state),
-                    readers=readers,
-                ),
-            ),
-            state,
-        )
-
-    def _project_directory_row(
-        self,
-        state: ContextState,
-        requests: tuple[PostedCommunicationMessage, ...],
-        submissions: tuple[DashboardContextResultView, ...],
-        created_at: OccurredAt | None,
-        kept_buckets: ReceiptBuckets | None,
-        stored: _StoredRowFacts | None = None,
-    ) -> _DirectoryRow:
-        owner = state.record.context_id
-        period = (
-            None
-            if kept_buckets is None
-            else ReceiptPeriodFacts.from_state(
-                state, kept_buckets, None if stored is None else stored.exchange
-            )
-        )
-        pending_requests = self._project_pending_requests(state, requests)
-        latest = latest_inference(state)
-        summaries = self._inference_summaries(
-            state, set() if latest is None else {inference_public_id(latest.origin)}
-        )
-        latest_summary = summaries[-1] if summaries else None
-        failed_runs = (
-            ()
-            if latest_summary is None or inference_needing_attention(state) is None
-            else (latest_summary,)
-        )
-        attention = (
-            channel_attention(state, requests) if stored is None else stored.attention
-        )
-        contextual_preview = (
-            min(pending_requests, key=lambda request: str(request.message_id))
-            if pending_requests
-            else max(
-                submissions,
-                key=lambda submission: (
-                    submission.committed_at,
-                    str(submission.result_id),
-                ),
-                default=None,
-            )
-        )
-        return _DirectoryRow(
-            item=DashboardContextDirectoryItemView(
-                context_id=owner,
-                parent_context_id=state.record.parent_context_id,
-                layer=state.record.layer,
-                title=context_display_title(state.record),
-                title_is_fallback=state.record.title is None,
-                instructions=state.record.instructions,
-                lifecycle=state.record.lifecycle,
-                revision=state.record.revision,
-                availability=DashboardContextAvailability.AVAILABLE,
-                created_at=created_at,
-                latest_activity_at=max(
-                    (
-                        fact.submitted_at
-                        if fact.settled_at is None
-                        else fact.settled_at
-                        for fact in state.code_runs.records
-                    ),
-                    default=None,
-                )
-                if period is None
-                else period.latest_code_run_at,
-                cursor=encode_message_log_cursor(state.log_position),
-                responsible=self._responsible(state),
-                latest_inference=latest_summary,
-                pending_request_count=len(pending_requests),
-                unread_count=sum(
-                    summary.unread_info_message_count for summary in attention.values()
-                ),
-                first_unread=_first_unread(state, attention),
-                latest_unread_excerpt=_latest_unread_excerpt(state, attention),
-                failed_inference_count=len(failed_runs),
-                active_work_item_count=sum(
-                    item.phase is WorkPhase.ACTIVE for item in state.work.items
-                ),
-                result_head_count=len(submissions),
-                contextual_preview=contextual_preview,
-                next_timer_fire_at=None
-                if (instant := next_agent_timer_fire_at(state)) is None
-                else OccurredAt(instant),
-                waits_only_for_reply=waits_only_for_reply(state),
-                code_execution=_code_execution(state),
-                paused=state.record.paused,
-            ),
-            state=state,
-            pending_requests=pending_requests,
-            alerts=self._project_alerts(
-                state, None if stored is None else stored.alerts
-            ),
-            deliveries=delivered_messages_for_reader(
-                state.communication,
-                reader_endpoints(state),
-                owner=state.record.context_id,
-            )
-            if stored is None
-            else stored.deliveries,
-            period=period,
-            submissions=submissions,
-            request_sources=requests,
-            failed_runs=failed_runs,
-        )
-
     async def attention(self, call: BoundaryCallContext) -> DashboardAttentionView:
-        rows = await self._directory_rows(call)
-        pending: list[DashboardContextRequestView] = []
-        alerts: list[DashboardContextAlertView] = []
-        failed: list[DashboardInferenceSummaryView] = []
-        submissions: list[DashboardContextResultView] = []
-        for row in rows:
-            state = row.state
-            if state is None:
-                continue
-            pending.extend(row.pending_requests)
-            alerts.extend(row.alerts)
-            failed.extend(row.failed_runs)
-            submissions.extend(row.submissions)
+        rows = await self._rows(call, _nothing_more)
+        known = tuple((row, row.facts) for row in rows if row.facts is not None)
         return DashboardAttentionView(
             observed_at=self._clock(),
             # Oldest first across workspaces; the stable sort keeps one
             # workspace's requests in their recorded order.
             pending_requests=tuple(
-                sorted(pending, key=lambda request: request.asked_at)
+                sorted(
+                    (request for row in rows for request in row.pending_requests),
+                    key=lambda request: request.asked_at,
+                )
             ),
-            alerts=tuple(alerts),
-            failed_inferences=tuple(failed),
-            submissions=self._with_result_seen(submissions),
+            alerts=tuple(alert for _, facts in known for alert in facts.alerts),
+            failed_inferences=tuple(
+                facts.latest_inference
+                for _, facts in known
+                if facts.needs_attention and facts.latest_inference is not None
+            ),
+            submissions=self._with_result_seen(
+                result for row in rows for result in row.results
+            ),
             sources=tuple(row.item for row in rows),
         )
 
@@ -1395,43 +706,38 @@ class ContextDashboardQueries:
         limit: int,
         cursor: str | None,
     ) -> DashboardDeliveryPage:
-        """The messages Agents sent the person, across every readable Context.
-
-        Read from the cached per-Context rows the attention read uses; a page
-        merges their already sorted deliveries and touches only its own items.
-        """
+        """The messages Agents sent the person, across every readable Context."""
 
         validate_activity_time_bounds(since, until)
-        rows = await self._directory_rows(call)
-        sources = tuple(
-            DeliverySource(state=row.state, deliveries=row.deliveries)
-            for row in rows
-            if row.state is not None and row.deliveries is not None
+        reads = await self._each(
+            call, lambda owner: self._ask(call, owner, delivered_messages)
         )
-        # A current view holds only some of what it delivered; the page's
-        # Messages it lacks are read from the store.
-        page, _ = delivery_page_entries(
-            sources, since=since, until=until, limit=limit, cursor=cursor
-        )
-        states = {source.state.record.context_id: source.state for source in sources}
-        missing: defaultdict[ContextId, list[MessageId]] = defaultdict(list)
-        for _, owner, entry in page:
-            if not states[owner].communication.holds_message(entry.message_id):
-                missing[owner].append(entry.message_id)
-        read: dict[tuple[ContextId, MessageId], PostedCommunicationMessage] = {}
-        for owner, identities in missing.items():
-            reads = await self._require_message_reads(call, states[owner])
-            for identity, stored in (await reads.by_id(identities)).items():
-                read[owner, identity] = stored.message
-        return delivery_page(
-            sources,
-            unreadable=sum(1 for row in rows if row.state is None),
-            observed_at=self._clock(),
+        page = delivery_page(
+            tuple(
+                DeliverySource(read.entry.intent.context_id, read.answer)
+                for read in reads
+                if read.answer is not None
+            ),
             since=since,
             until=until,
             limit=limit,
             cursor=cursor,
-            read=read,
+        )
+        shown: defaultdict[ContextId, list[MessageId]] = defaultdict(list)
+        for _, owner, entry in page.entries:
+            shown[owner].append(entry.message_id)
+        excerpts: dict[tuple[ContextId, MessageId], str] = {}
+        for owner, identities in shown.items():
+            texts = await self._ask(
+                call, owner, partial(delivery_excerpts, identities=tuple(identities))
+            )
+            excerpts.update(
+                ((owner, identity), text) for identity, text in texts.items()
+            )
+        return page.view(
+            excerpts,
+            unreadable=any(read.answer is None for read in reads),
+            observed_at=self._clock(),
         )
 
     async def receipts_period(
@@ -1449,21 +755,23 @@ class ContextDashboardQueries:
             len(day_starts) < 2 or day_starts[0] != since or day_starts[-1] != until
         ):
             raise ValueError("Calendar days must span the requested period")
-        rows = await self._directory_rows(call)
+        reads = await self._each(
+            call, lambda owner: self._ask(call, owner, ReceiptPeriodFacts.of)
+        )
         prices = await to_thread.run_sync(self._read_model_prices)
         return await to_thread.run_sync(
             partial(
                 receipt_period,
-                tuple(row.period for row in rows if row.period is not None),
+                tuple(read.answer for read in reads if read.answer is not None),
                 prices,
                 self._clock(),
                 since=since,
                 until=until,
                 day_starts=day_starts,
                 incomplete=any(
-                    row.item.availability is DashboardContextAvailability.UNAVAILABLE
-                    or (row.state is not None and row.period is None)
-                    for row in rows
+                    read.answer is None
+                    or self._observers_stopped(read.entry.intent.context_id) is not None
+                    for read in reads
                 ),
             )
         )
@@ -1478,54 +786,60 @@ class ContextDashboardQueries:
         limit: int,
         cursor: str | None,
     ) -> DashboardResultPage:
-        """The latest version of every result, most recently updated first, a page at a time.
+        """The latest version of every result, most recently updated first, a page at a time."""
 
-        Read from the cached per-Context rows the attention read uses, so a page
-        touches only its own items when it marks which versions are unseen.
-        """
-
-        rows = await self._directory_rows(call)
-        page = await to_thread.run_sync(
-            partial(
-                read_result_page,
-                tuple(
-                    ResultSource(
-                        item=row.item, heads=row.submissions, reclaimed=row.reclaimed
-                    )
-                    for row in rows
-                    if row.state is not None
-                ),
-                unreadable=sum(1 for row in rows if row.state is None),
-                observed_at=self._clock(),
-                query=query,
-                context_id=context_id,
-                include_archived=include_archived,
-                limit=limit,
-                cursor=cursor,
+        rows = await self._rows(call, _nothing_more)
+        sources = [
+            ResultSource(
+                item=row.item,
+                heads=row.results,
+                reclaimed=await self._was_reclaimed(call, row.facts.now),
             )
+            for row in rows
+            if row.facts is not None
+        ]
+        page = read_result_page(
+            tuple(sources),
+            unreadable=len(rows) - len(sources),
+            observed_at=self._clock(),
+            query=query,
+            context_id=context_id,
+            include_archived=include_archived,
+            limit=limit,
+            cursor=cursor,
         )
         return page.model_copy(update={"items": self._with_result_seen(page.items)})
+
+    async def _was_reclaimed(self, call: BoundaryCallContext, now: ContextNow) -> bool:
+        """Whether Perdura closed this workspace itself, so a message reopens it."""
+
+        return (
+            now.record.layer is AgentRole.WORKSPACE
+            and now.record.lifecycle is ContextLifecycle.CLOSED
+            and await was_reclaimed(now, partial(self._port.command_receipt, call))
+        )
 
     async def workspace_applications(
         self, call: BoundaryCallContext
     ) -> DashboardApplicationListView:
         """Personal's and each open workspace's own apps, by their Applications read."""
-        rows = await self._directory_rows(call)
+
         owners = tuple(
             row
-            for row in rows
+            for row in await self._rows(call, _nothing_more)
             if row.item.layer in {AgentRole.PERSONAL, AgentRole.WORKSPACE}
             and row.item.lifecycle in {ContextLifecycle.OPEN, None}
         )
         items: list[DashboardContextApplicationView] = []
         for row in owners:
-            if row.state is None:
-                continue
-            items.extend(
-                self._with_application_seen(
-                    await self._port.applications(call, row.state, owned_only=True)
+            if row.facts is not None:
+                items.extend(
+                    self._with_application_seen(
+                        await self._port.applications(
+                            call, row.facts.now, owned_only=True
+                        )
+                    )
                 )
-            )
         return DashboardApplicationListView(
             observed_at=self._clock(),
             items=tuple(items),
@@ -1535,201 +849,109 @@ class ContextDashboardQueries:
     async def progress(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextProgressView:
-        state = await self._snapshot(call, context_id)
-        requests = await self._port.pending_requests(call, state)
-        retry = await to_thread.run_sync(self._provider_retry, state)
-        return await to_thread.run_sync(
-            self._progress, state, requests, self._clock(), retry
-        )
-
-    def _provider_retry(self, state: ContextState) -> DashboardProviderRetryView | None:
-        """The model request the live Inference waits to send again, if one does.
-
-        The retry loop records each failed attempt with the wait before the
-        next; it is current until that request settles. An Inference that runs
-        its code as CodeRuns stays queued until it ends.
-        """
-
-        active = state.code_runs.active_inference()
-        if active is None:
-            return None
-        inference_id = active.origin.operation_id
-        record = self._inference_diagnostic(state.record.context_id, inference_id)
-        if (
-            record is None
-            or record.code is not RuntimeDiagnosticCode.INFERENCE_RETRY
-            or record.attempt is None
-            or record.delay_ms is None
-            or any(
-                turn.completed_at >= record.occurred_at
-                for turn in state.code_runs.turns_for_inference(inference_id)
-            )
-        ):
-            return None
-        return DashboardProviderRetryView(
-            attempts=record.attempt,
-            next_attempt_at=OccurredAt(record.occurred_at + record.delay_ms / 1000),
-        )
-
-    def _progress(
-        self,
-        state: ContextState,
-        requests: tuple[PostedCommunicationMessage, ...],
-        now: OccurredAt,
-        provider_retry: DashboardProviderRetryView | None = None,
-    ) -> DashboardContextProgressView:
-        context_id = state.record.context_id
-        by_phase: dict[InferencePhase, InferenceAddress] = {}
-        latest_settled: InferenceAdmission | None = None
-        for item in state.code_runs.admissions:
-            if item.lifecycle is not None:
-                by_phase[item.lifecycle.phase] = inference_public_id(item.origin)
-                if item.lifecycle.settled_at is not None and (
-                    latest_settled is None
-                    or latest_settled.lifecycle is None
-                    or latest_settled.lifecycle.settled_at is None
-                    or item.lifecycle.settled_at >= latest_settled.lifecycle.settled_at
-                ):
-                    latest_settled = item
-        selected = set(by_phase.values())
-        if latest_settled is not None:
-            selected.add(inference_public_id(latest_settled.origin))
-        attention = inference_needing_attention(state)
-        return DashboardContextProgressView(
-            context_id=context_id,
-            cursor=encode_message_log_cursor(state.log_position),
-            observed_at=now,
-            work_items=tuple(
-                self._work_item_view(state, item) for item in state.work.items
+        cards = await self._port.pending_requests(call, context_id)
+        view, live = await self._ask(
+            call,
+            context_id,
+            partial(
+                progress,
+                cards=cards,
+                redact=self._redact_failure,
+                observed_at=self._clock(),
             ),
-            plan_counts=DashboardContextPlanCountsView(
-                total=len(state.work.items),
-                completed=sum(
-                    item.phase is WorkPhase.COMPLETED for item in state.work.items
-                ),
-            )
-            if state.work.items
-            else None,
-            pending_requests=self._project_pending_requests(state, requests),
-            inferences=tuple(reversed(self._inference_summaries(state, selected))),
-            attention_inference_id=None
-            if attention is None
-            else inference_public_id(attention.origin),
-            waits_only_for_reply=waits_only_for_reply(state),
-            code_execution=_code_execution(state),
-            continuation_conditions=self._continuation_conditions(state),
-            paused=state.record.paused,
-            provider_retry=provider_retry,
         )
-
-    @staticmethod
-    def _continuation_conditions(
-        state: ContextState,
-    ) -> tuple[DashboardContextContinuationView, ...]:
-        return tuple(
-            DashboardContextContinuationView(
-                event_id=record.subscription.subscription_id,
-                source_message_id=record.registered_message_id,
-                source=record.subscription.source,
-                next_fire_at=OccurredAt(instant)
-                if (
-                    instant := next_fire_at_for_subscription(
-                        record.subscription.subscription_id, state.schedules
-                    )
-                )
-                is not None
-                else None,
-            )
-            for record in state.events.subscriptions
-            if record.status is EventSubscriptionStatus.ACTIVE
-        )
+        retry = self._provider_retry(context_id, live)
+        return view.model_copy(update={"provider_retry": retry})
 
     async def summary(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextSummaryView:
-        prices = await to_thread.run_sync(self._read_model_prices)
-        while True:
-            state = await self._snapshot(call, context_id)
-            period = await self._read_receipt_period(call, state)
-            if period is not None:
-                return await self._read_summary(call, state, prices, period)
+        ground = await self._ground(call, context_id)
+        return await self._ask(call, context_id, partial(summary, ground=ground))
 
-    async def _read_summary(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        prices: ModelPrices,
-        period: ReceiptPeriodFacts,
-        *,
-        work: ReceiptWorkHistory | None = None,
-        requests: tuple[PostedCommunicationMessage, ...] | None = None,
-    ) -> DashboardContextSummaryView:
-        now = self._clock()
-        created_at = await self._created_at(call, state.record, kept=work)
-        open_ids = frozenset(
-            request.message_id for request in await self._pending_requests(call, state)
-        )
-        originating_requests = await self._originating_requests(call, state)
-        return await to_thread.run_sync(
-            self._summary,
-            state,
-            now,
-            created_at,
-            open_ids,
-            originating_requests,
-            prices,
-            period,
-            requests,
+    async def _ground(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> ReceiptGround:
+        now = await self._ask(call, context_id, context_now)
+        entry = (await self._port.directory(call)).entry(context_id)
+        return ReceiptGround(
+            now=self._clock(),
+            prices=await to_thread.run_sync(self._read_model_prices),
+            created_at=await self._created_at(call, now.record),
+            originating_requests=()
+            if entry is None or now.record.layer is not AgentRole.WORKSPACE
+            else await self._originating_requests(call, entry),
+            agent_opened=entry is not None
+            and entry.intent.source_context_id is not None,
+            pending=await self._port.pending_requests(call, context_id),
         )
 
-    @staticmethod
-    def _summary(
-        state: ContextState,
-        now: OccurredAt,
-        created_at: OccurredAt | None,
-        open_ids: frozenset[MessageId],
-        originating_requests: tuple[DashboardOriginatingRequestView, ...],
-        prices: ModelPrices,
-        period: ReceiptPeriodFacts,
-        requests: tuple[PostedCommunicationMessage, ...] | None = None,
-    ) -> DashboardContextSummaryView:
-        context_id = state.record.context_id
-        ended_at = _work_ended_at(state, now)
-        asked = tuple(
-            message
-            for message in (
-                state.communication.all_messages() if requests is None else requests
+    async def _originating_requests(
+        self, call: BoundaryCallContext, entry: ContextDirectoryEntry
+    ) -> tuple[DashboardOriginatingRequestView, ...]:
+        """What the person wrote to Personal that made it open this workspace."""
+
+        source_id, run_id, operation_id = entry.intent.source_operation_identity
+        if entry.phase is not ContextProvisioningPhase.READY or source_id is None:
+            return ()
+        try:
+            return await self._ask(
+                call,
+                source_id,
+                partial(opening_words, operation_id=operation_id, run_id=run_id),
             )
-            if isinstance(message.content, InteractionRequestContent)
+        except ContextRuntimeUnavailableError:
+            return ()
+
+    async def _receipts(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> _ReceiptPage:
+        ground = await self._ground(call, context_id)
+        listed = await self._results.list(call, context_id)
+        position, directory = await self._ask(
+            call,
+            context_id,
+            lambda rows: (
+                rows.position,
+                receipt_directory(rows, ground, listed.items),
+            ),
         )
-        spans: list[tuple[float, float]] = []
-        for message in asked:
-            response = interaction_response_for(state.communication, message.message_id)
-            if response is not None:
-                end = response.occurred_at
-            elif message.message_id in open_ids:
-                end = ended_at
-            else:
-                continue
-            start = message.occurred_at
-            if min(end, ended_at) > start:
-                spans.append((start, min(end, ended_at)))
-        spend = period.measures.spend(prices, 0.0, float("inf"))
-        elapsed = None if created_at is None else max(0.0, ended_at - created_at)
-        return DashboardContextSummaryView(
-            context_id=context_id,
-            cursor=encode_message_log_cursor(state.log_position),
-            observed_at=now,
-            created_at=created_at,
-            originating_requests=originating_requests,
-            outcome_at=None,
-            elapsed_seconds=elapsed,
-            waiting_on_person_seconds=_union_length(spans),
-            active_seconds=period.measures.seconds(0.0, float(now)),
-            code_run_count=period.measures.code_run_count(0.0, float("inf")),
-            request_count=len(asked),
-            open_request_count=len(open_ids),
-            **spend_fields(spend),
+        declared_at, positions = await self._port.receipt_positions(
+            call,
+            context_id,
+            position,
+            tuple(
+                dict.fromkeys(
+                    identity
+                    for named in directory.versioned_by.values()
+                    for identity in named
+                )
+            ),
+        )
+        by_item = {
+            item_id: row.model_copy(
+                update={
+                    "version": max(
+                        row.version,
+                        declared_at,
+                        *(
+                            positions.get(identity, 0)
+                            for identity in directory.versioned_by[item_id]
+                        ),
+                    )
+                }
+            )
+            for item_id, row in directory.by_item.items()
+        }
+        view = directory.view.model_copy(
+            update={
+                "items": tuple(
+                    by_item[row.work_item_id] for row in directory.view.items
+                )
+            }
+        )
+        return _ReceiptPage(
+            replace(directory, by_item=by_item, view=view), position, positions
         )
 
     async def workspace_receipts(
@@ -1742,154 +964,78 @@ class ContextDashboardQueries:
         include_open: bool = False,
     ) -> DashboardWorkspaceReceipts:
         validate_activity_time_bounds(since, until)
-        directory = await self._receipt_directory(call, context_id)
-        view = directory.view
+        page = await self._receipts(call, context_id)
+        directory, view = page.directory, page.directory.view
         seen = self._dashboard_seen()
         result_seen = self._result_seen_versions(seen)
-        rows = view.items
+        if since is None and until is None:
+            return view.model_copy(
+                update={
+                    "items": tuple(
+                        self._with_receipt_seen(row, page, seen, result_seen)
+                        for row in view.items
+                    ),
+                    "unassigned_results": self._with_result_seen(
+                        view.unassigned_results, seen=result_seen
+                    ),
+                }
+            )
         now = self._clock()
-        is_ranged = since is not None or until is not None
         start = 0.0 if since is None else since
-        end = float("inf") if until is None else until
-        if since is not None or until is not None:
-            events = directory.event_times
-            low = (
-                0
-                if since is None
-                else bisect_left(events, since, key=lambda event: event[0])
+        end = inf if until is None else until
+        shown = dict.fromkeys(
+            owner for at, owner in directory.event_times if start <= at < end
+        )
+        shown.update(
+            dict.fromkeys(
+                owner
+                for owner in directory.by_item
+                if (measures := directory.measures(owner)) is not None
+                and measures.was_at_work(start, end, now)
             )
-            high = (
-                len(events)
-                if until is None
-                else bisect_left(events, until, key=lambda event: event[0])
-            )
-            ids = dict.fromkeys(owner for _, owner in events[low:high])
-            ids.update(
-                dict.fromkeys(
-                    owner
-                    for owner in directory.by_item
-                    if directory.period.has_work_activity(owner, start, end, now)
-                    or (
-                        (measures := self._receipt_measures(directory, owner))
-                        is not None
-                        and measures.seconds(start, max(start, min(now, end))) > 0
-                    )
-                )
-            )
-            if include_open:
-                ids.update(dict.fromkeys(directory.open_items))
-            rows = tuple(directory.by_item[owner] for owner in ids)
+        )
+        if include_open:
+            shown.update(dict.fromkeys(directory.open_items))
+        within = partial(
+            range_summary,
+            prices=directory.prices,
+            start=start,
+            end=end,
+            now=float(now),
+        )
         return view.model_copy(
             update={
                 "items": tuple(
                     self._with_receipt_seen(
-                        self._receipt_range(
-                            row,
-                            directory,
-                            start,
-                            end,
-                            now,
-                            ranged=is_ranged,
+                        row.model_copy(
+                            update={
+                                "summary": within(
+                                    row.summary, directory.measures(owner)
+                                )
+                            }
                         ),
-                        directory,
+                        page,
                         seen,
                         result_seen,
                     )
-                    for row in rows
+                    for owner in shown
+                    for row in (directory.by_item[owner],)
                 ),
-                "unattributed": self._unattributed_range(directory, start, end, now)
-                if is_ranged
-                else view.unattributed,
-                "unassigned_results": self._with_result_seen(
-                    view.unassigned_results, seen=result_seen
-                )
-                if since is None and until is None
-                else (),
+                # The Context's measures inside the range that no item owns.
+                "unattributed": within(
+                    view.unattributed,
+                    None
+                    if directory.opening_item is not None
+                    else directory.period.unowned,
+                ),
+                "unassigned_results": (),
             }
-        )
-
-    @staticmethod
-    def _unattributed_range(
-        directory: _ReceiptDirectory, start: float, end: float, now: float
-    ) -> DashboardContextSummaryView:
-        """The Context's measures inside the range that no Work item owns."""
-
-        period = directory.period
-        active_until = max(start, min(now, end))
-        scheduled = max(
-            0.0,
-            period.measures.seconds(start, active_until)
-            - period.code_run_measures.seconds(start, active_until),
-        )
-        unowned = None if directory.opening_item is not None else period.unowned
-        spend = (
-            UsageTally().spend()
-            if unowned is None
-            else unowned.spend(directory.prices, start, end)
-        )
-        return directory.view.unattributed.model_copy(
-            update={
-                "active_seconds": scheduled
-                + (0.0 if unowned is None else unowned.seconds(start, active_until)),
-                "code_run_count": 0
-                if unowned is None
-                else unowned.code_run_count(start, end),
-                **spend_fields(spend),
-            }
-        )
-
-    @staticmethod
-    def _receipt_measures(
-        directory: _ReceiptDirectory, owner: WorkItemId
-    ) -> ReceiptMeasures | None:
-        return ContextDashboardQueries._period_work_measures(
-            directory.period, owner, directory.opening_item
-        )
-
-    @staticmethod
-    def _period_work_measures(
-        period: ReceiptPeriodFacts, owner: WorkItemId, opening_item: WorkItemId | None
-    ) -> ReceiptMeasures | None:
-        if owner == opening_item:
-            return period.code_run_measures
-        return period.work_measures.get(owner)
-
-    @classmethod
-    def _receipt_range(
-        cls,
-        row: DashboardReceiptRow,
-        directory: _ReceiptDirectory,
-        start: float,
-        end: float,
-        now: float,
-        *,
-        ranged: bool,
-    ) -> DashboardReceiptRow:
-        if not ranged:
-            return row
-        measures = cls._receipt_measures(directory, row.work_item_id)
-        active_until = max(start, min(now, end))
-        active = 0.0 if measures is None else measures.seconds(start, active_until)
-        updates: dict[str, object] = {"active_seconds": active}
-        spend = (
-            UsageTally().spend()
-            if measures is None
-            else measures.spend(directory.prices, start, end)
-        )
-        updates.update(
-            code_run_count=0
-            if measures is None
-            else measures.code_run_count(start, end),
-            **spend_fields(spend),
-        )
-        return row.model_copy(
-            update={"summary": row.summary.model_copy(update=updates)}
         )
 
     def _with_receipt_seen(
         self,
         row: DashboardReceiptRow,
-        directory: _ReceiptDirectory,
+        page: _ReceiptPage,
         seen: InstanceDashboardSeenState,
         result_seen: Mapping[tuple[ContextId, str], int],
     ) -> DashboardReceiptRow:
@@ -1901,8 +1047,7 @@ class ContextDashboardQueries:
                 "results": tuple(
                     result.model_copy(update={"unseen": False})
                     if version is not None
-                    and directory.result_positions.get(result.result_id, row.version)
-                    <= version
+                    and page.positions.get(result.result_id, row.version) <= version
                     else result
                     for result in self._with_result_seen(row.results, seen=result_seen)
                 ),
@@ -1913,12 +1058,41 @@ class ContextDashboardQueries:
     async def item_receipt(
         self, call: BoundaryCallContext, context_id: ContextId, item_id: WorkItemId
     ) -> DashboardItemReceipt:
-        directory = await self._receipt_directory(call, context_id)
+        page = await self._receipts(call, context_id)
+        directory = page.directory
         item = directory.by_item.get(item_id)
         if item is None:
             raise LookupError("Work item has no receipt")
-        record, counts, stopped_run = await self._item_receipt_record(
-            call, directory, item
+        served = await self._ask(
+            call,
+            context_id,
+            partial(
+                served_code_runs,
+                work_item_id=None if directory.opening_item == item_id else item_id,
+                stopped=item.outcome is DashboardReceiptOutcome.NOT_FINISHED,
+                redact=self._redact_failure,
+            ),
+        )
+        ends = await self._port.work_ends(call, context_id, item_id, page.position)
+        facts = await self._receipt_activity.receipt_facts(
+            call,
+            context_id,
+            (
+                *(end.terminal_message_id for end in ends),
+                *directory.evidence[item_id],
+                *(() if served.stopped_by is None else (served.stopped_by,)),
+            ),
+            high_water=page.position,
+        )
+        activity, counts = await receipt_code_run_groups(
+            facts,
+            served.index,
+            code_run=lambda identity: self._ask(
+                call, context_id, partial(require_code_run, code_run_id=identity)
+            ),
+            position_of=partial(
+                self._receipt_activity.receipt_fact_position, call, context_id
+            ),
         )
         return DashboardItemReceipt(
             workspace_title=directory.view.title,
@@ -1930,663 +1104,12 @@ class ContextDashboardQueries:
                     ),
                 }
             ),
-            activity=record,
+            activity=activity,
             code_run_counts=counts,
-            stopped_run=stopped_run,
-            cancellation_note=directory.cancellation_notes.get(item_id),
+            stopped_run=served.stopped,
+            cancellation_note=item.cancellation_note,
             compatibility=directory.opening_item == item_id,
         )
-
-    async def _item_receipt_record(
-        self,
-        call: BoundaryCallContext,
-        directory: _ReceiptDirectory,
-        item: DashboardReceiptRow,
-    ) -> tuple[
-        tuple[DashboardWorkActivityItem, ...],
-        dict[MessageId, int],
-        DashboardInferenceSummaryView | None,
-    ]:
-        context_id = item.context_id
-        item_id = item.work_item_id
-        # Opening one receipt reads its whole activity record: its history.
-        state = await self._snapshot(call, context_id)
-        served = [
-            fact
-            for fact in code_run_facts(state)
-            if directory.opening_item == item_id or item_id in fact.work_item_ids
-        ]
-        index = ReceiptCodeRunIndex.from_facts(state, served) if served else None
-        latest = None if index is None else index.latest
-        run_id = None if latest is None else latest.inference_id
-        stopped = (
-            next(
-                (
-                    summary
-                    for summary in self._inference_summaries(state)
-                    if summary.inference_id == run_id
-                    and summary.phase
-                    in (
-                        DashboardInferencePhase.FAILED,
-                        DashboardInferencePhase.CANCELLED,
-                    )
-                ),
-                None,
-            )
-            if item.outcome is DashboardReceiptOutcome.NOT_FINISHED
-            else None
-        )
-        stop_id = (
-            None if stopped is None or latest is None else latest.settled_message_id
-        )
-        ids = directory.messages.get(item_id, ())
-        queries = self._receipt_activity
-        activity = await queries.receipt_facts(
-            call,
-            state,
-            ids if stop_id is None else (*ids, stop_id),
-        )
-        record, counts = await receipt_code_run_groups(
-            activity,
-            index,
-            lambda identity: queries.receipt_fact_position(call, context_id, identity),
-        )
-        return (
-            record,
-            counts,
-            stopped,
-        )
-
-    async def _receipt_directory(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        snapshot: ContextState | None = None,
-    ) -> _ReceiptDirectory:
-        async with self._receipt_lock:
-            while True:
-                state = (
-                    await self._current(call, context_id)
-                    if snapshot is None
-                    else snapshot
-                )
-                prices = await to_thread.run_sync(self._read_model_prices)
-                cached = self._receipt_rows.get(context_id)
-                if (
-                    cached is not None
-                    and cached.state is state
-                    and cached.prices == prices
-                ):
-                    return cached
-                work = await self._port.read_receipt_work(call, state)
-                if work is not None:
-                    period = await self._read_receipt_period(call, state)
-                    if period is not None:
-                        break
-                snapshot = None
-            updated = await self._build_receipt_directory(
-                call, state, prices, work, period
-            )
-            if len(self._receipt_rows) >= 64 and context_id not in self._receipt_rows:
-                self._receipt_rows.pop(next(iter(self._receipt_rows)))
-            self._receipt_rows[context_id] = updated
-            return updated
-
-    async def _read_receipt_period(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptPeriodFacts | None:
-        cached = self._rows.get(state.record.context_id)
-        if cached is not None and cached.state is state and cached.period is not None:
-            return cached.period
-        exchange = await self._exchange(call, state)
-        buckets = await self._port.read_receipt_buckets(call, state)
-        return (
-            None
-            if buckets is None
-            else await to_thread.run_sync(
-                ReceiptPeriodFacts.from_state, state, buckets, exchange
-            )
-        )
-
-    async def _exchange(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ExchangeTimes | None:
-        """What a current view's readers were sent and answered, from the store."""
-
-        reads = await self._message_reads(call, state)
-        if reads is None:
-            return None
-        readers = reader_endpoints(state)
-        return await reads.exchange_times(
-            readers_channels(state, readers),
-            agents=agent_endpoints(state),
-            readers=readers,
-        )
-
-    async def _require_message_reads(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> StoredMessageReads:
-        reads = await self._message_reads(call, state)
-        if reads is None:
-            raise ValueError("A complete state needs no paged Message reads")
-        return reads
-
-    async def _held_requests(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> tuple[ContextState, tuple[PostedCommunicationMessage, ...] | None]:
-        """A current view holding every interaction request and its response.
-
-        It reads the cards from the store, not every Message: a receipt asks
-        of each card only. A complete state is returned with None.
-        """
-
-        reads = await self._message_reads(call, state)
-        if reads is None:
-            return state, None
-        requests = await reads.requests()
-        return (
-            await holding(reads, state, requests),
-            tuple(item.message for item in requests),
-        )
-
-    def _person_wrote(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> Callable[[frozenset[EndpointId]], Awaitable[bool]] | None:
-        """The store's answer to whether a person wrote, for a current view."""
-
-        if (
-            state.communication.is_complete
-            or stored_messages_source(self._port) is None
-        ):
-            return None
-
-        async def wrote(senders: frozenset[EndpointId]) -> bool:
-            return await (
-                await self._require_message_reads(call, state)
-            ).any_directed_text(senders)
-
-        return wrote
-
-    async def _build_receipt_directory(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        prices: ModelPrices,
-        work: ReceiptWorkHistory,
-        period: ReceiptPeriodFacts,
-    ) -> _ReceiptDirectory:
-        served = state
-        person_wrote = self._person_wrote(call, served)
-        state, requests = await self._held_requests(call, served)
-        base = await self._read_summary(
-            call, state, prices, period, work=work, requests=requests
-        )
-        context_id = state.record.context_id
-        opening_item = await opening_receipt_item(
-            state,
-            opening_words=base.originating_requests,
-            opened_at=base.created_at,
-            instructions_revised=work.instructions_revised,
-            agent_opened=await self._agent_opened(call, state),
-            person_wrote=person_wrote,
-        )
-        end = min(base.observed_at, base.outcome_at or base.observed_at)
-        start = min(end, base.created_at or end)
-        observed = float(base.observed_at)
-        all_dates = float("inf")
-        code_run_seconds = period.code_run_measures.seconds(0.0, observed)
-        scheduled_seconds = max(0.0, base.active_seconds - code_run_seconds)
-
-        messages: defaultdict[WorkItemId, list[MessageId]] = defaultdict(list)
-        terminal_at: dict[WorkItemId, OccurredAt] = {}
-        updated_at: dict[WorkItemId, OccurredAt] = {}
-        cancellations: dict[WorkItemId, str] = {}
-        created: dict[WorkItemId, OccurredAt] = {}
-        events: set[tuple[OccurredAt, WorkItemId]] = set()
-        result_owners: defaultdict[MessageId, set[WorkItemId]] = defaultdict(set)
-        result_titles: dict[tuple[WorkItemId, MessageId], str] = {}
-        for publication in work_results(state).publications():
-            owner = publication.work_item_id
-            if owner is None:
-                continue
-            for ref in publication.refs:
-                result_owners[ref.version_id].add(owner)
-                if publication.title is not None:
-                    result_titles[owner, ref.version_id] = publication.title
-        metadata_position = int(work.metadata_position)
-        work_positions = {}
-        for item in work.items:
-            owner = item.item_id
-            if item.created_at is not None:
-                created[owner] = item.created_at
-            if item.terminal_at is not None:
-                terminal_at[owner] = item.terminal_at
-            if item.updated_at is not None:
-                updated_at[owner] = item.updated_at
-            if item.cancellation_note is not None:
-                cancellations[owner] = item.cancellation_note
-            work_positions[owner] = int(item.position)
-            events.update((at, owner) for at in item.events)
-            messages[owner].extend(item.activity)
-
-        asked = self._receipt_questions(state, opening_item, requests=requests)
-        pending_requests = await self._pending_requests(call, state)
-        pending_by_id = {request.message_id: request for request in pending_requests}
-        pending = set(pending_by_id)
-        latest_communication: dict[WorkItemId, MessageId] = {}
-        for owner, questions in asked.items():
-            if owner is None:
-                continue
-            latest = max(
-                (
-                    fact
-                    for question in questions
-                    for fact in (
-                        question,
-                        interaction_response_for(
-                            state.communication, question.message_id
-                        ),
-                    )
-                    if fact is not None
-                ),
-                key=lambda fact: fact.occurred_at,
-            )
-            latest_communication[owner] = latest.message_id
-            for question in questions:
-                messages[owner].append(question.message_id)
-                response = interaction_response_for(
-                    state.communication, question.message_id
-                )
-                if response is not None:
-                    messages[owner].append(response.message_id)
-
-        if requests is None:
-            unread_messages = delivered_messages_for_reader(
-                state.communication, reader_endpoints(state), owner=context_id
-            ).unread
-        else:
-            reads = await self._require_message_reads(call, served)
-            unread_messages = (
-                await stored_delivered(reads, state, reader_endpoints(state))
-            ).unread
-            state = await holding(
-                reads,
-                state,
-                (
-                    await reads.by_id(entry.message_id for entry in unread_messages)
-                ).values(),
-            )
-        unread_by_item: defaultdict[WorkItemId, list[PostedCommunicationMessage]] = (
-            defaultdict(list)
-        )
-        latest_item = max(
-            state.work.items,
-            key=lambda item: updated_at.get(item.work_item_id, OccurredAt(0)),
-            default=None,
-        )
-        index = communication_index(state.communication)
-        for unread in unread_messages:
-            message = index.message(unread.message_id)
-            if message is None:
-                continue
-            posted_by = _posting_code_run(state, message)
-            fact = None if posted_by is None else find_code_run(state, posted_by)
-            scope = () if fact is None else fact.work_item_ids
-            owner = opening_item or (
-                scope[0]
-                if len(scope) == 1
-                else None
-                if latest_item is None
-                else latest_item.work_item_id
-            )
-            if owner is not None:
-                unread_by_item[owner].append(message)
-
-        delivered: defaultdict[WorkItemId, list[DashboardContextResultView]] = (
-            defaultdict(list)
-        )
-        result_list = await self._results.list_snapshot(call, state)
-        unassigned: list[DashboardContextResultView] = []
-        media_types = {
-            record.resource_id: str(record.media_type)
-            for record in state.resources.records
-        }
-        for version in work_results(state).versions():
-            identity = version.ref.version_id
-            # Work completion delivers the exact version.
-            owners = result_owners[identity]
-            if version.work_item_id is not None:
-                owners.add(version.work_item_id)
-            for owner in owners:
-                delivered[owner].append(
-                    published_result_view(
-                        version,
-                        media_types.get(version.file.resource.resource_id),
-                        title=result_titles.get((owner, identity), version.title),
-                        work_item_id=owner,
-                    )
-                )
-                messages[owner].append(identity)
-
-        for result in result_list.items:
-            if result_owners.get(result.result_id):
-                continue
-            owner = result.work_item_id
-            if owner is None:
-                unassigned.append(result)
-            else:
-                delivered[owner].append(result)
-                messages[owner].append(result.result_id)
-
-        recent = state.code_runs.records
-        rows: dict[WorkItemId, DashboardReceiptRow] = {}
-        fact_ids: dict[WorkItemId, tuple[MessageId, ...]] = {}
-        for item in state.work.items:
-            item_id = item.work_item_id
-            bounds = period.work_code_run_bounds.get(item_id)
-            if opening_item == item_id and recent:
-                # The Context's first and latest CodeRuns are current state.
-                first = code_run_fact(state, recent[0])
-                latest = code_run_fact(state, recent[-1])
-            elif bounds is None:
-                first = latest = None
-            else:
-                first = require_code_run(state, bounds[0])
-                latest = require_code_run(state, bounds[1])
-            # One of several side by side may outlast the newest.
-            latest = next(
-                (
-                    require_code_run(state, live.code_run_id)
-                    for live in period.measures.live
-                    if live.code_run_id is not None and item_id in live.work_item_ids
-                ),
-                latest,
-            )
-            if first is None:
-                started = created.get(item_id)
-            else:
-                admitted = (
-                    None
-                    if first.inference_id is None
-                    else require_inference(state, first.inference_id).admitted_at
-                )
-                started = admitted or first.submitted_at
-            settled = terminal_at.get(item_id) if item.phase.is_terminal else None
-            questions = asked[item_id]
-            open_count = sum(message.message_id in pending for message in questions)
-            outcome = receipt_outcome(state, item, latest, open_count)
-            measures = period.work_measures.get(item_id)
-            # An item no CodeRun served has no measured time.
-            elapsed = None if measures is None else measures.elapsed(start, end)
-            summary = _bucket_summary(
-                base,
-                elapsed=elapsed,
-                active=0.0 if measures is None else measures.seconds(0.0, observed),
-                code_runs=0
-                if measures is None
-                else measures.code_run_count(0.0, all_dates),
-                spend=None
-                if measures is None
-                else measures.spend(prices, 0.0, all_dates),
-                created=started,
-                outcome_at=settled,
-                asked=len(questions),
-                pending=open_count,
-                waiting=_receipt_question_seconds(
-                    state, questions, pending, started or start, settled or end
-                ),
-            )
-            results = tuple(
-                sorted(
-                    delivered[item_id],
-                    key=lambda result: result.committed_at,
-                    reverse=True,
-                )
-            )
-            if opening_item == item_id:
-                summary = base.model_copy(
-                    update={"active_seconds": code_run_seconds, "outcome_at": settled}
-                )
-                results = tuple(
-                    result
-                    for result in result_list.items
-                    if result.work_item_id == item_id
-                )
-                if state.record.opened_message_id is not None:
-                    messages[item_id].append(state.record.opened_message_id)
-            run_id = item.created_by_run_id if latest is None else latest.inference_id
-            inference = None if run_id is None else require_inference(state, run_id)
-            lifecycle = None if inference is None else inference.lifecycle
-            transition_id = (
-                None
-                if inference is None or lifecycle is None
-                else lifecycle.terminal_message_id or inference.admission_message_id
-            )
-            version = max(work_positions.get(item_id, 0), metadata_position)
-            if summary.created_at is not None and (
-                first is not None or opening_item == item_id
-            ):
-                events.add((summary.created_at, item_id))
-            if summary.outcome_at is not None:
-                events.add((summary.outcome_at, item_id))
-            if (
-                lifecycle is not None
-                and lifecycle.phase in (InferencePhase.FAILED, InferencePhase.CANCELLED)
-                and lifecycle.settled_at is not None
-            ):
-                events.add((lifecycle.settled_at, item_id))
-            events.update((result.committed_at, item_id) for result in results)
-            fact_ids[item_id] = tuple(
-                identity
-                for identity in (
-                    latest_communication.get(item_id),
-                    None
-                    if latest is None
-                    else latest.settled_message_id or latest.submitted_message_id,
-                    transition_id,
-                    *(result.result_id for result in results),
-                )
-                if identity is not None
-            )
-            rows[item_id] = DashboardReceiptRow(
-                context_id=context_id,
-                work_item_id=item_id,
-                version=version,
-                goal=item.goal,
-                unread_message_count=len(unread_by_item[item_id]),
-                latest_unread_excerpt=None
-                if not unread_by_item[item_id]
-                else _message_start(unread_by_item[item_id][-1]),
-                phase=DashboardContextWorkPhase(item.phase.value),
-                updated_at=max(
-                    (
-                        at
-                        for at in (
-                            updated_at.get(item_id),
-                            None
-                            if latest is None
-                            else latest.settled_at or latest.submitted_at,
-                            *(result.committed_at for result in results),
-                        )
-                        if at is not None
-                    ),
-                    default=None,
-                ),
-                latest_inference=None,
-                cancellation_note=cancellations.get(item_id),
-                pending_requests=tuple(
-                    pending_by_id[message.message_id]
-                    for message in questions
-                    if message.message_id in pending
-                ),
-                summary=summary,
-                outcome=outcome,
-                results=results,
-            )
-
-        fact_positions = await self._port.receipt_message_positions(
-            call,
-            state,
-            tuple(
-                dict.fromkeys(
-                    identity
-                    for identities in fact_ids.values()
-                    for identity in identities
-                )
-            ),
-        )
-        rows = {
-            item_id: row.model_copy(
-                update={
-                    "version": max(
-                        row.version,
-                        *(
-                            fact_positions.get(identity, 0)
-                            for identity in fact_ids[item_id]
-                        ),
-                        0,
-                    ),
-                }
-            )
-            for item_id, row in rows.items()
-        }
-        remainder = asked[None]
-        unowned = None if opening_item is not None else period.unowned
-        # A CodeRun shared by several items counts in each item's row, so the
-        # workspace figures come from the Context, never from summed rows.
-        unattributed = _bucket_summary(
-            base,
-            elapsed=0.0
-            if unowned is None
-            else max(0.0, end - start - period.measures.elapsed(start, end)),
-            active=scheduled_seconds
-            + (0.0 if unowned is None else unowned.seconds(start, end)),
-            code_runs=0 if unowned is None else unowned.code_run_count(0.0, all_dates),
-            spend=None if unowned is None else unowned.spend(prices, 0.0, all_dates),
-            asked=len(remainder),
-            pending=sum(message.message_id in pending for message in remainder),
-            waiting=_receipt_question_seconds(state, remainder, pending, start, end),
-        )
-        totals = (
-            base
-            if opening_item is not None
-            else base.model_copy(update={"elapsed_seconds": end - start})
-        )
-        return _ReceiptDirectory(
-            state=served,
-            prices=prices,
-            period=period,
-            opening_item=opening_item,
-            by_item=rows,
-            messages={item: tuple(records) for item, records in messages.items()},
-            cancellation_notes=cancellations,
-            event_times=tuple(sorted(events)),
-            open_items=tuple(
-                item.work_item_id
-                for item in state.work.items
-                if not item.phase.is_terminal
-            ),
-            result_positions=fact_positions,
-            view=DashboardWorkspaceReceipts(
-                context_id=context_id,
-                title=context_display_title(state.record),
-                totals=totals,
-                items=tuple(
-                    sorted(
-                        rows.values(),
-                        key=lambda row: (row.summary.created_at or 0, row.work_item_id),
-                    )
-                ),
-                unattributed=unattributed,
-                unassigned_results=tuple(unassigned),
-                pending_requests=pending_requests,
-                continuation_conditions=self._continuation_conditions(state),
-            ),
-        )
-
-    async def _agent_opened(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> bool:
-        """Whether an Agent's call, not a person, created this Context."""
-
-        entry = (await self._port.directory(call)).entry(state.record.context_id)
-        return entry is not None and entry.intent.source_context_id is not None
-
-    async def _originating_requests(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> tuple[DashboardOriginatingRequestView, ...]:
-        if state.record.layer is not AgentRole.WORKSPACE:
-            return ()
-        # Personal's workspace.open records its own call as the workspace's
-        # provisioning source.
-        entry = (await self._port.directory(call)).entry(state.record.context_id)
-        if entry is None or entry.phase is not ContextProvisioningPhase.READY:
-            return ()
-        source_context_id, source_run_id, operation_id = (
-            entry.intent.source_operation_identity
-        )
-        if source_context_id is None:
-            return ()
-        try:
-            personal = await self._port.current(call, source_context_id)
-            if personal.record.layer is not AgentRole.PERSONAL:
-                return ()
-            if self._read_operation is None:
-                personal = await self._snapshot(call, source_context_id)
-                operation = personal.operations.get(operation_id)
-            else:
-                operation = await self._read_operation(
-                    call, source_context_id, operation_id
-                )
-        except ContextRuntimeUnavailableError:
-            return ()
-        if (
-            operation is None
-            or operation.request.name != ContextHostOperation.OPEN.value
-            or not isinstance(operation.origin, CodeRunOperationOrigin)
-        ):
-            return ()
-
-        record = personal.code_runs.record_for_claim(operation.origin.claim_message_id)
-        inference = (
-            None
-            if record is None
-            else personal.code_runs.admitted_inference_for_code_run(record.code_run_id)
-        )
-        if (
-            inference is None
-            or (origin := inference.communication_origin) is None
-            or source_run_id not in (None, inference.origin.run_id)
-        ):
-            return ()
-        # An input keeps the Message it carries after it settles.
-        first_inputs = tuple(
-            source
-            for input_id in (
-                inference.origin.input_message_id,
-                *inference.additional_input_ids,
-            )
-            if (source := personal.inbox.source_of(input_id)) is not None
-        )
-        users = {
-            binding.endpoint_id
-            for binding in personal.communication.endpoint_authority_bindings()
-            if binding.authority is MessageAuthority.USER
-        }
-        requests = (
-            DashboardOriginatingRequestView(
-                text=message.content.text, sent_at=message.occurred_at
-            )
-            for message_id in dict.fromkeys((origin.message_id, *first_inputs))
-            if (message := message_by_id(personal.communication, message_id))
-            is not None
-            and message.sender_endpoint_id in users
-            and message.addressing is MessageAddressing.DIRECTED
-            and message.occurred_at <= inference.admitted_at
-            and isinstance(message.content, TextMessageContent)
-        )
-        return tuple(sorted(requests, key=lambda request: request.sent_at))
 
     async def work_item(
         self,
@@ -2594,199 +1117,16 @@ class ContextDashboardQueries:
         context_id: ContextId,
         work_item_id: WorkItemId,
     ) -> DashboardContextWorkItemDetailView:
-        state = await self._snapshot(call, context_id)
-        item = state.work.require(work_item_id)
-        if item.context_id != context_id:
-            raise LookupError("WorkItem does not belong to this Context")
-        return await to_thread.run_sync(self._work_item_detail, state, item)
-
-    def _work_item_detail(
-        self, state: ContextState, item: WorkItemRecord
-    ) -> DashboardContextWorkItemDetailView:
-        plan = self._work_item_view(state, item)
-        code_runs = tuple(
-            code_run_view(state, fact)
-            for fact in work_item_code_runs(state).get(item.work_item_id, ())
+        return await self._ask(
+            call, context_id, partial(work_item_detail, work_item_id=work_item_id)
         )
-        evidence = []
-        for ref in item.refs:
-            posted = message_by_id(state.communication, ref.message_id)
-            if (
-                posted is not None
-                and ref.channel_id is not None
-                and ref.channel_id != posted.channel_id
-            ):
-                raise ValueError("WorkItem evidence names another Message Channel")
-            evidence.append(
-                DashboardWorkItemRefView(
-                    ref=clip_cell(str(ref.message_id), 256),
-                    message_id=ref.message_id,
-                    channel_id=ref.channel_id if posted is None else posted.channel_id,
-                    sender=None
-                    if posted is None
-                    else endpoint_identity(
-                        state, posted.sender_endpoint_id
-                    ).display_name,
-                    preview=None
-                    if posted is None
-                    else message_preview_text(
-                        posted, communication=state.communication
-                    ),
-                )
-            )
-        return DashboardContextWorkItemDetailView(
-            **plan.model_dump(mode="python"),
-            origin=item.origin.value,
-            created_by_inference_id=None
-            if item.created_by_run_id is None
-            else InferenceAddress(str(item.created_by_run_id)),
-            created_from=next(
-                (
-                    DashboardCodeRunRef(
-                        context_id=view.context_id,
-                        inference_id=view.inference_id,
-                        code_run_id=view.code_run_id,
-                    )
-                    for view in code_runs
-                    if view.code_run_id == item.created_from_step_id
-                    or any(
-                        change.work_item_id == item.work_item_id
-                        and change.transition is DashboardWorkTransitionKind.CREATED
-                        for change in view.work_item_transitions
-                    )
-                ),
-                None,
-            ),
-            cancellation_outcome=None
-            if item.cancellation_outcome is None
-            else item.cancellation_outcome.value,
-            evidence=tuple(evidence),
-            code_runs=code_runs,
-        )
-
-    def _work_item_view(
-        self,
-        state: ContextState,
-        item: WorkItemRecord,
-    ) -> DashboardContextWorkItemView:
-        context_id = state.record.context_id
-        completions = work_results(state).work_publications(item.work_item_id)
-        exact_versions = tuple(
-            dict.fromkeys(
-                ref.version_id for completion in completions for ref in completion.refs
-            )
-        )
-        return DashboardContextWorkItemView(
-            context_id=context_id,
-            work_item_id=item.work_item_id,
-            goal=item.goal,
-            done_when=item.done_when,
-            phase=DashboardContextWorkPhase(item.phase.value),
-            result_ids=(
-                *tuple(head.message_id for head in item.results),
-                *exact_versions,
-            ),
-            result_version=max(
-                (ref.version for ref in completions[-1].refs), default=None
-            )
-            if completions
-            else item.results[-1].version
-            if item.results
-            else None,
-            refs=tuple(
-                DashboardContextEvidenceRefView(
-                    message_id=ref.message_id,
-                    channel_id=ref.channel_id,
-                )
-                for ref in item.refs
-            ),
-        )
-
-    async def _pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> tuple[DashboardContextRequestView, ...]:
-        requests = await self._port.pending_requests(call, state)
-        return await to_thread.run_sync(self._project_pending_requests, state, requests)
-
-    @staticmethod
-    def _project_pending_requests(
-        state: ContextState, requests: tuple[PostedCommunicationMessage, ...]
-    ) -> tuple[DashboardContextRequestView, ...]:
-        projected: list[DashboardContextRequestView] = []
-        for message in requests:
-            if message_by_id(state.communication, message.message_id) != message:
-                raise ValueError("Attention request is not canonical in this Context")
-            content = message.content
-            if not isinstance(content, InteractionRequestContent):
-                raise ValueError("Attention request is not an interaction")
-            projected.append(
-                DashboardContextRequestView(
-                    context_id=state.record.context_id,
-                    channel_id=message.channel_id,
-                    message_id=message.message_id,
-                    title=content.request.title,
-                    description="\n".join(
-                        permission.reason for permission in content.request.permissions
-                    )
-                    if isinstance(content.request, ApprovalRequest)
-                    else content.request.body,
-                    permissions=content.request.permissions
-                    if isinstance(content.request, ApprovalRequest)
-                    else (),
-                    asked_at=message.occurred_at,
-                )
-            )
-        return tuple(projected)
-
-    @staticmethod
-    def _project_alerts(
-        state: ContextState,
-        unread: tuple[PostedCommunicationMessage, ...] | None = None,
-    ) -> tuple[DashboardContextAlertView, ...]:
-        """The row's alerts; `unread` are its unread alerts, read from the store."""
-
-        alerts = tuple(
-            DashboardContextAlertView(
-                context_id=state.record.context_id,
-                channel_id=message.channel_id,
-                message_id=message.message_id,
-                excerpt=message_preview_text(
-                    message, communication=state.communication
-                ),
-                occurred_at=message.occurred_at,
-            )
-            for message in (
-                unread_alerts_for_reader(state.communication, reader_endpoints(state))
-                if unread is None
-                else unread
-            )
-        )
-        failed: list[DashboardContextAlertView] = []
-        for send in unread_failed_sends(state):
-            message = message_by_id(state.communication, send.message_id)
-            failed_at = send.operation.terminal_at
-            if message is None or failed_at is None:
-                continue
-            failed.append(
-                DashboardContextAlertView(
-                    context_id=state.record.context_id,
-                    channel_id=message.channel_id,
-                    message_id=message.message_id,
-                    excerpt=message_preview_text(
-                        message, communication=state.communication
-                    ),
-                    occurred_at=failed_at,
-                    delivery_failed=True,
-                )
-            )
-        return (*alerts, *failed)
 
     async def personal(self, call: BoundaryCallContext) -> DashboardPersonalContextView:
         directory = await self._port.directory(call)
         owner = directory.personal_context_id
         if owner is None:
             raise LookupError("Personal Context has not been provisioned")
-        state, responsible = await self._read(call, owner, _who_answers)
+        state, responsible = await self._ask(call, owner, _who_answers)
         return DashboardPersonalContextView(
             context_id=owner,
             title=context_display_title(state.record),
@@ -2796,7 +1136,7 @@ class ContextDashboardQueries:
     async def detail(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextDetailView:
-        state, responsible = await self._read(call, context_id, _who_answers)
+        state, responsible = await self._ask(call, context_id, _who_answers)
         applications = await self._port.applications(call, state)
         if any(item.context_id != context_id for item in applications):
             raise ValueError("Application projection contains another Context")
@@ -2828,19 +1168,10 @@ class ContextDashboardQueries:
         self,
         call: BoundaryCallContext,
         record: ContextRecord,
-        *,
-        kept: ReceiptWorkHistory | None = None,
     ) -> OccurredAt | None:
         opened_id = record.opened_message_id
         if opened_id is None:
             return None
-        opening = None if kept is None else kept.opening
-        if (
-            opening is not None
-            and opening.message_id == opened_id
-            and opening.context_id == record.context_id
-        ):
-            return opening.occurred_at
         message = await self._port.message(call, record.context_id, opened_id)
         if (
             message.meta.id != opened_id
@@ -2859,7 +1190,7 @@ class ContextDashboardQueries:
         context_id: ContextId,
         inference_id: InferenceAddress | None = None,
     ) -> DashboardContextApplicationListView:
-        state, inference_id = await self._read(
+        state, inference_id = await self._ask(
             call, context_id, partial(_shown_inference, address=inference_id)
         )
         items = self._with_application_seen(
@@ -2879,17 +1210,12 @@ class ContextDashboardQueries:
     async def inferences(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardInferenceListView:
-        state = await self._snapshot(call, context_id)
-        return await to_thread.run_sync(self._inferences, state, self._clock())
-
-    def _inferences(
-        self, state: ContextState, now: OccurredAt
-    ) -> DashboardInferenceListView:
-        return DashboardInferenceListView(
-            context_id=state.record.context_id,
-            cursor=encode_message_log_cursor(state.log_position),
-            observed_at=now,
-            items=tuple(reversed(self._inference_summaries(state))),
+        return await self._ask(
+            call,
+            context_id,
+            partial(
+                inference_list, redact=self._redact_failure, observed_at=self._clock()
+            ),
         )
 
     async def inference(
@@ -2898,36 +1224,15 @@ class ContextDashboardQueries:
         context_id: ContextId,
         inference_id: InferenceAddress,
     ) -> DashboardInferenceDetailView:
-        state = await self._snapshot(call, context_id)
-        inference_id = state.code_runs.canonical_inference_address(inference_id)
-        admission = state.code_runs.inference_for_public_id(inference_id)
-        if admission is None or admission.lifecycle is None:
-            raise LookupError(
-                f"Inference does not exist in Context {context_id}: {inference_id}"
-            )
-        configuration = state.inference_configuration(
-            admission.configuration_ref.sha256
-        )
-        display = next(
-            display
-            for candidate, display in inference_displays(state)
-            if candidate.origin.operation_id == admission.origin.operation_id
-        )
-        facts = inference_code_runs(state, inference_id)
-        return DashboardInferenceDetailView(
-            context_id=context_id,
-            inference_id=inference_id,
-            cursor=encode_message_log_cursor(state.log_position),
-            observed_at=self._clock(),
-            inference=self._inference_summary(state, admission, display),
-            configuration=self._configuration(configuration),
-            naming_usage=self._naming_usage(display.recorded),
-            turn_count=len(
-                state.code_runs.turns_for_inference(admission.origin.operation_id)
+        return await self._ask(
+            call,
+            context_id,
+            partial(
+                inference_detail,
+                inference_id=inference_id,
+                redact=self._redact_failure,
+                observed_at=self._clock(),
             ),
-            code_run_count=len(facts),
-            failed_code_run_count=sum(fact.failed for fact in facts),
-            active_code_run_count=sum(not fact.settled for fact in facts),
         )
 
     async def results(
@@ -2960,7 +1265,7 @@ class ContextDashboardQueries:
             entry.intent.context_id: entry.intent.layer for entry in directory.entries
         }
         if context_id not in parents:
-            await self._snapshot(call, context_id)
+            await self._ask(call, context_id, context_now)
             raise LookupError("Context is absent from the canonical directory")
         ancestry: list[ContextId] = []
         current: ContextId | None = context_id
@@ -3043,182 +1348,15 @@ class ContextDashboardQueries:
             for application in applications
         )
 
-    async def _read[AnswerT](
+    async def _ask[AnswerT](
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        question: Callable[[ContextRows], tuple[ContextNow, AnswerT]],
-    ) -> tuple[ContextNow, AnswerT]:
-        answer = await self._port.read(call, context_id, question)
-        if answer[0].record.context_id != context_id:
-            raise ValueError("Navigation read returned another Context")
-        return answer
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        def asked(rows: ContextRows) -> AnswerT:
+            if rows.context.context_id != context_id:
+                raise ValueError("Navigation read returned another Context")
+            return question(rows)
 
-    async def _snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        state = await self._port.snapshot(call, context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Navigation read returned another Context")
-        return state
-
-    async def _current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        """Current state, or the complete one where no store pages its Messages."""
-
-        state = await self._port.current(call, context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Navigation read returned another Context")
-        # A current view that holds only some Messages pages the rest from the
-        # store; a port that pages none loads the complete state.
-        if (
-            state.communication.is_complete
-            or stored_messages_source(self._port) is not None
-        ):
-            return state
-        return await self._snapshot(call, context_id)
-
-    @staticmethod
-    def _configuration(
-        recorded: ResolvedContext,
-    ) -> DashboardInferenceConfigurationView:
-        return DashboardInferenceConfigurationView(
-            lineage=recorded.lineage,
-            settings=recorded.settings,
-            setting_origins=tuple(
-                DashboardInferenceSettingOriginView(
-                    name=item.name,
-                    scope=item.scope,
-                    origin=item.origin,
-                )
-                for item in recorded.setting_origins
-            ),
-            plugins=tuple(
-                DashboardInferencePluginSnapshotView(
-                    name=item.name, binding=item.binding, origin=item.origin
-                )
-                for item in recorded.plugins
-            ),
-            secrets=tuple(
-                DashboardInferenceSecretSnapshotView(
-                    name=item.name,
-                    revision=item.binding.revision
-                    if item.binding is not None
-                    else None,
-                    origin=item.origin,
-                )
-                for item in recorded.secrets
-            ),
-            permission_scopes=tuple(
-                DashboardInferencePermissionSnapshotView(
-                    origin=item.origin,
-                    permissions=item.permissions,
-                )
-                for item in recorded.permission_scopes
-            ),
-        )
-
-    @staticmethod
-    def _responsible(state: ContextState) -> DashboardResponsibleBindingView | None:
-        owner = state.record.responsible_endpoint_id
-        if owner is None:
-            return None
-        return _responsible_binding(state.communication.endpoint(owner).endpoint)
-
-    @staticmethod
-    def _naming_usage(
-        recorded: RunNameRecord | None,
-    ) -> DashboardInferenceNamingUsageView | None:
-        if recorded is None or recorded.usage is None or recorded.model_id is None:
-            return None
-        return DashboardInferenceNamingUsageView(
-            model_id=recorded.model_id,
-            input_tokens=recorded.usage.input_tokens,
-            cached_input_tokens=recorded.usage.cached_input_tokens,
-            output_tokens=recorded.usage.output_tokens,
-            total_cost=recorded.usage.total_cost,
-        )
-
-    def _inference_summaries(
-        self, state: ContextState, selected: set[InferenceAddress] | None = None
-    ) -> list[DashboardInferenceSummaryView]:
-        # In the order the Context admitted them, never by a clock.
-        return [
-            self._inference_summary(state, admission, display)
-            for admission, display in inference_displays(state)
-            if selected is None or inference_public_id(admission.origin) in selected
-        ]
-
-    def _inference_summary(
-        self, state: ContextState, admission: InferenceAdmission, display: RunDisplay
-    ) -> DashboardInferenceSummaryView:
-        lifecycle = admission.lifecycle
-        if lifecycle is None:
-            raise ValueError("Inference has no lifecycle evidence")
-        turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
-        failure = lifecycle.failure
-        model_failure, reason = self._failure_summary(failure)
-        return DashboardInferenceSummaryView(
-            context_id=admission.context_id,
-            inference_id=inference_public_id(admission.origin),
-            name=display.name,
-            name_source=None
-            if display.recorded is None
-            else DashboardInferenceNameSource(display.recorded.source.value),
-            trigger_excerpt=display.excerpt,
-            maintenance=admission.maintenance or None,
-            phase=DashboardInferencePhase(lifecycle.phase.value),
-            admitted_at=admission.admitted_at,
-            started_at=turns[0].requested_at
-            if turns
-            else admission.released_started_at,
-            settled_at=lifecycle.settled_at,
-            failure=reason,
-            failure_cause=None if failure is None else _failure_cause(failure),
-            failure_limit=None
-            if failure is None or failure.limit is None
-            else DashboardInferenceLimit(failure.limit.value),
-            model_failure=model_failure,
-        )
-
-    def _failure_summary(
-        self, failure: RunFailure | None
-    ) -> tuple[DashboardModelFailureView | None, str | None]:
-        model_failure = dashboard_model_failure(
-            None if failure is None else failure.model_failure,
-            redact=self._failure_line,
-        )
-        reason = None
-        if failure is not None:
-            if model_failure is not None:
-                kind = model_failure.cause_type or model_failure.code.value
-                detail = model_failure.cause or model_failure.upstream
-                reason = self._failure_line(f"{kind}: {detail}" if detail else kind)
-            else:
-                summary = failure.developer.summary
-                _, marker, exception = summary.partition("; error_type=")
-                kind, separator, detail = exception.partition(" reason=")
-                reason = self._failure_line(
-                    f"{kind}: {detail}" if marker and separator else summary
-                )
-        return model_failure, reason
-
-    def _failure_line(self, text: str) -> str:
-        line = " ".join(self._redact_failure(text).split())
-        limit = 320
-        return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
-
-
-def _failure_cause(failure: RunFailure) -> DashboardInferenceFailureCause:
-    """Why a failed Inference stopped, from its recorded limit and category."""
-
-    if failure.limit is not None:
-        return DashboardInferenceFailureCause.LIMIT_REACHED
-    if failure.model_failure is not None:
-        return DashboardInferenceFailureCause.MODEL_REQUEST_FAILED
-    if failure.category is ErrorCategory.SANDBOX_FAILED:
-        return DashboardInferenceFailureCause.ENVIRONMENT_FAILED
-    if failure.category is ErrorCategory.WORKSPACE_FOLDER_MISSING:
-        return DashboardInferenceFailureCause.WORKSPACE_FOLDER_MISSING
-    return DashboardInferenceFailureCause.RUNTIME_FAULT
+        return await self._port.read(call, context_id, asked)

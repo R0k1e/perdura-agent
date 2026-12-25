@@ -80,9 +80,22 @@ def _awaited_person(row: NativeOperationRecord) -> str | None:
     return row_key(target.profile_id, target.setup_person)
 
 
+def _failed_unread(row: NativeOperationRecord) -> str | None:
+    """A send that ended without arriving, unless its end is known as read."""
+
+    if (
+        row.delivery is None
+        or row.outcome in (None, OperationOutcome.SUCCEEDED)
+        or row.delivery.failure_read
+    ):
+        return None
+    return "1"
+
+
 SEND_LOOKUPS: Mapping[str, Callable[[NativeOperationRecord], str | None]] = {
     "sends_message": _sends_message,
     "receipt": _receipt,
+    "failed_unread": _failed_unread,
     "greeted_channel": _greeted_channel,
     "greeted_person": _greeted_person,
     "awaited_person": _awaited_person,

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 import pytest
 from fastapi.routing import APIRoute
 from helpers.conversation_state import conversation_of
+from helpers.history_rows import HeldContexts
 from helpers.long_context_history import long_context
 from helpers.mock_provider import execute_python_completion
 from helpers.step_prompts import step_prompt_state
@@ -31,6 +33,7 @@ from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.api.http.dashboard.diagnostics import router as runtime_router
 from perdura.infra.diagnostics.inference_usage import build_usage_view
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -128,34 +131,18 @@ def _prompts_for(
     )
 
 
-class _Runtime:
-    def __init__(self, state: ContextState) -> None:
-        self._state = state
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == ContextId("long-context")
-        return self._state
-
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return (ContextId("long-context"),)
-
-
 class _CountingRuntime:
-    """Report how many times a Context's history was read."""
+    """Report how many times a Context was read."""
 
-    def __init__(self, inner: _Runtime) -> None:
+    def __init__(self, inner: HeldContexts) -> None:
         self._inner = inner
-        self.snapshot_calls = 0
+        self.questions = 0
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        self.snapshot_calls += 1
-        return await self._inner.snapshot(context_id)
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        self.questions += 1
+        return await self._inner.read(context_id, question)
 
     def context_ids(self) -> tuple[ContextId, ...]:
         return self._inner.context_ids()
@@ -266,7 +253,7 @@ def _operation(
     )
 
 
-def _runtime() -> _Runtime:
+def _runtime() -> HeldContexts:
     now = time.time()
     operations = (
         _operation(0, input_tokens=100, cached_input_tokens=0, terminal_at=now - 30),
@@ -299,7 +286,7 @@ def _runtime() -> _Runtime:
         )
         for index, operation in enumerate(operations)
     )
-    return _Runtime(
+    return HeldContexts.of(
         _context_state(
             steps=steps,
             operations=NativeOperationState(operations=operations),
@@ -318,7 +305,7 @@ def _cache_runtime(
     *,
     modes: tuple[StepMode, ...] | None = None,
     cache_writes: tuple[int | None, ...] | None = None,
-) -> _Runtime:
+) -> HeldContexts:
     operations = tuple(
         _operation(
             index,
@@ -345,7 +332,7 @@ def _cache_runtime(
         )
         for index, operation in enumerate(operations)
     )
-    return _Runtime(
+    return HeldContexts.of(
         _context_state(
             steps=steps,
             operations=NativeOperationState(operations=operations),
@@ -497,7 +484,7 @@ async def test_a_model_call_without_a_recorded_prompt_still_counts() -> None:
         terminal_message_id=MessageId("fixture-completed"),
         terminal_at=OccurredAt(1.0),
     )
-    runtime = _Runtime(
+    runtime = HeldContexts.of(
         _context_state(
             steps=(step,),
             operations=NativeOperationState(operations=(operation,)),
@@ -543,7 +530,7 @@ async def test_prompt_cache_projection_reads_the_recorded_step_prompt() -> None:
     prompts = _prompts_for((operation,))
     recorded = prompts.get(operation.origin.step_id)
     assert recorded is not None and recorded.cache_prefix is not None
-    runtime = _Runtime(
+    runtime = HeldContexts.of(
         _context_state(
             steps=(step,),
             operations=NativeOperationState(operations=(operation,)),
@@ -586,7 +573,7 @@ async def test_observations_are_bucketed_by_the_operation_clock() -> None:
     late = _operation(
         1, input_tokens=100, cached_input_tokens=0, terminal_at=now - 60
     ).model_copy(update={"origin": StepOperationOrigin(step_id=step.step_id)})
-    runtime = _Runtime(
+    runtime = HeldContexts.of(
         _context_state(
             log_position=LogPosition(1),
             steps=(step,),
@@ -614,7 +601,7 @@ async def test_every_view_comes_from_one_history_read() -> None:
 
     view = await build_usage_view(runtime, _resolve_model)
 
-    assert runtime.snapshot_calls == 1
+    assert runtime.questions == 1
     assert view.summary.model_call_count == 3
     assert len(view.by_model) >= 1
 
@@ -644,7 +631,7 @@ async def test_usage_view_decodes_a_recorded_third_party_section_kind() -> None:
             ),
         ),
     )
-    runtime = _Runtime(
+    runtime = HeldContexts.of(
         _context_state(
             steps=(
                 StepProjection(

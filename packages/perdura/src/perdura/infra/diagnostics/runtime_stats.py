@@ -8,6 +8,8 @@ their single authority.
 from __future__ import annotations
 
 import datetime
+from functools import partial
+from typing import NamedTuple
 
 import psutil
 from perdura.abi.context import ContextLifecycle
@@ -16,7 +18,6 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
     resolve_run_file_enforcement_strength,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import (
     RuntimeCodeRunCountersView,
     RuntimeContextCountersView,
@@ -28,12 +29,10 @@ from perdura.abi.observability import (
     RuntimeStorageView,
 )
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.app.code_run_facts import code_run_facts
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
-from perdura.kernel.context.code_run_state import (
-    inference_public_id,
-)
-from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.code_run_state import CodeRunFigures, InferencePhase
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE
 
 
 async def build_runtime_stats_view(
@@ -50,57 +49,26 @@ async def build_runtime_stats_view(
     """
     now = datetime.datetime.now(datetime.UTC)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    open_contexts = 0
-    closed_contexts = 0
-    inferences_running = 0
-    inferences_suspended = 0
-    inferences_total = 0
-    code_runs_total = 0
-    code_runs_running = 0
-    code_runs_settled_today = 0
-    context_total = 0
-    for context_id in runtime.context_ids():
-        state = await runtime.snapshot(context_id)
-        context_total += 1
-        if state.record.lifecycle is ContextLifecycle.OPEN:
-            open_contexts += 1
-        else:
-            closed_contexts += 1
-        active = state.code_runs.active_inference()
-        for run in inference_read_facts(state):
-            inferences_total += 1
-            if (
-                active is not None
-                and run.inference_id == inference_public_id(active.origin)
-            ) or run.phase in {
-                RunPhase.RUNNING,
-                RunPhase.PAUSING,
-                RunPhase.CANCELLING,
-            }:
-                inferences_running += 1
-            if run.phase in {RunPhase.WAITING, RunPhase.PAUSED}:
-                inferences_suspended += 1
-        for fact in code_run_facts(state):
-            code_runs_total += 1
-            if fact.settled_at is None:
-                code_runs_running += fact.started_at is not None
-            elif fact.settled_at >= day_start:
-                code_runs_settled_today += 1
+    counted = [
+        await runtime.read(context_id, partial(_counted, day_start=day_start))
+        for context_id in runtime.context_ids()
+    ]
+    total = _ContextCount(*map(sum, zip(*counted, strict=True))) if counted else _NONE
     return RuntimeStatsView(
         contexts=RuntimeContextCountersView(
-            total=context_total,
-            open=open_contexts,
-            closed=closed_contexts,
+            total=len(counted),
+            open=total.open,
+            closed=len(counted) - total.open,
         ),
         inferences=RuntimeInferenceCountersView(
-            running=inferences_running,
-            suspended=inferences_suspended,
-            total=inferences_total,
+            running=total.inferences_running,
+            suspended=total.inferences_suspended,
+            total=total.inferences,
         ),
         code_runs=RuntimeCodeRunCountersView(
-            total=code_runs_total,
-            running=code_runs_running,
-            settled_today=code_runs_settled_today,
+            total=total.code_runs,
+            running=total.code_runs_running,
+            settled_today=total.code_runs_settled_today,
         ),
         process=_read_process_view(),
         process_boundary=_dashboard_process_boundary_view(process_boundary),
@@ -108,6 +76,42 @@ async def build_runtime_stats_view(
         startup=startup,
         uptime_seconds=max(0.0, now.timestamp() - _process().create_time()),
         timestamp=render_iso_timestamp(now.timestamp(), timezone_name="UTC"),
+    )
+
+
+class _ContextCount(NamedTuple):
+    open: int = 0
+    inferences: int = 0
+    inferences_running: int = 0
+    inferences_suspended: int = 0
+    code_runs: int = 0
+    code_runs_running: int = 0
+    code_runs_settled_today: int = 0
+
+
+_NONE = _ContextCount()
+
+
+def _counted(rows: ContextRows, *, day_start: float) -> _ContextCount:
+    """What one Context holds, counted without reading what it did."""
+
+    phases = {
+        phase: rows.count(INFERENCE, "phase", phase.value) for phase in InferencePhase
+    }
+    code_runs = rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+    return _ContextCount(
+        open=int(rows.context.lifecycle is ContextLifecycle.OPEN),
+        inferences=sum(phases.values()),
+        inferences_running=phases[InferencePhase.QUEUED],
+        inferences_suspended=phases[InferencePhase.PAUSED],
+        code_runs=len(code_runs),
+        code_runs_running=sum(
+            run.started_at is not None and run.settled_at is None for run in code_runs
+        ),
+        code_runs_settled_today=sum(
+            run.settled_at is not None and run.settled_at >= day_start
+            for run in code_runs
+        ),
     )
 
 

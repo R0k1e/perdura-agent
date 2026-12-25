@@ -43,6 +43,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunFigures,
     CodeRunId,
+    CodeRunOutcome,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -53,6 +54,7 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
     NamingFigures,
     TurnFigures,
+    code_run_source,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
@@ -93,6 +95,7 @@ from perdura.kernel.context.value_index import (
     message_values,
     value_record_key,
 )
+from perdura.kernel.context.work.operations import changed_work_item
 from perdura.kernel.context.work.publications import (
     ResultFigures,
     StoredResultPublication,
@@ -116,7 +119,10 @@ from perdura.kernel.messaging.rows import (
     row_key,
 )
 from perdura.kernel.operation.handle_identity import handle_public_identity
-from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    operation_figures,
+)
 from perdura.kernel.operation.send_lookups import SEND_LOOKUPS
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
@@ -314,6 +320,12 @@ MESSAGE = RowKind(
         "reply_to": lambda row: _text(row.reply_to),
         "figures": _message_figures,
         "attached": lambda row: _when(bool(row.attachments)),
+        # A Message that notifies its reader; a card asks instead.
+        "alert": lambda row: (
+            str(row.channel_id)
+            if row.alert and not isinstance(row.content, InteractionRequestContent)
+            else None
+        ),
         # Who wrote a text to the Agent, not beside the conversation.
         "writer": lambda row: (
             str(row.sender_endpoint_id)
@@ -370,6 +382,15 @@ INFERENCE = RowKind(
     lookups={
         "live": lambda row: _when(
             row.lifecycle is not None and row.lifecycle.phase is InferencePhase.QUEUED
+        ),
+        "phase": lambda row: (
+            None if row.lifecycle is None else row.lifecycle.phase.value
+        ),
+        # When it ended, in digits that sort as the times do.
+        "settled": lambda row: (
+            None
+            if row.lifecycle is None or row.lifecycle.settled_at is None
+            else f"{row.lifecycle.settled_at:020.6f}"
         ),
         # The Agent's own turns that have ended; Maintenance is not one.
         "ended_turn": lambda row: _when(
@@ -434,6 +455,9 @@ CODE_RUN_SETTLEMENT = RowKind(
     (CodeRunSettlement,),
     lambda row: (str(row.claim.code_run_id),),
     lookups={
+        "failed": lambda row: _when(
+            row.outcome in {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}
+        ),
         "chain": lambda row: _text(row.progress_chain),
         "value": lambda row: (
             str(row.result.python_value_id)
@@ -448,12 +472,14 @@ CODE_RUN_RECORD = RowKind(
     lambda row: (str(row.code_run_id),),
     lookups={
         "live": lambda row: _when(row.settled_at is None),
+        "number": lambda row: str(row.seq),
         "claim": lambda row: _text(row.claim_id),
         "inference": lambda row: _text(row.inference_id),
         # The few of an Inference's CodeRuns that changed a WorkItem.
         "changed_work_in": lambda row: (
             _text(row.inference_id) if row.work_item_ids else None
         ),
+        "source": code_run_source,
         "settled": lambda row: _text(row.settled_message_id),
         "figures": lambda row: _figures(CodeRunFigures, row),
     },
@@ -477,6 +503,8 @@ OPERATION = RowKind(
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
         "connects_to": _connects_to,
+        "changes_work": changed_work_item,
+        "figures": operation_figures,
         # The Operation whose result a call read and returned.
         "read_result_of": _operation_read,
         **SEND_LOOKUPS,

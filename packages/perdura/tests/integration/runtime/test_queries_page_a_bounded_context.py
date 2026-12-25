@@ -39,7 +39,6 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
 )
 from perdura.app.channel_use_cases import reader_endpoints
-from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.stored_message_views import (
     agent_endpoints,
     read_through,
@@ -517,13 +516,6 @@ async def test_queries_over_a_bounded_context_page_the_store(
             assert stored["thread"].replies == tuple(
                 reply.message_id for reply in thread.replies
             )
-            kept = await runtime.contexts.read_receipt_buckets(
-                context, complete.log_position
-            )
-            assert kept is not None
-            period = ReceiptPeriodFacts.from_state(complete, kept)
-            assert tuple(sorted(stored["exchange"].received)) == period.received
-            assert tuple(sorted(stored["exchange"].answered)) == period.answered
             assert stored["through"] == {
                 cursor.channel_id: cursor.through_index
                 for cursor in complete.communication.channel_read_cursors

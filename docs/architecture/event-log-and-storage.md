@@ -127,28 +127,13 @@ Writable opening of an Instance store drops the disposable `run_projection`
 table an earlier version kept there. Read-only admission accepts the table and
 validates its schema when it is present. Nothing reads or writes its rows.
 
-A Context store keeps disposable Work receipt metadata and sparse UTC
-quarter-hour totals for settled Inferences and CodeRuns. Each bucket groups counts, measured
-spans and pricing inputs by recorded Work scope, including unowned and
-shared work. Each bucket also keeps exact running totals through itself for
-the Context, for unowned work and for every Work item present in it. A range
-subtracts the running totals at its two inner bucket boundaries, so its cost
-does not grow with the range or the history. A partial first or last bucket
-uses its exact timestamps and clipped spans, so civil dates use the viewer's
-time zone even when an offset or a clock change moves the boundary. Settlement
-normally changes only the latest buckets; evidence dated before later buckets
-rewrites their running totals. A running Inference or CodeRun still comes
-from current state.
-
-The owning writer upserts changed buckets and Work metadata in the same
-transaction as the log append and the state-root advance. Home and receipt
-lists use those totals and kept Context and Work dates. Opening one receipt can read its
-full activity record. Stored pricing inputs retain billed usage and the
-measurements needed to price unbilled usage against current settings.
-Missing or incompatible receipt data is rebuilt on writable opening from
-recorded Work Messages and materialized Inference, CodeRun and Operation records. Rebuild
-does not reconstruct Actor state or change the canonical revision or upgrade
-interface.
+A Context store keeps no receipt total. Home, the receipt lists and one opened
+receipt read the measured figures of the Context's turns and CodeRuns, without
+their bodies, and sum them for the range and the WorkItems they show. A range
+uses exact timestamps and clipped spans, so civil dates use the viewer's time
+zone. A WorkItem's row holds its own dates, and an index holds each of its
+ends, written in the transaction of the fact that ends it. Stores of earlier
+builds hold tables of running totals; the next writable opening drops them.
 
 A definition is resolved by its exact stored `(name, schema_version)` through
 the current definition registry. Raw history and structural receipts do not

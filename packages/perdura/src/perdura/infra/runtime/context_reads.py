@@ -19,8 +19,6 @@ from perdura.app.context_applications import (
     project_context_applications,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.contracts.dashboard.contexts import (
     DashboardContextApplicationView,
     DashboardWorkspaceFolderView,
@@ -33,9 +31,11 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.pending_requests import answerable, open_requests
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -57,6 +57,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
+    WorkItemId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -159,8 +160,8 @@ class LocalOperatorContextReads:
         name: MessageName,
         *,
         high_water: LogPosition,
-        before: MessageTimeKey | None,
-        not_before: OccurredAt | None,
+        before: MessageTimeKey | None = None,
+        not_before: OccurredAt | None = None,
         limit: int,
     ) -> tuple[PositionedMessage, ...]:
         self.authorize_operator_call(call)
@@ -185,32 +186,44 @@ class LocalOperatorContextReads:
             context_id, lambda rows: rows.get(OPERATION, operation_id)
         )
 
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextNow
-    ) -> ReceiptWorkHistory | None:
-        self.authorize_operator_call(call)
-        return await self._contexts.read_receipt_work(
-            state.record.context_id, state.position
-        )
-
-    async def read_receipt_buckets(
-        self, call: BoundaryCallContext, state: ContextNow
-    ) -> ReceiptBuckets | None:
-        self.authorize_operator_call(call)
-        return await self._contexts.read_receipt_buckets(
-            state.record.context_id, state.position
-        )
-
-    async def receipt_message_positions(
+    async def receipt_positions(
         self,
         call: BoundaryCallContext,
-        state: ContextNow,
+        context_id: ContextId,
+        through: LogPosition,
         identities: tuple[MessageId, ...],
-    ) -> dict[MessageId, int]:
-        self.authorize_operator_call(call)
-        return await self._contexts.receipt_message_positions(
-            state.record.context_id, state.position, identities
+    ) -> tuple[int, dict[MessageId, int]]:
+        """Where the Context last changed what it declares, and each fact named."""
+
+        changed = await self.named_messages(
+            call, context_id, CONTEXT_METADATA_CHANGED, high_water=through, limit=1
         )
+        return max((position for position, _, _ in changed), default=0), (
+            await self._contexts.receipt_message_positions(
+                context_id, through, identities
+            )
+        )
+
+    async def work_ends(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        through: LogPosition,
+    ) -> tuple[WorkTerminal, ...]:
+        """Every time a WorkItem ended, the first first."""
+
+        self.authorize_operator_call(call)
+        ends: list[WorkTerminal] = []
+        after = LogPosition(0)
+        while (
+            end := await self._contexts.first_work_terminal_after(
+                context_id, work_item_id, after=after, through=through
+            )
+        ) is not None:
+            ends.append(end)
+            after = end.position
+        return tuple(ends)
 
     async def _opening_settled(self, context_id: ContextId) -> None:
         """A directory intent is opened inside one admission hold.
@@ -269,11 +282,10 @@ class LocalOperatorContextReads:
         )
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
         """The cards shown in this Context that an answer still reaches."""
 
-        context_id = state.record.context_id
         cards = await self.read(call, context_id, open_requests)
         asked_for: dict[ContextId, list[PostedCommunicationMessage]] = {}
         for card in cards:

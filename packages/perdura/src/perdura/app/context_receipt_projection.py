@@ -1,13 +1,12 @@
-"""Work receipt evidence and attribution on one materialized Context cursor."""
+"""The activity record of one receipt: its facts, and the CodeRuns between them."""
+
+from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import require_inference
 from perdura.contracts.dashboard.activity import (
@@ -20,213 +19,57 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityPlanAssociations,
     DashboardWorkActivityResultAssociations,
 )
-from perdura.contracts.dashboard.contexts import DashboardOriginatingRequestView
-from perdura.contracts.dashboard.receipts import DashboardReceiptOutcome
-from perdura.kernel.communication.models import (
-    MessageAddressing,
-    TextMessageContent,
-)
-from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
-    InferencePhase,
+    CodeRunFigures,
     code_run_public_execution_id,
-    inference_public_id,
-    inference_turn_public_id,
 )
-from perdura.kernel.context.rows import MESSAGE
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.messaging.rows import RowPage, RowReader
-from perdura.primitive.identities import (
-    EndpointId,
-    InferenceAddress,
-    LogPosition,
-    MessageId,
-    OccurredAt,
-    WorkItemId,
-)
-
-RECEIPT_VISIBLE_WORK_EVIDENCE = (WorkCompleted, WorkCancelled)
-
-
-async def opening_receipt_item(
-    state: ContextState,
-    *,
-    opening_words: tuple[DashboardOriginatingRequestView, ...],
-    opened_at: OccurredAt | None,
-    instructions_revised: bool,
-    agent_opened: bool,
-    person_wrote: Callable[[frozenset[EndpointId]], Awaitable[bool]] | None = None,
-) -> WorkItemId | None:
-    """A single opening item can carry the workspace's complete record.
-
-    `person_wrote` asks the store whether one of these Endpoints sent a
-    directed text, for a current view; a complete state answers it itself.
-    """
-    person_opened = state.record.layer is AgentRole.WORKSPACE and (
-        not agent_opened or bool(opening_words)
-    )
-    if len(state.work.items) != 1 or not person_opened or instructions_revised:
-        return None
-    (item,) = state.work.items
-    if not _is_opening_work(state, item, opened_at):
-        return None
-    users = {
-        binding.endpoint_id
-        for binding in state.communication.endpoint_authority_bindings()
-        if binding.authority is MessageAuthority.USER
-    }
-    if (
-        any(
-            message.sender_endpoint_id in users
-            and message.addressing is MessageAddressing.DIRECTED
-            and isinstance(message.content, TextMessageContent)
-            for message in state.communication.all_messages()
-        )
-        if person_wrote is None
-        else await person_wrote(frozenset(users))
-    ):
-        return None
-    return item.work_item_id
-
-
-def anyone_wrote(rows: RowReader, writers: Iterable[EndpointId]) -> bool:
-    """Whether one of these Endpoints sent the Agent a text."""
-
-    return any(
-        rows.page(MESSAGE, RowPage(lookup=("writer", str(writer)), limit=1))
-        for writer in writers
-    )
-
-
-def _is_opening_work(
-    state: ContextState, item: WorkItemRecord, opened_at: OccurredAt | None
-) -> bool:
-    """Whether the Inference that opened the workspace created this item.
-
-    Every later Inference must be recorded to serve it.
-    """
-
-    if opened_at is None or not state.code_runs.admissions:
-        return False
-    first = state.code_runs.admissions[0]
-    first_id = inference_public_id(first.origin)
-    if item.created_by_run_id is None:
-        created_by = next(
-            (
-                code_run_public_execution_id(record)
-                for record in state.code_runs.records
-                if item.work_item_id in served_work_item_ids(state, record)
-            ),
-            None,
-        )
-    else:
-        created_by = InferenceAddress(str(item.created_by_run_id))
-    if created_by != first_id or first.communication_origin is not None:
-        return False
-    if first.origin.input_message_id not in (
-        None,
-        state.record.opened_message_id,
-        state.record.creation_message_id,
-    ):
-        return False
-    later = {
-        inference_public_id(candidate.origin)
-        for candidate in state.code_runs.admissions
-        if inference_public_id(candidate.origin) != first_id
-    }
-    served = {
-        code_run_public_execution_id(record)
-        for record in state.code_runs.records
-        if item.work_item_id in served_work_item_ids(state, record)
-    } | {
-        inference_turn_public_id(turn)
-        for turn in state.code_runs.turns
-        if item.work_item_id in turn.work_item_ids
-    }
-    return later <= served
-
-
-def receipt_outcome(
-    state: ContextState,
-    item: WorkItemRecord,
-    latest: CodeRunFact | None,
-    open_questions: int,
-) -> DashboardReceiptOutcome:
-    if item.phase is WorkPhase.COMPLETED:
-        return DashboardReceiptOutcome.DELIVERED
-    if item.phase is not WorkPhase.ACTIVE:
-        return DashboardReceiptOutcome.NOT_FINISHED
-    if open_questions:
-        return DashboardReceiptOutcome.NEEDS_YOU
-    if state.record.paused or state.record.lifecycle is not ContextLifecycle.OPEN:
-        return DashboardReceiptOutcome.NOT_FINISHED
-    if latest is not None:
-        # An Inference ends while its CodeRuns run, and each one's end wakes
-        # the next: the item is at work while either is open.
-        working = not latest.settled or state.code_runs.active_inference() is not None
-        return (
-            DashboardReceiptOutcome.RUNNING
-            if working
-            else DashboardReceiptOutcome.NOT_FINISHED
-        )
-    creator = (
-        None
-        if item.created_by_run_id is None
-        else state.code_runs.inference_for_public_id(item.created_by_run_id)
-    )
-    return (
-        DashboardReceiptOutcome.RUNNING
-        if creator is not None
-        and creator.lifecycle is not None
-        and creator.lifecycle.phase is InferencePhase.QUEUED
-        else DashboardReceiptOutcome.NOT_FINISHED
-    )
-
-
-def _wake_id(state: ContextState, inference_id: InferenceAddress) -> MessageId | None:
-    return require_inference(state, inference_id).origin.input_message_id
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import LogPosition, MessageId, OccurredAt
 
 
 @dataclass(frozen=True)
 class ReceiptCodeRunIndex:
-    ordered: tuple[CodeRunFact, ...]
+    """The CodeRuns a receipt counts between its facts, in submission order."""
+
+    ordered: tuple[CodeRunFigures, ...]
     times: tuple[OccurredAt, ...]
+    # The input that woke the Inference of each CodeRun.
     wakers: tuple[MessageId | None, ...]
     wake_boundaries: tuple[int, ...]
     positions: dict[str, int]
-    latest: CodeRunFact
 
     @classmethod
-    def from_facts(
-        cls, state: ContextState, facts: list[CodeRunFact]
-    ) -> "ReceiptCodeRunIndex":
-        ordered = tuple(
-            sorted(facts, key=lambda fact: (fact.submitted_at, fact.number))
-        )
+    def of(
+        cls, rows: RowReader, served: Iterable[CodeRunFigures]
+    ) -> ReceiptCodeRunIndex:
+        ordered = tuple(sorted(served, key=lambda run: (run.submitted_at, run.seq)))
+        woken_by = {
+            identity: require_inference(rows, identity).origin.input_message_id
+            for run in ordered
+            if (identity := code_run_public_execution_id(run)) is not None
+        }
         wakers = tuple(
-            None if fact.inference_id is None else _wake_id(state, fact.inference_id)
-            for fact in ordered
+            None if identity is None else woken_by[identity]
+            for identity in map(code_run_public_execution_id, ordered)
         )
-        boundaries = [0]
-        for left, right in pairwise(wakers):
-            boundaries.append(boundaries[-1] + int(left != right))
         return cls(
             ordered=ordered,
-            times=tuple(fact.submitted_at for fact in ordered),
+            times=tuple(run.submitted_at for run in ordered),
             wakers=wakers,
-            wake_boundaries=tuple(boundaries),
-            positions={
-                str(fact.code_run_id): index for index, fact in enumerate(ordered)
-            },
-            latest=facts[-1],
+            wake_boundaries=tuple(
+                accumulate(
+                    (left != right for left, right in pairwise(wakers)), initial=0
+                )
+            ),
+            positions={str(run.code_run_id): at for at, run in enumerate(ordered)},
         )
 
 
 async def receipt_code_run_groups(
     facts: tuple[DashboardWorkActivityItem, ...],
     index: ReceiptCodeRunIndex | None,
+    *,
+    code_run: Callable[[str], Awaitable[CodeRunFact]],
     position_of: Callable[[MessageId], Awaitable[LogPosition | None]],
 ) -> tuple[tuple[DashboardWorkActivityItem, ...], dict[MessageId, int]]:
     """Resolve one CodeRun per interval between receipt facts."""
@@ -249,7 +92,8 @@ async def receipt_code_run_groups(
             # Equal wall times still order by committed source position.
             before = bisect_left(index.times, fact.recorded_at, lo=start, hi=end)
             while before < end:
-                source = await position_of(index.ordered[before].submitted_message_id)
+                tied = await code_run(str(index.ordered[before].code_run_id))
+                source = await position_of(tied.submitted_message_id)
                 if source is None or source >= fact.source_seq:
                     break
                 before += 1
@@ -258,7 +102,7 @@ async def receipt_code_run_groups(
         last_index = end - 1 - int(stop == end - 1)
         count = end - start - int(stop is not None and start <= stop < end)
         if count > 0 and groups:
-            first = index.ordered[first_index]
+            first = await code_run(str(index.ordered[first_index].code_run_id))
             position = await position_of(first.submitted_message_id)
             if position is not None:
                 wake = (

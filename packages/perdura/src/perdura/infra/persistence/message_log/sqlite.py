@@ -38,12 +38,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_work_history import (
-    ReceiptWorkHistory,
-    receipt_work_facts,
-    receipt_work_names,
-)
 from perdura.infra.persistence.instance.store_layout import store_resources_root
 from perdura.infra.persistence.message_log.store_publication import (
     MessageLogStoreAlreadyExists,
@@ -62,7 +56,6 @@ from perdura.kernel.context.change_views import (
 from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_KINDS,
     CONTEXT_HISTORY_PARTITIONS,
-    assemble_context_state,
 )
 from perdura.kernel.context.inference_prompt_record import (
     INFERENCE_PROMPT_RECORDED,
@@ -74,11 +67,9 @@ from perdura.kernel.context.message_migrations import (
     may_be_retired_fact,
 )
 from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_STEP,
     CONTEXT_STEP_PROMPT,
 )
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
@@ -183,16 +174,7 @@ from .operation import (
 from .payload_bytes import encode_payload_bytes
 from .prompt_reference import referencing_payload
 from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
-from .receipt_work import (
-    ReceiptBucketUpdate,
-    changed_receipt_buckets,
-    read_receipt_buckets_on,
-    read_receipt_work_on,
-    rebuild_receipt_buckets,
-    write_receipt_buckets_on,
-    write_receipt_work_on,
-)
-from .record_payload import pack_record_payload, unpack_record_payload
+from .record_payload import pack_record_payload
 from .result_blobs import RESULT_BODY_PARTITIONS
 from .result_bodies import compacted_result_payload, publish_result_body
 from .run_configuration import read_run_configuration
@@ -286,8 +268,6 @@ class _AttemptOutcome(BaseModel):
 
     receipt: AppendReceipt
     commit_pending: bool
-    receipt_work: ReceiptWorkHistory | None = None
-    receipt_buckets: ReceiptBucketUpdate = ReceiptBucketUpdate()
 
 
 class _StoredCommitFacts(BaseModel):
@@ -430,9 +410,6 @@ class SQLiteMessageLog:
         self._closing = False
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
-        self._receipt_position = LogPosition(0)
-        self._receipt_work = ReceiptWorkHistory()
-        self._receipt_buckets = ReceiptBuckets()
 
     def _require_open(self, location: str) -> None:
         if self._closing or self._closed:
@@ -605,8 +582,6 @@ class SQLiteMessageLog:
             if validate_history:
                 await message_log._validate_typed_history()
             materialization = await message_log._admit_owner()
-            # Receipts of a store of rows are summed from its rows.
-            keeps_receipt_totals = materialization is not None
             if not retain_state:
                 materialization = None
             with translate_sqlite_errors(
@@ -614,8 +589,6 @@ class SQLiteMessageLog:
                 path=resolved_path,
             ):
                 await initialize_auxiliary_storage(connection, path=resolved_path)
-            if keeps_receipt_totals:
-                await message_log.rebuild_receipt_work_if_needed()
         except BaseException as failure:
             await shielded_close_after_failure(connection, failure)
             raise
@@ -876,12 +849,6 @@ class SQLiteMessageLog:
                 await shielded_close_after_failure(connection, failure)
             raise
 
-    async def read_receipt_work(
-        self, through: LogPosition
-    ) -> ReceiptWorkHistory | None:
-        async with self._locked("SQLiteMessageLog.read_receipt_work"):
-            return self._receipt_work if self._receipt_position <= through else None
-
     async def first_work_terminal_after(
         self, work_item_id: WorkItemId, *, after: LogPosition, through: LogPosition
     ) -> WorkTerminal | None:
@@ -930,107 +897,6 @@ class SQLiteMessageLog:
                 ),
             )
 
-    async def read_receipt_buckets(self, through: LogPosition) -> ReceiptBuckets | None:
-        async with self._locked("SQLiteMessageLog.read_receipt_buckets"):
-            return self._receipt_buckets if self._receipt_position <= through else None
-
-    async def rebuild_receipt_work_if_needed(self) -> None:
-        if self._scope is not MessageScope.CONTEXT:
-            raise ValueError("Receipt metadata belongs to a Context store")
-        async with self._operation("SQLiteMessageLog.rebuild_receipt_work_if_needed"):
-
-            def inputs(
-                connection: sqlite3.Connection,
-            ) -> tuple[
-                LogPosition,
-                tuple[LogPosition, ReceiptWorkHistory] | None,
-                ReceiptBuckets,
-            ]:
-                high_water = self._high_water_on(connection)
-                held = read_receipt_work_on(connection)
-                if held is None:
-                    return high_water, None, ReceiptBuckets()
-                step_position, buckets = read_receipt_buckets_on(connection)
-                count = connection.execute(
-                    "SELECT count(*), max(ordinal) FROM actor_state_record "
-                    "WHERE partition = ? AND record_key >= ? AND record_key < ?",
-                    (
-                        CONTEXT_STEP.partition.value,
-                        f"{CONTEXT_STEP.kind}\0",
-                        f"{CONTEXT_STEP.kind}\x01",
-                    ),
-                ).fetchone()
-                if buckets.settled_count != count[0]:
-                    live = connection.execute(
-                        "SELECT payload_json FROM actor_state_record "
-                        "WHERE partition = ? AND ordinal = ?",
-                        (CONTEXT_STEP.partition.value, count[1]),
-                    ).fetchone()
-                    if live is not None and (
-                        json.loads(unpack_record_payload(live[0])).get("terminal_at")
-                        is not None
-                    ):
-                        live = None
-                    if live is None or buckets.settled_count != count[0] - 1:
-                        return high_water, None, ReceiptBuckets()
-                return high_water, (max(held[0], step_position), held[1]), buckets
-
-            high_water, held, kept = await run_on_connection_thread(
-                self._connection, inputs
-            )
-            if held is not None:
-                self._receipt_position, self._receipt_work = held
-                self._receipt_buckets = kept
-                return
-        if high_water == 0:
-            return
-        state = assemble_context_state(await self.read_complete_state())
-        if state.log_position != high_water:
-            raise ConcurrentWriterDetected(
-                expected_position=state.log_position, actual_position=high_water
-            )
-        buckets = rebuild_receipt_buckets(state)
-        facts = []
-        for name in receipt_work_names():
-            before = None
-            while True:
-                page = await self.read_named_before_time(
-                    name,
-                    high_water=high_water,
-                    before=before,
-                    not_before=None,
-                    limit=256,
-                )
-                facts.extend(
-                    fact
-                    for position, _, message in page
-                    for fact in receipt_work_facts(position, message)
-                )
-                if len(page) < 256:
-                    break
-                position, _, message = page[-1]
-                before = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
-        facts.sort(key=lambda fact: fact[0])
-        history = ReceiptWorkHistory().with_facts(facts)
-        async with self._operation("SQLiteMessageLog.rebuild_receipt_work_if_needed"):
-
-            def publish(connection: sqlite3.Connection) -> None:
-                with connection:
-                    connection.execute("BEGIN IMMEDIATE")
-                    if self._high_water_on(connection) != high_water:
-                        raise ConcurrentWriterDetected(
-                            expected_position=high_water,
-                            actual_position=self._high_water_on(connection),
-                        )
-                    connection.execute("DROP TABLE IF EXISTS receipt_step")
-                    write_receipt_buckets_on(connection, high_water, buckets)
-                    write_receipt_work_on(connection, high_water, history)
-
-            await run_on_connection_thread(self._connection, publish)
-            self._receipt_position = high_water
-            self._receipt_work = history
-            self._receipt_buckets = buckets.applied_to(ReceiptBuckets())
-
     async def validate_typed_history(self) -> None:
         """Validate every retained Message against the installed registry."""
 
@@ -1045,7 +911,6 @@ class SQLiteMessageLog:
         messages: tuple[Message, ...],
         state_plan: ActorStateCommitPlan,
         tombstones: tuple[MessageTombstone, ...] = (),
-        next_state: BaseModel | None = None,
     ) -> AppendReceipt:
         """Atomically commit one Message batch and its bounded current-state delta.
 
@@ -1056,11 +921,6 @@ class SQLiteMessageLog:
 
         _require_fingerprint(command_fingerprint)
         async with self._locked("SQLiteMessageLog.commit_batch"):
-            receipt_buckets = (
-                changed_receipt_buckets(next_state, state_plan, self._receipt_buckets)
-                if isinstance(next_state, ContextState)
-                else ReceiptBucketUpdate()
-            )
             receipt = await self._commit_with_retry_locked(
                 command_id,
                 partial(
@@ -1071,7 +931,6 @@ class SQLiteMessageLog:
                     messages=messages,
                     state_plan=state_plan,
                     tombstones=tombstones,
-                    receipt_buckets=receipt_buckets,
                 ),
             )
             if tombstones:
@@ -1833,17 +1692,6 @@ class SQLiteMessageLog:
         except BaseException as failure:
             await shielded_rollback_after_failure(self._connection, failure)
             raise
-        receipt_buckets = outcome.receipt_buckets
-        if (
-            outcome.receipt_work is not None
-            or receipt_buckets.rows
-            or receipt_buckets.replace
-        ):
-            self._receipt_position = outcome.receipt.last_position
-        if receipt_buckets.rows or receipt_buckets.replace:
-            self._receipt_buckets = receipt_buckets.applied_to(self._receipt_buckets)
-        if outcome.receipt_work is not None:
-            self._receipt_work = outcome.receipt_work
         return outcome.receipt
 
     def _attempt_on_connection(
@@ -1856,7 +1704,6 @@ class SQLiteMessageLog:
         messages: tuple[Message, ...],
         state_plan: ActorStateCommitPlan,
         tombstones: tuple[MessageTombstone, ...],
-        receipt_buckets: ReceiptBucketUpdate,
     ) -> _AttemptOutcome:
         """The whole commit transaction but its COMMIT, on the connection's thread.
 
@@ -1918,18 +1765,8 @@ class SQLiteMessageLog:
             facts,
             prompt_requests=_prompt_request_positions(messages, positions),
         )
-        receipt_work = None
         if self._scope is MessageScope.CONTEXT:
             self._write_work_terminals_on(connection, positions, messages)
-            work_facts = tuple(
-                fact
-                for position, message in zip(positions, messages, strict=True)
-                for fact in receipt_work_facts(position, message)
-            )
-            if work_facts:
-                receipt_work = self._receipt_work.with_facts(work_facts)
-                write_receipt_work_on(connection, positions[-1], receipt_work)
-            write_receipt_buckets_on(connection, positions[-1], receipt_buckets)
         self._write_tombstones_on(connection, tombstones)
         return _AttemptOutcome(
             receipt=AppendReceipt(
@@ -1938,8 +1775,6 @@ class SQLiteMessageLog:
                 message_ids=tuple(message.meta.id for message in messages),
             ),
             commit_pending=True,
-            receipt_work=receipt_work,
-            receipt_buckets=receipt_buckets,
         )
 
     def _write_tombstones_on(

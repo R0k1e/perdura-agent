@@ -21,11 +21,11 @@ failure counts until that Context next opens.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import partial
+from typing import Protocol
 
-from anyio import to_thread
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import (
     AttentionGroupView,
     AttentionKind,
@@ -39,26 +39,42 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.app.archived_code_runs import archived_code_run
 from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import code_run_facts
+from perdura.app.code_run_facts import code_run_fact
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
 from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     FAILED_REQUEST_FINISH_REASON,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
+    InferenceAdmission,
+    InferencePhase,
     InferenceTurnRecord,
+    code_run_source,
     inference_public_id,
 )
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    INFERENCE,
+    addressed_inference,
+    context_of,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.display_name import inference_displays
-from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.run.display_name import InferenceDisplays
+from perdura.primitive.identities import ContextId, InferenceAddress
 
-_UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
+_UNRECOVERED_PHASES = frozenset({InferencePhase.FAILED, InferencePhase.CANCELLED})
+
+
+class AttentionReadPort(ContextHistoryPort, Protocol):
+    def require_available(self, context_id: ContextId) -> None:
+        """Refuse, with the cause, a Context whose owner is known to have failed."""
+        ...
+
 
 type ContextOpenedAt = Callable[[ContextId], float | None]
 """When this Host run last opened a Context, or None while it has not."""
@@ -97,7 +113,7 @@ type _GroupKey = tuple[str, str, AttentionKind, str]
 
 
 async def build_attention_view(
-    runtime: ContextHistoryPort,
+    runtime: AttentionReadPort,
     *,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
     limit: int,
@@ -133,7 +149,15 @@ async def build_attention_view(
 
     for selected_context_id in selected_context_ids:
         try:
-            state = await runtime.snapshot(selected_context_id)
+            runtime.require_available(selected_context_id)
+            found, inference_id = await runtime.read(
+                selected_context_id,
+                partial(
+                    _context_occurrences,
+                    diagnostics=diagnostics,
+                    inference_id=inference_id,
+                ),
+            )
         except ContextRuntimeUnavailableError as error:
             # An owner that cannot open, or whose parent cannot, is itself
             # something to handle; it never hides every other Context.
@@ -154,14 +178,8 @@ async def build_attention_view(
                 )
             observed_context_ids.add(selected_context_id)
             continue
-        if inference_id is not None and context_id == selected_context_id:
-            inference_id = state.code_runs.canonical_inference_address(inference_id)
         observed_context_ids.add(selected_context_id)
-        occurrences.extend(
-            await to_thread.run_sync(
-                _context_occurrences, state, selected_context_id, diagnostics
-            )
-        )
+        occurrences.extend(found)
 
     if context_id is None and inference_id is None:
         occurrences.extend(_unclaimed_diagnostics(diagnostics, observed_context_ids))
@@ -193,43 +211,75 @@ def _still_true(
 
 
 def _context_occurrences(
-    state: ContextState,
-    context_id: ContextId,
+    rows: ContextRows,
+    *,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
-) -> list[_Occurrence]:
-    run_names = {
-        str(inference_public_id(admission.origin)): display.name
-        for admission, display in inference_displays(state)
-    }
-    facts = code_run_facts(state)
+    inference_id: InferenceAddress | None,
+) -> tuple[list[_Occurrence], InferenceAddress | None]:
+    """What this Context needs handled, and the shown address of `inference_id`."""
+
+    inferences = _Inferences(rows)
     occurrences = [
-        *_code_run_occurrences(state, facts, run_names=run_names),
-        *_inference_occurrences(state, run_names=run_names),
+        *_code_run_occurrences(rows, inferences),
+        *_inference_occurrences(rows, inferences),
+        *_diagnostic_occurrences(rows, inferences, diagnostics),
     ]
-    occurrences.extend(
-        _diagnostic_occurrences(
-            diagnostics,
-            context_id=context_id,
-            run_names=run_names,
-            run_phases={
-                run.inference_id: run.phase for run in inference_read_facts(state)
-            },
-            native_executions={
-                admission.origin.operation_id: inference_public_id(admission.origin)
-                for admission, _ in inference_displays(state)
-            },
-            numbers={str(fact.code_run_id): fact.number for fact in facts},
-        )
+    superseded = _superseded(rows, inferences)
+    selected = None if inference_id is None else inferences.at(inference_id)
+    return (
+        [
+            replace(occurrence, superseded=True)
+            if superseded(occurrence)
+            else occurrence
+            for occurrence in occurrences
+        ],
+        inference_id if selected is None else inference_public_id(selected.origin),
     )
-    superseded = _superseded(state, facts)
-    return [
-        replace(occurrence, superseded=True) if superseded(occurrence) else occurrence
-        for occurrence in occurrences
-    ]
+
+
+class _Inferences:
+    """The Inferences the failures of one Context name, each read once."""
+
+    def __init__(self, rows: RowReader) -> None:
+        self._rows = rows
+        self._displays = InferenceDisplays(rows)
+        self._held: dict[str, InferenceAdmission | None] = {}
+        self._names: dict[str, str] = {}
+
+    def at(self, address: InferenceAddress | None) -> InferenceAdmission | None:
+        if address is None:
+            return None
+        if address not in self._held:
+            self._held[address] = addressed_inference(self._rows, address)
+        return self._held[address]
+
+    def phase(self, address: InferenceAddress | None) -> InferencePhase | None:
+        admission = self.at(address)
+        lifecycle = None if admission is None else admission.lifecycle
+        return None if lifecycle is None else lifecycle.phase
+
+    def name(self, address: InferenceAddress | None) -> str | None:
+        admission = self.at(address)
+        if admission is None:
+            return None
+        identity = str(admission.origin.operation_id)
+        if identity not in self._names:
+            self._names[identity] = self._displays.of(admission).name
+        return self._names[identity]
+
+    def number(self, address: InferenceAddress) -> int | None:
+        """Where it stands in the order the Context admitted them."""
+
+        admission = self.at(address)
+        return (
+            None
+            if admission is None
+            else self._rows.number(INFERENCE, str(admission.origin.operation_id))
+        )
 
 
 def _superseded(
-    state: ContextState, facts: tuple[CodeRunFact, ...]
+    rows: RowReader, inferences: _Inferences
 ) -> Callable[[_Occurrence], bool]:
     """Whether a later Inference of this Context succeeded after an occurrence.
 
@@ -239,41 +289,61 @@ def _superseded(
     owns is superseded by one admitted after it; one without an Inference by
     one that completed after it.
     """
-    runs = inference_read_facts(state)
-    position = {run.inference_id: index for index, run in enumerate(runs)}
-    latest = {
-        fact.inference_id: fact
-        for fact in facts
-        if fact.inference_id is not None and fact.settled
-    }
-    succeeded: list[tuple[int, float | None]] = []
-    for index, run in enumerate(runs):
-        if run.phase is RunPhase.SUCCEEDED:
-            succeeded.append(
-                (index, None if run.settled_at is None else float(run.settled_at))
-            )
-            continue
-        fact = latest.get(run.inference_id)
-        if (
-            run.phase not in _UNRECOVERED_PHASES
-            and fact is not None
-            and fact.status is DashboardCodeRunStatus.SUCCEEDED
-        ):
-            succeeded.append((index, fact.settled_at))
-    last_success = max((index for index, _ in succeeded), default=-1)
-    last_completed = max((at for _, at in succeeded if at is not None), default=None)
+    last = _last_success(rows)
 
     def superseded(occurrence: _Occurrence) -> bool:
+        if last is None:
+            return False
+        number, completed_at = last
         if occurrence.inference_id is not None:
-            own = position.get(occurrence.inference_id)
-            return own is not None and own < last_success
+            own = inferences.number(occurrence.inference_id)
+            return own is not None and own < number
         return (
-            last_completed is not None
-            and occurrence.occurred_at is not None
-            and occurrence.occurred_at < last_completed
+            occurrence.occurred_at is not None and occurrence.occurred_at < completed_at
         )
 
     return superseded
+
+
+def _last_success(rows: RowReader) -> tuple[int, float] | None:
+    """The newest Inference that succeeded, and when it completed."""
+
+    before: int | None = None
+    while page := rows.page(
+        INFERENCE, RowPage(before=before, limit=1, newest_first=True)
+    ):
+        before, admission = page[0]
+        lifecycle = admission.lifecycle
+        if lifecycle is None or lifecycle.phase in _UNRECOVERED_PHASES:
+            continue
+        if (
+            lifecycle.phase is InferencePhase.SUCCEEDED
+            and lifecycle.settled_at is not None
+        ):
+            return before, float(lifecycle.settled_at)
+        for record, settlement in _newest_code_runs(
+            rows, str(admission.origin.operation_id)
+        ):
+            if settlement is None or record.settled_at is None:
+                continue
+            if settlement.outcome is CodeRunOutcome.SUCCEEDED:
+                return before, float(record.settled_at)
+            break
+    return None
+
+
+def _newest_code_runs(
+    rows: RowReader, source: str
+) -> Iterator[tuple[CodeRunRecord, CodeRunSettlement | None]]:
+    """The CodeRuns of one source, newest first, each with its end."""
+
+    before: int | None = None
+    while page := rows.page(
+        CODE_RUN_RECORD,
+        RowPage(lookup=("source", source), before=before, limit=1, newest_first=True),
+    ):
+        before, record = page[0]
+        yield record, rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
 
 
 def _recency(group: AttentionGroupView) -> tuple[float, int]:
@@ -370,59 +440,66 @@ def _worst_severity(members: list[_Occurrence]) -> RuntimeDiagnosticSeverity:
 
 
 def _outstanding_failures(
-    state: ContextState, facts: tuple[CodeRunFact, ...]
+    rows: RowReader, inferences: _Inferences
 ) -> tuple[CodeRunFact, ...]:
-    """The failed CodeRuns nothing of their own source recovered.
+    """The failed CodeRuns nothing of their own source recovered, by number.
 
-    Newest first: a CodeRun's source is its Inference, or the subscription
-    that submitted it.
+    A CodeRun's source is its Inference, or the subscription that submitted it.
     """
 
-    runs = {run.inference_id: run for run in inference_read_facts(state)}
-    recovered: set[str] = set()
+    sources = {
+        code_run_source(record)
+        for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
+        if (record := rows.get(CODE_RUN_RECORD, code_run_id)) is not None
+    }
     outstanding: list[CodeRunFact] = []
-    for fact in reversed(facts):
-        source = str(fact.inference_id or fact.subscription_id)
-        if fact.status is DashboardCodeRunStatus.SUCCEEDED:
-            recovered.add(source)
-        elif fact.failed and source not in recovered:
-            run = None if fact.inference_id is None else runs.get(fact.inference_id)
-            if run is None or not _succeeded_after(run, fact):
+    for source in sources:
+        for record, settlement in _newest_code_runs(rows, source):
+            if settlement is None:
+                continue
+            if settlement.outcome is CodeRunOutcome.SUCCEEDED:
+                break
+            fact = code_run_fact(rows, record)
+            if fact.failed and not _succeeded_after(
+                inferences.at(fact.inference_id), fact
+            ):
                 outstanding.append(fact)
-    return tuple(reversed(outstanding))
+    return tuple(sorted(outstanding, key=lambda fact: fact.number))
 
 
-def _succeeded_after(run: InferenceReadFacts, fact: CodeRunFact) -> bool:
+def _succeeded_after(admission: InferenceAdmission | None, fact: CodeRunFact) -> bool:
     # An Inference may end while its CodeRuns still run; it recovered only the
     # failures it could have read.
-    return run.phase is RunPhase.SUCCEEDED and (
-        run.settled_at is None
-        or fact.settled_at is None
-        or run.settled_at > fact.settled_at
+    lifecycle = None if admission is None else admission.lifecycle
+    return (
+        lifecycle is not None
+        and lifecycle.phase is InferencePhase.SUCCEEDED
+        and (
+            lifecycle.settled_at is None
+            or fact.settled_at is None
+            or lifecycle.settled_at > fact.settled_at
+        )
     )
 
 
 def _code_run_occurrences(
-    state: ContextState,
-    facts: tuple[CodeRunFact, ...],
-    *,
-    run_names: dict[str, str],
+    rows: RowReader, inferences: _Inferences
 ) -> list[_Occurrence]:
     found: list[_Occurrence] = []
-    for fact in _outstanding_failures(state, facts):
+    for fact in _outstanding_failures(rows, inferences):
         occurrence = _Occurrence(
             kind=AttentionKind.OPERATION_FAILURE,
             severity=RuntimeDiagnosticSeverity.ERROR,
             context_id=fact.context_id,
             inference_id=fact.inference_id,
-            inference_name=run_names.get(str(fact.inference_id)),
+            inference_name=inferences.name(fact.inference_id),
             subject="",
             summary="",
             occurred_at=fact.settled_at,
             code_run_number=fact.number,
             code_run_id=str(fact.code_run_id),
         )
-        archived = archived_code_run(state, str(fact.code_run_id))
+        archived = archived_code_run(rows, str(fact.code_run_id))
         if archived is not None:
             found.extend(_released_occurrences(archived, fact.turn, occurrence))
             continue
@@ -430,7 +507,7 @@ def _code_run_occurrences(
         # answers it.
         found.extend(
             replace(occurrence, subject=operation.name, summary=operation.error_summary)
-            for operation in stated_operations(state, fact)
+            for operation in stated_operations(rows, fact)
             if operation.error_summary is not None
         )
     return found
@@ -477,39 +554,31 @@ def _released_occurrences(
 
 
 def _inference_occurrences(
-    state: ContextState, *, run_names: dict[str, str]
+    rows: RowReader, inferences: _Inferences
 ) -> list[_Occurrence]:
     """The native Inferences that failed.
 
     A released build listed the failed Step of a Run, never the Run itself.
     """
 
-    released = {
-        inference_public_id(admission.origin)
-        for admission in state.code_runs.admissions
-        if admission.origin.run_id is not None
-    }
     found: list[_Occurrence] = []
-    for run in inference_read_facts(state):
-        inference_id = run.inference_id
-        error = run.error
-        if (
-            run.phase is not RunPhase.FAILED
-            or error is None
-            or inference_id in released
-        ):
+    for admission in rows.where(INFERENCE, "phase", InferencePhase.FAILED.value):
+        lifecycle = admission.lifecycle
+        error = None if lifecycle is None else lifecycle.failure
+        if lifecycle is None or error is None or admission.origin.run_id is not None:
             continue
+        inference_id = inference_public_id(admission.origin)
         failure = error.model_failure
         found.append(
             _Occurrence(
                 kind=AttentionKind.INFERENCE_ERROR,
                 severity=RuntimeDiagnosticSeverity.ERROR,
-                context_id=state.record.context_id,
+                context_id=admission.context_id,
                 inference_id=inference_id,
-                inference_name=run_names.get(str(inference_id)),
+                inference_name=inferences.name(inference_id),
                 subject=error.developer.summary,
                 summary=error.developer.summary,
-                occurred_at=run.settled_at,
+                occurred_at=lifecycle.settled_at,
                 code_run_number=None,
                 code_run_id=None,
                 error_category=error.category.value,
@@ -520,55 +589,52 @@ def _inference_occurrences(
     return found
 
 
-def _diagnostic_outstanding(
-    record: RuntimeDiagnosticRecord,
-    *,
-    inference_id: InferenceAddress | None,
-    run_phases: dict[InferenceAddress, RunPhase],
-) -> bool:
-    if record.severity is not RuntimeDiagnosticSeverity.ERROR:
-        return True
-    if inference_id is None:
-        return True
-    return run_phases.get(inference_id) is not RunPhase.SUCCEEDED
-
-
 def _diagnostic_occurrences(
+    rows: RowReader,
+    inferences: _Inferences,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
-    *,
-    context_id: ContextId,
-    run_names: dict[str, str],
-    run_phases: dict[InferenceAddress, RunPhase],
-    native_executions: dict[OperationId, InferenceAddress],
-    numbers: dict[str, int],
 ) -> list[_Occurrence]:
-    return [
-        _Occurrence(
-            kind=AttentionKind.DIAGNOSTIC,
-            severity=record.severity,
-            context_id=context_id,
-            inference_id=inference_id,
-            inference_name=run_names.get(str(inference_id)),
-            subject=record.code.value,
-            summary=record.summary,
-            occurred_at=record.occurred_at,
-            code_run_number=numbers.get(str(record.code_run_id)),
-            code_run_id=record.code_run_id,
-            diagnostic_code=record.code,
-            provider_code=_provider_code(record),
-        )
-        for record in diagnostics
-        if record.context_id == context_id
-        for inference_id in (
-            # An Inference's Operation names it under its public address.
-            record.inference_id
+    context_id = context_of(rows).context_id
+    found: list[_Occurrence] = []
+    for record in diagnostics:
+        if record.context_id != context_id:
+            continue
+        # An Inference's Operation names it under its public address.
+        ran = (
+            None
             if record.operation_id is None
-            else native_executions.get(record.operation_id, record.inference_id),
+            else rows.get(INFERENCE, str(record.operation_id))
         )
-        if _diagnostic_outstanding(
-            record, inference_id=inference_id, run_phases=run_phases
+        inference_id = (
+            record.inference_id if ran is None else inference_public_id(ran.origin)
         )
-    ]
+        if (
+            record.severity is RuntimeDiagnosticSeverity.ERROR
+            and inferences.phase(inference_id) is InferencePhase.SUCCEEDED
+        ):
+            continue
+        code_run = (
+            None
+            if record.code_run_id is None
+            else rows.get(CODE_RUN_RECORD, str(record.code_run_id))
+        )
+        found.append(
+            _Occurrence(
+                kind=AttentionKind.DIAGNOSTIC,
+                severity=record.severity,
+                context_id=context_id,
+                inference_id=inference_id,
+                inference_name=inferences.name(inference_id),
+                subject=record.code.value,
+                summary=record.summary,
+                occurred_at=record.occurred_at,
+                code_run_number=None if code_run is None else code_run.seq,
+                code_run_id=record.code_run_id,
+                diagnostic_code=record.code,
+                provider_code=_provider_code(record),
+            )
+        )
+    return found
 
 
 def _unclaimed_diagnostics(
@@ -605,4 +671,4 @@ def _provider_code(record: RuntimeDiagnosticRecord) -> ProviderErrorCode | None:
         return None
 
 
-__all__ = ["ContextOpenedAt", "build_attention_view"]
+__all__ = ["AttentionReadPort", "ContextOpenedAt", "build_attention_view"]

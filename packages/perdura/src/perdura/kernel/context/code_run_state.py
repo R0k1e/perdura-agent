@@ -691,10 +691,17 @@ class CodeRunFigures(BaseModel):
     inference_id: OperationId | None = None
     run_id: RunId | None = None
     turn_message_id: MessageId | None = None
+    claim_id: MessageId | None = None
     submitted_at: OccurredAt
     started_at: OccurredAt | None = None
     settled_at: OccurredAt | None = None
     work_item_ids: tuple[WorkItemId, ...] = ()
+
+
+def code_run_source(record: CodeRunRecord) -> str:
+    """Whose CodeRun it is: an Inference's, or the subscription's that ran it."""
+
+    return str(record.inference_id or record.subscription_id or "none")
 
 
 def code_run_public_execution_id(

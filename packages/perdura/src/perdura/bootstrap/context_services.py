@@ -396,7 +396,6 @@ def compose_context_services(
             result_queries=context_results,
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
-            read_operation=context_reads.read_operation,
             observers_stopped=observer_quarantine.reason,
             redact_failure=partial(redact_instance_text, host.instance_root),
             dashboard_seen=lambda: runtime.state.dashboard_seen,

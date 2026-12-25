@@ -1,12 +1,14 @@
 """Read activity from the authenticated operator's exact owning Context log."""
 
+from collections.abc import Callable
+
 from perdura.abi.notice.message_name import MessageName
 from perdura.app.application_boundary import BoundaryCallContext
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import (
     MessageLogCapabilityUnavailable,
@@ -36,12 +38,15 @@ class LocalContextActivityReads:
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         return await self._reads.directory(call)
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextNow:
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
         LocalOperatorContextReads.authorize_operator_call(call)
         async with self._coordinator.hold():
-            return await self._contexts.now(context_id)
+            return await self._contexts.read(context_id, question)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId

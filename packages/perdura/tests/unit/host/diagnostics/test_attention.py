@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from helpers.conversation_state import conversation_of
+from helpers.history_rows import HeldContexts
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -76,22 +77,6 @@ _RUN_NAMES = {
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-class _Runtime:
-    def __init__(self, state: ContextState) -> None:
-        self._state = state
-
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return (_CONTEXT_ID,)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        if context_id != _CONTEXT_ID:
-            raise AssertionError(f"unexpected context_id={context_id!r}")
-        return self._state
 
 
 _BASE = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
@@ -328,7 +313,7 @@ async def test_a_failed_call_of_a_failed_code_run_becomes_one_group() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert [group.model_dump(mode="json") for group in view] == [
@@ -378,7 +363,7 @@ async def test_a_failed_inference_states_why_it_stopped() -> None:
 
     # A released build never listed the Run itself.
     assert not await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     (admission,) = state.code_runs.admissions
@@ -400,7 +385,7 @@ async def test_a_failed_inference_states_why_it_stopped() -> None:
         }
     )
     (group,) = await build_attention_view(
-        _Runtime(native), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(native), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert group.kind is AttentionKind.INFERENCE_ERROR
@@ -418,7 +403,7 @@ async def test_a_released_step_without_a_failed_call_states_its_own_error() -> N
     )
 
     (group,) = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert group.kind is AttentionKind.CODE_RUN_ERROR
@@ -432,7 +417,7 @@ async def test_a_completed_step_needs_no_attention() -> None:
     state = _state((_step(0, terminal=_completed_step_terminal()),))
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert view == ()
@@ -451,7 +436,7 @@ async def test_completed_step_tool_failures_leave_attention() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert view == ()
@@ -498,7 +483,7 @@ async def test_repeated_failures_of_one_tool_collapse_into_one_counted_group() -
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert len(view) == 1
@@ -525,7 +510,7 @@ async def test_a_failed_step_with_tool_errors_is_one_tool_group() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert [group.kind for group in view] == [AttentionKind.OPERATION_FAILURE]
@@ -547,7 +532,7 @@ async def test_a_succeeded_run_drops_its_failed_step() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert view == ()
@@ -567,7 +552,7 @@ async def test_a_later_completed_step_clears_an_earlier_failure() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert view == ()
@@ -611,7 +596,7 @@ async def test_a_later_succeeded_run_makes_a_failure_history(later: RunPhase) ->
     )
 
     view = await build_attention_view(
-        _Runtime(state),
+        HeldContexts.of(state),
         host_runtime_id=_HOST_RUN,
         diagnostics=(diagnostic,),
         limit=50,
@@ -655,7 +640,7 @@ async def test_two_failing_tools_under_one_run_stay_two_groups() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert sorted(group.subject for group in view) == ["file.show", "shell.spawn"]
@@ -674,7 +659,10 @@ async def test_a_diagnostic_becomes_a_group_at_the_step_that_recorded_it() -> No
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(diagnostic,), limit=50
+        HeldContexts.of(state),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(diagnostic,),
+        limit=50,
     )
 
     assert len(view) == 1
@@ -699,7 +687,10 @@ async def test_a_run_level_diagnostic_is_stated_without_a_step() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(diagnostic,), limit=50
+        HeldContexts.of(state),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(diagnostic,),
+        limit=50,
     )
 
     assert len(view) == 1
@@ -725,7 +716,10 @@ async def test_an_error_diagnostic_on_a_succeeded_run_leaves_attention() -> None
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(diagnostic,), limit=50
+        HeldContexts.of(state),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(diagnostic,),
+        limit=50,
     )
 
     assert view == ()
@@ -744,7 +738,10 @@ async def test_a_diagnostic_owned_by_no_known_run_is_still_stated() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(diagnostic,), limit=50
+        HeldContexts.of(state),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(diagnostic,),
+        limit=50,
     )
 
     assert len(view) == 1
@@ -765,7 +762,7 @@ async def test_groups_are_newest_first_and_bounded_by_the_limit() -> None:
     state = _state(steps)
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=2
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=2
     )
 
     assert [group.subject for group in view] == ["failure-3", "failure-2"]
@@ -791,7 +788,7 @@ async def test_groups_sort_by_when_their_code_run_settled() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert [group.subject for group in view] == ["later", "earlier"]
@@ -818,7 +815,7 @@ async def test_narrowing_to_a_run_returns_only_that_runs_groups() -> None:
     )
 
     view = await build_attention_view(
-        _Runtime(state),
+        HeldContexts.of(state),
         host_runtime_id=_HOST_RUN,
         diagnostics=(),
         limit=50,
@@ -834,7 +831,7 @@ async def test_a_non_positive_limit_is_rejected_at_the_boundary() -> None:
 
     with pytest.raises(ValueError, match="limit must be >= 1"):
         await build_attention_view(
-            _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=0
+            HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=0
         )
 
 
@@ -869,7 +866,10 @@ async def test_grouping_preserves_every_occurrence(
     )
 
     view = await build_attention_view(
-        _Runtime(_state(steps)), host_runtime_id=_HOST_RUN, diagnostics=(), limit=500
+        HeldContexts.of(_state(steps)),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=(),
+        limit=500,
     )
 
     assert sum(group.occurrence_count for group in view) == len(failures)
@@ -893,13 +893,13 @@ async def test_a_host_level_diagnostic_counts_only_for_the_host_run_that_recorde
     }
 
     current = await build_attention_view(
-        _Runtime(state),
+        HeldContexts.of(state),
         host_runtime_id=_HOST_RUN,
         diagnostics=tuple(recorded.values()),
         limit=50,
     )
     without_host = await build_attention_view(
-        _Runtime(state),
+        HeldContexts.of(state),
         host_runtime_id=None,
         diagnostics=tuple(recorded.values()),
         limit=50,
@@ -924,7 +924,7 @@ async def test_a_residency_failure_counts_until_its_context_opens() -> None:
 
     def read(opened_at: float | None):
         return build_attention_view(
-            _Runtime(state),
+            HeldContexts.of(state),
             host_runtime_id=_HOST_RUN,
             context_opened_at=lambda _context_id: opened_at,
             diagnostics=(failure,),

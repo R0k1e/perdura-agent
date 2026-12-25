@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from perdura.abi.notice.message import (
     Message,
@@ -40,10 +40,6 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from returns.result import Result
 
 type DomainCommandResult = tuple[AppendReceipt, CommittedDomainBatch | None]
-
-
-class _ContextCommitArguments(TypedDict, total=False):
-    next_state: BaseModel
 
 
 class DomainCommandError(RuntimeError):
@@ -362,9 +358,6 @@ async def _process_domain_command[StateT: BaseModel](
         installed_state,
         resulting_position=resulting_position,
     )
-    context_arguments: _ContextCommitArguments = (
-        {"next_state": installed_state} if message_scope is MessageScope.CONTEXT else {}
-    )
     receipt = await message_log.commit_batch(
         command_id=validated_command.command_id,
         command_name=validated_command.name,
@@ -374,7 +367,6 @@ async def _process_domain_command[StateT: BaseModel](
         messages=tuple(message for _position, _version, message in committed_frames),
         state_plan=state_plan,
         tombstones=tombstones,
-        **context_arguments,
     )
     if receipt.last_position != resulting_position:
         raise RuntimeError(

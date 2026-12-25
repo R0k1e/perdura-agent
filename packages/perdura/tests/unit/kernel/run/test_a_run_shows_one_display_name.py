@@ -6,21 +6,37 @@ import hashlib
 import json
 
 from helpers.communication_state import with_messages
+from helpers.history_rows import HeldRows
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.upgraded_history import upgraded_state
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
-from perdura.kernel.run.display_name import RunDisplay, inference_displays
+from perdura.kernel.run.display_name import InferenceDisplays, RunDisplay
 from perdura.kernel.run.models import RunRecord
+
+
+def _displays(state: ContextState) -> tuple[tuple[InferenceAdmission, RunDisplay], ...]:
+    """Every Inference of the Context, oldest first, as its pages name it."""
+
+    def named(
+        rows: ContextRows,
+    ) -> tuple[tuple[InferenceAdmission, RunDisplay], ...]:
+        displays = InferenceDisplays(rows)
+        return tuple((item, displays.of(item)) for item in rows.all(INFERENCE))
+
+    return HeldRows.of(state).ask(named)
 
 
 def _shown(state: ContextState, run: RunRecord) -> RunDisplay:
     """How the Context shows this Run once the upgrade converted it."""
 
-    ((_, display),) = inference_displays(
+    ((_, display),) = _displays(
         upgraded_state(state.model_copy(update={"runs": (run,)}))
     )
     return display
@@ -103,7 +119,7 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
 
 def test_a_long_personal_history_keeps_its_recorded_names_and_excerpts() -> None:
     state = personal_run_naming_history(runs=2_000).state
-    displays = tuple(inference_displays(upgraded_state(state)))
+    displays = _displays(upgraded_state(state))
     rows = [
         (
             admission.origin.run_id,

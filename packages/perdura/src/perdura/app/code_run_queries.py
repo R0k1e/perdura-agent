@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
-from anyio import to_thread
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.app.application_boundary import (
@@ -18,12 +16,10 @@ from perdura.app.application_boundary import (
 from perdura.app.archived_code_runs import (
     archived_code_run,
     archived_detail,
-    archived_reply,
 )
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
     code_run_fact,
-    inference_code_runs,
     require_code_run,
     require_inference,
 )
@@ -63,6 +59,7 @@ from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     encode_message_log_cursor,
 )
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
@@ -72,15 +69,18 @@ from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
     InferenceAdmission,
     InferenceTurnRecord,
+    inference_public_id,
     inference_turn_public_id,
 )
 from perdura.kernel.context.inference_prompt_record import (
     INFERENCE_PROMPT_RECORDED,
     InferencePromptRecorded,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD, TURN, latest
 from perdura.kernel.execution.usage import turn_calls, turn_duration_ms
 from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
+from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -97,9 +97,12 @@ _REQUEST_SCAN = 50
 
 
 class CodeRunReadPort(Protocol):
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT: ...
 
     async def messages(
         self,
@@ -144,9 +147,12 @@ class CodeRunQueries:
     ) -> Result[DashboardCodeRunPage, BoundaryError]:
         async def read() -> DashboardCodeRunPage:
             _require_limit(limit)
-            state = await self._port.snapshot(call, context_id)
-            return await to_thread.run_sync(
-                partial(_code_run_page, state, inference_id, after, limit)
+            return await self._port.read(
+                call,
+                context_id,
+                partial(
+                    _code_run_page, inference_id=inference_id, after=after, limit=limit
+                ),
             )
 
         return await boundary_result(read)
@@ -155,11 +161,25 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
     ) -> Result[DashboardCodeRunDetailView, BoundaryError]:
         async def read() -> DashboardCodeRunDetailView:
-            state = await self._port.snapshot(call, context_id)
-            fact = require_code_run(state, code_run_id)
-            view = code_run_view(state, fact)
-            cursor = encode_message_log_cursor(state.log_position)
-            archived = archived_code_run(state, code_run_id)
+            def shown(
+                rows: ContextRows,
+            ) -> tuple[
+                CodeRunFact,
+                DashboardCodeRunView,
+                ArchivedCodeRun | None,
+                MessageLogCursor,
+            ]:
+                fact = require_code_run(rows, code_run_id)
+                return (
+                    fact,
+                    code_run_view(rows, fact),
+                    archived_code_run(rows, code_run_id),
+                    encode_message_log_cursor(rows.position),
+                )
+
+            fact, view, archived, cursor = await self._port.read(
+                call, context_id, shown
+            )
             if archived is not None:
                 return archived_detail(
                     archived, view, cursor=cursor, observed_at=self._clock()
@@ -188,8 +208,9 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
     ) -> Result[DashboardCodeRunPromptView, BoundaryError]:
         async def read() -> DashboardCodeRunPromptView:
-            state = await self._port.snapshot(call, context_id)
-            fact = require_code_run(state, code_run_id)
+            fact = await self._port.read(
+                call, context_id, lambda rows: require_code_run(rows, code_run_id)
+            )
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
@@ -227,22 +248,21 @@ class CodeRunQueries:
     ) -> Result[DashboardInferenceRequestPage, BoundaryError]:
         async def read() -> DashboardInferenceRequestPage:
             _require_limit(limit)
-            state = await self._port.snapshot(call, context_id)
-            address = state.code_runs.canonical_inference_address(inference_id)
-            admission = require_inference(state, address)
+            position, admission = await self._port.read(
+                call,
+                context_id,
+                lambda rows: (rows.position, require_inference(rows, inference_id)),
+            )
             lifecycle = admission.lifecycle
             settled_at = None if lifecycle is None else lifecycle.settled_at
             key = None
             if before is not None:
-                position, _, message = await self._request(
-                    call, context_id, before, admission
-                )
-                key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
+                key = _key(await self._request(call, context_id, before, admission))
             elif settled_at is not None:
                 # Later requests belong to later Inferences.
                 key = MessageTimeKey(
                     occurred_at=OccurredAt(float(settled_at) + _NAMING_GRACE_SECONDS),
-                    sequence=LogPosition(max(1, int(state.log_position))),
+                    sequence=LogPosition(max(1, int(position))),
                 )
             refs: list[DashboardInferenceRequestRef] = []
             while len(refs) <= limit:
@@ -250,7 +270,7 @@ class CodeRunQueries:
                     call,
                     context_id,
                     INFERENCE_PROMPT_RECORDED,
-                    high_water=state.log_position,
+                    high_water=position,
                     before=key,
                     not_before=admission.admitted_at,
                     limit=_REQUEST_SCAN,
@@ -262,11 +282,10 @@ class CodeRunQueries:
                 )
                 if len(page) < _REQUEST_SCAN:
                     break
-                position, _, message = page[-1]
-                key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
+                key = _key(page[-1])
             return DashboardInferenceRequestPage(
                 context_id=context_id,
-                inference_id=address,
+                inference_id=inference_public_id(admission.origin),
                 items=tuple(refs[:limit]),
                 next_before=refs[limit - 1].request_id if len(refs) > limit else None,
             )
@@ -281,12 +300,12 @@ class CodeRunQueries:
         request_id: MessageId,
     ) -> Result[DashboardInferenceRequestView, BoundaryError]:
         async def read() -> DashboardInferenceRequestView:
-            state = await self._port.snapshot(call, context_id)
-            address = state.code_runs.canonical_inference_address(inference_id)
-            admission = require_inference(state, address)
+            admission = await self._port.read(
+                call, context_id, lambda rows: require_inference(rows, inference_id)
+            )
             return request_view(
                 await self._request(call, context_id, request_id, admission),
-                inference_id=address,
+                inference_id=inference_public_id(admission.origin),
             )
 
         return await boundary_result(read)
@@ -313,9 +332,8 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> Result[DashboardNamespaceView, BoundaryError]:
         async def read() -> DashboardNamespaceView:
-            state = await self._port.snapshot(call, context_id)
-            return await to_thread.run_sync(
-                partial(namespace_view, state, self._clock())
+            return await self._port.read(
+                call, context_id, partial(namespace_view, observed_at=self._clock())
             )
 
         return await boundary_result(read)
@@ -331,94 +349,131 @@ class CodeRunQueries:
     ) -> Result[DashboardInferenceTurnPage, BoundaryError]:
         async def read() -> DashboardInferenceTurnPage:
             _require_limit(limit)
-            state = await self._port.snapshot(call, context_id)
-            address = state.code_runs.canonical_inference_address(inference_id)
-            admission = require_inference(state, address)
-            recorded = state.code_runs.turns_for_inference(
-                admission.origin.operation_id
-            )
-            turns = tuple(_turn_view(state, turn) for turn in recorded)
-            start = bisect_right(
-                turns, -1 if after is None else after, key=lambda item: item.turn
-            )
-            page = await self._with_text(
+            shown = await self._port.read(
                 call,
                 context_id,
-                recorded[start : start + limit],
-                turns[start : start + limit],
+                partial(
+                    _turn_page, inference_id=inference_id, after=after, limit=limit
+                ),
             )
-            return DashboardInferenceTurnPage(
-                context_id=context_id,
-                inference_id=address,
-                cursor=encode_message_log_cursor(state.log_position),
-                observed_at=self._clock(),
-                items=page,
-                next_after=page[-1].turn if start + len(page) < len(turns) else None,
+            return shown.page.model_copy(
+                update={
+                    "observed_at": self._clock(),
+                    "items": await self._with_text(call, context_id, shown),
+                }
             )
 
         return await boundary_result(read)
 
     async def _with_text(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        recorded: tuple[InferenceTurnRecord, ...],
-        views: tuple[DashboardInferenceTurnView, ...],
+        self, call: BoundaryCallContext, context_id: ContextId, shown: _TurnsShown
     ) -> tuple[DashboardInferenceTurnView, ...]:
-        state = await self._port.snapshot(call, context_id)
-        # The model answer of a CodeRun a released build ran is archived.
-        archived = {
-            turn.message_id: archived_reply(state, turn.code_run_id)
-            for turn in recorded
-            if turn.code_run_id is not None
-            and archived_code_run(state, str(turn.code_run_id)) is not None
-        }
         messages = await self._port.messages(
             call,
             context_id,
             tuple(
-                turn.message_id for turn in recorded if turn.message_id not in archived
+                message_id
+                for message_id in shown.message_ids
+                if message_id not in shown.archived
             ),
         )
         return tuple(
             view.model_copy(
                 update={
-                    "text": archived[turn.message_id]
-                    if turn.message_id in archived
-                    else _turn_text(messages[turn.message_id])
+                    "text": shown.archived[message_id]
+                    if message_id in shown.archived
+                    else _turn_text(messages[message_id])
                 }
             )
-            for turn, view in zip(recorded, views, strict=True)
+            for message_id, view in zip(
+                shown.message_ids, shown.page.items, strict=True
+            )
         )
 
 
+class _TurnsShown(NamedTuple):
+    """One page of turns, before the texts the log holds are added."""
+
+    page: DashboardInferenceTurnPage
+    message_ids: tuple[MessageId, ...]
+    # The model answer of a CodeRun a released build ran is archived.
+    archived: dict[MessageId, str | None]
+
+
+def _turn_page(
+    rows: ContextRows, *, inference_id: InferenceAddress, after: int | None, limit: int
+) -> _TurnsShown:
+    origin = require_inference(rows, inference_id).origin
+    recorded = [
+        turn
+        for turn in rows.where(TURN, "inference", str(origin.operation_id))
+        if after is None or turn.turn > after
+    ]
+    turns = recorded[:limit]
+    archived: dict[MessageId, str | None] = {}
+    for turn in turns:
+        kept = (
+            None
+            if turn.code_run_id is None
+            else archived_code_run(rows, str(turn.code_run_id))
+        )
+        if kept is not None:
+            archived[turn.message_id] = (kept.reply or "").strip() or None
+    return _TurnsShown(
+        DashboardInferenceTurnPage(
+            context_id=rows.context.context_id,
+            inference_id=inference_public_id(origin),
+            cursor=encode_message_log_cursor(rows.position),
+            observed_at=OccurredAt(0),
+            items=tuple(_turn_view(rows, turn) for turn in turns),
+            next_after=turns[-1].turn if len(recorded) > limit else None,
+        ),
+        tuple(turn.message_id for turn in turns),
+        archived,
+    )
+
+
 def _code_run_page(
-    state: ContextState,
+    rows: ContextRows,
+    *,
     inference_id: InferenceAddress | None,
     after: int | None,
     limit: int,
 ) -> DashboardCodeRunPage:
-    floor = -1 if after is None else after
     if inference_id is None:
-        records = state.code_runs.records
-        start = bisect_right(records, floor, key=lambda record: record.seq)
-        selected = tuple(
-            code_run_fact(state, record) for record in records[start : start + limit]
-        )
-        total = len(records)
+        lookup = None
+        newest = latest(rows, CODE_RUN_RECORD)
+        # Numbers begin at 0 and no CodeRun is ever removed.
+        total = 0 if newest is None else newest.seq + 1
     else:
-        inference_id = state.code_runs.canonical_inference_address(inference_id)
-        facts = inference_code_runs(state, inference_id)
-        start = bisect_right(facts, floor, key=lambda fact: fact.number)
-        selected = facts[start : start + limit]
-        total = len(facts)
-    return DashboardCodeRunPage(
-        context_id=state.record.context_id,
-        inference_id=inference_id,
-        items=tuple(code_run_view(state, fact) for fact in selected),
-        total=total,
-        next_after=selected[-1].number if start + len(selected) < total else None,
+        origin = require_inference(rows, inference_id).origin
+        inference_id = inference_public_id(origin)
+        lookup = ("inference", str(origin.operation_id))
+        total = rows.count(CODE_RUN_RECORD, *lookup)
+    start = None
+    if after is not None:
+        begun = rows.keys(CODE_RUN_RECORD, "number", str(after))
+        start = begun[0][0] if begun else None
+    page = (
+        ()
+        if after is not None and after >= 0 and start is None
+        else rows.page(
+            CODE_RUN_RECORD, RowPage(lookup=lookup, after=start, limit=limit + 1)
+        )
     )
+    shown = tuple(code_run_fact(rows, record) for _number, record in page[:limit])
+    return DashboardCodeRunPage(
+        context_id=rows.context.context_id,
+        inference_id=inference_id,
+        items=tuple(code_run_view(rows, fact) for fact in shown),
+        total=total,
+        next_after=shown[-1].number if len(page) > limit else None,
+    )
+
+
+def _key(positioned: PositionedMessage) -> MessageTimeKey:
+    position, _, message = positioned
+    return MessageTimeKey(occurred_at=message.meta.at, sequence=position)
 
 
 def _tail(text: str) -> DashboardTextOutputView | None:
@@ -471,7 +526,7 @@ def _request_owned_by(
 
 
 def _turn_view(
-    state: ContextState, turn: InferenceTurnRecord
+    rows: ContextRows, turn: InferenceTurnRecord
 ) -> DashboardInferenceTurnView:
     return DashboardInferenceTurnView(
         turn=turn.turn,
@@ -484,7 +539,7 @@ def _turn_view(
         code_run=None
         if turn.code_run_id is None
         else DashboardCodeRunRef(
-            context_id=state.record.context_id,
+            context_id=rows.context.context_id,
             inference_id=inference_turn_public_id(turn),
             code_run_id=DashboardCodeRunId(str(turn.code_run_id)),
         ),

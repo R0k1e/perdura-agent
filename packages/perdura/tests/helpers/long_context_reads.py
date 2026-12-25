@@ -1,6 +1,6 @@
 """Count persisted reads beneath the existing native query protocols."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from perdura.abi.notice.message import Message
@@ -24,6 +24,8 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
 )
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import PositionedMessage
@@ -39,7 +41,8 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
-from helpers.dashboard_queries import StateReceipts
+from helpers.dashboard_queries import StateRows
+from helpers.history_rows import HeldRows
 from helpers.long_context_history import MODEL_ID, LongContext
 
 
@@ -54,7 +57,7 @@ def call_context() -> BoundaryCallContext:
 
 
 @dataclass
-class LongContextStepReads(StateReceipts):
+class LongContextStepReads(StateRows):
     fixture: LongContext
     snapshots: int = 0
     message_reads: list[MessageId] = field(default_factory=list)
@@ -70,13 +73,6 @@ class LongContextStepReads(StateReceipts):
         self.require_owner(context_id)
         self.snapshots += 1
         return self.fixture.state
-
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        self.require_owner(context_id)
-        self.snapshots += 1
-        return self.fixture.state.current_view()
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -112,13 +108,13 @@ class LongContextStepReads(StateReceipts):
     async def applications(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
+        state: ContextNow,
         run_id: RunId | None = None,
     ) -> tuple[DashboardContextApplicationView, ...]:
         raise AssertionError("A Run list does not read application assets")
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
         raise AssertionError("A Run list does not read interactions")
 
@@ -135,14 +131,16 @@ class LongContextObservabilityReads:
     diagnostic_reads: int = 0
     records: tuple[RuntimeDiagnosticRecord, ...] = ()
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
+    def __post_init__(self) -> None:
+        self.held = HeldRows.of(self.fixture.state)
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
         if context_id != self.fixture.state.record.context_id:
             raise LookupError("Unknown Context")
         self.snapshots += 1
-        return self.fixture.state
+        return self.held.ask(question)
 
     def model_identity(self, model_id: str) -> tuple[str, str]:
         return ("openai", "gpt-recorded") if model_id == MODEL_ID else ("", model_id)

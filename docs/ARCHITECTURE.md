@@ -455,12 +455,12 @@ on the person and unanswered cards; the workspace header shows its
 instructions; the subtask tree is the delegations linked by `parent`. Home
 groups current state and pending decisions by workspace. Receipts reads Work
 items by recorded dates across workspaces, and a workspace's Overview reads
-its own Work items. Dated reads use kept Context receipt facts and the usage
-buckets, which record tokens, cost and time per Inference and CodeRun. Channel read positions
+its own Work items. Dated reads sum the tokens, cost and time that the rows of
+each Inference turn and CodeRun state. Channel read positions
 track unread messages, and viewed result and receipt versions track unread
 deliveries. Activity exposes paged records and Inference, CodeRun and Operation references.
 Search groups workspaces, Work items, the person's conversations with an
-Agent and files, newest first, from current state and kept receipt facts; it
+Agent and files, newest first, from the rows of each Context; it
 reads no history. A workspace it cannot read is listed with what is known:
 still being created, or the owner that cannot serve and its typed cause.
 Personal's conversation keeps each delegation to a workspace that cannot be

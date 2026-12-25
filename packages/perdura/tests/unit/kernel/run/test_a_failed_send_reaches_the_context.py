@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.communication_state import with_messages
-from helpers.dashboard_queries import StateReceipts, dashboard_queries
+from helpers.dashboard_queries import StateRows, dashboard_queries
 from helpers.long_context_reads import call_context
 from helpers.native_work import CONTEXT_ID, SOURCE, folded, opened_context
 from helpers.outbound_sends import outbound_send, outbound_sends
@@ -123,7 +123,7 @@ def _fail(state: ContextState) -> ContextState:
 
 
 async def _alerts(state):
-    class Reads(StateReceipts):
+    class Reads(StateRows):
         async def directory(self, call):
             return SimpleNamespace(
                 entries=(
@@ -133,9 +133,6 @@ async def _alerts(state):
                     ),
                 )
             )
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
 
         async def snapshot(self, call, owner):
             assert owner == state.record.context_id

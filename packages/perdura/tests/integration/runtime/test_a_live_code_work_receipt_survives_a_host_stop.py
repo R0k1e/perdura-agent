@@ -6,7 +6,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_definitions import context_message_registry
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -14,14 +13,8 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.app.context_receipt_period import ReceiptPeriodFacts
-from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.code_run_state import CodeRunId
-from perdura.kernel.context.current_state import assemble_current_context_state
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.primitive.identities import ContextId, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
@@ -96,25 +89,6 @@ async def test_a_live_code_receipt_is_readable_after_its_host_is_killed(
     work = _RunningWork.model_validate_json(
         await kill_host_at_cut(_stop_while_code_works, root, "work-started")
     )
-
-    store = await SQLiteMessageLog.open(
-        context_store_path(root, work.context_id),
-        definitions=context_message_registry(),
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(work.context_id)),
-    )
-    try:
-        current = assemble_current_context_state(await store.read_current_state())
-        kept = await store.read_receipt_buckets(current.log_position)
-        assert kept is not None
-        period = ReceiptPeriodFacts.from_state(current, kept)
-        assert period.work_code_run_bounds[work.work_item_id] == (
-            str(work.code_run_id),
-            str(work.code_run_id),
-        )
-        assert current.work.get(work.work_item_id).phase is WorkPhase.ACTIVE
-    finally:
-        await store.close()
 
     reopened = create_test_http_app(root)
     async with reopened.router.lifespan_context(reopened):
