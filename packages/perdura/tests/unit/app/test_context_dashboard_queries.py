@@ -1,5 +1,7 @@
 """Native navigation reads retain exact ownership and unavailable sources."""
 
+import gc
+import weakref
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -8,6 +10,7 @@ from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.dashboard_queries import StateRows, dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
+from helpers.history_rows import HeldRows
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.upgraded_history import upgraded_state
 from helpers.work_result_facts import recorded_result
@@ -1021,6 +1024,34 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.directory(call())
+
+
+@pytest.mark.anyio
+async def test_a_dropped_history_is_freed_after_one_more_read():
+    """A history given back at the same log position is not kept by any page."""
+
+    class DroppingPort(ReadPort):
+        def __init__(self) -> None:
+            super().__init__()
+            self.given: list[weakref.ref[HeldRows]] = []
+
+        async def read(self, call, context_id, question):
+            held = HeldRows.of(await self.snapshot(call, context_id))
+            self.given.append(weakref.ref(held))
+            return held.ask(question)
+
+    port = DroppingPort()
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10))
+    first = await queries.directory(call())
+    await queries.attention(call())
+    earlier = tuple(port.given)
+    assert earlier
+    port.title = "Title after the history was dropped"
+    again = await queries.directory(call())
+    assert again.items[0].cursor == first.items[0].cursor
+    assert again.items[0].title == "Title after the history was dropped"
+    gc.collect()
+    assert [held for held in earlier if held() is not None] == []
 
 
 @pytest.mark.anyio
