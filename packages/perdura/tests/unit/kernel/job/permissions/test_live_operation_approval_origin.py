@@ -271,7 +271,7 @@ async def test_stopped_expired_or_forged_source_cannot_mint_a_card(
     assert await _cards(context) == ()
 
 
-async def test_a_fully_retained_second_operation_links_every_card_across_restart(
+async def test_a_second_operation_keeps_its_own_card_across_restart(
     context: CodeCallContext, tmp_path: Path
 ) -> None:
     first_call, first_executor = await _held_call(context)
@@ -285,40 +285,40 @@ async def test_a_fully_retained_second_operation_links_every_card_across_restart
     second, executor = await _held_call(context)
     with pytest.raises(PermissionRequiredError) as refused:
         await _require(context, executor, _external(), reason="Use the external file")
+    (own_card,) = refused.value.request_message_ids
+    assert own_card != card_id
     noted = await context.held.call(second)
     assert noted.phase is OperationPhase.REQUEST_COMMITTED
     assert noted.authorization is not None
     assert noted.authorization.state is OperationAuthorizationState.AWAITING
-    assert noted.authorization.request_message_ids == (card_id,)
-    assert refused.value.request_message_ids == (card_id,)
-    assert len(await _cards(context)) == 1
+    assert noted.authorization.request_message_ids == (own_card,)
+    assert len(await _cards(context)) == 2
     context.held = await context.held.reopened(tmp_path / "domain.db")
     restored = await context.held.call(second)
-    assert restored.authorization.request_message_ids == (card_id,)
+    assert restored.authorization.request_message_ids == (own_card,)
     executor = context.executor(restored)
     committed = len(context.commands)
     with pytest.raises(PermissionRequiredError) as retried:
         await _require(context, executor, _external(), reason="Use the external file")
-    assert retried.value.request_message_ids == (card_id,)
+    assert retried.value.request_message_ids == (own_card,)
     assert len(context.commands) == committed
-    assert len(await _cards(context)) == 1
+    assert len(await _cards(context)) == 2
 
 
-async def test_a_mixed_retained_and_new_vector_links_both_cards(
+async def test_a_mixed_retained_and_new_vector_links_both_cards_of_its_call(
     context: CodeCallContext,
 ) -> None:
     retained_requirement = _external()
     added = _external("/srv/other-target.txt")
-    _first, first_executor = await _held_call(context)
+    call, executor = await _held_call(context)
     with pytest.raises(PermissionRequiredError) as first:
         await _require(
             context,
-            first_executor,
+            executor,
             retained_requirement,
             reason="Use the external file",
         )
     retained = first.value.request_message_ids[0]
-    second, executor = await _held_call(context)
     with pytest.raises(PermissionRequiredError) as refused:
         await _require(
             context,
@@ -332,7 +332,7 @@ async def test_a_mixed_retained_and_new_vector_links_both_cards(
         for identity in refused.value.request_message_ids
         if identity != retained
     )
-    noted = await context.held.call(second)
+    noted = await context.held.call(call)
     assert noted.authorization is not None
     assert noted.authorization.request_message_ids == (retained, fresh)
     assert refused.value.request_message_ids == (retained, fresh)
