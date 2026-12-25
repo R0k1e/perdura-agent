@@ -59,8 +59,8 @@ class HeldContexts:
         self._contexts = {item.context_id: item for item in contexts}
         self.asked: list[ContextId] = []
 
-    def add(self, record: ContextRecord) -> None:
-        self._contexts[record.context_id] = HeldContext(record)
+    def add(self, context: HeldContext) -> None:
+        self._contexts[context.context_id] = context
 
     def at(self, context_id: ContextId) -> HeldContext:
         return self._contexts[context_id]

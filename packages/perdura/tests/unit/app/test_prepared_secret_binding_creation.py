@@ -22,6 +22,7 @@ from helpers.held_code_call import (
     NoExternalInteraction,
     NoIMSessions,
 )
+from helpers.held_contexts import HeldContext
 from helpers.long_context_history import MODEL_ID
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -228,17 +229,19 @@ async def _fixture(
             )
         context_id = ContextId("caller")
         runtime.contexts.add(
-            ContextRecord(
-                context_id=context_id,
-                parent_context_id=parent_context_id,
-                layer=AgentRole.PERSONAL,
-                title="Caller",
-                instructions="",
-                opened_message_id=None,
-                provisioning_message_id=MessageId("context-provisioned"),
-                declarations=ContextDeclarations(
-                    settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
-                ),
+            HeldContext(
+                ContextRecord(
+                    context_id=context_id,
+                    parent_context_id=parent_context_id,
+                    layer=AgentRole.PERSONAL,
+                    title="Caller",
+                    instructions="",
+                    opened_message_id=None,
+                    provisioning_message_id=MessageId("context-provisioned"),
+                    declarations=ContextDeclarations(
+                        settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
+                    ),
+                )
             )
         )
         lived = HeldLivedContext(runtime, context_id, model_id=MODEL_ID)
