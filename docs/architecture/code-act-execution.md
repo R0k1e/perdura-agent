@@ -103,6 +103,10 @@ end the call: however its code ended, the call and its card stay open across
 Host restarts, a later approval carries it out once, and the model reads its
 outcome as an Inbox input.
 
+Every call of code is answered. A new call refused before anything of it was
+written, or whose earlier file writes or reads could not be recorded, reads
+that it did not start.
+
 A CodeRun that settles after its Context's instructions changed is cancelled,
 and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.

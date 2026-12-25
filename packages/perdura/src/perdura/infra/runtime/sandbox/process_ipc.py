@@ -78,6 +78,7 @@ from pydantic import (
 )
 
 if TYPE_CHECKING:
+    from perdura.abi.execution.sandbox import OnSyscallCallback
     from perdura.infra.runtime.sandbox.process import SandboxProcess
 
 
@@ -536,6 +537,55 @@ def _validated_resolved_file_writes(
     return validated
 
 
+class _CarriedFactsNotRecorded(Exception):
+    """The file writes or reads a call carries could not be recorded."""
+
+
+async def _record_carried_facts(
+    on_syscall: OnSyscallCallback,
+    request: SandboxSyscallRequest,
+    writes: tuple[CapturedFileWrite, ...],
+    reads: CapturedSourceReads | None,
+) -> None:
+    """Record what the code did before a call, ahead of the call itself.
+
+    Both ride the call's own message, so they cost no round trip, and a write
+    that came earlier in the code also commits earlier. A call that rests on
+    sources is compared with what this code read of them.
+    """
+
+    try:
+        if writes:
+            await on_syscall.record_resolved_writes(
+                step_id=request.step_id,
+                deadline_at=request.deadline_at,
+                writes=writes,
+            )
+        if reads is not None:
+            await on_syscall.record_source_reads(
+                step_id=request.step_id, captured=reads
+            )
+    except Exception as error:
+        raise _CarriedFactsNotRecorded(str(error)) from error
+
+
+def _carried_facts_error(request: SandboxSyscallRequest) -> SyscallError:
+    return SyscallError(
+        category=SyscallErrorCategory.INTERNAL,
+        code=SyscallErrorCode("earlier_file_operations_not_recorded"),
+        developer=DeveloperDiagnostic(
+            summary="The file operations before this call could not be recorded"
+        ),
+        agent_sentence=stated_text_sentence(
+            None,
+            "the file operations before it could not be recorded, so it did not start",
+            FailureClause.DID_NOT_COMPLETE,
+            subject="This call",
+        ),
+        details={"operation_id": str(request.operation_id)},
+    )
+
+
 async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     task_id = proc._runtime_identity
     wire_token = str(_require_syscall_field(msg, "step_id", task_id=task_id))
@@ -563,25 +613,11 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         based_on=tuple(msg.get("based_on") or ()),
     )
     resolved_writes = _validated_resolved_file_writes(msg, task_id=task_id)
-    if resolved_writes and proc._on_syscall is not None:
-        # Rides this same incoming message: no separate round trip, and no
-        # new kernel command -- lands through the identical machinery a live
-        # syscall's own request/execution-started/success facts already use
-        # Ordered before the syscall below is even dispatched, so
-        # a write that resolved earlier in the sandbox's own operation-id
-        # sequence also commits earlier in the Host's log.
-        await proc._on_syscall.record_resolved_writes(
-            step_id=request.step_id,
-            deadline_at=request.deadline_at,
-            writes=resolved_writes,
-        )
-    if msg.get("source_reads") is not None and proc._on_syscall is not None:
-        # The call rests on sources: what this code read of them is recorded
-        # before the call itself, so the Host compares against it.
-        await proc._on_syscall.record_source_reads(
-            step_id=request.step_id,
-            captured=CapturedSourceReads.model_validate(msg["source_reads"]),
-        )
+    source_reads = (
+        None
+        if msg.get("source_reads") is None
+        else CapturedSourceReads.model_validate(msg["source_reads"])
+    )
     trace_context: str | None = msg.get("trace_context")
 
     logger.debug(
@@ -639,7 +675,24 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                         if code_end is None
                         else bind_code_end(code_end, str(request.operation_id)),
                     ):
+                        await _record_carried_facts(
+                            proc._on_syscall, request, resolved_writes, source_reads
+                        )
                         reply = await proc._on_syscall(request)
+                except _CarriedFactsNotRecorded as unrecorded:
+                    logger.opt(exception=unrecorded).warning(
+                        "[SandboxProcess._handle_syscall] what the code did before "
+                        "this call could not be recorded; the call did not start | "
+                        "operation_id={} | task_id={}",
+                        request.operation_id,
+                        proc._runtime_identity,
+                    )
+                    reply = SandboxSyscallReply(
+                        operation_id=request.operation_id,
+                        outcome=RecordedSyscallCancelled(
+                            error=_carried_facts_error(request)
+                        ),
+                    )
                 except AuthorizationWaitSuspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.

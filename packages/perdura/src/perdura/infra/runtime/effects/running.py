@@ -55,6 +55,10 @@ class EffectNotAdmitted(Exception):
     """The call may not begin now: its row, its code or its Context moved on."""
 
 
+class EffectRunsAlready(EffectNotAdmitted):
+    """The same call is running, so nothing says that it did not start."""
+
+
 class EffectContexts(ContextReads, Protocol):
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -362,7 +366,7 @@ class RunningEffects:
 
         operation_id = call.row.operation_id
         if operation_id in self._running:
-            raise EffectNotAdmitted("This Operation runs already")
+            raise EffectRunsAlready("This Operation runs already")
         running = self._running[operation_id] = _Running(call.row)
         running.task = asyncio.create_task(
             running.run(call), name=f"effect-{operation_id}"
@@ -420,6 +424,7 @@ __all__ = [
     "EffectContexts",
     "EffectNotAdmitted",
     "EffectRow",
+    "EffectRunsAlready",
     "HandedOver",
     "RunningEffects",
 ]

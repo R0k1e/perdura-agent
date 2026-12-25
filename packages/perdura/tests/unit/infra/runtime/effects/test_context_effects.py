@@ -370,10 +370,11 @@ async def test_a_call_that_lost_its_source_never_starts(
     call = _Call(_answer, before_start=lambda: lose(contexts))
     reply = await _effects(contexts, call)(_request(contexts))
 
-    assert not isinstance(reply.outcome, RecordedSyscallSuccess)
     assert call.entered == 0
     row = await contexts.row()
     assert row is None or row.phase is OperationPhase.REQUEST_COMMITTED
+    # Nothing of it was written, so the code reads that it did not start.
+    assert isinstance(reply.outcome, RecordedSyscallCancelled), reply.outcome
 
 
 @pytest.mark.parametrize("started", [False, True])

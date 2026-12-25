@@ -72,6 +72,7 @@ from perdura.infra.runtime.effects.running import (
     EffectCall,
     EffectNotAdmitted,
     EffectRow,
+    EffectRunsAlready,
     HandedOver,
     RunningEffects,
 )
@@ -213,7 +214,13 @@ class ContextEffects:
 
         try:
             answer = await self.running.run(EffectCall(row, body))
-        except EffectNotAdmitted:
+        except EffectNotAdmitted as refusal:
+            if (
+                not isinstance(refusal, EffectRunsAlready)
+                and row.unrecorded is not None
+                and not row.unrecorded.recorded
+            ):
+                return self._never_started(row.operation_id, request)
             return await self._not_admitted(row.operation_id, request)
         outcome = (
             RecordedSyscallSuccess(result=SyscallResult(value=answer.handle))
@@ -374,6 +381,25 @@ class ContextEffects:
         else:
             outcome = await self._not_admitted(request.operation_id, canonical)
         return SandboxSyscallReply(operation_id=request.operation_id, outcome=outcome)
+
+    def _never_started(
+        self, operation_id: OperationId, request: SyscallRequest
+    ) -> RecordedSyscallOutcome:
+        """A new call whose start was refused before anything of it was written."""
+
+        return RecordedSyscallCancelled(
+            error=authorization_policy_error(
+                code="call_source_not_live",
+                summary="The code of this call may start nothing any more",
+                sentence=call_outcome_sentence(
+                    self._label(request),
+                    CallOutcome.NOT_STARTED,
+                    "its code was stopped, or its Agent was paused, closed or "
+                    "given other instructions",
+                ),
+                operation_id=operation_id,
+            )
+        )
 
     async def _not_admitted(
         self, operation_id: OperationId, request: SyscallRequest

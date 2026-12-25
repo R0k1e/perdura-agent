@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import pytest
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
     SubmissionToken,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     RecordedSyscallSuccess,
@@ -265,6 +267,54 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
     assert len(writes) == 1
     assert writes[0].operation_id == OperationId("write-1")
     assert writes[0].after_status is not None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("refused", ["writes", "reads"])
+async def test_a_call_whose_carried_facts_are_refused_is_answered(
+    monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    class Handler:
+        async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
+            raise AssertionError("The call must not start")
+
+        async def record_resolved_writes(self, **_facts: object) -> None:
+            if refused == "writes":
+                raise ValueError("The claim of this code is over")
+
+        async def record_source_reads(self, **_facts: object) -> None:
+            raise ValueError("The claim of this code is over")
+
+    async def capture(_process: object, message: dict[str, object]) -> None:
+        sent.append(message)
+
+    process = _Process(runtime_identity="runtime-1", handler=Handler())
+    monkeypatch.setattr(process_ipc, "send", capture)
+
+    await process_ipc.handle_syscall(
+        process,
+        {
+            "type": "syscall_request",
+            "operation_id": "operation-2",
+            "step_id": "step-1",
+            "name": "tool.answer",
+            "arguments": {},
+            "trace_context": None,
+            "resolved_file_writes": [_resolved_write_wire("write-1")],
+            "source_reads": CapturedSourceReads(
+                operation_id=OperationId("read-1"),
+                reads=(SourceRead(source="/workdir/a.txt"),),
+            ).model_dump(mode="json"),
+        },
+    )
+
+    (reply,) = sent
+    assert reply["operation_id"] == "operation-2"
+    outcome = reply["outcome"]
+    assert isinstance(outcome, dict)
+    assert outcome["kind"] == "cancelled"
 
 
 @pytest.mark.anyio
