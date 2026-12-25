@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "reminder-and-download-tests-follow-the-runtime"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: two red runtime tests, one using a refused network rule and one racing the idle WorkItem reminder, are corrected."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "a12f58ff71bc8ae65fea48c44ff643b706c33319" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The replaced-process download test and the failed-code-over-open-work test follow the present runtime."
+acceptance = ["Both tests pass.", "The download test still proves a download outlives the replacement of its process.", "The failure test waits for the promised idle reminder and still proves the failed code is told first.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers"]
+requires_confirmation = ["The product changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace the refused network rule with an always-allow entry that is removed, and script the idle reminder turn."
