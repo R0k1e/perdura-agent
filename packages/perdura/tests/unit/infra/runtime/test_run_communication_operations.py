@@ -1,21 +1,15 @@
 """Native Run communication keeps exact message ownership and validates inputs."""
 
-from dataclasses import dataclass, replace
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from helpers.actor_deadline import actor_test_deadline
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
-from helpers.interaction_support import AcceptingInteractionSupport
-from helpers.native_run_communication import FamilyKernelContext
-from helpers.native_run_communication import families as canonical_families
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
-)
-from helpers.plugin_acquisition_context import CurrentLineage
+from helpers.native_im_run import NativeCallPorts, native_im_run
 from helpers.prepared_communication import prepared_channel
-from helpers.run_operation_services import IsolatedPublication
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.channel import ChannelOperation, IMSessionBindingStatus
@@ -28,6 +22,7 @@ from perdura.abi.plugin.email import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
+    context_endpoint_id,
     dashboard_endpoint_id,
     email_endpoint_id,
     im_session_endpoint_id,
@@ -38,31 +33,43 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,
     MessagingCounterpartPermissionObject,
-    PermissionLevel,
-    PermissionRequirement,
 )
-from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.infra.runtime.execution.run_communication_operations import (
-    owned_message_command_id,
-    required_text,
+from perdura.infra.runtime.execution.run_communication_operations import required_text
+from perdura.kernel.communication.channel_commands import (
+    ADD_MEMBER,
+    CREATE_CHANNEL,
+    REMOVE_MEMBER,
+    AddChannelMember,
+    CreateChannel,
+    RemoveChannelMember,
+)
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.delivery.sends import sends
+from perdura.kernel.communication.models import (
+    ChannelDefinition,
+    ChannelName,
+    ImEndpointDescriptor,
+)
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.primitive.identities import ChannelId, ContextId, RunId
-
-_EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
-    context_id=ContextId("context"), run_id=RunId("run")
+from perdura.kernel.messaging.command import Command
+from perdura.primitive.identities import (
+    ChannelId,
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
 )
 
 
-def _account(context):
+def _account(context_id):
     return MessagingAccountPermissionObject(
         instance_id=LOCAL_INSTANCE_ID,
-        owner=IMProfileOwner.context(context.context_id),
+        owner=IMProfileOwner.context(context_id),
         platform="telegram",
         profile_name="account",
         account_identity="synthetic-bot",
@@ -70,29 +77,12 @@ def _account(context):
     )
 
 
-def families(root):
-    context, communication, interactions = canonical_families(root)
-    account = _account(context)
-    peer = MessagingCounterpartPermissionObject(
-        instance_id=LOCAL_INSTANCE_ID,
-        account=account,
-        counterpart_kind=MessagingCounterpartKind.CHAT,
-        counterpart_id="123",
-    )
-    source = CurrentLineage(context.state.record)
-    source.grant(
-        *(
-            PermissionRequirement(object=target, level=PermissionLevel.READ_WRITE)
-            for target in (account, peer)
-        )
-    )
-    context.state = context.state.model_copy(update={"record": source.record})
-    return context, communication, interactions
+class _FamilyStep(NativeCallPorts):
+    """What the telegram provider and an interaction are handed for one call."""
 
-
-@dataclass
-class _FamilyStep(NativeProviderContext):
-    profile_name: str = "account"
+    def __init__(self, executor, profile_name: str = "account") -> None:
+        super().__init__(executor)
+        self.profile_name = profile_name
 
     @property
     def im_operations(self):
@@ -100,7 +90,7 @@ class _FamilyStep(NativeProviderContext):
 
     async def resolve_runtime_config(self, plugin_name):
         if plugin_name != "telegram":
-            return await super().resolve_runtime_config(plugin_name)
+            raise LookupError("This fixture did not configure that provider")
         return _telegram_configuration(self.context_id, self.profile_name)
 
 
@@ -130,30 +120,7 @@ def _telegram_configuration(context_id, profile_name):
     )
 
 
-class _FamilyInteractionStep(FamilyKernelContext):
-    async def resolve_runtime_config(self, plugin_name):
-        if plugin_name != "telegram":
-            raise LookupError(
-                "This interaction fixture did not configure that provider"
-            )
-        return _telegram_configuration(self.context_id, "account")
-
-
-async def prepared_interaction(interactions, operation, arguments):
-    context = _FamilyInteractionStep(interactions)
-    prepared = await interactions.prepare(operation, arguments, context)
-    try:
-        await context.require_permissions(
-            prepared.requirements,
-            ownership=prepared.ownership,
-            refusal_aliases=prepared.refusal_aliases,
-        )
-        return await prepared.invoke(context)
-    finally:
-        prepared.close()
-
-
-class _ProjectionPublication(IsolatedPublication):
+class _ProjectionPublication:
     """Exercise the real projection refusal without claiming a readable native view."""
 
     def __init__(self, projection):
@@ -164,212 +131,121 @@ class _ProjectionPublication(IsolatedPublication):
         raise AssertionError("This metadata-only fixture cannot read publication bytes")
 
 
-async def _channel(communication, operation, arguments):
-    context = communication.context
-    boundary = NativeRunOperationBoundary(communication.filesystem_projection.workdir)
-    boundary.family = context
-    boundary.template = replace(
-        boundary.template,
-        context_id=context.context_id,
-        origin_run_id=context.run_id,
-        origin_step_id=context.step_id,
-        services=replace(
-            boundary.template.services,
-            filesystem_projection=communication.filesystem_projection,
-            im_admission=communication.im_admission,
-            submission_files=_ProjectionPublication(
-                communication.filesystem_projection
-            ),
-            live_permissions=ContextLivePermissions(context.context_id, context),
-        ),
-    )
-    executor = boundary.executor(
-        str(operation), arguments, operation_id=context.operation_id
-    )
-    return await prepared_channel(
-        executor,
-        operation,
-        arguments,
-        context=_FamilyStep(
-            executor, profile_name=str(arguments.get("name", "account"))
-        ),
+def _projection(context_id, root: Path) -> ContextFilesystemProjection:
+    workdir = root / "workdir"
+    workdir.mkdir(exist_ok=True)
+    return ContextFilesystemProjection(
+        context_id=context_id,
+        run_id=None,
+        workdir=workdir,
+        workspace_access=FileAccess.READ_WRITE,
+        shared_root=root / "shared",
+        user_root=root,
+        workspace_namespace=FilesystemNamespace.HOST,
+        user_namespace=FilesystemNamespace.HOST,
     )
 
 
-def test_owned_message_identity_includes_context_run_and_channel() -> None:
-    baseline = owned_message_command_id(ContextId("a"), RunId("r"), ChannelId("c"), "i")
-    identities = {
-        baseline,
-        owned_message_command_id(ContextId("b"), RunId("r"), ChannelId("c"), "i"),
-        owned_message_command_id(ContextId("a"), RunId("s"), ChannelId("c"), "i"),
-        owned_message_command_id(ContextId("a"), RunId("r"), ChannelId("d"), "i"),
-    }
-    assert len(identities) == 4
+class _Family:
+    """The calls that running code makes on the Channels of its Context."""
 
+    def __init__(self, runtime, root: Path) -> None:
+        self.runtime = runtime
+        self.root = root
+        self.context_id = runtime.context_id
+        self.operator = operator_channel_id(runtime.context_id)
+        self.sender = context_endpoint_id(runtime.context_id)
+        self.admission: object | None = None
+        self._calls = 0
 
-@pytest.mark.parametrize("value", [None, "", "  ", 42])
-def test_required_channel_identity_refuses_missing_value(value) -> None:
-    with pytest.raises(ValueError):
-        required_text({"channel_id": value}, "channel_id")
-
-
-async def test_send_history_reply_thread_and_exact_origin(tmp_path) -> None:
-    context, communication, _ = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    first = await _channel(
-        communication,
-        ChannelOperation.SEND,
-        {"channel_id": channel_id, "text": "First"},
-    )
-    # The Dashboard shows a posted Message itself: no provider has to send it.
-    assert first["delivery_state"] == "delivered"
-    context.operation_id = type(context.operation_id)("second-send")
-    second = await _channel(
-        communication,
-        ChannelOperation.SEND,
-        {
-            "channel_id": channel_id,
-            "text": "Reply",
-            "reply_to_message_id": first["message_id"],
-        },
-    )
-    posted = context.state.communication.posted_message(second["message_id"])
-    assert posted.origin == communication.origin
-    assert (
-        posted.sender_endpoint_id
-        == run_by_id(context.state, context.run_id).responsible_endpoint_id
-    )
-    history = await _channel(
-        communication, ChannelOperation.MESSAGES, {"channel_id": channel_id, "limit": 1}
-    )
-    assert len(history["messages"]) == 1
-    assert history["has_more"] is True
-    thread = await _channel(
-        communication,
-        ChannelOperation.THREAD,
-        {"channel_id": channel_id, "reply_to_message_id": second["message_id"]},
-    )
-    assert thread["root"]["message_id"] == first["message_id"]
-    assert [reply["message_id"] for reply in thread["replies"]] == [
-        second["message_id"]
-    ]
-
-
-async def test_owned_send_retries_preserve_first_message(tmp_path) -> None:
-    context, communication, _ = families(tmp_path)
-    communication = replace(
-        communication, im_admission=SessionAdmission(context.context_id)
-    )
-    attached = await _channel(
-        communication,
-        ChannelOperation.ATTACH_IM_SESSION,
-        {"platform": "telegram", "name": "account", "chat_id": "123"},
-    )
-    channel_id = attached["channel_id"]
-    command_count = len(context.commands)
-    first = await communication.post_owned_message(
-        channel_id=channel_id,
-        identity="welcome",
-        text="Original",
-        account=_account(context),
-    )
-    replay = await communication.post_owned_message(
-        channel_id=channel_id,
-        identity="welcome",
-        text="Changed",
-        account=_account(context),
-    )
-    assert replay == first
-    assert (
-        context.state.communication.posted_message(first.message_id).content.text
-        == "Original"
-    )
-    assert len(context.commands) == command_count + 1
-
-
-async def test_im_attachment_requires_actual_admission(tmp_path) -> None:
-    context, communication, _ = families(tmp_path)
-    with pytest.raises(PermissionError):
-        await _channel(
-            communication,
-            ChannelOperation.ATTACH_IM_SESSION,
-            {"platform": "telegram", "name": "bot", "chat_id": "123"},
+    async def executor(self, operation, arguments, **collaborators):
+        self._calls += 1
+        if self.admission is not None:
+            collaborators.setdefault("im_admission", self.admission)
+        projection = _projection(self.context_id, self.root)
+        collaborators.setdefault("filesystem_projection", projection)
+        collaborators.setdefault("submission_files", _ProjectionPublication(projection))
+        return await self.runtime.executor(
+            str(operation), arguments, f"family-{self._calls}", **collaborators
         )
-    assert context.commands == []
 
-
-async def test_email_intent_retains_recipient_roles_and_exact_origin(tmp_path):
-    context, communication, _ = families(tmp_path)
-    receipt = await communication.submit_outbound_email(
-        EmailOutboundIntent(
-            account=email_delivery_account("sender@example.test"),
-            credential_selection=email_delivery_credentials(
-                email_delivery_account("sender@example.test")
+    async def channel(self, operation, arguments):
+        executor = await self.executor(operation, arguments)
+        return await prepared_channel(
+            executor,
+            operation,
+            arguments,
+            context=_FamilyStep(
+                executor, profile_name=str(arguments.get("name", "account"))
             ),
-            route=EmailDeliveryRoute(
-                owner=IMProfileOwner.instance(),
-                name="main",
-                execution=EmailExecutionOwner(
-                    context_id=context.context_id, run_id=context.run_id
-                ),
-            ),
-            sender=EmailAddress(address="sender@example.test"),
-            to=(EmailAddress(address="to@example.test"),),
-            cc=(EmailAddress(address="cc@example.test"),),
-            bcc=(EmailAddress(address="bcc@example.test"),),
-            subject="Report",
-            text="Ready",
         )
-    )
-    posted = context.state.communication.posted_message(receipt.message_id)
-    assert posted.origin == communication.origin
-    delivery = next(
-        send.delivery
-        for send in sends(context.state.operations).values()
-        if send.operation.operation_id == receipt.delivery_id
-    )
-    target = delivery.provider_target
-    assert target.to_endpoint_ids == (email_endpoint_id("to@example.test"),)
-    assert target.cc_endpoint_ids == (email_endpoint_id("cc@example.test"),)
-    assert target.bcc_endpoint_ids == (email_endpoint_id("bcc@example.test"),)
 
-
-async def test_channel_history_refuses_a_nonmember(
-    tmp_path,
-):
-    context, communication, _ = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    await _channel(
-        communication,
-        ChannelOperation.SEND,
-        {"channel_id": channel_id, "text": "Original"},
-    )
-    memberships = tuple(
-        member
-        for member in context.state.communication.memberships
-        if member.endpoint_id != communication.sender_endpoint_id
-    )
-    context.state = context.state.model_copy(
-        update={
-            "communication": context.state.communication.model_copy(
-                update={"memberships": memberships}
+    async def interaction(self, operation, arguments):
+        executor = await self.executor(operation, arguments)
+        context = _FamilyStep(executor)
+        prepared = await executor.prepare_interaction(operation, arguments, context)
+        try:
+            await context.require_permissions(
+                prepared.requirements,
+                ownership=prepared.ownership,
+                refusal_aliases=prepared.refusal_aliases,
             )
-        }
-    )
-    with pytest.raises(PermissionError):
-        await _channel(
-            communication, ChannelOperation.MESSAGES, {"channel_id": channel_id}
+            async with self.runtime.opened.coordinator.hold():
+                return await prepared.invoke(context)
+        finally:
+            prepared.close()
+
+    async def operator_command(self, key: str, name, data) -> None:
+        await self.runtime.submit(
+            self.context_id,
+            Command(command_id=CommandId(key), name=name, data=data),
+            deadline=actor_test_deadline(),
         )
-    with pytest.raises(PermissionError):
-        await _channel(
-            communication,
-            ChannelOperation.SEND,
-            {"channel_id": channel_id, "text": "Refused"},
+
+    async def channel_of_members(self, *endpoints) -> ChannelId:
+        """A further Channel holding these members, made by the product Commands."""
+
+        channel_id = ChannelId("other-channel")
+        await self.operator_command(
+            "other-channel",
+            CREATE_CHANNEL,
+            CreateChannel(
+                channel=ChannelDefinition(
+                    channel_id=channel_id, name=ChannelName("Other")
+                ),
+                message_id=MessageId("other-channel-created"),
+                occurred_at=OccurredAt(9),
+            ),
         )
-    assert any(
-        getattr(message.content, "text", None) == "Original"
-        for message in context.state.communication.all_messages()
-    )
+        for index, endpoint_id in enumerate(endpoints):
+            await self.operator_command(
+                f"other-member-{index}",
+                ADD_MEMBER,
+                AddChannelMember(
+                    channel_id=channel_id,
+                    endpoint_id=endpoint_id,
+                    message_id=MessageId(f"other-member-{index}-added"),
+                    occurred_at=OccurredAt(9),
+                ),
+            )
+        return channel_id
+
+
+@asynccontextmanager
+async def _family(tmp_path: Path):
+    async with native_im_run(tmp_path) as runtime:
+        account = _account(runtime.context_id)
+        peer = MessagingCounterpartPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID,
+            account=account,
+            counterpart_kind=MessagingCounterpartKind.CHAT,
+            counterpart_id="123",
+        )
+        await runtime.permit(account, peer)
+        yield _Family(runtime, tmp_path)
+
+
+_ATTACH = {"platform": "telegram", "name": "account", "chat_id": "123"}
 
 
 class SessionAdmission:
@@ -400,143 +276,269 @@ class SessionAdmission:
         )
 
 
+def test_owned_message_identity_includes_context_call_and_channel() -> None:
+    a, call, channel = ContextId("a"), OperationId("o"), ChannelId("c")
+    identities = {
+        activation_owned_message_command_id(a, call, channel, "i"),
+        activation_owned_message_command_id(ContextId("b"), call, channel, "i"),
+        activation_owned_message_command_id(a, OperationId("p"), channel, "i"),
+        activation_owned_message_command_id(a, call, ChannelId("d"), "i"),
+    }
+    assert len(identities) == 4
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", 42])
+def test_required_channel_identity_refuses_missing_value(value) -> None:
+    with pytest.raises(ValueError):
+        required_text({"channel_id": value}, "channel_id")
+
+
+async def test_send_history_reply_thread_and_exact_origin(tmp_path) -> None:
+    async with _family(tmp_path) as family:
+        first = await family.channel(
+            ChannelOperation.SEND, {"channel_id": family.operator, "text": "First"}
+        )
+        # The Dashboard shows a posted Message itself: no provider has to send it.
+        assert first["delivery_state"] == "delivered"
+        second = await family.channel(
+            ChannelOperation.SEND,
+            {
+                "channel_id": family.operator,
+                "text": "Reply",
+                "reply_to_message_id": first["message_id"],
+            },
+        )
+        view = await family.runtime.view()
+        posted = view.message(MessageId(second["message_id"]))
+        assert posted.origin is None
+        assert posted.code_run_id == family.runtime.claim.code_run_id
+        assert posted.sender_endpoint_id == family.sender
+        history = await family.channel(
+            ChannelOperation.MESSAGES, {"channel_id": family.operator, "limit": 1}
+        )
+        assert len(history["messages"]) == 1
+        assert history["has_more"] is True
+        thread = await family.channel(
+            ChannelOperation.THREAD,
+            {
+                "channel_id": family.operator,
+                "reply_to_message_id": second["message_id"],
+            },
+        )
+        assert thread["root"]["message_id"] == first["message_id"]
+        assert [reply["message_id"] for reply in thread["replies"]] == [
+            second["message_id"]
+        ]
+
+
+async def test_owned_send_retries_preserve_first_message(tmp_path) -> None:
+    async with _family(tmp_path) as family:
+        family.admission = SessionAdmission(family.context_id)
+        attached = await family.channel(ChannelOperation.ATTACH_IM_SESSION, _ATTACH)
+        channel_id = attached["channel_id"]
+        executor = await family.executor(
+            ChannelOperation.SEND, {"channel_id": channel_id, "text": "Original"}
+        )
+        communication = executor
+        count = len((await family.runtime.view()).messages)
+        async with family.runtime.opened.coordinator.hold():
+            first = await communication.post_owned_message(
+                channel_id=channel_id,
+                identity="welcome",
+                text="Original",
+                account=_account(family.context_id),
+            )
+            position = (await family.runtime.view()).position
+            replay = await communication.post_owned_message(
+                channel_id=channel_id,
+                identity="welcome",
+                text="Changed",
+                account=_account(family.context_id),
+            )
+        assert replay == first
+        view = await family.runtime.view()
+        assert view.message(first.message_id).content.text == "Original"
+        assert len(view.messages) == count + 1
+        assert view.position == position
+
+
+async def test_im_attachment_requires_actual_admission(tmp_path) -> None:
+    async with _family(tmp_path) as family:
+        # The product's own admission, where no account was ever bound.
+        arguments = {"platform": "telegram", "name": "bot", "chat_id": "123"}
+        before = await family.runtime.view()
+        with pytest.raises(PermissionError):
+            await family.channel(ChannelOperation.ATTACH_IM_SESSION, arguments)
+        after = await family.runtime.view()
+        assert after.channels == before.channels
+        assert after.endpoints == before.endpoints
+        assert after.memberships == before.memberships
+
+
+async def test_email_intent_retains_recipient_roles_and_exact_origin(tmp_path):
+    async with _family(tmp_path) as family:
+        executor = await family.executor("email.send", {})
+        receipt = await executor.submit_outbound_email(
+            EmailOutboundIntent(
+                account=email_delivery_account("sender@example.test"),
+                credential_selection=email_delivery_credentials(
+                    email_delivery_account("sender@example.test")
+                ),
+                route=EmailDeliveryRoute(
+                    owner=IMProfileOwner.instance(),
+                    name="main",
+                    execution=EmailExecutionOwner(
+                        context_id=family.context_id, run_id=None
+                    ),
+                ),
+                sender=EmailAddress(address="sender@example.test"),
+                to=(EmailAddress(address="to@example.test"),),
+                cc=(EmailAddress(address="cc@example.test"),),
+                bcc=(EmailAddress(address="bcc@example.test"),),
+                subject="Report",
+                text="Ready",
+            )
+        )
+        view = await family.runtime.view()
+        posted = view.message(receipt.message_id)
+        assert posted.code_run_id == family.runtime.claim.code_run_id
+        (delivery,) = (
+            send.delivery
+            for send in view.sends
+            if send.operation.operation_id == receipt.delivery_id
+        )
+        target = delivery.provider_target
+        assert target.to_endpoint_ids == (email_endpoint_id("to@example.test"),)
+        assert target.cc_endpoint_ids == (email_endpoint_id("cc@example.test"),)
+        assert target.bcc_endpoint_ids == (email_endpoint_id("bcc@example.test"),)
+
+
+async def test_channel_history_refuses_a_nonmember(
+    tmp_path,
+):
+    async with _family(tmp_path) as family:
+        channel_id = await family.channel_of_members(family.sender)
+        await family.channel(
+            ChannelOperation.SEND, {"channel_id": channel_id, "text": "Original"}
+        )
+        await family.operator_command(
+            "sender-removed",
+            REMOVE_MEMBER,
+            RemoveChannelMember(
+                channel_id=channel_id,
+                endpoint_id=family.sender,
+                message_id=MessageId("sender-removed"),
+                occurred_at=OccurredAt(9),
+            ),
+        )
+        with pytest.raises(PermissionError):
+            await family.channel(ChannelOperation.MESSAGES, {"channel_id": channel_id})
+        with pytest.raises(PermissionError):
+            await family.channel(
+                ChannelOperation.SEND, {"channel_id": channel_id, "text": "Refused"}
+            )
+        texts = [
+            getattr(message.content, "text", None)
+            for message in (await family.runtime.view()).messages
+        ]
+        assert "Original" in texts
+        assert "Refused" not in texts
+
+
 async def test_native_im_attachment_retains_profile_and_detach_revokes_membership(
     tmp_path,
 ):
-    context, communication, _ = families(tmp_path)
-    communication = replace(
-        communication, im_admission=SessionAdmission(context.context_id)
-    )
-    arguments = {"platform": "telegram", "name": "account", "chat_id": "123"}
-    attached = await _channel(
-        communication, ChannelOperation.ATTACH_IM_SESSION, arguments
-    )
-    binding = communication.im_session_binding(
-        platform="telegram", name="account", chat_id="123"
-    )
-    assert binding.status is IMSessionBindingStatus.ATTACHED
-    assert binding.channel_id == attached["channel_id"]
-    endpoint = context.state.communication.endpoint(
-        im_session_endpoint_id("telegram", "account", "123")
-    ).endpoint
-    assert endpoint.descriptor.profile_owner == IMProfileOwner.context(
-        context.context_id
-    )
-    context.operation_id = type(context.operation_id)("detach")
-    detached = await _channel(
-        communication, ChannelOperation.DETACH_IM_SESSION, arguments
-    )
-    assert attached["owner_context_id"] == str(context.context_id)
-    assert detached["owner_context_id"] is None
-    assert (
-        communication.im_session_binding(
-            platform="telegram", name="account", chat_id="123"
-        ).status
-        is IMSessionBindingStatus.DISCOVERED
-    )
+    async with _family(tmp_path) as family:
+        family.admission = SessionAdmission(family.context_id)
+        attached = await family.channel(ChannelOperation.ATTACH_IM_SESSION, _ATTACH)
+
+        async def binding():
+            executor = await family.executor(ChannelOperation.MESSAGES, {})
+            return executor.im_session_binding(
+                platform="telegram", name="account", chat_id="123"
+            )
+
+        bound = await binding()
+        assert bound.status is IMSessionBindingStatus.ATTACHED
+        assert bound.channel_id == attached["channel_id"]
+        view = await family.runtime.view()
+        endpoint = view.endpoint(
+            im_session_endpoint_id("telegram", "account", "123")
+        ).endpoint
+        assert endpoint.descriptor.profile_owner == IMProfileOwner.context(
+            family.context_id
+        )
+        detached = await family.channel(ChannelOperation.DETACH_IM_SESSION, _ATTACH)
+        assert attached["owner_context_id"] == str(family.context_id)
+        assert detached["owner_context_id"] is None
+        assert (await binding()).status is IMSessionBindingStatus.DISCOVERED
 
 
 async def test_native_im_attachment_refuses_admission_for_another_context(tmp_path):
-    context, communication, _ = families(tmp_path)
-    communication = replace(
-        communication, im_admission=SessionAdmission(ContextId("another-context"))
-    )
-    with pytest.raises(PermissionError):
-        await _channel(
-            communication,
-            ChannelOperation.ATTACH_IM_SESSION,
-            {"platform": "telegram", "name": "account", "chat_id": "123"},
-        )
-    assert context.commands == []
+    async with _family(tmp_path) as family:
+        family.admission = SessionAdmission(ContextId("another-context"))
+        before = await family.runtime.view()
+        with pytest.raises(PermissionError):
+            await family.channel(ChannelOperation.ATTACH_IM_SESSION, _ATTACH)
+        after = await family.runtime.view()
+        assert after.channels == before.channels
+        assert after.endpoints == before.endpoints
+        assert after.memberships == before.memberships
 
 
 async def test_send_refuses_a_file_outside_its_actual_source(tmp_path):
-    context, communication, _ = families(tmp_path)
-    with pytest.raises(ValueError):
-        await _channel(
-            communication,
-            ChannelOperation.SEND,
-            {
-                "channel_id": operator_channel_id(context.context_id),
-                "text": "File",
-                "files": ["/notes.md"],
-            },
-        )
-    assert context.commands == []
+    async with _family(tmp_path) as family:
+        before = (await family.runtime.view()).messages
+        with pytest.raises(ValueError):
+            await family.channel(
+                ChannelOperation.SEND,
+                {
+                    "channel_id": family.operator,
+                    "text": "File",
+                    "files": ["/notes.md"],
+                },
+            )
+        assert (await family.runtime.view()).messages == before
 
 
 async def test_interaction_on_provider_channel_adds_its_existing_operator_reader(
     tmp_path,
 ):
-    context, communication, interactions = families(tmp_path)
-    communication = replace(
-        communication, im_admission=SessionAdmission(context.context_id)
-    )
-    attached = await _channel(
-        communication,
-        ChannelOperation.ATTACH_IM_SESSION,
-        {"platform": "telegram", "name": "account", "chat_id": "123"},
-    )
-    channel_id = attached["channel_id"]
-    interactions = replace(
-        interactions,
-        communication=communication,
-        interaction_support=AcceptingInteractionSupport(),
-    )
-    context.operation_id = type(context.operation_id)("provider-confirmation")
-    descriptor = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_CONFIRMATION,
-        {"channel_id": channel_id, "title": "Confirm report"},
-    )
-    posted = context.state.communication.posted_message(
-        descriptor["request_message_id"]
-    )
-    assert posted.channel_id == channel_id
-    assert context.state.communication.is_member(
-        channel_id, dashboard_endpoint_id(context.context_id)
-    )
-    assert (
-        sum(
-            1
-            for membership in context.state.communication.memberships
-            if membership.channel_id == channel_id
-            and membership.endpoint_id == dashboard_endpoint_id(context.context_id)
-        )
-        == 1
-    )
-
-
-async def test_interaction_requires_user_before_adding_operator_membership(tmp_path):
-    context, communication, interactions = families(tmp_path)
-    communication = replace(
-        communication, im_admission=SessionAdmission(context.context_id)
-    )
-    attached = await _channel(
-        communication,
-        ChannelOperation.ATTACH_IM_SESSION,
-        {"platform": "telegram", "name": "account", "chat_id": "123"},
-    )
-    channel_id = attached["channel_id"]
-    context.state = context.state.model_copy(
-        update={
-            "communication": context.state.communication.model_copy(
-                update={
-                    "memberships": tuple(
-                        member
-                        for member in context.state.communication.memberships
-                        if member.channel_id != channel_id
-                        or member.endpoint_id == communication.sender_endpoint_id
-                    )
-                }
-            )
-        }
-    )
-    before = context.state.communication
-    with pytest.raises(PermissionError):
-        await prepared_interaction(
-            interactions,
+    async with _family(tmp_path) as family:
+        family.admission = SessionAdmission(family.context_id)
+        attached = await family.channel(ChannelOperation.ATTACH_IM_SESSION, _ATTACH)
+        channel_id = attached["channel_id"]
+        descriptor = await family.interaction(
             InteractionOperation.REQUEST_CONFIRMATION,
             {"channel_id": channel_id, "title": "Confirm report"},
         )
-    assert context.state.communication == before
+        view = await family.runtime.view()
+        posted = view.message(MessageId(descriptor["request_message_id"]))
+        assert posted.channel_id == channel_id
+        assert (
+            sum(
+                1
+                for membership in view.memberships
+                if membership.channel_id == channel_id
+                and membership.endpoint_id == dashboard_endpoint_id(family.context_id)
+            )
+            == 1
+        )
+
+
+async def test_interaction_requires_user_before_adding_operator_membership(tmp_path):
+    async with _family(tmp_path) as family:
+        channel_id = await family.channel_of_members(family.sender)
+        before = await family.runtime.view()
+        with pytest.raises(PermissionError):
+            await family.interaction(
+                InteractionOperation.REQUEST_CONFIRMATION,
+                {"channel_id": channel_id, "title": "Confirm report"},
+            )
+        after = await family.runtime.view()
+        assert after.channels == before.channels
+        assert after.memberships == before.memberships
+        assert after.messages == before.messages
+
+
+pytestmark = pytest.mark.contract_family("runtime.execution")
