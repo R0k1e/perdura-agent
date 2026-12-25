@@ -34,6 +34,7 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
+from perdura.infra.persistence.message_log import object_rows
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime.sandbox import process_ipc
@@ -272,10 +273,16 @@ def _transaction_writer(root: Path, connection: Connection, cut: str) -> None:
 
 def _transaction_prefix(
     path: Path, evidence: _TransactionCut
-) -> tuple[int, int, tuple[tuple[int, str, str], ...], int]:
+) -> tuple[int, bool, tuple[tuple[int, str, str], ...], int]:
+    """The facts of the store, and whether its rows are as the last Command left them."""
+
     with sqlite_transaction(path) as database:
         high_water = database.execute("SELECT MAX(seq) FROM message_log").fetchone()[0]
-        position = database.execute("SELECT MAX(changed) FROM object").fetchone()[0]
+        rows_follow = database.execute(
+            "SELECT (SELECT MAX(changed) FROM object) = MIN(seq) FROM message_log "
+            "WHERE command_id = "
+            "(SELECT command_id FROM message_log ORDER BY seq DESC LIMIT 1)"
+        ).fetchone()[0]
         messages = tuple(
             database.execute(
                 "SELECT seq, message_id, command_fingerprint FROM message_log WHERE command_id = ? ORDER BY seq",
@@ -286,7 +293,7 @@ def _transaction_prefix(
             "SELECT COUNT(DISTINCT command_id) FROM message_log WHERE command_name = ?",
             (CHANGE_CONTEXT_METADATA,),
         ).fetchone()[0]
-    return high_water, position, messages, edits
+    return high_water, bool(rows_follow), messages, edits
 
 
 def _code_run_settled(state: ContextView, claim_id: MessageId) -> bool:
@@ -376,12 +383,12 @@ async def test_a_killed_reply_send_keeps_the_outcome_and_effect(
 
 def _committed_transaction_prefix(
     evidence: _TransactionCut,
-) -> tuple[int, int, tuple[tuple[int, str, str], ...], int]:
+) -> tuple[int, bool, tuple[tuple[int, str, str], ...], int]:
     receipt = evidence.receipt
     assert receipt.first_position == evidence.previous_position + 1
     return (
         receipt.last_position,
-        receipt.last_position,
+        True,
         tuple(
             (position, message_id, evidence.fingerprint)
             for position, message_id in zip(
@@ -395,21 +402,27 @@ def _committed_transaction_prefix(
 
 
 def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
-    publish = sqlite_adapter.publish_result_body
+    store_body = object_rows.stored_body
     commit = aiosqlite.Connection.commit
     published: SyscallSucceeded | None = None
 
-    def publish_at_cut(store, fact: SyscallSucceeded) -> None:
+    def store_at_cut(body: str, *, database: Path) -> str:
+        """The row of a call is written before its fact, and its body with it."""
+
         nonlocal published
-        if fact.value_ref is not None and published is None:
-            if cut == "before-publish":
-                hold_host_at_cut(connection, fact.model_dump_json().encode())
-            publish(store, fact)
-            if cut == "after-publish":
-                hold_host_at_cut(connection, fact.model_dump_json().encode())
-            published = fact
-        else:
-            publish(store, fact)
+        settled = json.loads(body) if published is None else {}
+        if settled.get("value_ref") is None:
+            return store_body(body, database=database)
+        fact = SyscallSucceeded.model_validate(
+            {name: settled[name] for name in ("operation_id", "result", "value_ref")}
+        )
+        if cut == "before-publish":
+            hold_host_at_cut(connection, fact.model_dump_json().encode())
+        stored = store_body(body, database=database)
+        if cut == "after-publish":
+            hold_host_at_cut(connection, fact.model_dump_json().encode())
+        published = fact
+        return stored
 
     async def commit_at_cut(database):
         if published is not None and await database.execute_fetchall(
@@ -432,7 +445,7 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setattr(sqlite_adapter, "publish_result_body", publish_at_cut)
+            monkeypatch.setattr(object_rows, "stored_body", store_at_cut)
             monkeypatch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
             with WireRecordingOrigin() as origin:
                 await run_and_record(
@@ -529,7 +542,7 @@ async def test_a_killed_transaction_keeps_one_atomic_command_prefix(
     expected = (
         committed
         if cut == "after-commit"
-        else (evidence.previous_position, evidence.previous_position, (), 0)
+        else (evidence.previous_position, True, (), 0)
     )
     assert _transaction_prefix(path, evidence) == expected
     reopened = create_test_http_app(root)
