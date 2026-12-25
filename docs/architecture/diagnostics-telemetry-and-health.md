@@ -398,7 +398,10 @@ currency and basis, `model_ms`, and `code_ms`) matching Usage and `perdura
 observe`, Operation statistics, attention groups, recorded diagnostics, and
 traces. Both Context and Inference observability endpoints accept `after` and
 `limit` cursors (default 200, max 500) so multi-thousand-turn executions stay
-responsive while returning full server totals without browser summation.
+responsive without browser summation; Context observability returns its totals
+on every read, while Inference observability returns `summary` on the first
+page (`after` unset) from persisted figures and omits it on subsequent pages
+so paging reads only the page's turns.
 Unrecorded token counts or durations remain `null` on the wire and render as
 unknown (`—`), never zero, and failed, cancelled, and running states are
 distinguished by pattern and glyph form as well as colour. The exact messages a
