@@ -50,6 +50,10 @@ async def _host_is_quiet(services: ApplicationServices) -> bool:
     return True
 
 
+# How much of a program a failed wait shows.
+_SHOWN_CODE = 200
+
+
 def describe_context_progress(view: ContextView) -> str:
     """The inferences, the code that has not ended and the open calls."""
 
@@ -57,7 +61,10 @@ def describe_context_progress(view: ContextView) -> str:
         f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
         for fact in view.inference_facts
     )
-    code = ", ".join(str(item.code_run_id) for item in view.open_code_runs)
+    code = ", ".join(
+        f"{item.code_run_id} has not ended: {item.canonical_code[:_SHOWN_CODE]!r}"
+        for item in view.open_code_runs
+    )
     calls = ", ".join(
         f"{item.operation_id}={item.phase.value}" for item in view.open_operations
     )
@@ -178,14 +185,27 @@ async def wait_for_run_phase(
 PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
+def report_is_open(view: ContextView) -> bool:
+    """Whether a script's report runs on, or its Agent is still told of its end."""
+
+    return view.is_told_of_code() or any(
+        NATIVE_REPORT_RETURN_MARKER in item.canonical_code
+        for item in view.open_code_runs
+    )
+
+
 def parked(view: ContextView) -> bool:
-    """Whether an inference ended and nothing runs or waits to run since."""
+    """Whether an inference ended and nothing runs or waits to run since.
+
+    The end of code that outlived its window asks the Agent once more.
+    """
 
     return (
         any(item.lifecycle is not None for item in view.inferences)
         and view.active_inference is None
         and not view.open_code_runs
         and not view.running_code
+        and not view.is_told_of_code()
     )
 
 

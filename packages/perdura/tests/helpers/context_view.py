@@ -29,6 +29,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     CodeRunClaim,
     CodeRunId,
     CodeRunRecord,
@@ -600,6 +601,17 @@ class ContextView:
         entry = self.input(message_id)
         definitions = context_message_registry()
         return self.ask(lambda rows: entry_wakes(rows, entry, definitions))
+
+    def is_told_of_code(self) -> bool:
+        """Whether the end of some code starts an inference, or is read by one."""
+
+        active = self.active_inference
+        read_by_active = None if active is None else active.origin.input_message_id
+        return any(
+            entry.name == CODE_RUN_SETTLED
+            and (entry.message_id == read_by_active or self.wakes(entry.message_id))
+            for entry in self.open_inputs
+        )
 
     def opened_with(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context."""

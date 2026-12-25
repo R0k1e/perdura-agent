@@ -31,7 +31,13 @@ import threading
 import httpx
 import pytest
 from helpers import queued_inference
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    code_tool_turn,
+    execute_python_turn,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 _STEP_TOOL: dict[str, object] = {
@@ -387,3 +393,47 @@ def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
         status, _ = _post_turn(server.port, prompt)
         assert status == 200
         assert server.unserved_turns == (1 if answered_off_the_script else 0)
+
+
+def _stated_wait(turn: ExecutePythonTurn) -> object:
+    """The wait the product reads in the call a scripted turn is sent as."""
+
+    with QueuedInferenceServer((turn,)) as server:
+        status, body = _post_turn(server.port, "start", tools=(_CODE_TOOL,))
+    assert status == 200
+    calls = [
+        call
+        for line in body.splitlines()
+        if line.startswith(b"data: {")
+        for choice in json.loads(line.removeprefix(b"data: "))["choices"]
+        for call in choice["delta"].get("tool_calls") or ()
+    ]
+    arguments = json.loads("".join(call["function"]["arguments"] for call in calls))
+    return arguments.get("wait")
+
+
+def test_a_program_is_waited_for_unless_the_script_says_otherwise() -> None:
+    report = queued_inference.return_expression("1")
+
+    assert _stated_wait(execute_python_turn("Bind.", "x = 1")) == (
+        WAIT_FOR_RESULT_SECONDS
+    )
+    assert _stated_wait(code_tool_turn("Bind.", "x = 1", wait=5)) == 5
+    assert _stated_wait(code_tool_turn("Bind.", "x = 1", background=True)) == 0
+    # These keep the window of the product.
+    assert _stated_wait(code_tool_turn("Bind.", "x = 1", default_window=True)) is None
+    assert _stated_wait(execute_python_turn("Report.", report)) is None
+
+
+def test_the_late_end_of_a_report_is_counted_only_when_told_again() -> None:
+    report = queued_inference.written_report_return()
+    prompt = (
+        f"[Tail]\n[e_1 code]\nr_report\n{report}\n\n"
+        f"[Input]\n{json.dumps({'code_run_settled': 'r_report'})}"
+    )
+    with QueuedInferenceServer(("a second answer",)) as server:
+        assert _post_turn(server.port, prompt)[0] == 200
+        assert (server.request_count, server.unserved_turns) == (0, 1)
+        assert server.received_payloads == []
+        assert _post_turn(server.port, prompt)[0] == 200
+        assert (server.request_count, server.unserved_turns) == (1, 0)

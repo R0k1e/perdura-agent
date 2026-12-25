@@ -11,7 +11,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     code_tool_turn,
     scripted_inference,
 )
@@ -217,7 +216,6 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                     f"download = web.download({url!r})\n"
                     "stopped = await stopped_waiting_for(download)\n"
                     "stopped",
-                    wait=WAIT_FOR_RESULT_SECONDS,
                 ),
                 code_tool_turn(
                     "Read the finished download.",

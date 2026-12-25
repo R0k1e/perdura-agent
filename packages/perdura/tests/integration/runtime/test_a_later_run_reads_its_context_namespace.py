@@ -44,7 +44,6 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
-from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_environment_root,
@@ -131,13 +130,7 @@ _RETURN_ROWS = execute_python_turn(
 )
 _FAIL = execute_python_turn("Failing after binding.", 'raise ValueError("stop here")')
 _SLEEP_CODE = "import asyncio\nawait asyncio.sleep(3600)"
-# The call waits as long as the code tool allows, so the model is not asked
-# again while this code sleeps and the script holds no turn for it.
-_SLEEP = ExecutePythonTurn(
-    "Waiting for a long time.",
-    _SLEEP_CODE,
-    raw_arguments=json.dumps({"code": _SLEEP_CODE, "wait": MAX_CODE_WAIT_SECONDS}),
-)
+_SLEEP = execute_python_turn("Waiting for a long time.", _SLEEP_CODE)
 
 
 def _request(task: str) -> ContextCreateRequest:

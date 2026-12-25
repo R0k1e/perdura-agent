@@ -12,7 +12,8 @@ test whose last program fails on purpose reads
 
 Code that outlives its window ends after its inference, and its end wakes the
 Agent once more. That later inference runs nothing itself: it reads as the end
-of the code it was told of, so how fast the machine is changes no outcome.
+of the code it was told of, so how fast the machine is changes no outcome. Until
+a report ended and the Agent was told, the Run that wrote it is pending.
 """
 
 from __future__ import annotations
@@ -40,6 +41,10 @@ from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
 from helpers.context_view import ContextView
+from helpers.host_context_observation import (
+    describe_context_progress,
+    report_is_open,
+)
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -99,6 +104,7 @@ def _work_stopped(view: ContextView) -> bool:
         bool(view.inference_facts)
         and view.active_inference is None
         and not view.open_code_runs
+        and not view.is_told_of_code()
     )
 
 
@@ -188,6 +194,8 @@ def run_outcome(view: ContextView) -> RunOutcome:
         if latest is None or latest.error is None
         else latest.error.developer.summary
     )
+    if status is RunOutcomeStatus.RETURNED and report_is_open(view):
+        status = RunOutcomeStatus.PENDING
     if latest is not None and status is RunOutcomeStatus.RETURNED:
         records = _code_runs_answered_by(view, latest.inference_id)
         failure = _last_program_failure(view, records)
@@ -220,15 +228,27 @@ async def observe_outcome(read: Callable[[], Awaitable[ContextView]]) -> RunOutc
         await anyio.sleep(_POLL_SECONDS)
 
 
-async def observe_store_outcome(store_root: Path, context_id: ContextId) -> RunOutcome:
-    return await observe_outcome(
-        lambda: read_test_context_state(store_root, context_id)
-    )
-
-
 async def wait_for_outcome(read: Callable[[], Awaitable[ContextView]]) -> RunOutcome:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        return await observe_outcome(read)
+    """Wait, bounded by the shared backstop, and name what did not end."""
+
+    seen: ContextView | None = None
+
+    async def remembered() -> ContextView:
+        nonlocal seen
+        seen = await read()
+        return seen
+
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            return await observe_outcome(remembered)
+    except TimeoutError:
+        progress = (
+            "it was never read" if seen is None else describe_context_progress(seen)
+        )
+        raise AssertionError(
+            f"The Context's work never stopped within "
+            f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; {progress}"
+        ) from None
 
 
 def context_family(
@@ -279,13 +299,16 @@ async def wait_for_context_completion(
     Always a ``Success``: committed state, not a remote read, is observed.
     """
 
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        return Success(await observe_context_completion(client, context_id))
+    host_id = _host_context_id(context_id)
+    return Success(
+        await wait_for_outcome(lambda: read_client_context_state(client, host_id))
+    )
 
 
 async def wait_for_store_outcome(store_root: Path, context_id: ContextId) -> RunOutcome:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        return await observe_store_outcome(store_root, context_id)
+    return await wait_for_outcome(
+        lambda: read_test_context_state(store_root, context_id)
+    )
 
 
 async def wait_for_store_completion(

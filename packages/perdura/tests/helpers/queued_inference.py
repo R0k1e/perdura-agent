@@ -65,6 +65,7 @@ from returns.result import Failure
 
 from helpers.context_view import ContextView
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.slow_machine import outliving_its_window
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
@@ -91,6 +92,8 @@ class ExecutePythonTurn:
     code: str
     raw_arguments: str | None = None
     opening_reference: bool = False
+    # For a test of the window itself: the call reaches the product as written.
+    default_window: bool = False
 
     def replace(self, old: str, new: str, count: int = -1) -> ExecutePythonTurn:
         """Return a copy whose code has one substring replaced."""
@@ -151,10 +154,12 @@ def code_tool_turn(
     notify: str | None = None,
     title: str | None = None,
     cancel: tuple[str, ...] = (),
+    default_window: bool = False,
 ) -> ExecutePythonTurn:
     """One native code call that also states the code tool's window options.
 
     ``cancel`` names the CodeRuns the call cancels before its code runs.
+    ``default_window`` leaves the wait unstated, so the product's own applies.
     """
 
     turn = execute_python_turn(summary, code)
@@ -170,7 +175,10 @@ def code_tool_turn(
     if cancel:
         arguments["cancel"] = list(cancel)
     return ExecutePythonTurn(
-        summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
+        summary=turn.summary,
+        code=turn.code,
+        raw_arguments=json.dumps(arguments),
+        default_window=default_window,
     )
 
 
@@ -207,6 +215,25 @@ def return_expression(expression: str | None = None) -> str:
             ast.literal_eval(parsed)
     value = "None" if expression is None else expression
     return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
+
+
+def _waiting_for_its_result(code: str, arguments: str | None) -> str | None:
+    """The arguments of a program that the next scripted turn follows.
+
+    A report is followed by no turn: the server answers its end whenever it
+    comes, so it keeps the product's own window, as does a call that states one.
+    """
+
+    if NATIVE_REPORT_RETURN_MARKER in code:
+        return arguments
+    try:
+        stated = {"code": code} if arguments is None else json.loads(arguments)
+    except ValueError:
+        # A call that is malformed on purpose.
+        return arguments
+    if not isinstance(stated, dict) or {"wait", "background"} & stated.keys():
+        return arguments
+    return json.dumps({**stated, "wait": WAIT_FOR_RESULT_SECONDS})
 
 
 def step_report_file_name(step_index: int) -> str:
@@ -868,8 +895,8 @@ def _answers_a_report_return(payload: object) -> bool:
     return False
 
 
-def _wakes_for_reports_alone(payload: object) -> bool:
-    """Whether a request only tells that report code ended after its window.
+def _late_reports(payload: object) -> frozenset[str]:
+    """The CodeRuns of a request that only tells that report code ended late.
 
     Code still running when its window closes ends as an input of its own, at a
     time no script can place. The input names the CodeRun, and the CodeRun's
@@ -877,25 +904,30 @@ def _wakes_for_reports_alone(payload: object) -> bool:
     request in the script: that one needs an answer of its own.
     """
 
+    nothing: frozenset[str] = frozenset()
     asked = _prompt_texts(payload, ("user",))
     if not asked or not _ends_with_a_user_message(payload):
-        return False
+        return nothing
     _, _, woken_by = asked[-1].rpartition("[Input]\n")
     try:
         current, _ = json.JSONDecoder().raw_decode(woken_by.lstrip())
     except ValueError:
-        return False
+        return nothing
     if not isinstance(current, dict):
-        return False
+        return nothing
     reports = {
         body.partition("\n")[0]
         for header, body in _entries("\n\n".join(asked))
         if header.endswith(" code]") and NATIVE_REPORT_RETURN_MARKER in body
     }
-    return all(
-        isinstance(item, dict) and item.get("code_run_settled") in reports
+    ended = [
+        item.get("code_run_settled") if isinstance(item, dict) else None
         for item in (current, *current.get("claimed", ()))
+    ]
+    told = frozenset(
+        item for item in ended if isinstance(item, str) and item in reports
     )
+    return told if len(told) == len(ended) else nothing
 
 
 def _ends_with_a_user_message(payload: object) -> bool:
@@ -933,6 +965,12 @@ def _requested_python_tool(payload: object) -> str | None:
 
 
 class QueuedInferenceServer:
+    """A provider that answers each request with the next turn of a script.
+
+    A code call that states no wait is sent with the longest one, so a program
+    has ended before the next turn is given; a report keeps the product's window.
+    """
+
     def __init__(
         self,
         responses: Sequence[ScriptedTurn],
@@ -946,6 +984,8 @@ class QueuedInferenceServer:
         self.cached_input_tokens: int | None = None
         self.request_count = 0
         self._request_observation_lock = threading.Lock()
+        # The reports whose late end an Agent was told of already.
+        self._late_reports: frozenset[str] = frozenset()
         # Not `requests`: image and recording subclasses already own that name
         # for their own rows. A raw payload appended there hides their fields.
         self.received_payloads: list[object] = []
@@ -1052,12 +1092,27 @@ class QueuedInferenceServer:
                     self.wfile.write(body)
                     return
                 with outer._request_observation_lock:
-                    outer.request_count += 1
-                    outer.received_payloads.append(request_payload)
-                    outer.received_request_times.append(time.time())
-                    outer.received_session_ids.append(self.headers.get("session_id"))
-                answered_outside_the_script = outer._answer_outside_the_script(
-                    ProviderRequest(payload=request_payload, connection=self.connection)
+                    late = _late_reports(request_payload) - outer._late_reports
+                    if late:
+                        # How often it comes depends on the machine, so no
+                        # count or payload of the script includes it. The same
+                        # end told twice is a request like any other.
+                        outer._late_reports |= late
+                    else:
+                        outer.request_count += 1
+                        outer.received_payloads.append(request_payload)
+                        outer.received_request_times.append(time.time())
+                        outer.received_session_ids.append(
+                            self.headers.get("session_id")
+                        )
+                answered_outside_the_script = (
+                    NATIVE_REPORT_RETURN_REPLY
+                    if late
+                    else outer._answer_outside_the_script(
+                        ProviderRequest(
+                            payload=request_payload, connection=self.connection
+                        )
+                    )
                 )
                 if answered_outside_the_script is None and not outer._responses:
                     # An exhausted queue means this test asked for more inference
@@ -1215,11 +1270,18 @@ class QueuedInferenceServer:
                         ),
                         opening_reference=False,
                     )
-                raw_arguments = (
-                    content.raw_arguments
-                    if isinstance(content, ExecutePythonTurn)
-                    else None
-                )
+                raw_arguments = None
+                if isinstance(content, ExecutePythonTurn):
+                    raw_arguments = content.raw_arguments
+                    if (
+                        not content.default_window
+                        and _requested_python_tool(request_payload) == "code"
+                    ):
+                        code, raw_arguments = outliving_its_window(
+                            content.code,
+                            _waiting_for_its_result(content.code, raw_arguments),
+                        )
+                        content = replace(content, code=code)
                 if isinstance(content, SeveralCallsTurn) and self.path.rstrip(
                     "/"
                 ).endswith("/responses"):
@@ -1501,9 +1563,7 @@ class QueuedInferenceServer:
         the client leaving, and answer whichever request it recognises. `None`
         leaves the request to the script, which is every request by default.
         """
-        if _answers_a_report_return(request.payload) or _wakes_for_reports_alone(
-            request.payload
-        ):
+        if _answers_a_report_return(request.payload):
             return NATIVE_REPORT_RETURN_REPLY
         return self._marked_answer(request.payload)
 
@@ -1591,6 +1651,7 @@ class QueuedInferenceServer:
         self.received_payloads.clear()
         self.received_request_times.clear()
         self.received_session_ids.clear()
+        self._late_reports = frozenset()
         self.search_request_count = 0
         self.search_requests.clear()
         self.search_authorizations.clear()
@@ -1873,7 +1934,8 @@ async def scripted_inference(
 
     The server outlives the client on purpose: what a Run recorded is read back
     while the endpoint is still up, so a read that quietly drove another turn
-    would move `request_count`.
+    would move `request_count`. Each program that states no wait has ended before
+    the next turn is given; `code_tool_turn(default_window=True)` leaves that out.
     """
     with QueuedInferenceServer(responses) as inference:
         await configure_local_provider(
