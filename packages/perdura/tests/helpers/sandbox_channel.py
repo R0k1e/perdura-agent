@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
-from collections.abc import Callable
+import struct
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import anyio
@@ -16,6 +18,16 @@ from perdura.infra.runtime.sandbox.sandbox_channel import (
 )
 
 type SandboxMessage = dict[str, Any]
+
+
+def sent_message(parts: Sequence[bytes | memoryview]) -> SandboxMessage:
+    """The message a sandbox queued on its writer, its attachments as bytes."""
+
+    payload_size, _attached = struct.unpack_from(">QQ", parts[0])
+    message = json.loads(bytes(parts[0])[16 : 16 + payload_size])
+    if len(parts) > 1:
+        message["attachments"] = [bytes(part) for part in parts[1:]]
+    return message
 
 
 class _ObservedReady(asyncio.Future[SandboxMessage]):
@@ -99,4 +111,4 @@ class StandInChannel:
         return self.messages_of_type(message_type)[0]
 
 
-__all__ = ["SandboxMessage", "StandInChannel"]
+__all__ = ["SandboxMessage", "StandInChannel", "sent_message"]

@@ -58,9 +58,15 @@ from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.context_tail import (
     MESSAGE_KIND,
     SETTLEMENT_KIND,
+    attachment_expression,
     fact_entry_id,
 )
-from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    WORK_IDLE_REMINDED,
+    DelegationSettled,
+    WorkIdleReminded,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -627,6 +633,17 @@ def _idle_reminder_view(state: ContextState, body: object) -> dict[str, object]:
     return {"idle_with_open_work": items}
 
 
+def _delegation_view(settled: DelegationSettled) -> dict[str, object]:
+    """The end of a delegated task, with the files it delivered as code opens them."""
+
+    view = settled.model_dump(mode="json")
+    if settled.outcome.attachments:
+        view["outcome"]["attachments"] = [
+            attachment_expression(item) for item in settled.outcome.attachments
+        ]
+    return view
+
+
 def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
@@ -649,6 +666,8 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
             "message_id": str(message_id),
             "body": _idle_reminder_view(state, body),
         }
+    if said.name == DELEGATION_SETTLED:
+        body = _delegation_view(DelegationSettled.model_validate(body))
     if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         payload_type = (
             DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned

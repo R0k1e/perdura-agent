@@ -11,15 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import json
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
+from helpers.sandbox_channel import sent_message
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -44,9 +42,7 @@ from perdura.primitive.identities import (
     MessageId,
     RunId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _CONTEXT_ID = ContextId("long-context")
 _RUN_ID = RunId("run-0")
@@ -60,8 +56,11 @@ class _RecordingChannel:
     def __init__(self) -> None:
         self.messages: list[dict[str, object]] = []
 
-    def put(self, payload: bytes) -> None:
-        self.messages.append(json.loads(payload))
+    def put(self, parts: list[bytes | memoryview]) -> None:
+        self.messages.append(sent_message(parts))
+
+    def flush(self) -> None:
+        return None
 
     def reply_of(self, message_type: str) -> dict[str, object]:
         replies = [
@@ -79,7 +78,6 @@ def _runtime(
     workdir: Path,
     *,
     step_id: StepId,
-    step_index: StepSeq,
 ) -> tuple[SandboxProcessContext, _RecordingChannel, TaskExecutionNamespace]:
     """Build independent Python residency for the same Context and Run."""
 
@@ -97,11 +95,7 @@ def _runtime(
         runtime_identity=workdir.name,
         channel_writer=channel,
     )
-    context.begin_step_identity(
-        step_id=step_id,
-        step_index=step_index,
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = step_id
     namespace = TaskExecutionNamespace(
         context,
         kernel_ns={"__builtins__": builtins},
@@ -116,24 +110,16 @@ def _dump(
     namespace: TaskExecutionNamespace,
 ) -> NamespaceGenerationPayload:
     channel.messages.clear()
-    store = SharedBlobStore(namespace=context.blob_namespace)
-    store.prepare()
-    try:
-        dispatch_command(
-            {"type": "dump_current_task_namespace", "_seq": "dump"},
-            context,
-            namespace,
-            ToolMaps(),
-            asyncio.new_event_loop(),
-        )
-        reply = channel.reply_of("dump_current_task_namespace_ok")
-        uid = str(reply["namespace_shm_uid"])
-        store.track(uid)
-        payload = store.get(uid)
-    finally:
-        store.cleanup()
-    if not isinstance(payload, bytes):
-        raise AssertionError(f"namespace payload must be bytes; got {type(payload)!r}")
+    dispatch_command(
+        {"type": "dump_current_task_namespace", "_seq": "dump", "held_buffers": []},
+        context,
+        namespace,
+        asyncio.new_event_loop(),
+    )
+    reply = channel.reply_of("dump_current_task_namespace_ok")
+    attachments = reply["attachments"]
+    assert isinstance(attachments, list)
+    payload = attachments[0]
     return NamespaceGenerationPayload.model_validate(decode_generation(payload))
 
 
@@ -180,26 +166,21 @@ class _ReplacementSandboxPort:
         self._context = context
         self._channel = channel
         self._namespace = namespace
-        self._store = SharedBlobStore(namespace=context.blob_namespace)
 
     async def start(self) -> None:
         return None
 
     async def restore_namespace(self, payload: bytes) -> None:
-        uid = self._store.put(payload)
         dispatch_command(
             {
                 "type": "restore_current_task_namespace",
                 "_seq": "restore",
-                "namespace_shm_uid": uid,
+                "attachments": [payload],
             },
             self._context,
             self._namespace,
-            ToolMaps(),
             asyncio.new_event_loop(),
         )
-        self._store.delete(uid)
-        self._store.cleanup()
         self._channel.reply_of("restore_current_task_namespace_ok")
 
 
@@ -225,7 +206,7 @@ def test_function_with_unchanged_signature_keeps_its_created_and_last_modified_s
     tmp_path: Path,
 ) -> None:
     context, channel, namespace = _runtime(
-        tmp_path / "runtime", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime", step_id=StepId("step-0")
     )
     namespace["greet"] = lambda name: f"hi {name}"
 
@@ -235,11 +216,7 @@ def test_function_with_unchanged_signature_keeps_its_created_and_last_modified_s
     assert first_function.last_modified_step_id == "step-0"
 
     # Next Step runs without redefining "greet" at all.
-    context.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(1),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = StepId("step-1")
     second = _dump(context, channel, namespace)
     second_function = _function(second, "greet")
     assert second_function.created_step_id == "step-0"
@@ -250,18 +227,14 @@ def test_function_redefined_with_a_new_signature_advances_last_modified_only(
     tmp_path: Path,
 ) -> None:
     context, channel, namespace = _runtime(
-        tmp_path / "runtime", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime", step_id=StepId("step-0")
     )
     namespace["greet"] = lambda name: f"hi {name}"
     first = _dump(context, channel, namespace)
     assert _function(first, "greet").last_modified_step_id == "step-0"
 
     # Next Step redefines "greet" with a different signature.
-    context.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(1),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = StepId("step-1")
     namespace["greet"] = lambda name, greeting="hi": f"{greeting} {name}"
     second = _dump(context, channel, namespace)
     second_function = _function(second, "greet")
@@ -275,7 +248,7 @@ def test_function_rewritten_under_an_unchanged_signature_advances_last_modified(
     """The Step reference must open the body the function actually has now."""
 
     context, channel, namespace = _runtime(
-        tmp_path / "runtime", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime", step_id=StepId("step-0")
     )
     namespace["greet"] = lambda name: f"hi {name}"
     first = _dump(context, channel, namespace)
@@ -283,11 +256,7 @@ def test_function_rewritten_under_an_unchanged_signature_advances_last_modified(
     assert first_function.last_modified_step_id == "step-0"
 
     # Next Step rewrites the body; the signature string is character-identical.
-    context.begin_step_identity(
-        step_id=StepId("step-1"),
-        step_index=StepSeq(1),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = StepId("step-1")
     namespace["greet"] = lambda name: f"hi {name.upper()}"
     second = _dump(context, channel, namespace)
     second_function = _function(second, "greet")
@@ -303,14 +272,14 @@ async def test_restart_restore_carries_forward_function_provenance(
     """The reported gap: a restart must not reset every function to 'new'."""
 
     context_a, channel_a, namespace_a = _runtime(
-        tmp_path / "runtime-a", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime-a", step_id=StepId("step-0")
     )
     namespace_a["greet"] = lambda name: f"hi {name}"
     dumped = _dump(context_a, channel_a, namespace_a)
     stored = _publish_and_read(tmp_path / "store", dumped)
 
     context_b, channel_b, namespace_b = _runtime(
-        tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
+        tmp_path / "runtime-b", step_id=StepId("step-1")
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
     await _restore_into(replacement, stored)
@@ -331,14 +300,14 @@ async def test_a_body_rewritten_after_a_restore_advances_last_modified(
     """The baseline a restore seeds must be comparable, not merely reproduced."""
 
     context_a, channel_a, namespace_a = _runtime(
-        tmp_path / "runtime-a", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime-a", step_id=StepId("step-0")
     )
     namespace_a["greet"] = lambda name: f"hi {name}"
     dumped = _dump(context_a, channel_a, namespace_a)
     stored = _publish_and_read(tmp_path / "store", dumped)
 
     context_b, channel_b, namespace_b = _runtime(
-        tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
+        tmp_path / "runtime-b", step_id=StepId("step-1")
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
     await _restore_into(replacement, stored)
@@ -364,7 +333,7 @@ async def test_a_lost_value_graph_makes_a_redefined_function_newly_created(
     """
 
     context_a, channel_a, namespace_a = _runtime(
-        tmp_path / "runtime-a", step_id=StepId("step-0"), step_index=StepSeq(0)
+        tmp_path / "runtime-a", step_id=StepId("step-0")
     )
     namespace_a["greet"] = lambda name: f"hi {name}"
     dumped = _dump(context_a, channel_a, namespace_a)
@@ -384,7 +353,7 @@ async def test_a_lost_value_graph_makes_a_redefined_function_newly_created(
     )
 
     context_b, channel_b, namespace_b = _runtime(
-        tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
+        tmp_path / "runtime-b", step_id=StepId("step-1")
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
     await _restore_into(replacement, degraded)

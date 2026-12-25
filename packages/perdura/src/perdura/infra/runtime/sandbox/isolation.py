@@ -360,7 +360,7 @@ def build_bwrap_cmd(
     # Like the private tmp, the private shared memory precedes every profile
     # grant, so a granted directory beneath it lands on top instead of being
     # hidden by it.
-    cmd.extend(_resolve_shared_memory_mounts(profile))
+    cmd.extend(["--tmpfs", SHARED_MEMORY_DIRECTORY])
     cmd.extend(_resolve_process_home_mount(profile))
     cmd.extend(_resolve_profile_mounts(profile, file_bindings))
     cmd.extend(_resolve_scoped_mounts(profile))
@@ -983,15 +983,6 @@ def _resolve_scoped_mounts(profile: SandboxProfile) -> list[str]:
     return mounts
 
 
-def _resolve_shared_memory_mounts(profile: SandboxProfile) -> list[str]:
-    mounts = ["--tmpfs", SHARED_MEMORY_DIRECTORY]
-    namespace = profile.shared_memory_namespace
-    if namespace is not None:
-        root = str(Path(SHARED_MEMORY_DIRECTORY) / namespace)
-        mounts.extend(["--bind", root, root])
-    return mounts
-
-
 def _resolve_network_namespace_flag(
     profile: SandboxProfile,
     *,
@@ -1507,12 +1498,6 @@ def _render_seatbelt_profile(
         *_SEATBELT_SYSTEM_SOFTWARE,
         *_seatbelt_network_rules(request),
     ]
-    if profile.shared_memory_namespace is not None:
-        # The admitted namespace alphabet has no metacharacters in this position.
-        prefix = f"/{profile.shared_memory_namespace}_"
-        lines.append(
-            f"(allow ipc-posix-shm (ipc-posix-name-regex #{_sbpl_string('^' + prefix)}))"
-        )
     write_roots = _seatbelt_spellings(
         (
             *profile.file_write_roots,

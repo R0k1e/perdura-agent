@@ -14,6 +14,7 @@ import io as _io
 import mimetypes
 import os
 import platform as _platform
+import resource
 import shutil
 import signal
 import socket as _socket
@@ -30,7 +31,6 @@ from types import TracebackType
 from typing import (
     Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     BinaryIO,
-    ClassVar,
     Final,
     Never,
     Protocol,
@@ -74,7 +74,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
-from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
@@ -282,22 +281,6 @@ class _ConfinementChecker(Protocol):
     ) -> None: ...
 
 
-_resource: types.ModuleType | None = None
-try:
-    import resource as _resource_mod
-
-    _resource = _resource_mod
-except ImportError:
-    pass
-
-_wintypes: types.ModuleType | None = None
-try:
-    import ctypes.wintypes as _wintypes_mod
-
-    _wintypes = _wintypes_mod
-except ImportError:
-    pass
-
 # Pre-import pyseccomp at module load time (before builtins.open is patched) so
 # that its import-time call to ctypes.util.find_library / NamedTemporaryFile does
 # not hit the sandboxed open which blocks /tmp access.  Only attempted on Linux
@@ -470,7 +453,6 @@ def _build_workdir_confinement_checker(
     *,
     profile_scoped_roots: tuple[str, ...] = (),
     profile_scoped_grants: tuple[str, ...] = (),
-    journal_directory: Path | None = None,
     profile_file_refusals: tuple[SandboxFileBoundary, ...] = (),
     profile_file_grants: tuple[SandboxFileGrant, ...] = (),
     protected_write_roots: tuple[str, ...] = (),
@@ -495,8 +477,7 @@ def _build_workdir_confinement_checker(
                     Path(media_inputs_root), is_symlink=Path.is_symlink
                 ),
             )
-        )
-        + (() if journal_directory is None else (str(journal_directory),)),
+        ),
         file_excluded_roots=tuple(profile_excluded_roots),
         file_scoped_roots=profile_scoped_roots,
         file_scoped_grants=profile_scoped_grants,
@@ -596,7 +577,6 @@ def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _Confinement
         os.path.realpath(cfg["media_inputs_root"]),
         profile_scoped_roots=tuple(roots("file_scoped_roots")),
         profile_scoped_grants=tuple(roots("file_scoped_grants")),
-        journal_directory=shared_blob_journal_directory(cfg),
         profile_file_grants=tuple(
             SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
         ),
@@ -1827,20 +1807,11 @@ class SandboxComputeCeilings(BaseModel):
     rlimit_cpu_seconds: int = Field(ge=0)
 
 
-_UNINSTALLABLE_COMPUTE_CEILINGS = SandboxComputeCeilings(
-    rlimit_as_mb=0.0,
-    rlimit_cpu_seconds=0,
-)
-
-_SIGXCPU = signal.Signals.__members__.get("SIGXCPU")
-
 # A sandbox process that reaches its CPU ceiling is terminated by the kernel with
 # SIGXCPU. A directly spawned child reports that as a negative return code; a
 # process-boundary launcher (bwrap, seatbelt) reports it as 128 + signal.
-CPU_CEILING_TERMINATION_RETURNCODES: frozenset[int] = (
-    frozenset({-int(_SIGXCPU), 128 + int(_SIGXCPU)})
-    if _SIGXCPU is not None
-    else frozenset()
+CPU_CEILING_TERMINATION_RETURNCODES: frozenset[int] = frozenset(
+    {-int(signal.SIGXCPU), 128 + int(signal.SIGXCPU)}
 )
 
 _CPU_CEILING_SIGNAL_GRACE_SECONDS = 1
@@ -1859,8 +1830,6 @@ def resolve_compute_ceilings(
     which the subprocess applies without recomputing it. The host also
     reports exactly what this returns in the sandbox boot record.
     """
-    if _resource is None:
-        return _UNINSTALLABLE_COMPUTE_CEILINGS
     if _platform.system() == "Darwin":
         # Darwin's kernel rejects RLIMIT_AS at any ceiling small
         # enough to matter (EINVAL), so the address-space ceiling is not
@@ -1903,31 +1872,25 @@ def install_rlimits(
     Called before the channel opens and before install_patches so limits are in place
     before any agent code or library initialisation runs.
     Zero values mean no limit is applied for that resource.
-    No-op on Windows where the ``resource`` module is unavailable.
 
     rlimit_as_mb and rlimit_cpu_seconds arrive already resolved by
     resolve_compute_ceilings on the host side; this function applies them
     as given and performs no platform-based recomputation of its own.
     """
-    if _resource is None:
-        logger.debug(
-            "[patches] install_rlimits: resource module not available on this platform, skipping"
-        )
-        return
 
     if mb := _resource_limit(patch_cfg, "rlimit_fsize_mb"):
         limit = int(mb * 1024 * 1024)
-        _resource.setrlimit(_resource.RLIMIT_FSIZE, (limit, limit))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
         logger.debug(f"[patches] RLIMIT_FSIZE set to {mb} MiB")
 
     if n := int(_resource_limit(patch_cfg, "rlimit_nofile")):
-        _resource.setrlimit(_resource.RLIMIT_NOFILE, (n, n))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (n, n))
         logger.debug(f"[patches] RLIMIT_NOFILE set to {n}")
 
     if address_space_mb := _resource_limit(patch_cfg, "rlimit_as_mb"):
         address_space_bytes = int(address_space_mb * 1024 * 1024)
-        _resource.setrlimit(
-            _resource.RLIMIT_AS,
+        resource.setrlimit(
+            resource.RLIMIT_AS,
             (address_space_bytes, address_space_bytes),
         )
         logger.debug(f"[patches] RLIMIT_AS set to {address_space_mb} MiB")
@@ -1936,8 +1899,8 @@ def install_rlimits(
         # The hard limit must stay strictly above the soft limit: the kernel
         # sends SIGKILL at the hard limit and SIGXCPU at the soft one, and only
         # SIGXCPU identifies the CPU ceiling as the cause of the exit.
-        _resource.setrlimit(
-            _resource.RLIMIT_CPU,
+        resource.setrlimit(
+            resource.RLIMIT_CPU,
             (cpu_seconds, cpu_seconds + _CPU_CEILING_SIGNAL_GRACE_SECONDS),
         )
         logger.debug(f"[patches] RLIMIT_CPU set to {cpu_seconds}s")
@@ -2037,9 +2000,7 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "rt_sigprocmask",
     "rt_sigreturn",
     "sigaltstack",
-    # The sandbox arms its own interval timer to stop a block's code at its
-    # compute deadline (deadline_stop.py). setitimer takes no process argument
-    # and signals only its caller.
+    # setitimer takes no process argument and signals only its caller.
     "setitimer",
     # alarm is setitimer(ITIMER_REAL) in whole seconds. glibc's alarm() issues
     # it on x86-64 and setitimer on arm64, so only x86-64 would refuse it.
@@ -2313,86 +2274,6 @@ def build_linux_seccomp_filter(
     return f
 
 
-def _install_windows_restrictions() -> None:
-    """Assign the current process to a Windows Job Object for basic containment.
-
-    Job Objects prevent child processes from escaping the job and enable
-    kill-on-close semantics so all spawned children are cleaned up when the
-    sandbox subprocess exits.
-    """
-    if _wintypes is None:
-        return
-    wt = _wintypes
-    _WinDLL = ctypes.__dict__["WinDLL"]
-    _get_last_error = ctypes.__dict__["get_last_error"]
-    kernel32 = _WinDLL("kernel32", use_last_error=True)
-
-    # HANDLE CreateJobObjectW(LPSECURITY_ATTRIBUTES, LPCWSTR)
-    job: wt.HANDLE = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        err = _get_last_error()
-        logger.warning(
-            f"[patches] CreateJobObjectW failed (error={err}); skipping Job Object setup"
-        )
-        return
-
-    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout (JobObjectExtendedLimitInformation = 9)
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x00000400
-
-    class _BasicLimitInfo(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, object]]] = [
-            ("PerProcessUserTimeLimit", ctypes.c_int64),
-            ("PerJobUserTimeLimit", ctypes.c_int64),
-            ("LimitFlags", wt.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wt.DWORD),
-            ("Affinity", ctypes.c_void_p),
-            ("PriorityClass", wt.DWORD),
-            ("SchedulingClass", wt.DWORD),
-        ]
-
-    class _IoCounters(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, object]]] = [
-            (f"_{i}", ctypes.c_uint64) for i in range(6)
-        ]
-
-    class _ExtendedLimitInfo(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, object]]] = [
-            ("BasicLimitInformation", _BasicLimitInfo),
-            ("IoInfo", _IoCounters),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    info = _ExtendedLimitInfo()
-    info.BasicLimitInformation.LimitFlags = (
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-    )
-
-    ok = kernel32.SetInformationJobObject(
-        job,
-        ctypes.c_int(9),  # JobObjectExtendedLimitInformation
-        ctypes.byref(info),
-        ctypes.c_ulong(ctypes.sizeof(info)),
-    )
-    if not ok:
-        err = _get_last_error()
-        logger.warning(f"[patches] SetInformationJobObject failed (error={err})")
-
-    if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
-        err = _get_last_error()
-        # ERROR_ACCESS_DENIED (5) occurs when the process is already in a job — common
-        # under Task Scheduler, Visual Studio debugger, or nested invocations.
-        if err != 5:
-            logger.warning(f"[patches] AssignProcessToJobObject failed (error={err})")
-    else:
-        logger.debug("[patches] Windows Job Object assigned (kill-on-close enabled)")
-
-
 def install_sandbox_restrictions(
     process_mode: ProcessMode,
     isolation_released: bool = False,
@@ -2404,12 +2285,10 @@ def install_sandbox_restrictions(
     Linux   → seccomp-BPF only when the resolved boundary proves syscall restrictions
     macOS   → the Python audit guard refuses process creation before the outer
               Seatbelt boundary provides its syscall-level process/file/signal policy.
-    Windows → Windows Job Object (kill-on-close; network isolation not available)
     Other   → logs a warning; no restrictions applied
 
     A mode that releases isolation deliberately omits the Python process guard and the
-    platform syscall/process filter. It is still responsible for the Windows
-    Job Object lifecycle hook.
+    platform syscall/process filter.
 
     For every other mode, ``os.system`` raises where the boundary refuses a new
     process, and ``process_mode`` drives the Python audit guard. Linux
@@ -2419,8 +2298,6 @@ def install_sandbox_restrictions(
     """
     system = _platform.system()
 
-    if system == "Windows":
-        _install_windows_restrictions()
     if isolation_released:
         logger.warning(
             "[patches] isolation_released={}: inner process and syscall restrictions "
@@ -2444,10 +2321,6 @@ def install_sandbox_restrictions(
             logger.debug(
                 "[patches] macOS Python process guard installed; outer sandbox-exec "
                 "profile remains the syscall/file/signal authority when enabled"
-            )
-        case "Windows":
-            logger.debug(
-                "[patches] Windows Job Object lifecycle restrictions installed"
             )
         case _:
             logger.warning(

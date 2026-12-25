@@ -83,15 +83,10 @@ names = [
 ]
 
 [[group]]
-reason = "Called from a module excluded from vulture in [tool.vulture] exclude (the sandbox output module, its patches and the gateway server)"
+reason = "Called from a module excluded from vulture in [tool.vulture] exclude (the sandbox patches and the gateway server)"
 names = [
-  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_raw_shm",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_python_value_shm",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:binds_kernel_name",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:shadowed_runtime_names",
   "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py:task_local_socket_path",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_identity",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_write_before",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",
@@ -102,10 +97,6 @@ names = [
 [[group]]
 reason = "Sandbox process commands dispatched by message type or scheduled as tasks by name"
 names = [
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:_handle_syscall",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:check_code",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:load_tools",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:unload_tools",
 ]
 
 [[group]]
@@ -138,7 +129,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py:read_web_search_service",
   "packages/perdura/src/perdura/infra/setup/gateway_sessions.py:session_ids",
   "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py:contextual_segment",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:put_bytes",
   "packages/perdura/src/perdura/kernel/vfs/dispatcher.py:register_kernel_op",
 ]
 
