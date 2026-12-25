@@ -12,12 +12,14 @@ first workspace afterwards shows its Inferences as they were.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.json_narrowing import as_dict, as_list
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -25,11 +27,11 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
+from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.app import context_dashboard_queries as dashboard_queries
-from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
-from perdura.kernel.context.state import ContextState
+from perdura.abi.observability import ContextOwnerFailure
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -109,9 +111,13 @@ async def _read(host: LaneHost, path: str) -> dict[str, object]:
     return body
 
 
+def _items(items: object) -> list[dict[str, Any]]:
+    listed = as_list(items, description="listed Contexts")
+    return [dict(as_dict(item, description="listed Context")) for item in listed]
+
+
 def _listed(items: object) -> set[str]:
-    assert isinstance(items, list), items
-    return {str(item["context_id"]) for item in items}
+    return {str(item["context_id"]) for item in _items(items)}
 
 
 async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
@@ -135,7 +141,9 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
                 inference,
                 personal_id,
                 "Keep the reading list",
-                (_KEEP_THE_LIST,),
+                # Its open WorkItem waits for nothing it named, so it is
+                # reminded of it once.
+                (_KEEP_THE_LIST, "The list is kept."),
             )
             runs_before = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
 
@@ -157,7 +165,7 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             assert expected <= _listed(applications["sources"])
             listed = {
                 str(item["context_id"]): item
-                for item in workspaces["items"]
+                for item in _items(workspaces["items"])
                 if str(item["context_id"]) in expected
             }
             assert all(
@@ -167,9 +175,10 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             # wait is more.
             assert listed[outage]["waits_only_for_reply"]
             assert not listed[other]["waits_only_for_reply"]
-            cards = {str(card["context_id"]): card for card in home["home"]}
-            assert cards[other]["work"] is not None
-            assert cards[other]["work"]["goal"] == "Keep the reading list"
+            cards = {str(card["context_id"]): card for card in _items(home["home"])}
+            # Home names the work a Context runs; this one rests on its timers.
+            assert cards[other]["work"] is None
+            assert cards[other]["triggers"]
             runs_after = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.SUCCEEDED.value
@@ -224,17 +233,17 @@ async def test_a_row_that_cannot_be_read_leaves_the_others_listed(
                 await _hand_off(host, inference, personal_id, goal, (_NOTED,))
                 for goal in ("Keep the reading list", "Keep the second list")
             ]
-            waits = dashboard_queries.waits_only_for_reply
-
-            def failing(state: ContextState) -> bool:
-                if str(state.record.context_id) == unreadable:
-                    raise ContextHistoryNotLoaded(state.record.context_id, "probe")
-                return waits(state)
-
-            monkeypatch.setattr(dashboard_queries, "waits_only_for_reply", failing)
+            store = context_store_path(root, ContextId(unreadable))
+            with sqlite_transaction(store) as connection:
+                connection.execute(
+                    "UPDATE object SET body = '{}' WHERE kind = 'inference'"
+                )
             items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
     assert isinstance(items, list), items
     listed = {str(item["context_id"]): item for item in items}
     assert listed[readable]["availability"] == "available"
     assert listed[unreadable]["availability"] == "unavailable"
-    assert listed[unreadable]["unavailable_reason"] == "Context row could not be read"
+    assert (
+        listed[unreadable]["unavailable_failure"]
+        == ContextOwnerFailure.RECORDS_INVALID.value
+    )

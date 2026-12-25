@@ -23,6 +23,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.json_narrowing import as_list
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
@@ -95,13 +96,19 @@ _REQUEST_SLOT = "refs=[request]"
 
 def _input_message_id(payload: object) -> str:
     assert isinstance(payload, dict), payload
-    messages = payload.get("messages") or payload.get("input") or ()
+    messages = as_list(
+        payload.get("messages") or payload.get("input"), description="messages"
+    )
     for message in reversed(messages):
         content = message.get("content") if isinstance(message, dict) else None
         texts = (
             [content]
             if isinstance(content, str)
-            else [part.get("text") for part in content or () if isinstance(part, dict)]
+            else [
+                part.get("text")
+                for part in (content if isinstance(content, list) else ())
+                if isinstance(part, dict)
+            ]
         )
         for text in reversed(texts):
             _, marker, body = (text or "").rpartition("[Input]\n")

@@ -36,12 +36,10 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.persistence.context.layout import context_environment_root
-from perdura.infra.runtime.context_observer_supervisor import ContextObserverSupervisor
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
-from perdura.kernel.execution.context_state_elements import WorkspaceReading
+from perdura.kernel.execution.current_state_rows import WorkspaceReading
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -110,24 +108,11 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                     idempotency_key=IdempotencyKey("archive"),
                 )
                 assert isinstance(archived, Success), archived
-                # Later in the directory, so a start that opened it has
-                # visited every Context before it.
                 open_id = await _workspace(host, "Park")
                 await wait_for_parked(server, context_id=str(open_id))
         environment = context_environment_root(root, archived_id) / ".venv"
         assert environment.is_dir()
 
-        visited = anyio.Event()
-        start = ContextObserverSupervisor.start
-
-        async def observed(
-            self: ContextObserverSupervisor, context_id: ContextId
-        ) -> None:
-            await start(self, context_id)
-            if context_id == open_id:
-                visited.set()
-
-        monkeypatch.setattr(ContextObserverSupervisor, "start", observed)
         # Each Step of Personal is told of its open Workspaces through this.
         factories: list[ContextCodeRuntimeFactory] = []
         routes = ContextCodeRuntimeFactory.workspace_routes
@@ -143,7 +128,8 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
             server = host_server_state(host.app)
             runtime = server.services.runtime
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await visited.wait()
+                while environment.exists():
+                    await anyio.sleep(0.05)
             # Its inference lists whose memory it may read: every Context's grants.
             asked = await post_directed_message(host, str(open_id), "Still there?")
             await wait_for_context_state(
@@ -152,10 +138,8 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 predicate=lambda state: answered(state, asked),
                 what="the open workspace to answer",
             )
-            assert not environment.exists()
             for closed_id in (archived_id, child_id):
-                with pytest.raises(ContextRuntimeUnavailableError):
-                    runtime.resident_state(closed_id)
+                assert runtime.contexts.open_position(closed_id) is None
             assert (
                 await view_context(runtime, open_id)
             ).record.lifecycle is ContextLifecycle.OPEN
@@ -177,8 +161,7 @@ async def test_a_host_start_leaves_an_archived_workspace_closed_and_restores_it(
                 return {item.context_id: item.name for item in readings}
 
             assert await listed() == {open_id: None}
-            with pytest.raises(ContextRuntimeUnavailableError):
-                runtime.resident_state(archived_id)
+            assert runtime.contexts.open_position(archived_id) is None
 
             detail = await host.http.get(f"/ui-api/v1/contexts/{archived_id}")
             assert detail.status_code == 200, detail.text
@@ -268,8 +251,7 @@ async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
                 predicate=lambda state: answered(state, asked),
                 what="the workspace to answer after the restart",
             )
-            with pytest.raises(ContextRuntimeUnavailableError):
-                server.services.runtime.resident_state(helper_id)
+            assert server.services.runtime.contexts.open_position(helper_id) is None
             await post_directed_message(host, workspace_id, "Hand over the second")
             await wait_for_context_state(
                 server,

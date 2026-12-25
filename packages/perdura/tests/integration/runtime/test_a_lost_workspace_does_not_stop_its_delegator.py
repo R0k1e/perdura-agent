@@ -12,6 +12,7 @@ Personal is idle and has dropped its history or opens again without it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import anyio
@@ -26,9 +27,9 @@ from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.json_narrowing import as_dict
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -164,18 +165,21 @@ async def _delete(host: LaneHost, workspace: str) -> None:
 def _quarantine(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
     original = context_artifacts.require_context_packages
 
-    def require(state, catalog, *, builtin_names):
-        if str(state.record.context_id) == workspace:
+    def require(rows, catalog, *, builtin_names):
+        if str(rows.context.context_id) == workspace:
             raise RuntimeError("injected opening failure")
-        original(state, catalog, builtin_names=builtin_names)
+        original(rows, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 
 
-def _notices(state: ContextView) -> list[JsonObject]:
+def _notices(state: ContextView) -> Sequence[Mapping[str, object]]:
     """The inputs that told this Context an owner of its delegated work is lost."""
 
-    return [dict(frame.body) for frame in state.inputs_named(_OWNER_LOST)]
+    return [
+        as_dict(frame.body, description="owner lost")
+        for frame in state.inputs_named(_OWNER_LOST)
+    ]
 
 
 @pytest.fixture
