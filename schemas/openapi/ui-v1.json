@@ -2087,6 +2087,15 @@
         "title": "ChannelTextMessageData",
         "type": "object"
       },
+      "CheckpointOmissionKind": {
+        "description": "Why the last namespace checkpoint could not hold a Variable's value.\n\n- ``BUFFER_OVER_OBJECT_LIMIT``: one buffer the value reaches is larger\n  than the sandbox's file-size limit, the largest object a checkpoint\n  can hand over.\n- ``UNSERIALIZABLE``: the value, or something it reaches, cannot be\n  pickled -- an open file, a socket, a generator, a lock, some C\n  extension objects.",
+        "enum": [
+          "buffer_over_object_limit",
+          "unserializable"
+        ],
+        "title": "CheckpointOmissionKind",
+        "type": "string"
+      },
       "ChoiceOption": {
         "additionalProperties": false,
         "properties": {
@@ -2832,6 +2841,18 @@
         "additionalProperties": false,
         "description": "One Context's execution telemetry: usage, Operation, and failure totals.\n\nComposed from every Inference's `InferenceObservabilitySummaryView` by\n`ObservabilityQueryProvider.context_summary`\n(`perdura.infra.diagnostics.observability_query`), which is the single\ncomputation authority this view is derived from. The native Dashboard\n`GET /ui-api/v1/contexts/{context_id}/observability` route returns it unwrapped.",
         "properties": {
+          "code_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Ms"
+          },
           "code_run_count": {
             "minimum": 0.0,
             "title": "Code Run Count",
@@ -2869,6 +2890,30 @@
             },
             "title": "Inferences",
             "type": "array"
+          },
+          "model_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Ms"
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
           },
           "operations": {
             "$ref": "#/components/schemas/OperationTotalsView"
@@ -10694,6 +10739,12 @@
       "DashboardNamespaceHandleView": {
         "additionalProperties": false,
         "properties": {
+          "details": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
           "lifecycle": {
             "title": "Lifecycle",
             "type": "string"
@@ -10701,6 +10752,57 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "open": {
+            "default": true,
+            "title": "Open",
+            "type": "boolean"
+          },
+          "operation_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "$ref": "#/components/schemas/ReferenceState",
+            "default": "present"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
           },
           "states": {
             "title": "States",
@@ -10736,9 +10838,64 @@
             "title": "Name",
             "type": "string"
           },
+          "oversized": {
+            "default": false,
+            "title": "Oversized",
+            "type": "boolean"
+          },
+          "saved": {
+            "default": true,
+            "title": "Saved",
+            "type": "boolean"
+          },
           "type_label": {
             "title": "Type Label",
             "type": "string"
+          },
+          "unsaved_buffer_bytes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsaved Buffer Bytes"
+          },
+          "unsaved_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsaved Detail"
+          },
+          "unsaved_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointOmissionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unsaved_limit_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsaved Limit Bytes"
           },
           "written_by": {
             "anyOf": [
@@ -10814,6 +10971,12 @@
             "minimum": 0.0,
             "title": "Observed At",
             "type": "number"
+          },
+          "oversized_resident_bytes": {
+            "default": 1000000,
+            "minimum": 1.0,
+            "title": "Oversized Resident Bytes",
+            "type": "integer"
           },
           "total_bytes": {
             "default": 0,
@@ -18220,6 +18383,29 @@
       "InferenceObservabilitySummaryView": {
         "additionalProperties": false,
         "properties": {
+          "admitted_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admitted At"
+          },
+          "code_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Ms"
+          },
           "code_run_count": {
             "minimum": 0.0,
             "title": "Code Run Count",
@@ -18256,6 +18442,18 @@
             "minLength": 1,
             "title": "Inference Id",
             "type": "string"
+          },
+          "model_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Ms"
           },
           "operations": {
             "$ref": "#/components/schemas/OperationTotalsView"
@@ -18297,8 +18495,34 @@
             "title": "Diagnostics",
             "type": "array"
           },
+          "next_after": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
+          },
           "summary": {
             "$ref": "#/components/schemas/InferenceObservabilitySummaryView"
+          },
+          "total_turns": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Turns",
+            "type": "integer"
+          },
+          "turns": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ObservedInferenceTurnView"
+            },
+            "title": "Turns",
+            "type": "array"
           }
         },
         "required": [
@@ -20470,6 +20694,179 @@
         ],
         "title": "ObservedInferencePhase",
         "type": "string"
+      },
+      "ObservedInferenceTurnStatus": {
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "needs_decision"
+        ],
+        "title": "ObservedInferenceTurnStatus",
+        "type": "string"
+      },
+      "ObservedInferenceTurnView": {
+        "additionalProperties": false,
+        "description": "One model call of an execution and the CodeRun it submitted.",
+        "properties": {
+          "cache_write_input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Input Tokens"
+          },
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Tokens"
+          },
+          "code_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Ms"
+          },
+          "code_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Run Id"
+          },
+          "code_run_number": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Run Number"
+          },
+          "code_run_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Run Title"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failed_operation_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Failed Operation Count",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "model_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Ms"
+          },
+          "operation_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Operation Count",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ObservedInferenceTurnStatus"
+          },
+          "turn": {
+            "minimum": 0.0,
+            "title": "Turn",
+            "type": "integer"
+          },
+          "uncached_input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncached Input Tokens"
+          }
+        },
+        "required": [
+          "turn",
+          "status"
+        ],
+        "title": "ObservedInferenceTurnView",
+        "type": "object"
       },
       "OpaqueSecretRef": {
         "additionalProperties": false,
@@ -22963,6 +23360,16 @@
         "title": "ReferenceMode",
         "type": "string"
       },
+      "ReferenceState": {
+        "description": "Is this reference still pointing at something? Every Handle answers.",
+        "enum": [
+          "present",
+          "gone",
+          "unknown"
+        ],
+        "title": "ReferenceState",
+        "type": "string"
+      },
       "RemoteAccessReason": {
         "additionalProperties": false,
         "description": "Why remote access sits in its current phase.\n\n``kind`` is the enumerable conclusion every surface renders in its own\nlanguage. ``detail`` is machine-produced evidence, so it is carried and\ndisplayed exactly as the external tool emitted it.",
@@ -23323,6 +23730,16 @@
         ],
         "title": "ResourceSeriesView",
         "type": "object"
+      },
+      "ResultState": {
+        "description": "Has the result arrived? Declared by a Handle with ``get`` or ``cancel``.",
+        "enum": [
+          "pending",
+          "completed",
+          "cancelled"
+        ],
+        "title": "ResultState",
+        "type": "string"
       },
       "RetryConfig": {
         "description": "Inference retry and back-off configuration.",
@@ -24262,6 +24679,16 @@
         ],
         "title": "SessionProtocol",
         "type": "object"
+      },
+      "SessionState": {
+        "description": "Is it still open? Declared by a Handle whose ``close`` ends the reference.",
+        "enum": [
+          "open",
+          "closed",
+          "crashed"
+        ],
+        "title": "SessionState",
+        "type": "string"
       },
       "SetupCompletionRequest": {
         "additionalProperties": false,
@@ -25335,6 +25762,11 @@
           },
           "failed_calls": {
             "$ref": "#/components/schemas/FailedModelCallsView"
+          },
+          "includes_subscription": {
+            "default": false,
+            "title": "Includes Subscription",
+            "type": "boolean"
           },
           "input_tokens": {
             "minimum": 0.0,
@@ -33933,6 +34365,35 @@
               "title": "Inference Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -35215,6 +35676,35 @@
             "schema": {
               "title": "Context Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
             }
           }
         ],

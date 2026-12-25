@@ -120,6 +120,7 @@ class UsageTotalsView(BaseModel):
     cache_hit_rate: float = Field(ge=0.0, le=1.0)
     total_cost: float = Field(ge=0.0)
     cost_basis: CostBasis
+    includes_subscription: bool = False
     measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
@@ -138,9 +139,12 @@ class InferenceObservabilitySummaryView(BaseModel):
     context_id: ContextId
     inference_id: InferenceAddress
     status: ObservedInferencePhase
+    admitted_at: float | None = None
     usage: UsageTotalsView
     operations: OperationTotalsView
     compute_ms: int | None = Field(default=None, ge=0)
+    model_ms: int | None = Field(default=None, ge=0)
+    code_ms: int | None = Field(default=None, ge=0)
     code_run_count: int = Field(ge=0)
     failed_code_run_count: int = Field(ge=0)
     warning_count: int = Field(ge=0)
@@ -167,12 +171,15 @@ class ContextObservabilityView(BaseModel):
     failed_code_run_count: int = Field(ge=0)
     usage: UsageTotalsView
     operations: OperationTotalsView
+    model_ms: int | None = Field(default=None, ge=0)
+    code_ms: int | None = Field(default=None, ge=0)
     warning_count: int = Field(ge=0)
     error_count: int = Field(ge=0)
     state_bytes: StoreBytesView
     subtree_state_bytes: StoreBytesView
     subtree_context_count: int = Field(ge=1)
     inferences: tuple[InferenceObservabilitySummaryView, ...] = ()
+    next_after: int | None = Field(default=None, ge=0)
 
 
 class TraceSummary(BaseModel, frozen=True):
@@ -634,8 +641,44 @@ class InferenceDiagnosticView(BaseModel):
     code_run_id: str | None = None
 
 
+@unique
+class ObservedInferenceTurnStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+    NEEDS_DECISION = "needs_decision"
+
+
+class ObservedInferenceTurnView(BaseModel):
+    """One model call of an execution and the CodeRun it submitted."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    turn: int = Field(ge=0)
+    status: ObservedInferenceTurnStatus
+    # Absent when the provider reported no usage for this turn; never 0 for unknown.
+    input_tokens: int | None = Field(default=None, ge=0)
+    cached_input_tokens: int | None = Field(default=None, ge=0)
+    cache_write_input_tokens: int | None = Field(default=None, ge=0)
+    uncached_input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    model_ms: int | None = Field(default=None, ge=0)
+    code_ms: int | None = Field(default=None, ge=0)
+    code_run_id: str | None = None
+    code_run_number: int | None = Field(default=None, ge=0)
+    code_run_title: str | None = None
+    error: str | None = None
+    operation_count: int = Field(default=0, ge=0)
+    failed_operation_count: int = Field(default=0, ge=0)
+
+
 class InferenceObservabilityView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     summary: InferenceObservabilitySummaryView
     diagnostics: tuple[InferenceDiagnosticView, ...] = ()
+    turns: tuple[ObservedInferenceTurnView, ...] = ()
+    total_turns: int = Field(default=0, ge=0)
+    next_after: int | None = Field(default=None, ge=0)

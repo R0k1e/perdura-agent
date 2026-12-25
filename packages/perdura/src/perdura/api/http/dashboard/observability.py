@@ -120,13 +120,19 @@ async def trace(
     operation_id="dashboard.context_observability",
 )
 async def context(
-    request: Request, context_id: str, services: ApplicationServicesDep
+    request: Request,
+    context_id: str,
+    services: ApplicationServicesDep,
+    after: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
 ) -> DashboardContextObservabilityView:
     return await invoke_application(
         request,
         services.diagnostics.context(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             ContextId(context_id),
+            after=after,
+            limit=limit,
         ),
     )
 
@@ -140,6 +146,8 @@ async def run(
     context_id: str,
     inference_id: str,
     services: ApplicationServicesDep,
+    after: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
 ) -> DashboardInferenceObservabilityView:
     return await invoke_application(
         request,
@@ -147,6 +155,8 @@ async def run(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             ContextId(context_id),
             InferenceAddress(inference_id),
+            after=after,
+            limit=limit,
         ),
     )
 

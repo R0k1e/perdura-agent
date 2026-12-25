@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.json import JsonObject
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneBufferOverLimitOmission,
+    AgentDataPlaneHandleObservation,
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneUnserializableOmission,
+)
+from perdura.abi.tool.async_result import result_state_for_operation_outcome
+from perdura.abi.tool.handle_status import (
+    HandleStates,
+    ReferenceState,
+    ResultState,
+    SessionState,
+    handle_state_summary,
+)
 from perdura.app.archived_code_runs import archived_code_run, archived_operations
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
@@ -25,14 +41,27 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardWorkTransitionKind,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
+from perdura.kernel.communication.message_rows import response_to
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     NamespaceWriter,
     code_run_public_execution_id,
 )
+from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import CODE_RUN_RECORD, NAMESPACE_VIEW
+from perdura.kernel.context.rows import (
+    CHANNEL,
+    CODE_RUN_RECORD,
+    MESSAGE,
+    NAMESPACE_VIEW,
+    OPERATION,
+    SUBSCRIPTION,
+    WORK_ITEM,
+)
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
+from perdura.kernel.context.work.projection import work_item_handle_data
+from perdura.kernel.delivery.send_rows import sends_of
 from perdura.kernel.execution.sandbox_errors import (
     SANDBOX_DEATH_STEP_ERROR_LOCATION,
 )
@@ -40,8 +69,15 @@ from perdura.kernel.execution.usage import (
     turn_calls,
     turn_duration_ms,
 )
+from perdura.kernel.execution.variable_memory import (
+    OVERSIZED_RESIDENT_VARIABLE_BYTES,
+    is_oversized_resident_variable,
+)
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
+
+# The Agent's own Context Handle is omitted, matching render_handles_section.
+_SELF_CONTEXT_PATH = "me.context"
 
 _TRANSITIONS = {
     WorkOperation.CREATE: DashboardWorkTransitionKind.CREATED,
@@ -134,8 +170,28 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     )
 
 
+def namespace_subscription_message_ids(rows: ContextRows) -> tuple[MessageId, ...]:
+    """Registration messages whose timestamps give subscription Handles a `since`."""
+
+    current = rows.get(NAMESPACE_VIEW, "singleton")
+    if current is None:
+        return ()
+    message_ids: list[MessageId] = []
+    for item in current.observed().handles:
+        raw_id = item.state.identity.get("subscription_id")
+        if not isinstance(raw_id, str) or not raw_id:
+            continue
+        subscription = rows.get(SUBSCRIPTION, raw_id)
+        if subscription is not None:
+            message_ids.append(subscription.registered_message_id)
+    return tuple(dict.fromkeys(message_ids))
+
+
 def namespace_view(
-    rows: ContextRows, observed_at: OccurredAt
+    rows: ContextRows,
+    observed_at: OccurredAt,
+    *,
+    message_times: Mapping[MessageId, OccurredAt] = {},
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
@@ -147,6 +203,7 @@ def namespace_view(
             cursor=encode_message_log_cursor(rows.position),
             observed_at=observed_at,
             left_by=None,
+            oversized_resident_bytes=OVERSIZED_RESIDENT_VARIABLE_BYTES,
         )
     record = next(
         iter(rows.where(CODE_RUN_RECORD, "claim", str(current.claim_id))), None
@@ -166,6 +223,7 @@ def namespace_view(
             str(writer.claim_id): (_writer_ref(rows, writer), writer.title)
             for writer in current.writers
         },
+        message_times=message_times,
     )
 
 
@@ -181,6 +239,96 @@ def _writer_ref(rows: ContextRows, writer: NamespaceWriter) -> DashboardCodeRunR
     )
 
 
+def _handle_view(
+    rows: ContextRows,
+    item: AgentDataPlaneHandleObservation,
+    *,
+    message_times: Mapping[MessageId, OccurredAt],
+) -> DashboardNamespaceHandleView:
+    reported = item.state.states()
+    reference = reported.reference
+    session = reported.session
+    result = reported.result
+    identity: JsonObject = dict(item.state.identity)
+    details: JsonObject = dict(item.state.details)
+    operation_outcome = None if item.operation is None else item.operation.outcome
+    since: OccurredAt | None = None
+    channel_closed = False
+
+    if isinstance(raw_op := identity.get("operation_id"), str) and raw_op:
+        operation = rows.get(OPERATION, raw_op)
+        if operation is None:
+            reference = ReferenceState.GONE
+        else:
+            reference = ReferenceState.PRESENT
+            operation_outcome = operation.outcome
+            result = result_state_for_operation_outcome(operation.outcome)
+            since = operation.requested_at
+    elif isinstance(raw_work := identity.get("work_item_id"), str) and raw_work:
+        work_item = rows.get(WORK_ITEM, raw_work)
+        if work_item is None:
+            reference = ReferenceState.GONE
+        else:
+            reference = ReferenceState.PRESENT
+            details = work_item_handle_data(rows, work_item)
+            since = work_item.created_at
+    elif isinstance(raw_sub := identity.get("subscription_id"), str) and raw_sub:
+        subscription = rows.get(SUBSCRIPTION, raw_sub)
+        if subscription is None:
+            reference = ReferenceState.GONE
+        else:
+            reference = ReferenceState.PRESENT
+            details = subscription_handle_row(subscription)
+            since = message_times.get(subscription.registered_message_id)
+    elif isinstance(raw_msg := identity.get("message_id"), str) and raw_msg:
+        message = rows.get(MESSAGE, raw_msg)
+        if message is None:
+            reference = ReferenceState.GONE
+        else:
+            reference = ReferenceState.PRESENT
+            since = message.occurred_at
+            if isinstance(message.content, InteractionRequestContent):
+                ended = response_to(rows, message.message_id) is not None or any(
+                    send.settled and not send.delivered
+                    for send in sends_of(rows, message.message_id)
+                )
+                result = ResultState.COMPLETED if ended else ResultState.PENDING
+    elif isinstance(raw_chan := identity.get("channel_id"), str) and raw_chan:
+        channel = rows.get(CHANNEL, raw_chan)
+        if channel is None:
+            reference = ReferenceState.GONE
+        else:
+            reference = ReferenceState.PRESENT
+            since = channel.created_at
+            channel_closed = not channel.is_open
+            if "name" not in details:
+                details["name"] = str(channel.definition.name)
+
+    resolved = HandleStates(reference=reference, session=session, result=result)
+    is_open = (
+        resolved.reference is ReferenceState.PRESENT
+        and resolved.session not in {SessionState.CLOSED, SessionState.CRASHED}
+        and resolved.result not in {ResultState.COMPLETED, ResultState.CANCELLED}
+        and not channel_closed
+        and details.get("phase") not in {"completed", "cancelled"}
+        and details.get("status") not in {"cancelled", "exhausted"}
+    )
+    return DashboardNamespaceHandleView(
+        name=item.public_path,
+        type_label=item.handle_type,
+        lifecycle=item.lifecycle_kind.value,
+        states=handle_state_summary(item.state.kind, resolved),
+        reference=resolved.reference,
+        session=resolved.session,
+        result=resolved.result,
+        identity=identity,
+        details=details,
+        operation_outcome=operation_outcome,
+        since=since,
+        open=is_open,
+    )
+
+
 def _namespace(
     rows: ContextRows,
     observation: AgentDataPlaneNamespaceObservation,
@@ -188,6 +336,7 @@ def _namespace(
     observed_at: OccurredAt,
     left_by: DashboardCodeRunRef | None,
     writers: _Writers,
+    message_times: Mapping[MessageId, OccurredAt],
 ) -> DashboardNamespaceView:
     def writer(identity: str | None) -> tuple[DashboardCodeRunRef | None, str | None]:
         return (None, None) if identity is None else writers.get(identity, (None, None))
@@ -195,12 +344,31 @@ def _namespace(
     variables = []
     for item in observation.variables:
         ref, title = writer(item.last_changed_step_id)
+        omission = item.checkpoint_omission
         variables.append(
             DashboardNamespaceVariableView(
                 name=item.public_path,
                 type_label=item.value_type,
                 excerpt=item.bounded_value_excerpt,
                 estimated_bytes=item.estimated_bytes,
+                oversized=is_oversized_resident_variable(item.estimated_bytes),
+                saved=omission is None,
+                unsaved_kind=None if omission is None else omission.kind,
+                unsaved_detail=(
+                    omission.error
+                    if isinstance(omission, AgentDataPlaneUnserializableOmission)
+                    else None
+                ),
+                unsaved_buffer_bytes=(
+                    omission.buffer_bytes
+                    if isinstance(omission, AgentDataPlaneBufferOverLimitOmission)
+                    else None
+                ),
+                unsaved_limit_bytes=(
+                    omission.limit_bytes
+                    if isinstance(omission, AgentDataPlaneBufferOverLimitOmission)
+                    else None
+                ),
                 written_by=ref,
                 written_by_title=title,
             )
@@ -225,21 +393,19 @@ def _namespace(
         variables=tuple(variables),
         functions=tuple(functions),
         handles=tuple(
-            DashboardNamespaceHandleView(
-                name=item.public_path,
-                type_label=item.handle_type,
-                lifecycle=item.lifecycle_kind.value,
-                states=item.state.summary,
-            )
+            _handle_view(rows, item, message_times=message_times)
             for item in observation.handles
+            if item.public_path != _SELF_CONTEXT_PATH
         ),
         total_bytes=observation.variable_memory_total_bytes,
+        oversized_resident_bytes=OVERSIZED_RESIDENT_VARIABLE_BYTES,
     )
 
 
 __all__ = [
     "code_run_error",
     "code_run_view",
+    "namespace_subscription_message_ids",
     "namespace_view",
     "stated_operations",
     "usage_view",

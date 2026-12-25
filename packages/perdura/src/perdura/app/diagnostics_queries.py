@@ -82,10 +82,19 @@ class DiagnosticsReadPort(Protocol):
     ) -> tuple[TraceSummary, ...]: ...
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]: ...
     async def context_summary(
-        self, context_id: ContextId
+        self,
+        context_id: ContextId,
+        *,
+        after: int | None = None,
+        limit: int | None = None,
     ) -> ContextObservabilityView: ...
     async def inference_series(
-        self, context_id: ContextId, inference_id: InferenceAddress
+        self,
+        context_id: ContextId,
+        inference_id: InferenceAddress,
+        *,
+        after: int | None = None,
+        limit: int = 200,
     ) -> InferenceObservabilityView: ...
 
 
@@ -221,11 +230,18 @@ class DiagnosticsQueries:
         return await self._read(call, read)
 
     async def context(
-        self, call: BoundaryCallContext, context_id: ContextId
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        *,
+        after: int | None = None,
+        limit: int | None = None,
     ) -> Result[DashboardContextObservabilityView, BoundaryError]:
         async def read():
             return DashboardContextObservabilityView(
-                root=await self._reads.context_summary(context_id)
+                root=await self._reads.context_summary(
+                    context_id, after=after, limit=limit
+                )
             )
 
         return await self._read(call, read)
@@ -235,10 +251,15 @@ class DiagnosticsQueries:
         call: BoundaryCallContext,
         context_id: ContextId,
         inference_id: InferenceAddress,
+        *,
+        after: int | None = None,
+        limit: int = 200,
     ) -> Result[DashboardInferenceObservabilityView, BoundaryError]:
         async def read():
             return DashboardInferenceObservabilityView(
-                root=await self._reads.inference_series(context_id, inference_id)
+                root=await self._reads.inference_series(
+                    context_id, inference_id, after=after, limit=limit
+                )
             )
 
         return await self._read(call, read)

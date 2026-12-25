@@ -27,6 +27,7 @@ from perdura.app.code_run_facts import (
 from perdura.app.code_run_views import (
     code_run_error,
     code_run_view,
+    namespace_subscription_message_ids,
     namespace_view,
     usage_view,
 )
@@ -333,8 +334,26 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> Result[DashboardNamespaceView, BoundaryError]:
         async def read() -> DashboardNamespaceView:
+            subscription_message_ids = await self._port.read(
+                call, context_id, namespace_subscription_message_ids
+            )
+            message_times: dict[MessageId, OccurredAt] = {}
+            if subscription_message_ids:
+                messages = await self._port.messages(
+                    call, context_id, subscription_message_ids
+                )
+                message_times = {
+                    message_id: positioned[2].meta.at
+                    for message_id, positioned in messages.items()
+                }
             return await self._port.read(
-                call, context_id, partial(namespace_view, observed_at=self._clock())
+                call,
+                context_id,
+                partial(
+                    namespace_view,
+                    observed_at=self._clock(),
+                    message_times=message_times,
+                ),
             )
 
         return await boundary_result(read)

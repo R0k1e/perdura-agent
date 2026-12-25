@@ -16,7 +16,9 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
 )
 from perdura.abi.json import JsonObject
+from perdura.abi.notice.agent_context import CheckpointOmissionKind
 from perdura.abi.observability import FailedModelCallsView
+from perdura.abi.tool.handle_status import ReferenceState, ResultState, SessionState
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileTouch
 from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.messaging.cursor import MessageLogCursor
@@ -239,6 +241,13 @@ class DashboardNamespaceVariableView(_CodeRunView):
     type_label: str
     excerpt: str
     estimated_bytes: int = Field(ge=0)
+    oversized: bool = False
+    # False when the last namespace checkpoint omitted this variable.
+    saved: bool = True
+    unsaved_kind: CheckpointOmissionKind | None = None
+    unsaved_detail: str | None = None
+    unsaved_buffer_bytes: int | None = Field(default=None, ge=1)
+    unsaved_limit_bytes: int | None = Field(default=None, ge=0)
     # The CodeRun that last wrote it, where the runtime recorded one.
     written_by: DashboardCodeRunRef | None = None
     written_by_title: str | None = None
@@ -257,6 +266,15 @@ class DashboardNamespaceHandleView(_CodeRunView):
     type_label: str
     lifecycle: str
     states: str
+    reference: ReferenceState = ReferenceState.PRESENT
+    session: SessionState | None = None
+    result: ResultState | None = None
+    identity: JsonObject = Field(default_factory=dict)
+    details: JsonObject = Field(default_factory=dict)
+    operation_outcome: OperationOutcome | None = None
+    # When the Handle's backing object was created or requested; absent when unknown.
+    since: OccurredAt | None = None
+    open: bool = True
 
 
 class DashboardNamespaceView(_CodeRunView):
@@ -271,6 +289,7 @@ class DashboardNamespaceView(_CodeRunView):
     functions: tuple[DashboardNamespaceFunctionView, ...] = ()
     handles: tuple[DashboardNamespaceHandleView, ...] = ()
     total_bytes: int = Field(default=0, ge=0)
+    oversized_resident_bytes: int = Field(default=1_000_000, ge=1)
 
 
 __all__ = [

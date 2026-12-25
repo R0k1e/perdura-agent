@@ -119,6 +119,9 @@ class RecordedObservabilityReads:
     async def system_stats(self) -> RuntimeStatsView:
         raise ValueError("Live system diagnostics require a resident Host")
 
+    async def model_prices(self) -> ModelPrices:
+        return ModelPrices(project_configured_model_prices(self.instance.settings))
+
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
@@ -128,7 +131,7 @@ class RecordedObservabilityReads:
         return await build_usage_view(
             self,
             self.model_identity,
-            prices=ModelPrices(project_configured_model_prices(self.instance.settings)),
+            prices=await self.model_prices(),
             context_id=context_id,
             inference_id=inference_id,
         )

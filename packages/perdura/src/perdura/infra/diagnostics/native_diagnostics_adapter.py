@@ -42,6 +42,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import addressed_inference
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 
@@ -102,21 +103,23 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             self.startup.snapshot(),
         )
 
+    async def model_prices(self) -> ModelPrices:
+        return await to_thread.run_sync(
+            read_configured_model_prices,
+            self.runtime.state.settings,
+            self.resolve_capability,
+        )
+
     async def usage(
         self,
         *,
         context_id: ContextId | None,
         inference_id: InferenceAddress | None,
     ) -> UsageView:
-        prices = await to_thread.run_sync(
-            read_configured_model_prices,
-            self.runtime.state.settings,
-            self.resolve_capability,
-        )
         return await build_usage_view(
             self.runtime,
             self.model_identity,
-            prices=prices,
+            prices=await self.model_prices(),
             context_id=context_id,
             inference_id=inference_id,
         )

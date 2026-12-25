@@ -108,6 +108,8 @@ async def _dispatch_observability_query(
                 "failed_code_run_count": view.failed_code_run_count,
                 "usage": view.usage.model_dump(mode="json"),
                 "operations": view.operations.model_dump(mode="json"),
+                "model_ms": view.model_ms,
+                "code_ms": view.code_ms,
                 "warning_count": view.warning_count,
                 "error_count": view.error_count,
                 "state_bytes": view.state_bytes.model_dump(mode="json"),
