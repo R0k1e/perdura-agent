@@ -66,9 +66,7 @@ from perdura.primitive.identities import (
     ContextId,
     RunId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _CONTEXT_ID = ContextId("context-sandbox-process")
 _RUN_ID = RunId("run-sandbox-process")
@@ -372,11 +370,7 @@ def _outcome_unknown_context(workdir: Path) -> SandboxProcessContext:
         runtime_identity=_RUNTIME_IDENTITY,
     )
     context.channel_writer = _OutcomeUnknownChannel(context)
-    context.begin_step_identity(
-        step_id=StepId("step-lost-result"),
-        step_index=StepSeq(0),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = StepId("step-lost-result")
     return context
 
 

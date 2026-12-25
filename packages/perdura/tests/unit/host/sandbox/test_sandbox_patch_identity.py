@@ -14,8 +14,7 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.config import SecurityConfig
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 
 def _patch_config(workdir: Path, run_id: str) -> dict[str, object]:
@@ -69,11 +68,7 @@ def test_installed_file_boundary_keeps_nested_inputs_read_only(
     originals = snapshot_file_surface()
     try:
         install_patches(_patch_config(tmp_path, "run"), ctx)
-        ctx.begin_step_identity(
-            step_id=StepId("step"),
-            step_index=StepSeq(0),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-        )
+        ctx.current_step_id = StepId("step")
         ctx.in_agent_exec = True
         with builtins.open(delivered, encoding="utf-8") as stream:
             assert stream.read() == "delivered"

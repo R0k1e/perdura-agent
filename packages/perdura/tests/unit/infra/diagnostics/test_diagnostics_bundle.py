@@ -37,7 +37,7 @@ from perdura.infra.diagnostics.redaction import (
 )
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
-    namespace_generation_path,
+    namespace_generation_dir,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
     RuntimeDiagnosticFileStore,
@@ -180,10 +180,13 @@ def test_run_diagnosis_reads_namespace_generation_from_canonical_runs_path(
 ) -> None:
     store_root = tmp_path / "instance"
     seed_message_log(store_root, context_id=CONTEXT_ID, run_ids=(RUN_ID,))
-    generation = namespace_generation_path(
-        store_root,
-        ContextId(CONTEXT_ID),
-        "terminal-1",
+    generation = (
+        namespace_generation_dir(
+            store_root,
+            ContextId(CONTEXT_ID),
+            "terminal-1",
+        )
+        / "manifest.json"
     )
     generation.parent.mkdir(parents=True, exist_ok=True)
     payload = b"namespace-generation-canonical-bytes"
