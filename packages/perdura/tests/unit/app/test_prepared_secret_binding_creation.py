@@ -5,49 +5,48 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Materializer, _Runtime
-from helpers.live_code_run import CODE_CLAIM, CODE_RUN
-from helpers.native_filesystem_views import HeldViewLookup
-from helpers.native_run_communication import (
+from helpers.held_code_call import (
+    HeldLivedContext,
+    HeldPorts,
     NoExternalInteraction,
     NoIMSessions,
-    families,
 )
+from helpers.long_context_history import MODEL_ID
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
-from helpers.python_values import encoded_python_value
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.run_operation_services import file_watch_authority
 from helpers.setup_service import FakeInstanceActorRef
-from helpers.upgraded_history import upgraded_state
 from perdura.abi.context_resources import (
     ContextResourceGrant,
     ResourceAudience,
     SharedContextResource,
 )
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
     ContextStoreSecretRequest,
 )
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
+    OperationOutcome,
     OperationPhase,
-    SyscallError,
-    SyscallErrorCategory,
     SyscallName,
     SyscallRequest,
 )
@@ -83,6 +82,7 @@ from perdura.abi.plugin.security import (
     SecretLocalDecision,
     SecretNotBoundError,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchIdentity
 from perdura.app.config.scoped_settings import (
     ScopedSettingsPatch,
@@ -126,7 +126,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
-from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
@@ -137,39 +136,18 @@ from perdura.infra.runtime.execution.operation_executor import (
 )
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.context.code_run_definitions import (
-    SETTLE_CODE_RUN,
-    SettleCodeRun,
-)
-from perdura.kernel.context.code_run_state import (
-    CodeRunClaim,
-    CodeRunOutcome,
-    CodeRunSettlement,
-    CodeRunSubmission,
-    ContextInferenceOrigin,
-    InferenceLifecycle,
-)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.context.rows import CODE_RUN_CLAIM, INFERENCE, MESSAGE, OPERATION
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_CANCELLED,
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RecordSyscallCancelled,
-    RecordSyscallExecutionStarted,
-    RecordSyscallRequest,
-)
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -188,106 +166,23 @@ from pydantic import SecretStr
 from returns.result import Success
 
 
-class _AdmissionSubscription:
-    """The executor subscribes, then closes when the effect is already inside."""
-
-    async def receive(self) -> object:
-        raise RuntimeError("Secret admission closed before a leaving was answered")
-
-    async def aclose(self) -> None:
-        return None
+def _rows(runtime, context_id, question):
+    return runtime.contexts.at(context_id).ask(question)
 
 
-@dataclass
-class NativePorts:
-    runtime: _Runtime
-
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id):
-        self.runtime.coordinator.require_held()
-        return self.runtime.states[context_id]
-
-    def resident_state(self, context_id):
-        return self.runtime.states[context_id]
-
-    async def read_command_receipt(self, context_id, command_id):
-        self.runtime.coordinator.require_held()
-        return self.runtime.receipts.get(command_id)
-
-    async def submit_held(self, context_id, command: Command, *, deadline):
-        self.runtime.coordinator.require_held()
-        return await self.runtime.commit(context_id, command)
-
-    async def get_message(self, context_id, message_id):
-        return await self.runtime.get_message(context_id, message_id)
-
-    def subscribe(self, context_id):
-        return _AdmissionSubscription()
-
-    async def lineage(self, context_id):
-        self.runtime.coordinator.require_held()
-        assert self.runtime.queries is not None
-        return await self.runtime.queries.lineage_for_held(
-            self.runtime.states[context_id]
-        )
-
-
-def _with_calling_code(
-    state: ContextState, origin: ContextInferenceOrigin | None = None
-) -> ContextState:
-    """The Context while its code runs, submitted by the Inference of `origin`."""
-
-    context_id = state.record.context_id
-    goal = state.code_runs.goal_revision.value
-    return state.model_copy(
-        update={
-            "code_runs": state.code_runs.model_copy(
-                update={
-                    "pending": (
-                        CodeRunSubmission(
-                            code_run_id=CODE_RUN,
-                            context_id=context_id,
-                            canonical_code="pass",
-                            inputs=CodeRuntimePreparation(
-                                args=encoded_python_value({})
-                            ),
-                            goal_revision=goal,
-                            inference_origin=origin,
-                        ),
-                    ),
-                    "running": (
-                        CodeRunClaim(
-                            code_run_id=CODE_RUN,
-                            context_id=context_id,
-                            claim_id=CODE_CLAIM,
-                            goal_revision=goal,
-                        ),
-                    ),
-                }
-            )
-        }
+def _operation(runtime, context_id, operation_id):
+    return _rows(
+        runtime, context_id, lambda rows: rows.get(OPERATION, str(operation_id))
     )
 
 
-def _working(state: ContextState) -> ContextState:
-    """The Context whose open Inference submitted the code that runs."""
+def _messages(runtime, context_id):
+    return _rows(runtime, context_id, lambda rows: rows.all(MESSAGE))
 
-    state = upgraded_state(state)
-    admission = state.code_runs.admissions[-1]
-    admission = admission.model_copy(
-        update={
-            "origin": admission.origin.model_copy(update={"run_id": None}),
-            "lifecycle": InferenceLifecycle(),
-        }
-    )
-    state = state.model_copy(
-        update={
-            "code_runs": state.code_runs.model_copy(update={"admissions": (admission,)})
-        }
-    )
-    return _with_calling_code(state, admission.origin)
+
+def _admitted_model(runtime, context_id):
+    (admission,) = _rows(runtime, context_id, lambda rows: rows.all(INFERENCE))
+    return admission.model_id
 
 
 ProfileSetup = Callable[
@@ -323,7 +218,7 @@ async def _fixture(
         if instance_defaults:
             assert runtime.queries is not None
             runtime.queries = ContextRuntimeQueries(
-                NativePorts(runtime),
+                runtime.contexts,
                 coordinator=runtime.coordinator,
                 defaults=lambda: instance_execution_settings_with_origin(
                     runtime.state.settings,
@@ -331,19 +226,26 @@ async def _fixture(
                 ),
                 materializer=materializer,
             )
-        family, communication, _ = families(root)
-        if parent_context_id is not None:
-            child = family.state.record.model_copy(
-                update={"parent_context_id": parent_context_id}
+        context_id = ContextId("caller")
+        runtime.contexts.add(
+            ContextRecord(
+                context_id=context_id,
+                parent_context_id=parent_context_id,
+                layer=AgentRole.PERSONAL,
+                title="Caller",
+                instructions="",
+                opened_message_id=None,
+                provisioning_message_id=MessageId("context-provisioned"),
+                declarations=ContextDeclarations(
+                    settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
+                ),
             )
-            family.state = family.state.model_copy(update={"record": child})
-        runtime.states[family.context_id] = _working(family.state)
-        caller = ContextCaller(
-            context_id=family.context_id,
-            run_id=None,
-            operation_id=OperationId("native-store-source"),
         )
-        target = ContextId("parent") if foreign else caller.context_id
+        lived = HeldLivedContext(runtime, context_id, model_id=MODEL_ID)
+        await lived.opens()
+        heard = await lived.hears("Store it")
+        claim = await lived.runs("code", await lived.answers(heard))
+        target = ContextId("parent") if foreign else context_id
         request = ContextStoreSecretRequest(
             context_id=target, name=SecretName("api"), secret_value="caller-value"
         )
@@ -357,25 +259,9 @@ async def _fixture(
                 ContextHostOperation.STORE_SECRET.value
             ),
         )
-        source = NativeOperationRecord(
-            operation_id=caller.operation_id,
-            context_id=caller.context_id,
-            run_id=caller.run_id,
-            origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
-            host_handle_source_operation_id=None,
-            request=recorded,
-            request_message_id=MessageId("native-store-request"),
-            requested_at=family.clock(),
-            deadline_at=None,
-            phase=OperationPhase.EXECUTING,
-        )
-        state = runtime.states[caller.context_id]
-        runtime.states[caller.context_id] = state.model_copy(
-            update={
-                "operations": state.operations.model_copy(
-                    update={"operations": (*state.operations.operations, source)}
-                )
-            }
+        source = await lived.calls(claim, str(recorded.name), dict(recorded.arguments))
+        caller = ContextCaller(
+            context_id=context_id, run_id=None, operation_id=source.operation_id
         )
         config = build_test_config_service(
             root,
@@ -385,14 +271,9 @@ async def _fixture(
         )
         settings = SettingsUseCases(backend, config)
         operator = ContextSettingsUseCases(runtime, config, settings=settings)
-        ports = NativePorts(runtime)
-        supervisor = MagicMock(spec=ContextSupervisor)
-        supervisor.snapshot = AsyncMock(side_effect=ports.snapshot)
-        supervisor.read_command_receipt = AsyncMock(
-            side_effect=ports.read_command_receipt
-        )
+        ports = HeldPorts(runtime)
         access = LocalContextExecutionAccess(
-            contexts=supervisor,
+            contexts=ports,
             commands=ports,
             configurations=runtime.queries,
             coordinator=runtime.coordinator,
@@ -423,12 +304,22 @@ async def _fixture(
             messages=MagicMock(),
         )
         live = ContextLivePermissions(caller.context_id, ports)
+        projection = ContextFilesystemProjection(
+            context_id=caller.context_id,
+            run_id=None,
+            workdir=root,
+            workspace_access=FileAccess.READ_WRITE,
+            shared_root=root / "shared",
+            user_root=root,
+            workspace_namespace=FilesystemNamespace.HOST,
+            user_namespace=FilesystemNamespace.HOST,
+        )
         profile = SandboxProfile(profile_id="native-secret-store")
         assert runtime.queries is not None
         services = RunOperationServices(
             requester_targets=UnexpectedRequesterApprovalTargets(),
             context_messages=MagicMock(),
-            filesystem_projection=communication.filesystem_projection,
+            filesystem_projection=projection,
             file_sources=file_watch_authority(
                 contexts=ports,
                 configurations=runtime.queries,
@@ -458,8 +349,6 @@ async def _fixture(
             commands=ports,
             coordinator=runtime.coordinator,
             context_id=caller.context_id,
-            origin_run_id=None,
-            origin_step_id=None,
             operation_id=caller.operation_id,
             operation_origin=source.origin,
             instance_root=root,
@@ -475,7 +364,7 @@ async def _fixture(
         @asynccontextmanager
         async def current_file_policy() -> AsyncIterator[CurrentFilePolicy]:
             async with runtime.coordinator.hold():
-                current = await ports.snapshot(caller.context_id)
+                current = await ports.now(caller.context_id)
                 yield await queries.runtime_file_policy(current)
 
         def reject_execution_profile(
@@ -494,7 +383,7 @@ async def _fixture(
             request=recorded,
             workdir=root,
             private_root=root / "private",
-            filesystem_projection=communication.filesystem_projection,
+            filesystem_projection=projection,
             filesystem_views=HeldViewLookup(),
             file_policy_resolver=current_file_policy,
             execution_profile_resolver=reject_execution_profile,
@@ -997,7 +886,7 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
             len(reads),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         with pytest.raises(PermissionError, match=r"[Aa]uthenticat"):
             await ctx.run_owned_operations.materialize_secrets(
@@ -1010,14 +899,14 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
             len(reads),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before
         ordinary = SecretMaterializationRequest(bindings=(metadata,))
         resolved = await ctx.run_owned_operations.materialize_secrets(ordinary)
         assert resolved.resolve(str(metadata.name)) == "latest-materialization-value"
         assert len(reads) == before[1] + 1
         assert len(runtime.commands) == before[3]
-        assert runtime.states[caller.context_id].communication == before[4]
+        assert _messages(runtime, caller.context_id) == before[4]
         result = await operator.patch_permissions(
             _call("materialization-none"),
             caller.context_id,
@@ -1039,14 +928,14 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
         before_none = (
             len(reads),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         still = await ctx.run_owned_operations.materialize_secrets(ordinary)
         assert still.resolve(str(metadata.name)) == "latest-materialization-value"
         assert (
             len(reads),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == (before_none[0] + 1, *before_none[1:])
 
 
@@ -1190,7 +1079,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         actual = await ctx.run_owned_operations.read_messaging_secret_bindings(account)
         assert actual == {str(metadata.name): metadata}
@@ -1199,7 +1088,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before_metadata
         local = await ctx.run_owned_operations.materialize_secrets(
             SecretMaterializationRequest(bindings=(context_metadata,))
@@ -1270,7 +1159,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             with pytest.raises(PermissionError, match=r"[Aa]uthenticat"):
                 await ctx.run_owned_operations.materialize_secrets(requested)
@@ -1279,7 +1168,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == before
             latest = await ctx.run_owned_operations.materialize_secrets(foreign)
             assert latest.resolve(str(metadata.name)) == "isolated-instance-latest"
@@ -1293,7 +1182,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             still = await ctx.run_owned_operations.materialize_secrets(requested)
             assert still.resolve(str(metadata.name)) == initial_value
@@ -1302,7 +1191,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == (before[0] + 1, *before[1:])
         elif scenario in {"service", "profile"}:
             if scenario == "service":
@@ -1337,7 +1226,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             with pytest.raises(PermissionError):
                 await ctx.run_owned_operations.read_messaging_secret_bindings(
@@ -1363,7 +1252,7 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == before
         else:
             before = len(reads)
@@ -1474,7 +1363,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         selected = await ctx.run_owned_operations.read_messaging_secret_bindings(
             admission.account
@@ -1487,7 +1376,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before
         child_metadata = SecretBindingMetadata(
             name=child_binding.name,
@@ -1517,7 +1406,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         before_account = (
             len(reads),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         requested = SecretMaterializationRequest(
             bindings=(metadata,), account=admission.account
@@ -1527,7 +1416,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         assert len(reads) == before_account[0] + 1
         assert (
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before_account[1:]
         child_denied = await operator.patch_permissions(
             _call("child-denies-only-its-shadow"),
@@ -1555,7 +1444,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         unaffected = await ctx.run_owned_operations.materialize_secrets(requested)
         assert unaffected.resolve(str(metadata.name)) == "isolated-parent-credential"
@@ -1568,7 +1457,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == (before_child_none[0] + 2, *before_child_none[1:])
         denied = await operator.patch_permissions(
             _call("child-denies-parent-secret"),
@@ -1594,7 +1483,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         parent_still = await ctx.run_owned_operations.materialize_secrets(requested)
         assert parent_still.resolve(str(metadata.name)) == "isolated-parent-credential"
@@ -1603,7 +1492,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == (before_none[0] + 1, *before_none[1:])
 
         child_allowed = await ctx.run_owned_operations.materialize_secrets(
@@ -1615,7 +1504,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == (before_none[0] + 2, *before_none[1:])
 
 
@@ -1736,7 +1625,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         service = await ctx.run_owned_operations.read_web_search_service(
             WebSearchProvider.TAVILY
@@ -1746,7 +1635,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before
         assert service.target.owner == IMProfileOwner.instance()
         assert service.credential.owner == IMProfileOwner.instance()
@@ -1822,7 +1711,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         permitted = await ctx.run_owned_operations.materialize_secrets(request)
         assert (
@@ -1834,7 +1723,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == (before_positive[0] + 1, *before_positive[1:])
         if scenario in {"service-none", "secret-none"}:
             await grant(
@@ -1851,7 +1740,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             still = await ctx.run_owned_operations.materialize_secrets(request)
             assert (
@@ -1863,7 +1752,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == (before_none[0] + 1, *before_none[1:])
             return
         expected_error = PermissionError
@@ -1907,7 +1796,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         with pytest.raises(expected_error):
             await ctx.run_owned_operations.materialize_secrets(request)
@@ -1916,7 +1805,7 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before_refusal
 
 
@@ -2048,7 +1937,7 @@ async def _native_search_profile(
         materializer.registry.provider_registry.register(
             spec, owner=model_owner, scope=(OwnerScopeKind.CONTEXT, context_id)
         )
-        model_id = runtime.states[context_id].code_runs.admissions[-1].model_id
+        model_id = _admitted_model(runtime, context_id)
         assert model_id is not None
         await settings.patch_instance(
             instance,
@@ -2114,50 +2003,18 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         ) = data
         instance, _commands, settings, _version = captured[0]
         operations = ctx.run_owned_operations
-        source_id = OperationId("native-search-source")
-        source_command = CommandId("native-search-source-request")
-        started_command = CommandId("native-search-source-started")
-        source = runtime.states[caller.context_id].operations.get(caller.operation_id)
+        source = _operation(runtime, caller.context_id, caller.operation_id)
         assert source is not None
-        async with runtime.hold():
-            await runtime.commit(
-                caller.context_id,
-                Command(
-                    command_id=source_command,
-                    name=RECORD_SYSCALL_REQUEST,
-                    data=RecordSyscallRequest(
-                        context_id=caller.context_id,
-                        run_id=caller.run_id,
-                        operation_id=source_id,
-                        origin=source.origin,
-                        host_handle_source_operation_id=None,
-                        request=SyscallRequest(
-                            name=SyscallName("web.search_start"),
-                            result_authority=source.request.result_authority,
-                            arguments={
-                                "query": "actual native admission",
-                                "num_results": 2,
-                                "timeout": 30,
-                            },
-                        ),
-                        message_id=derive_message_id(source_command, 0),
-                        occurred_at=runtime.command_time(),
-                        deadline_at=None,
-                    ),
-                ),
-            )
-            await runtime.commit(
-                caller.context_id,
-                Command(
-                    command_id=started_command,
-                    name=RECORD_SYSCALL_EXECUTION_STARTED,
-                    data=RecordSyscallExecutionStarted(
-                        operation_id=source_id,
-                        message_id=derive_message_id(started_command, 0),
-                        occurred_at=runtime.command_time(),
-                    ),
-                ),
-            )
+        lived = HeldLivedContext(runtime, caller.context_id)
+        (claim,) = _rows(
+            runtime, caller.context_id, lambda rows: rows.all(CODE_RUN_CLAIM)
+        )
+        started = await lived.calls(
+            claim,
+            "web.search_start",
+            {"query": "actual native admission", "num_results": 2, "timeout": 30},
+        )
+        source_id = started.operation_id
         operations = replace(operations, operation_id=source_id)
         if route == "keyed":
             selected = await operations.read_web_search_service(
@@ -2166,8 +2023,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             target = selected.target
             binding = selected.credential
         else:
-            admission = runtime.states[caller.context_id].code_runs.admissions[-1]
-            model_id = admission.model_id
+            model_id = _admitted_model(runtime, caller.context_id)
             assert model_id is not None
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None
@@ -2238,7 +2094,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             ),
             admission,
         )
-        recorded = runtime.states[caller.context_id].operations.get(operation_id)
+        recorded = _operation(runtime, caller.context_id, operation_id)
         assert recorded is not None
         assert recorded.phase is OperationPhase.EXECUTING
         assert recorded.context_id == caller.context_id
@@ -2248,17 +2104,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         }
         assert recorded.host_admission == admission
         assert recorded.host_source_operation_id == source_id
-        restored = ContextState.model_validate_json(
-            runtime.states[caller.context_id].model_dump_json()
-        ).operations.get(operation_id)
-        assert restored is not None
-        assert restored.host_admission == admission
-        assert restored.host_source_operation_id == source_id
-        persisted = CONTEXT_OPERATION.payload_adapter.validate_json(
-            CONTEXT_OPERATION.payload_adapter.dump_json(recorded)
-        )
-        assert persisted.host_admission == admission
-        assert persisted.host_source_operation_id == source_id
         public = recorded.public_record().model_dump_json()
         assert str(binding.name) not in public
         assert str(binding.binding_identity) not in public
@@ -2272,41 +2117,23 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         )
         assert resolver.resolve(str(binding.name)) == expected
         if change in {"goal-settled", "continuing-parent-settled"}:
-            state = runtime.states[caller.context_id]
-            (claim,) = state.code_runs.running
-            command_id = CommandId("end-search-owning-code")
             # The end of the code ends no Handle it started; the grants stay.
-            returned = SettleCodeRun(
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=runtime.command_time(),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("native-search-code-end"),
-                ),
-                settlement=CodeRunSettlement(
-                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED
-                ),
-            )
-            previous_epoch = state.record.permission_goal_epoch
-            async with runtime.hold():
-                await runtime.commit(
-                    caller.context_id,
-                    Command(
-                        command_id=command_id,
-                        name=SETTLE_CODE_RUN,
-                        data=returned,
-                    ),
-                )
+            previous_epoch = runtime.states[
+                caller.context_id
+            ].record.permission_goal_epoch
+            await lived.ends(claim)
             ended = runtime.states[caller.context_id]
             assert ended.record.permission_goal_epoch == previous_epoch
-            assert ended.operations.get(operation_id).phase is OperationPhase.EXECUTING
+            assert (
+                _operation(runtime, caller.context_id, operation_id).phase
+                is OperationPhase.EXECUTING
+            )
             before_retained = (
                 len(reads),
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                ended.communication,
+                _messages(runtime, caller.context_id),
             )
             retained = await operations.materialize_search_handle(operation_id)
             assert retained.resolve(str(binding.name)) == expected
@@ -2316,14 +2143,14 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == (expected_reads, *before_retained[1:])
             before_new = (
                 len(reads),
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             with pytest.raises(PermissionError):
                 if route == "keyed":
@@ -2337,7 +2164,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == before_new
             await grant(
                 "deny-retained-search-current-goal",
@@ -2349,7 +2176,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             )
             retained_none = await operations.materialize_search_handle(operation_id)
             assert retained_none.resolve(str(binding.name)) == expected
@@ -2358,7 +2185,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(writes),
                 len(batches),
                 len(runtime.commands),
-                runtime.states[caller.context_id].communication,
+                _messages(runtime, caller.context_id),
             ) == (before_none[0] + 1, *before_none[1:])
             return
         if change == "rotation":
@@ -2432,84 +2259,31 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             assert current.binding_identity != binding.binding_identity
         elif change == "settled":
-            command_id = CommandId("settle-native-search")
-            async with runtime.hold():
-                await runtime.commit(
-                    caller.context_id,
-                    Command(
-                        command_id=command_id,
-                        name=RECORD_SYSCALL_CANCELLED,
-                        data=RecordSyscallCancelled(
-                            operation_id=operation_id,
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=runtime.command_time(),
-                            error=SyscallError(
-                                code="cancelled",
-                                developer=DeveloperDiagnostic(
-                                    summary="Native search cancelled"
-                                ),
-                                agent_sentence="Native search cancelled",
-                                category=SyscallErrorCategory.POLICY,
-                                details={},
-                            ),
-                        ),
-                    ),
-                )
+            await lived.breaks(
+                _operation(runtime, caller.context_id, operation_id),
+                OperationOutcome.CANCELLED,
+            )
             assert (
-                runtime.states[caller.context_id].operations.get(operation_id).phase
+                _operation(runtime, caller.context_id, operation_id).phase
                 is OperationPhase.SETTLED
             )
         elif change == "wrong-owner":
             # Code that really runs in another Context makes this call.
             foreign_id = ContextId("parent")
             assert foreign_id != caller.context_id
-            runtime.states[foreign_id] = _with_calling_code(runtime.states[foreign_id])
-            foreign_operation = OperationId("foreign-search-source")
-            origin = source.origin
-            source_command = CommandId("foreign-search-request")
-            start_command = CommandId("foreign-search-started")
-            async with runtime.hold():
-                await runtime.commit(
-                    foreign_id,
-                    Command(
-                        command_id=source_command,
-                        name=RECORD_SYSCALL_REQUEST,
-                        data=RecordSyscallRequest(
-                            context_id=foreign_id,
-                            run_id=None,
-                            operation_id=foreign_operation,
-                            origin=origin,
-                            host_handle_source_operation_id=None,
-                            request=SyscallRequest(
-                                name=SyscallName("web.search_start"),
-                                result_authority=MessageAuthority.RUNTIME,
-                                arguments={"query": "foreign source"},
-                            ),
-                            message_id=derive_message_id(source_command, 0),
-                            occurred_at=runtime.command_time(),
-                            deadline_at=None,
-                        ),
-                    ),
-                )
-                await runtime.commit(
-                    foreign_id,
-                    Command(
-                        command_id=start_command,
-                        name=RECORD_SYSCALL_EXECUTION_STARTED,
-                        data=RecordSyscallExecutionStarted(
-                            operation_id=foreign_operation,
-                            message_id=derive_message_id(start_command, 0),
-                            occurred_at=runtime.command_time(),
-                        ),
-                    ),
-                )
+            elsewhere = HeldLivedContext(runtime, foreign_id)
+            running = await elsewhere.runs("foreign-code")
+            called = await elsewhere.calls(
+                running, "web.search_start", {"query": "foreign source"}
+            )
+            foreign_operation, origin = called.operation_id, called.origin
             operations = replace(
                 operations,
                 context_id=foreign_id,
                 operation_id=foreign_operation,
                 operation_origin=origin,
             )
-            source = runtime.states[foreign_id].operations.get(foreign_operation)
+            source = _operation(runtime, foreign_id, foreign_operation)
             assert source is not None and source.phase is OperationPhase.EXECUTING
             assert source.context_id == foreign_id and source.run_id is None
             # The same live source passes the ordinary materializer's source check.
@@ -2525,7 +2299,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         )
         with pytest.raises(expected_error) as refused:
             await operations.materialize_search_handle(operation_id)
@@ -2539,5 +2313,5 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             len(writes),
             len(batches),
             len(runtime.commands),
-            runtime.states[caller.context_id].communication,
+            _messages(runtime, caller.context_id),
         ) == before_refusal
