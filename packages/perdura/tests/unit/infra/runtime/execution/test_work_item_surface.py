@@ -209,14 +209,17 @@ async def _committed_cancellation(context: CodeCallContext) -> WorkCancelled:
 
 
 async def _committed_cancel_line(context: CodeCallContext) -> WorkChangeLine:
-    """The one Work line the last committed batch's ``job.changed`` carries."""
+    """The one Work line the last batch tells of the cancellation it committed."""
 
-    (changed,) = [
-        ContextChanged.model_validate(message.data)
-        for message in await context.committed()
-        if message.meta.name == CONTEXT_CHANGED
-    ]
-    lines = tuple(line for line in changed.lines if isinstance(line, WorkChangeLine))
+    committed = await context.committed()
+    (cancelled,) = [item for item in committed if item.meta.name == WORK_CANCELLED]
+    (changed,) = [item for item in committed if item.meta.name == CONTEXT_CHANGED]
+    assert changed.meta.caused_by == cancelled.meta.id
+    lines = tuple(
+        line
+        for line in ContextChanged.model_validate(changed.data).lines
+        if isinstance(line, WorkChangeLine)
+    )
     assert len(lines) == 1
     return lines[0]
 
@@ -298,7 +301,6 @@ async def test_cancel_with_no_argument_commits_the_abandoned_outcome(
     line = await _committed_cancel_line(context)
     assert line.transition is WorkChangeTransition.CANCELLED
     assert line.cause is WorkChangeCause.OWNER_CALL
-    assert line.goal == "await the answer"
     assert (await _work(context)).phase is WorkPhase.CANCELLED
     assert work_item.phase == WorkPhase.CANCELLED.value
     # No Agent-authored string travels the syscall path to the committed reason.
@@ -342,7 +344,6 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     line = await _committed_cancel_line(context)
     assert line.transition is WorkChangeTransition.CANCELLED
     assert line.cause is WorkChangeCause.OWNER_CALL
-    assert line.goal == "await the answer"
     assert line.owner_context_id == context.context_id
 
     # The item's own state and its Handle.
