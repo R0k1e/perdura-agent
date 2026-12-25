@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
@@ -110,7 +111,7 @@ async def test_a_retained_shell_recovers_from_its_context_driver_without_acquisi
         module="shell",
     )
     handles = HandleClassRegistry()
-    handles.register_class(ShellSessionHandle)
+    hold_handle_class(handles, ShellSessionHandle)
     recovered = await plan_handle_recovery(
         (
             NamespaceHandleBinding(

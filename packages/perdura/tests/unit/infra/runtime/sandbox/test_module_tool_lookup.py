@@ -9,6 +9,7 @@ it drives must list only real tools, submodules and public state.
 from __future__ import annotations
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.infra.runtime.sandbox.bootstrap_builtins import Module
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.plugins.builtin.browser.browser import (
@@ -80,7 +81,7 @@ def test_a_module_miss_can_name_an_attribute_produced_input_receiver() -> None:
         LocatorHandle,
         *INPUT_HANDLE_CLASSES,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(cls)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, cls)
     module = Module(
         ctx=object(),
         name="browser",

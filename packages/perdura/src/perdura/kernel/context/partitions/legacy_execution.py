@@ -215,11 +215,3 @@ PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         ),
     ),
 )
-
-
-def legacy_kinds_except(*kept: str | None) -> frozenset[str]:
-    """Every kind of the legacy partition but these, for a read that skips them."""
-
-    return frozenset(
-        str(contract.kind) for contract in _KINDS if contract.kind not in kept
-    )

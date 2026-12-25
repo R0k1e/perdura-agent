@@ -59,36 +59,6 @@ class ContractRegistry:
         if owner:
             self._handle_owners[key] = owner
 
-    def get_tool(self, qualified_name: str) -> ToolSpec:
-        spec = self._tools.get(qualified_name)
-        if spec is None:
-            raise KeyError(f"ContractRegistry.get_tool missing tool {qualified_name!r}")
-        return spec
-
-    def get_handle(self, handle_type: str) -> HandleSpec:
-        spec = self._handles.get(handle_type)
-        if spec is None:
-            raise KeyError(
-                f"ContractRegistry.get_handle missing handle {handle_type!r}"
-            )
-        return spec
-
-    def tools_for_owner(self, owner: str) -> tuple[ToolSpec, ...]:
-        keys = sorted(
-            key
-            for key, stored_owner in self._tool_owners.items()
-            if stored_owner == owner
-        )
-        return tuple(self._tools[key] for key in keys)
-
-    def handles_for_owner(self, owner: str) -> tuple[HandleSpec, ...]:
-        keys = sorted(
-            key
-            for key, stored_owner in self._handle_owners.items()
-            if stored_owner == owner
-        )
-        return tuple(self._handles[key] for key in keys)
-
     def unregister_owner(self, owner: str) -> None:
         tool_keys = tuple(
             key

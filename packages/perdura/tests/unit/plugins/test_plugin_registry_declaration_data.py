@@ -101,7 +101,8 @@ def test_stored_tool_contract_drives_catalog_docs_and_sandbox_selection() -> Non
         owner="package",
     )
 
-    assert registry.resolve_callable_owner("remote.ping") == "package"
+    owned = registry.list_plugin_tools_for_owner("package")
+    assert [tool.qualified_name for tool in owned] == ["remote.ping"]
     assert registry.iter_tool_specs()[0].qualified_name == "remote.ping"
     assert registry.build_tool_docs_snapshot().tool_specs == registry.iter_tool_specs()
     assert registry.sandbox_modules(registry.iter_tool_specs())[0].tools == (
