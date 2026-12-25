@@ -51,10 +51,6 @@ from perdura.infra.config.paths import instance_health_report_path
 from perdura.infra.diagnostics import service as diagnostics_service
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
-    context_store_path,
-)
-from perdura.infra.persistence.message_log.run_configuration import (
-    read_stored_run_configuration,
 )
 from perdura.infra.process.managed_process import (
     ManagedProcess,
@@ -85,6 +81,7 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -501,12 +498,12 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         # older email digest, and it stays readable beside the inference's
         # current one.
         reopened = await view_context(second.runtime, context_id)
-        recorded = tuple(
-            read_stored_run_configuration(
-                context_store_path(store_root, context_id),
-                inference.configuration_ref.sha256,
-            )
-            for inference in admitted
+        recorded = await second.runtime.read(
+            context_id,
+            lambda rows: tuple(
+                kept_configuration(rows, inference.configuration_ref)
+                for inference in admitted
+            ),
         )
         assert any(
             item.binding is not None
