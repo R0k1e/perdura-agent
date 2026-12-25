@@ -528,3 +528,26 @@ async def test_repeated_code_without_effect_reaches_the_limit(tmp_path) -> None:
         limited.append((await _settled(store, name)).progress_limited)
     assert limited == [False] * 5 + [True] * 2
     await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("deep-parens", "(" * 1200 + "f()" + ")" * 1200),
+        ("deep-binop", "a" + "+a" * 3000),
+        ("null-byte", "f()\x00"),
+        ("oversized", "x = 1\n" * 30_000),
+    ],
+    ids=["deep-parens", "deep-binop", "null-byte", "oversized"],
+)
+async def test_submitting_pathological_code_commits_with_no_head_call(
+    tmp_path, name: str, code: str
+) -> None:
+    store = await open_context_store(tmp_path / f"{name}.db", _inference())
+    try:
+        await _submit(store, _submission(name, code=code))
+        record = await store.read(lambda rows: rows.get(CODE_RUN_RECORD, name))
+        assert record is not None
+        assert record.head_call is None
+    finally:
+        await store.log.close()

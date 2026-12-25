@@ -23,6 +23,8 @@ from perdura.abi.notice.agent_context import (
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 
 _HEAD_CALL_MAX_CHARS = 80
+_HEAD_CALL_MAX_SOURCE_CHARS = 32_768
+_HEAD_CALL_MAX_WALK_NODES = 4_096
 
 
 class TextSizeMeasurement(NamedTuple):
@@ -238,17 +240,23 @@ def _bound_head_call(text: str) -> str:
     return f"{collapsed[: _HEAD_CALL_MAX_CHARS - 1].rstrip()}…"
 
 
-def _first_call_node(node: ast.AST) -> tuple[ast.Call, bool] | None:
+def _first_call_node(root: ast.AST) -> tuple[ast.Call, bool] | None:
     """Return the first Call in source order and whether it is directly awaited."""
 
-    if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
-        return node.value, True
-    if isinstance(node, ast.Call):
-        return node, False
-    for child in ast.iter_child_nodes(node):
-        found = _first_call_node(child)
-        if found is not None:
-            return found
+    stack: list[ast.AST] = [root]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _HEAD_CALL_MAX_WALK_NODES:
+            return None
+        node = stack.pop()
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
+            return node.value, True
+        if isinstance(node, ast.Call):
+            return node, False
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
     return None
 
 
@@ -272,12 +280,25 @@ def _is_skipped_head_stmt(stmt: ast.stmt) -> bool:
     )
 
 
-def code_head_call(code: str) -> str | None:
-    """First top-level call in canonical Python code, reduced to one bounded line."""
+def _source_segment(code: str, node: ast.AST) -> str | None:
+    try:
+        return ast.get_source_segment(code, node)
+    except (ValueError, RecursionError, MemoryError):
+        return None
 
+
+def code_head_call(code: str) -> str | None:
+    """First top-level call in canonical Python code, reduced to one bounded line.
+
+    Total on any string: oversized, malformed, or deeply nested inputs return
+    ``None`` instead of raising into a CodeRun submission commit.
+    """
+
+    if not code or len(code) > _HEAD_CALL_MAX_SOURCE_CHARS or "\x00" in code:
+        return None
     try:
         tree = ast.parse(code)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     for stmt in tree.body:
         if _is_skipped_head_stmt(stmt):
@@ -285,20 +306,20 @@ def code_head_call(code: str) -> str | None:
         found = _first_call_node(stmt)
         if found is None:
             continue
-        segment = ast.get_source_segment(code, stmt)
+        segment = _source_segment(code, stmt)
         if segment is not None and "\n" not in segment.strip():
             return _bound_head_call(segment.strip())
         call, awaited = found
-        func_text = ast.get_source_segment(code, call.func)
+        func_text = _source_segment(code, call.func)
         if not func_text:
             continue
         call_summary = f"{'await ' if awaited else ''}{func_text.strip()}(...)"
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            target_text = ast.get_source_segment(code, stmt.targets[0])
+            target_text = _source_segment(code, stmt.targets[0])
             if target_text and "\n" not in target_text:
                 return _bound_head_call(f"{target_text.strip()} = {call_summary}")
         if isinstance(stmt, ast.AnnAssign):
-            target_text = ast.get_source_segment(code, stmt.target)
+            target_text = _source_segment(code, stmt.target)
             if target_text and "\n" not in target_text:
                 return _bound_head_call(f"{target_text.strip()} = {call_summary}")
         return _bound_head_call(call_summary)

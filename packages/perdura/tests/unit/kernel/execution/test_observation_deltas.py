@@ -221,6 +221,9 @@ def test_code_head_call_extracts_first_executable_call_or_none() -> None:
     )
     assert code_head_call("x = 1 + 2") is None
     assert code_head_call("def broken(:") is None
+    assert code_head_call("a" + "+a" * 3000) is None
+    assert code_head_call("f()\x00") is None
+    assert code_head_call("x = 1\n" * 35_000) is None
 
 
 def test_step_namespace_change_counts_counts_variables_functions_and_handles() -> None:
