@@ -89,7 +89,11 @@ pytestmark = [
 
 _RELEASED = Path(__file__).parents[3] / "fixtures/persisted/released_step_work_1"
 _SCENARIOS = sorted(path.name for path in _RELEASED.iterdir() if path.is_dir())
-_STOPPED = "Execution stopped before it finished"
+# How 0.1.4 ended a Run at restart by the Step it left open, after one call.
+_STOPPED = (
+    "This Step stopped after 1 recorded operation(s); "
+    "whether its later code ran or took effect is unknown"
+)
 _ENDED_RUN_PHASES = {
     RunPhase.SUCCEEDED,
     RunPhase.FAILED,
@@ -103,27 +107,31 @@ _SETTLEMENT_NAMES = {
     SYSCALL_OUTCOME_UNKNOWN,
 }
 
-# How the Host that stopped left each scenario's Inferences, once settled.
+# How the Host that stopped left each scenario's Inferences, once settled. A
+# Run with a restart left stays queued and goes on, as a restart of the
+# release went on with it; `killed_last` had none left.
 _ENDED = {
-    "awaiting_approval": {InferencePhase.FAILED},
+    "awaiting_approval": {InferencePhase.QUEUED},
     "card_held": {InferencePhase.SUCCEEDED},
-    "child_published": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
-    "child_unpublished": {InferencePhase.FAILED, InferencePhase.SUCCEEDED},
+    "child_published": {InferencePhase.QUEUED, InferencePhase.SUCCEEDED},
+    "child_unpublished": {InferencePhase.QUEUED, InferencePhase.SUCCEEDED},
     "children_told": {InferencePhase.SUCCEEDED},
     "delegated": {InferencePhase.SUCCEEDED},
+    "goal_revised": {InferencePhase.QUEUED},
+    "idle_maintenance": {InferencePhase.SUCCEEDED, InferencePhase.FAILED},
     "instance_settings": set(),
     "killed_cancel": {InferencePhase.CANCELLED},
-    "killed_effect": {InferencePhase.FAILED},
+    "killed_effect": {InferencePhase.QUEUED},
     "killed_last": {InferencePhase.FAILED},
     "killed_pause": {InferencePhase.PAUSED},
-    "killed_python": {InferencePhase.FAILED},
-    "model_never_answered": {InferencePhase.FAILED},
+    "killed_python": {InferencePhase.QUEUED},
+    "model_never_answered": {InferencePhase.QUEUED},
     "namespace_kinds": {InferencePhase.SUCCEEDED},
     "retired_subscriptions": {InferencePhase.SUCCEEDED},
-    "stopped_between_steps": {InferencePhase.FAILED},
+    "stopped_between_steps": {InferencePhase.QUEUED},
     "three_steps": {InferencePhase.SUCCEEDED},
     "two_steps": {InferencePhase.SUCCEEDED},
-    "work_fact_before_receipt": {InferencePhase.FAILED},
+    "work_fact_before_receipt": {InferencePhase.QUEUED},
 }
 
 
@@ -305,11 +313,37 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
             assert record.settled_at is not None
             if archived.status is ArchivedCodeRunStatus.INTERRUPTED:
                 assert str(record.settled_message_id) in {*logged, *map(str, appended)}
-        # The appended facts wake nothing: no input arrives for them.
-        assert {entry.message_id for entry in state.inbox.entries} <= {
-            entry.message_id for entry in _state(source).inbox.entries
+        # The appended facts wake nothing: no input arrives for them. A Run
+        # that goes on or waits to resume keeps its own input.
+        held = {
+            str(admission.origin.operation_id)
+            for admission in state.code_runs.admissions
+            if admission.lifecycle is not None
+            and admission.lifecycle.phase
+            in {InferencePhase.QUEUED, InferencePhase.PAUSED}
         }
+        assert {
+            entry.message_id
+            for entry in state.inbox.entries
+            if entry.claimed_by is None or entry.claimed_by.consumer_id not in held
+        } <= {entry.message_id for entry in _state(source).inbox.entries}
     assert ended == _ENDED[scenario]
+
+
+async def test_an_idle_maintenance_round_the_host_stopped_ends(
+    tmp_path: Path,
+) -> None:
+    # The released build never restarted an idle Maintenance round.
+    stores = await _upgraded(tmp_path, "idle_maintenance")
+    admissions = [
+        admission
+        for store in stores
+        for admission in _state(store).code_runs.admissions
+    ]
+    (round_,) = (admission for admission in admissions if admission.maintenance)
+    assert round_.lifecycle is not None
+    assert round_.lifecycle.phase is InferencePhase.FAILED
+    assert len(admissions) == 2
 
 
 async def test_a_model_call_states_each_failed_provider_call_first(

@@ -25,6 +25,8 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `children_told` | Personal opened three workspaces one after another; each completed a WorkItem with a file and suspended, the build told Personal, which read each result, and the Host stopped with nothing open. |
 | `card_held` | A Task asked for a confirmation, kept the card in its namespace and ended its Step; nobody answered. |
 | `namespace_kinds` | Personal kept a value, a helper function, two imported modules, a card and two workspaces in its namespace over five Runs, then closed one workspace; the other was archived. Each workspace kept a value. |
+| `goal_revised` | The instructions were revised once, then killed while a Step's Python ran. |
+| `idle_maintenance` | A message was answered, then killed while the idle Maintenance round that followed ran its Python. |
 
 ## Capture
 
@@ -899,6 +901,81 @@ async def test_capture_namespace_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
         closed_workspace_id=notes_id,
         archived_workspace_id=plan_id,
     )
+
+
+def _hold_after_goal_revised(root: Path, connection: Connection, cut: str) -> None:
+    del cut
+
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        turn = execute_python_turn("Long work.", _LONG)
+        async with scripted_inference(root, monkeypatch, (turn,)):
+            async with open_lane_host(root) as host:
+                await _allow_host_commands(host)
+                context_id = await permitted_personal_context(host)
+                current = await host.http.get(f"/ui-api/v1/contexts/{context_id}")
+                assert current.status_code == 200, current.text
+                changed = await host.http.patch(
+                    f"/ui-api/v1/contexts/{context_id}",
+                    json={
+                        "expected_revision": current.json()["revision"],
+                        "goal": "Keep the household ledger balanced.",
+                    },
+                    headers=headers("revise-goal", "revise-goal"),
+                )
+                assert changed.status_code == 200, changed.text
+                await post_directed_message(host, context_id, "Add up the ledger.")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not _marks(root):
+                        await anyio.sleep(0.05)
+                hold_host_at_cut(connection, context_id.encode())
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+async def test_capture_goal_revised() -> None:
+    store = _store("goal_revised")
+    killed = await kill_host_at_cut(_hold_after_goal_revised, store, "python")
+    _keep(store, "goal_revised", context_id=killed.decode())
+
+
+_NORMAL_REPLY = execute_python_turn(
+    "Answering the incoming message.",
+    'await me.mailbox[me.step][0].reply("done")\nreturn',
+)
+
+
+def _hold_in_idle_maintenance(root: Path, connection: Connection, cut: str) -> None:
+    del cut
+
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        from time import time
+
+        from helpers.conversation_runs import converse
+        from perdura.primitive.identities import OccurredAt
+
+        maintain = execute_python_turn("Maintaining the namespace.", _LONG)
+        async with scripted_inference(root, monkeypatch, (_NORMAL_REPLY, maintain)):
+            async with open_lane_host(root) as host:
+                context_id = await permitted_personal_context(host)
+                await converse(host, context_id, "Leave some names to maintain")
+                runtime = host_server_state(host.app).services.runtime
+                await runtime.conversations.reconcile_idle_maintenance(
+                    ContextId(context_id), OccurredAt(time() + 3600), lambda *_: True
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not _marks(root):
+                        await anyio.sleep(0.05)
+                hold_host_at_cut(connection, context_id.encode())
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+async def test_capture_idle_maintenance() -> None:
+    store = _store("idle_maintenance")
+    killed = await kill_host_at_cut(_hold_in_idle_maintenance, store, "maintenance")
+    _keep(store, "idle_maintenance", context_id=killed.decode())
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host

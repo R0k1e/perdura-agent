@@ -411,8 +411,9 @@ async def test_channel_history_states_how_far_a_delivery_went(phase, closed):
                 "context_id": "long-context",
                 "inference_id": "run-0",
                 "phase": phase.value,
-                # The upgrade ended the Run a stopped Host left running.
-                "inference_failed": True,
+                # A Run a stopped Host left running goes on after the
+                # upgrade, as a v0.1.4 restart took it up again.
+                "inference_failed": False,
             }
             | (
                 {"read_by_inference_id": "run-0"}

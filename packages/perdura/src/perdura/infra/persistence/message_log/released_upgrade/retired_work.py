@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, SandboxMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -106,6 +107,7 @@ from perdura.kernel.messaging.command import Command, default_fingerprint_projec
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
+    derive_intent_digest,
     derive_message_id,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -121,7 +123,6 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
 )
 from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import (
-    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
@@ -133,12 +134,20 @@ from perdura.primitive.json import JsonObject, JsonValue
 from pydantic import BaseModel, ConfigDict
 
 from ..codec import encode_message_payload
-from ..payload_bytes import encode_payload_bytes
+from ..payload_bytes import decode_payload_bytes, encode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
 from .namespace_owner import give_generation_to_code_run, store_directory
 from .retired import captured_payload, drop_retired, stored_under, write_retired
 
 _LEGACY = "context.legacy_execution"
+_RUN_CONFIGURATION = "context.run_configuration"
+# The flags work goes on under when its Run's configuration is lost: never
+# more than its request had.
+_NARROWEST_FLAGS: JsonObject = {
+    "sandbox": SandboxMode.READ_ONLY.value,
+    "approval": ApprovalPolicy.NEVER.value,
+}
+_CONFIGURATION_PART = "context.run_configuration_part"
 # Where a released build kept Operations: the current ones, and every one.
 _CURRENT_OPERATIONS = stored_under(CONTEXT_CURRENT_OPERATION)
 _OPERATION_PARTITIONS = (_CURRENT_OPERATIONS, stored_under(CONTEXT_OPERATION))
@@ -146,12 +155,8 @@ _MODEL_INFER = "model.infer"
 _ADMISSIONS = "context.inference_admission"
 _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
 _STOPPED = "Execution stopped before it finished"
-# Names the end of a Step that the upgrade interrupted in an open Run.
-_UPGRADE_INTERRUPTION = CommandName("released_upgrade.interrupt_step")
-_UPGRADED = (
-    "The upgrade to a new version of Perdura stopped this code before it "
-    "finished. It may go on."
-)
+# Ends a Step of an open Run in the words a native restart uses.
+_HOST_STOPPED = "The Host stopped while this CodeRun ran"
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -353,12 +358,22 @@ def _payloads(
         yield str(key), record
 
 
-def _stopped() -> RunFailure:
+def _stopped(recorded: int | None = None) -> RunFailure:
+    """How a Run the Host stopped ended: by its open Step, as 0.1.4 said."""
+
+    if not recorded:
+        summary, subject = _STOPPED, "This Agent"
+    else:
+        summary, subject = (
+            f"This Step stopped after {recorded} recorded operation(s); "
+            "whether its later code ran or took effect is unknown",
+            "This Step",
+        )
     return RunFailure(
         category=ErrorCategory.SANDBOX_FAILED,
-        developer=DeveloperDiagnostic(summary=_STOPPED),
+        developer=DeveloperDiagnostic(summary=summary),
         agent_sentence=stated_text_sentence(
-            None, _STOPPED, FailureClause.DID_NOT_COMPLETE, subject="This Agent"
+            None, summary, FailureClause.DID_NOT_COMPLETE, subject=subject
         ),
         exit_code=1,
     )
@@ -383,10 +398,13 @@ class _Ending:
     settlement: tuple[Command, tuple[Message, ...]] | None = None
 
 
-def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
+def _ending(
+    run: _Run, *, control: str | None, at: float, recorded: int | None
+) -> _Ending | None:
     """How a Run's Inference ended, and the settlement that ends an open one.
 
-    None when a Run that did end lacks the Message that ended it.
+    `recorded` counts the calls of the Step it left open, its model call
+    aside. None when a Run that did end lacks the Message that ended it.
     """
 
     settled = _SETTLED_PHASES.get(run.phase)
@@ -414,13 +432,15 @@ def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
     if (
         asked in {"queued", "running"}
         and run.system_recovery_restarts < run.system_recovery_ceiling
+        and not _idle_maintenance(run.invocation)
     ):
-        # A released build restarted it; the native runtime goes on with it.
+        # A released build restarted it, but never an idle Maintenance round;
+        # the native runtime goes on with it.
         return _Ending(InferenceLifecycle())
     phase, failure = {
         "pausing": (InferencePhase.PAUSED, None),
         "cancelling": (InferencePhase.CANCELLED, None),
-    }.get(asked, (InferencePhase.FAILED, _stopped()))
+    }.get(asked, (InferencePhase.FAILED, _stopped(recorded)))
     anchor = run.transition_message_id or run.admitted_message_id
     if anchor is None:
         return None
@@ -480,6 +500,8 @@ def _admission(
     name: JsonObject | None,
     *,
     asked_a_model: bool,
+    goal_revision: int,
+    configured: _Configured,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -499,22 +521,35 @@ def _admission(
             "admitted_at": run.admitted_at or run.started_at,
             "request_message_id": request,
             "communication_origin": invocation.communication_origin,
-            "model_id": run.driver.model_id,
+            "model_id": run.driver.model_id or configured.model_id,
             "configuration_ref": RunConfigurationRef.model_validate(
                 run.configuration_ref
             ),
-            "request_flags": NO_REQUEST_FLAGS,
+            "request_flags": configured.request_flags,
             "permission_goal_epoch": run.permission_goal_epoch,
-            "goal_revision": 0,
+            "goal_revision": goal_revision,
+            "maintenance": _idle_maintenance(invocation),
+            "interaction_mode": configured.interaction_mode,
             "responsible_endpoint_id": run.responsible_endpoint_id,
             "execution_skills": run.execution_skills,
             "lifecycle": ending.lifecycle,
             "name": name,
             # A Run told its creator what it delivered when it parked or
-            # ended; one the Host stopped while it ran had not.
-            "owes_results": ending.settlement is not None,
+            # ended; one the Host stopped while it ran had not, whether the
+            # upgrade ends it or it goes on.
+            "owes_results": ending.settlement is not None
+            or ending.lifecycle == InferenceLifecycle(),
             "released_started_at": None if asked_a_model else run.started_at,
         }
+    )
+
+
+def _idle_maintenance(invocation: _Invocation) -> bool:
+    """Whether the released build ran this Run as an idle Maintenance round."""
+
+    wake = invocation.wake_message_id
+    return wake is not None and invocation.run_id == derive_intent_digest(
+        "context.idle-maintenance", str(invocation.context_id), wake
     )
 
 
@@ -625,12 +660,8 @@ def _ended_by(step: _Step, ending: _Ending | None) -> MessageId | None:
         return None
     if not _run_goes_on(ending):
         return ending.lifecycle.terminal_message_id
-    return derive_message_id(
-        derive_downstream_command_id(
-            MessageId(step.started_message_id), _UPGRADE_INTERRUPTION
-        ),
-        0,
-    )
+    # Nothing ended it in the log: the history places it where it started.
+    return MessageId(step.started_message_id)
 
 
 def _record(
@@ -865,10 +896,13 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         key.partition("\0")[0] for key, _payload in _payloads(connection, _ADMISSIONS)
     }
     control = _pending_control(connection)
+    revisions = _goal_revisions(connection)
+    configurations = _configurations(connection)
     settlements: list[tuple[Command, tuple[Message, ...]]] = []
     step_by_id = {step.step_id: step for step in steps}
     models: dict[str, NativeOperationRecord] = {}
     operations: dict[str, tuple[NativeOperationRecord, ...]] = {}
+    calls: dict[str, set[str]] = {}
     for partition in _OPERATION_PARTITIONS:
         kept = []
         for _key, payload in _payloads(connection, partition):
@@ -880,6 +914,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             if operation.request.name == _MODEL_INFER:
                 models.setdefault(str(operation.operation_id), operation)
                 continue
+            calls.setdefault(step.step_id, set()).add(str(operation.operation_id))
             rewritten, settlement = _settle(
                 operation.model_copy(
                     update={
@@ -898,7 +933,22 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     endings = {
         run_id: ending
         for run_id, run in runs.items()
-        if (ending := _ending(run, control=control.get(run_id), at=at)) is not None
+        if (
+            ending := _ending(
+                run,
+                control=control.get(run_id),
+                at=at,
+                recorded=next(
+                    (
+                        len(calls.get(step.step_id, ()))
+                        for step in reversed(steps)
+                        if step.run_id == run_id and step.terminal is None
+                    ),
+                    None,
+                ),
+            )
+        )
+        is not None
     }
     # A Run the native runtime already admitted is settled by it at open.
     settlements.extend(
@@ -982,6 +1032,8 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                     endings[run_id],
                     names.get(run_id),
                     asked_a_model=run_id in per_run,
+                    goal_revision=revisions(run),
+                    configured=configurations(run),
                 )
             )
             is not None
@@ -1034,9 +1086,112 @@ def _settled(
         outcome=outcome,
         detail=archived.error.summary
         if archived.error is not None
-        else (_UPGRADED if goes_on and outcome is CodeRunOutcome.INTERRUPTED else ""),
+        else (
+            _HOST_STOPPED if goes_on and outcome is CodeRunOutcome.INTERRUPTED else ""
+        ),
         stdout_tail=archived.stdout[-OUTPUT_TAIL_CHARS:],
         wakes=False,
+    )
+
+
+def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:
+    """How often the instructions had been replaced when a Run was admitted.
+
+    A released fact that replaced them names the text it replaced, under
+    `previous_goal`; the Context reads its revision as their count.
+    """
+
+    replaced = [
+        int(seq)
+        for seq, data in connection.execute(
+            "SELECT seq, data_json FROM message_log WHERE name = ? ORDER BY seq",
+            ("context.metadata_changed",),
+        )
+        if _replaces_instructions(json.loads(decode_payload_bytes(data)))
+    ]
+
+    def revision(run: _Run) -> int:
+        admitted = run.admitted_message_id or run.transition_message_id
+        found = connection.execute(
+            "SELECT seq FROM message_log WHERE message_id = ?", (admitted,)
+        ).fetchone()
+        if found is None:
+            # The log holds no admission of it: it works under the
+            # instructions in force now, as a restart of the release ran it.
+            return len(replaced)
+        at = int(found[0])
+        return bisect_left(replaced, at)
+
+    return revision
+
+
+@dataclass(frozen=True)
+class _Configured:
+    """What a released Run's configuration says about how it may act."""
+
+    interaction_mode: str | None
+    request_flags: JsonObject
+    model_id: str | None = None
+
+
+def _configurations(connection: sqlite3.Connection) -> Callable[[_Run], _Configured]:
+    """How each released Run's Inferences were admitted.
+
+    A Run whose configuration states no mode is interactive, and only a
+    sandbox or approval set on the Context itself is its own, as a Run is read
+    after a restart. A Run whose driver names no model runs on the default
+    its configuration names. A Run whose configuration the store does not
+    hold states no mode and asks for the narrowest flags.
+    """
+
+    stored = {key: record for key, record in _payloads(connection, _RUN_CONFIGURATION)}
+    parts = {
+        key: record.get("value")
+        for key, record in _payloads(connection, _CONFIGURATION_PART)
+    }
+
+    def field(record: JsonObject, name: str) -> JsonValue:
+        if "reference" not in record:
+            return record.get(name)
+        fields = record.get("fields")
+        named = record.get("parts")
+        if isinstance(fields, dict) and name in fields:
+            return fields[name]
+        if isinstance(named, dict) and isinstance(named.get(name), str):
+            return parts.get(str(named[name]))
+        return None
+
+    def configured(run: _Run) -> _Configured:
+        record = stored.get(str(run.configuration_ref.get("sha256")))
+        if record is None:
+            return _Configured(None, _NARROWEST_FLAGS)
+        settings = field(record, "settings")
+        origins = field(record, "setting_origins")
+        if not isinstance(settings, dict) or not isinstance(origins, list):
+            raise ValueError("A released Run configuration states its settings")
+        own = {
+            str(item["name"])
+            for item in origins
+            if isinstance(item, dict) and item.get("scope") == "context"
+        }
+        mode = settings.get("interaction_mode")
+        model = settings.get("default_model_id")
+        return _Configured(
+            str(mode) if isinstance(mode, str) else "interactive",
+            {
+                name: settings.get(name) if name in own else None
+                for name in ("sandbox", "approval")
+            },
+            model_id=model if isinstance(model, str) and model else None,
+        )
+
+    return configured
+
+
+def _replaces_instructions(payload: object) -> bool:
+    return isinstance(payload, dict) and (
+        payload.get("previous_goal") is not None
+        or payload.get("previous_instructions") is not None
     )
 
 

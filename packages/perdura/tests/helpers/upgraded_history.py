@@ -41,7 +41,9 @@ from helpers.long_context_history import LongContext
 
 _TABLES = """
 CREATE TABLE actor_state_root (singleton INTEGER, scope TEXT, owner_id TEXT);
-CREATE TABLE message_log (occurred_at REAL);
+CREATE TABLE message_log (
+    seq INTEGER PRIMARY KEY, message_id TEXT, name TEXT, data_json BLOB, occurred_at REAL
+);
 CREATE TABLE actor_state_record (
     partition TEXT, record_key TEXT, ordinal INTEGER, payload_json TEXT
 );
@@ -175,7 +177,7 @@ def upgraded_state(state: ContextState) -> ContextState:
             (str(state.record.context_id),),
         )
         connection.execute(
-            "INSERT INTO message_log VALUES (?)", (_last_recorded(state),)
+            "INSERT INTO message_log (occurred_at) VALUES (?)", (_last_recorded(state),)
         )
         connection.executemany(
             "INSERT INTO actor_state_record VALUES (?, ?, ?, ?)", _released_rows(state)
