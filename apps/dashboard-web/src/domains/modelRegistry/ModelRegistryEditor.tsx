@@ -18,14 +18,13 @@ import { queryKeys } from "@/infra/query/keys";
 import { Combobox } from "@/primitives/Combobox";
 import { HelpMark } from "@/primitives/HelpMark";
 import { Select } from "@/primitives/Select";
-import type { SelectOption } from "@/primitives/Select";
 import { Button } from "@/primitives/Button";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { SplitSurface, SplitSurfacePane } from "@/primitives/SplitSurface";
 import { t } from "@/infra/i18n/t";
 import type { ModelRegistryDraft } from "./modelRegistryDraft";
 import { displayModelLabel } from "./modelRegistryDraft";
-import { parseReasoningEffort, providerDetailForName } from "./modelRegistryMappers";
+import { draftWithProvider, providerDetailForName } from "./modelRegistryMappers";
 import { providerDisplayName, subscriptionLabel } from "./subscriptionImport";
 import { hint, whenTruncated } from "@/primitives/tooltip";
 
@@ -35,53 +34,6 @@ import { hint, whenTruncated } from "@/primitives/tooltip";
 export type ModelTestResult =
   | { readonly kind: "answered"; readonly response: ProviderTestResponse; readonly signature: string }
   | { readonly kind: "failed"; readonly failure: unknown; readonly signature: string };
-
-export type ModelRegistryToolbarOption = {
-  label: string;
-  value: string;
-};
-
-export function ModelRegistryToolbar({
-  defaultModelDetail,
-  defaultModelLabel,
-  defaultModelOptions,
-  defaultModelValue,
-  onDefaultModelChange,
-}: {
-  defaultModelDetail?: ReactNode;
-  defaultModelLabel: string;
-  defaultModelOptions: readonly ModelRegistryToolbarOption[];
-  defaultModelValue: string;
-  onDefaultModelChange: (value: string) => void;
-}) {
-  const options: readonly SelectOption<string>[] = defaultModelOptions.map((option) => ({
-    label: option.label,
-    value: option.value,
-  }));
-  return (
-    <Grid columns="implicit" gap="loose" className="model-registry-detail-toolbar">
-      <Grid columns="single" gap="tight" className="model-registry-default-field">
-        <Grid as="label" align="center" columns="implicit" gap="normal" className="model-registry-default-control">
-          <span>{defaultModelLabel}</span>
-          <Select
-            // `defaultModelOptions` is always the caller's full registered-model
-            // list, so it is empty only when there are no models at all — a state
-            // the caller (ModelsSection) never renders this toolbar in.
-            ariaLabel={defaultModelLabel}
-            emptyOptionsMessage={defaultModelLabel}
-            onChange={onDefaultModelChange}
-            options={options}
-            placeholder={defaultModelLabel}
-            value={defaultModelValue}
-          />
-        </Grid>
-        {defaultModelDetail ? (
-          <Cluster wrap="nowrap" gap="tight">{defaultModelDetail}</Cluster>
-        ) : null}
-      </Grid>
-    </Grid>
-  );
-}
 
 /** A model's standing in the list: ready to run, or still owing something. */
 export type ModelListStatus = "ready" | "attention";
@@ -111,7 +63,6 @@ export function ModelRegistryEditor({
   models,
   onAdd,
   onChange,
-  onProviderChange,
   onCommit,
   onSelect,
   providerDetails,
@@ -138,11 +89,6 @@ export function ModelRegistryEditor({
     index: number,
     updater: (model: ModelRegistryDraft) => ModelRegistryDraft,
   ) => void;
-  onProviderChange?: (
-    model: ModelRegistryDraft,
-    nextProvider: string,
-    providerDetail: ProviderDescriptor | null,
-  ) => ModelRegistryDraft;
   onCommit?: () => void;
   onSelect: (index: number) => void;
   providerDetails: readonly ProviderDescriptor[];
@@ -184,7 +130,6 @@ export function ModelRegistryEditor({
     staleTime: 5 * 60 * 1000,
   });
   const catalogPrice = modelPriceQuery.data?.price ?? null;
-  const catalogPriceSettled = modelPriceQuery.data !== undefined;
   // A subscription model with no stored price starts at the table price, once
   // per model name, so saving stores what the fields show and a price the
   // person clears or changes afterwards is left alone.
@@ -213,338 +158,33 @@ export function ModelRegistryEditor({
         : model,
     );
   }, [catalogPrice, onChange, selectedModelId, selectedModelIndex, selectedModelName, showsApiKey, unpriced]);
-  const defaultAuthPlaceholder = authFilePlaceholder(modelCandidatesQuery.data);
   const modelCandidates = modelCandidatesQuery.data?.models ?? [];
   const modelCandidatesNotice = providerModelsNotice(modelCandidatesQuery.data);
-  const selectedModelEfforts =
-    modelCandidates.find((candidate) => candidate.model_name === selectedModel?.model_name)
-      ?.supported_efforts ?? [];
   const selectedModelCandidate = modelCandidates.find(
     (candidate) => candidate.model_name === selectedModel?.model_name,
   );
+  const discoveredEfforts = selectedModelCandidate?.supported_efforts ?? [];
   const reasoningEffortHint = modelCandidatesQuery.isPending
     ? t("modelRegistry.editor.reasoningEffortDiscovering")
     : selectedModelCandidate === undefined
       ? t("modelRegistry.editor.reasoningEffortModelNotFound")
-      : selectedModelEfforts.length === 0
+      : discoveredEfforts.length === 0
         ? t("modelRegistry.editor.reasoningEffortUnavailable")
         : null;
-  const reasoningEffortOptions = selectedModelEfforts.includes(
-    selectedModel?.reasoning_effort ?? "low",
-  )
-    ? selectedModelEfforts
-    : selectedModel?.reasoning_effort === null || selectedModel?.reasoning_effort === undefined
-      ? selectedModelEfforts
-      : [selectedModel.reasoning_effort, ...selectedModelEfforts];
+  // A saved effort the provider no longer reports stays in the list.
+  const savedEffort = selectedModel?.reasoning_effort ?? null;
+  const reasoningEfforts = savedEffort === null || discoveredEfforts.includes(savedEffort)
+    ? discoveredEfforts
+    : [savedEffort, ...discoveredEfforts];
 
-  // The fields of the selected model, stated once.
-  function modelFields(selectedModel: ModelRegistryDraft) {
-    return {
-      modelId: (
-      <MiniField
-        as="div"
-        help={t("modelRegistry.editor.modelIdHelp")}
-        label={t("modelRegistry.editor.modelIdLabel")}
-        value={(
-          <CommitTextField
-            ariaLabel={t("modelRegistry.editor.modelIdLabel")}
-            onChange={(value) =>
-              onChange(selectedModelIndex, (model) => ({ ...model, model_id: value }))
-            }
-            onCommit={onCommit}
-            value={selectedModel.model_id}
-          />
-        )}
-      />
-      ),
-      modelName: (
-      <MiniField
-        as="div"
-        help={t("modelRegistry.connect.modelHelp")}
-        label={t("modelRegistry.connect.modelLabel")}
-        value={(
-          // A standard combobox: opening it lists every candidate the provider
-          // returned with the current one highlighted; only typing narrows it.
-          // The name stays free text sent to the provider, since discovery is
-          // never promised to be exhaustive, so a typed name is accepted.
-          <Combobox
-            allowCustom
-            ariaLabel={t("modelRegistry.editor.modelNameAriaLabel")}
-            emptyMessage={t("modelRegistry.editor.modelNameEmpty")}
-            errorMessage={modelCandidatesNotice}
-            loading={modelCandidatesQuery.isPending && selectedProvider.length > 0}
-            loadingMessage={t("modelRegistry.editor.modelNameLoading")}
-            onSubmit={onCommit}
-            onChange={(value) => onChange(selectedModelIndex, (model) => ({ ...model, model_name: value }))}
-            options={modelCandidates.map((candidate) => ({
-              label: candidate.display_name ?? candidate.model_name,
-              value: candidate.model_name,
-            }))}
-            placeholder={t("modelRegistry.editor.modelNamePlaceholder")}
-            toggleLabel={t("modelRegistry.editor.modelNameToggle")}
-            useCustomLabel={(value) => t("modelRegistry.editor.modelNameUseCustom", { value })}
-            value={selectedModel.model_name}
-          />
-        )}
-      />
-      ),
-      provider: (
-      <MiniField
-        label={t("modelRegistry.editor.providerLabel")}
-        value={(
-          <Select
-            ariaLabel={t("modelRegistry.editor.providerLabel")}
-            emptyOptionsMessage={t("modelRegistry.editor.noProvidersConfigured")}
-            onChange={(nextProvider) => {
-              onChange(selectedModelIndex, (model) => {
-                if (onProviderChange !== undefined) {
-                  return onProviderChange(
-                    model,
-                    nextProvider,
-                    providerDetailForName(providerDetails, nextProvider),
-                  );
-                }
-                return {
-                  ...model,
-                  protocol: nextProvider,
-                };
-              });
-              onCommit?.();
-            }}
-            options={providerOptions.map((option) => ({
-              label: providerDisplayName(option),
-              value: option,
-            }))}
-            placeholder={t("modelRegistry.editor.selectProviderPlaceholder")}
-            value={selectedModel.protocol === "" ? null : selectedModel.protocol}
-          />
-        )}
-      />
-      ),
-      apiBase: (
-      <MiniField
-        label={t("modelRegistry.editor.apiBaseLabel")}
-        value={(
-          <>
-            <CommitTextField
-              ariaLabel={t("modelRegistry.editor.apiBaseLabel")}
-              onChange={(value) =>
-                onChange(selectedModelIndex, (model) => ({
-                  ...model,
-                  api_base: value,
-                }))
-              }
-              onCommit={onCommit}
-              placeholder={
-                defaultApiBase
-                  ? defaultApiBase
-                  : t("modelRegistry.editor.apiBasePlaceholder")
-              }
-              value={selectedModel.api_base}
-            />
-            {defaultApiBase ? (
-              <small className="settings-hint">
-                {t("modelRegistry.editor.apiBaseDefaultHint", {
-                  apiBase: defaultApiBase,
-                })}
-              </small>
-            ) : null}
-          </>
-        )}
-      />
-      ),
-      apiKey: (
-      <MiniField
-        label={t("modelRegistry.editor.apiKeyLabel")}
-        value={(
-          <>
-          <CommitTextField
-            ariaLabel={t("modelRegistry.editor.apiKeyLabel")}
-            onChange={(value) =>
-              onChange(selectedModelIndex, (model) => ({ ...model, api_key: value }))
-            }
-            onCommit={onCommit}
-            placeholder={t(selectedModel.api_key_ref ? "modelRegistry.editor.apiKeyPlaceholder" : "modelRegistry.editor.apiKeyPaste")}
-            type="password"
-            value={selectedModel.api_key}
-          />
-          {selectedModel.api_key_ref ? <small className="settings-hint">{t("settings.modelsSection.storedKey", { ref: selectedModel.api_key_ref })}</small> : null}
-          </>
-        )}
-      />
-      ),
-      authFile: (
-        <MiniField
-          as="div"
-          help={t("modelRegistry.editor.authFileHelp")}
-          label={t("modelRegistry.editor.authFileLabel")}
-          value={(
-            <CommitTextField
-              ariaLabel={t("modelRegistry.editor.authFileLabel")}
-              onChange={(value) =>
-                onChange(selectedModelIndex, (model) => ({ ...model, auth_file: value }))
-              }
-              onCommit={onCommit}
-              placeholder={defaultAuthPlaceholder}
-              value={selectedModel.auth_file}
-            />
-          )}
-        />
-      ),
-      contextWindow: (
-        <MiniField
-          label={t("modelRegistry.editor.contextWindowLabel")}
-          value={(
-            <NumberField
-              onChange={(value) => onChange(selectedModelIndex, (model) => ({ ...model, context_window: value }))}
-              onCommit={onCommit}
-              value={selectedModel.context_window}
-            />
-          )}
-        />
-      ),
-      reasoningEffort: (
-        <MiniField
-          label={t("modelRegistry.editor.reasoningEffortLabel")}
-          value={(
-            <>
-              <Select
-                ariaLabel={t("modelRegistry.editor.reasoningEffortLabel")}
-                disabled={selectedModelCandidate === undefined || reasoningEffortOptions.length === 0}
-                // The default option keeps this list non-empty even when discovery
-                // reports zero efforts, so this string never reaches the screen.
-                emptyOptionsMessage={t("modelRegistry.editor.reasoningEffortDefault")}
-                onChange={(next) => {
-                  onChange(selectedModelIndex, (model) => ({ ...model, reasoning_effort: parseReasoningEffort(next) }));
-                  onCommit?.();
-                }}
-                options={[
-                  { label: t("modelRegistry.editor.reasoningEffortDefault"), value: "" },
-                  ...reasoningEffortOptions.map((effort) => ({ label: effort, value: effort })),
-                ]}
-                placeholder={t("modelRegistry.editor.reasoningEffortDefault")}
-                value={selectedModel.reasoning_effort ?? ""}
-              />
-              {reasoningEffortHint !== null ? <small className="settings-hint">{reasoningEffortHint}</small> : null}
-            </>
-          )}
-        />
-      ),
-      inputTypes: (
-        <MiniField
-          as="div"
-          help={t("modelRegistry.editor.capabilityUnspecifiedHint")}
-          label={t("modelRegistry.editor.inputTypesLabel")}
-          value={(
-            <>
-              <Row gap="tight" className="settings-model-capabilities">
-                {([
-                  ["supports_image_input", "modelRegistry.editor.supportsImageInputLabel"],
-                  ["supports_pdf_input", "modelRegistry.editor.supportsPdfInputLabel"],
-                  ["supports_audio_input", "modelRegistry.editor.supportsAudioInputLabel"],
-                  ["supports_video_input", "modelRegistry.editor.supportsVideoInputLabel"],
-                ] as const).map(([field, label]) => (
-                  <CapabilityChip
-                    key={field}
-                    label={t(label)}
-                    onChange={(value) => {
-                      onChange(selectedModelIndex, (model) => ({ ...model, [field]: value }));
-                      onCommit?.();
-                    }}
-                    value={selectedModel[field]}
-                  />
-                ))}
-              </Row>
-            </>
-          )}
-        />
-      ),
-      pricing: (
-        <MiniField
-          as="div"
-          help={t("modelRegistry.editor.priceHelp")}
-          label={t("modelRegistry.editor.pricingHeading")}
-          value={showsApiKey ? (
-            // An API-key model is costed from the bundled price table, so its
-            // price is shown, not asked for.
-            <>
-              <Row gap="normal" className="settings-model-price-pair">
-                {catalogPrice === null ? null : (
-                  <>
-                    <label><span>{t("modelRegistry.editor.inputPriceLabel")}</span>
-                      <output className="settings-model-price-value">{formatPrice(catalogPrice.input_per_1m)}</output>
-                    </label>
-                    <label><span>{t("modelRegistry.editor.outputPriceLabel")}</span>
-                      <output className="settings-model-price-value">{formatPrice(catalogPrice.output_per_1m)}</output>
-                    </label>
-                  </>
-                )}
-              </Row>
-              {catalogPriceSettled ? (
-                <small className="settings-hint">
-                  {t(catalogPrice === null ? "modelRegistry.editor.priceUnknown" : "modelRegistry.editor.priceAutomatic")}
-                </small>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <Row gap="normal" className="settings-model-price-pair">
-                <label><span>{t("modelRegistry.editor.inputPriceLabel")}</span>
-                  <NumberField onChange={(value) => onChange(selectedModelIndex, (model) => ({ ...model, input_price_per_1m: value }))} onCommit={onCommit} value={selectedModel.input_price_per_1m} />
-                </label>
-                <label><span>{t("modelRegistry.editor.outputPriceLabel")}</span>
-                  <NumberField onChange={(value) => onChange(selectedModelIndex, (model) => ({ ...model, output_price_per_1m: value }))} onCommit={onCommit} value={selectedModel.output_price_per_1m} />
-                </label>
-              </Row>
-              {catalogPriceSettled ? (
-                <small className="settings-hint">
-                  {t(catalogPrice === null ? "modelRegistry.editor.priceNotEstimated" : "modelRegistry.editor.priceEstimated")}
-                </small>
-              ) : null}
-            </>
-          )}
-        />
-      ),
-      stream: (
-        <MiniField
-          as="div"
-          label={t("modelRegistry.editor.streamResponsesLabel")}
-          value={(
-            <Inline as="label" className="settings-switch">
-              <input
-                aria-label={t("modelRegistry.editor.streamResponsesLabel")}
-                checked={selectedModel.stream}
-                onChange={(event) => {
-                  onChange(selectedModelIndex, (model) => ({ ...model, stream: event.target.checked }));
-                  onCommit?.();
-                }}
-                role="switch"
-                type="checkbox"
-              />
-              <span aria-hidden="true" />
-            </Inline>
-          )}
-        />
-      ),
-      requestParameters: (
-        <MiniField
-          as="div"
-          help={t("modelRegistry.editor.argumentsHint")}
-          label={t("modelRegistry.editor.argumentsHeading")}
-          value={(
-            <>
-              <KeyValueEditor
-                onChange={(value) => onChange(selectedModelIndex, (model) => ({ ...model, args: value }))}
-                onCommit={onCommit}
-                value={selectedModel.args}
-              />
-            </>
-          )}
-        />
-      ),
-    };
+  function change(patch: Partial<ModelRegistryDraft>): void {
+    onChange(selectedModelIndex, (model) => ({ ...model, ...patch }));
   }
-  const fields = selectedModel === null ? null : modelFields(selectedModel);
+  /** A change that is final at once, unlike typing, which commits on blur. */
+  function choose(patch: Partial<ModelRegistryDraft>): void {
+    change(patch);
+    onCommit?.();
+  }
 
   const [detailOpen, setDetailOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -625,7 +265,7 @@ export function ModelRegistryEditor({
           <CaretLeft aria-hidden="true" size={16} />
           {t("settings.modelsSection.modelsHeading")}
         </Button>
-        {adding ? addPane : selectedModel === null || fields === null ? (
+        {adding ? addPane : selectedModel === null ? (
           <Grid columns="implicit" gap="tight" className="settings-empty-note">
             <strong>{t("modelRegistry.editor.emptySelectionTitle")}</strong>
             <small>{t("modelRegistry.editor.emptySelectionDetail")}</small>
@@ -636,35 +276,169 @@ export function ModelRegistryEditor({
             {modelCandidatesNotice === null ? null : <FailureNote className="settings-model-detail-notice" failure={modelCandidatesNotice} />}
             {detailContent}
             <Grid columns="implicit" gap="tight" className="settings-model-fields">
-              {fields.modelId}
-              {fields.modelName}
-              {showsApiKey ? (
-                <>
-                  {fields.apiKey}
-                </>
-              ) : (
-                <MiniField
-                  as="div"
-                  label={t("modelRegistry.editor.authLabel")}
-                  value={(
-                    <Cluster as="p" gap="normal" className="settings-model-auth">
-                      {selectedProviderDetail === null ? providerDisplayName(selectedModel.protocol) : subscriptionLabel(selectedProviderDetail)}
-                      {authSignedIn ? <span className="status-ok">{t("modelRegistry.editor.signedIn")}</span> : null}
-                    </Cluster>
-                  )}
+              <MiniField as="div" help={t("modelRegistry.editor.modelIdHelp")} label={t("modelRegistry.editor.modelIdLabel")}>
+                <CommitTextField
+                  ariaLabel={t("modelRegistry.editor.modelIdLabel")}
+                  onChange={(model_id) => change({ model_id })}
+                  onCommit={onCommit}
+                  value={selectedModel.model_id}
                 />
+              </MiniField>
+              <MiniField as="div" help={t("modelRegistry.connect.modelHelp")} label={t("modelRegistry.connect.modelLabel")}>
+                {/* A standard combobox: opening it lists every candidate the provider
+                    returned with the current one highlighted; only typing narrows it.
+                    The name stays free text sent to the provider, since discovery is
+                    never promised to be exhaustive, so a typed name is accepted. */}
+                <Combobox
+                  allowCustom
+                  ariaLabel={t("modelRegistry.editor.modelNameAriaLabel")}
+                  emptyMessage={t("modelRegistry.editor.modelNameEmpty")}
+                  errorMessage={modelCandidatesNotice}
+                  loading={modelCandidatesQuery.isPending && selectedProvider.length > 0}
+                  loadingMessage={t("modelRegistry.editor.modelNameLoading")}
+                  onSubmit={onCommit}
+                  onChange={(model_name) => change({ model_name })}
+                  options={modelCandidates.map((candidate) => ({
+                    label: candidate.display_name ?? candidate.model_name,
+                    value: candidate.model_name,
+                  }))}
+                  placeholder={t("modelRegistry.editor.modelNamePlaceholder")}
+                  toggleLabel={t("modelRegistry.editor.modelNameToggle")}
+                  useCustomLabel={(value) => t("modelRegistry.editor.modelNameUseCustom", { value })}
+                  value={selectedModel.model_name}
+                />
+              </MiniField>
+              {showsApiKey ? (
+                <MiniField label={t("modelRegistry.editor.apiKeyLabel")}>
+                  <CommitTextField
+                    ariaLabel={t("modelRegistry.editor.apiKeyLabel")}
+                    onChange={(api_key) => change({ api_key })}
+                    onCommit={onCommit}
+                    placeholder={t(selectedModel.api_key_ref ? "modelRegistry.editor.apiKeyPlaceholder" : "modelRegistry.editor.apiKeyPaste")}
+                    type="password"
+                    value={selectedModel.api_key}
+                  />
+                  {selectedModel.api_key_ref ? <small className="settings-hint">{t("settings.modelsSection.storedKey", { ref: selectedModel.api_key_ref })}</small> : null}
+                </MiniField>
+              ) : (
+                <MiniField as="div" label={t("modelRegistry.editor.authLabel")}>
+                  <Cluster as="p" gap="normal" className="settings-model-auth">
+                    {selectedProviderDetail === null ? providerDisplayName(selectedModel.protocol) : subscriptionLabel(selectedProviderDetail)}
+                    {authSignedIn ? <span className="status-ok">{t("modelRegistry.editor.signedIn")}</span> : null}
+                  </Cluster>
+                </MiniField>
               )}
-              {fields.contextWindow}
-              {fields.reasoningEffort}
+              <MiniField label={t("modelRegistry.editor.contextWindowLabel")}>
+                <NumberField onChange={(context_window) => change({ context_window })} onCommit={onCommit} value={selectedModel.context_window} />
+              </MiniField>
+              <MiniField label={t("modelRegistry.editor.reasoningEffortLabel")}>
+                <Select
+                  ariaLabel={t("modelRegistry.editor.reasoningEffortLabel")}
+                  disabled={selectedModelCandidate === undefined || reasoningEfforts.length === 0}
+                  // The default option keeps this list non-empty even when discovery
+                  // reports zero efforts, so this string never reaches the screen.
+                  emptyOptionsMessage={t("modelRegistry.editor.reasoningEffortDefault")}
+                  onChange={(next) => choose({ reasoning_effort: next === "" ? null : next })}
+                  options={[
+                    { label: t("modelRegistry.editor.reasoningEffortDefault"), value: "" as const },
+                    ...reasoningEfforts.map((effort) => ({ label: effort, value: effort })),
+                  ]}
+                  placeholder={t("modelRegistry.editor.reasoningEffortDefault")}
+                  value={selectedModel.reasoning_effort ?? ""}
+                />
+                {reasoningEffortHint !== null ? <small className="settings-hint">{reasoningEffortHint}</small> : null}
+              </MiniField>
             </Grid>
             <DisclosurePanel className="settings-model-advanced" summary={<span>{t("modelRegistry.editor.advancedSettings")}</span>}>
               <Grid columns="implicit" gap="tight" className="settings-model-fields">
-                {fields.provider}
-                {showsApiKey ? fields.apiBase : fields.authFile}
-                {fields.inputTypes}
-                {fields.pricing}
-                {fields.stream}
-                {fields.requestParameters}
+                <MiniField label={t("modelRegistry.editor.providerLabel")}>
+                  <Select
+                    ariaLabel={t("modelRegistry.editor.providerLabel")}
+                    emptyOptionsMessage={t("modelRegistry.editor.noProvidersConfigured")}
+                    onChange={(provider) => {
+                      onChange(selectedModelIndex, (model) => draftWithProvider(model, provider, providerDetails));
+                      onCommit?.();
+                    }}
+                    options={providerOptions.map((option) => ({
+                      label: providerDisplayName(option),
+                      value: option,
+                    }))}
+                    placeholder={t("modelRegistry.editor.selectProviderPlaceholder")}
+                    value={selectedModel.protocol === "" ? null : selectedModel.protocol}
+                  />
+                </MiniField>
+                {showsApiKey ? (
+                  <MiniField label={t("modelRegistry.editor.apiBaseLabel")}>
+                    <CommitTextField
+                      ariaLabel={t("modelRegistry.editor.apiBaseLabel")}
+                      onChange={(api_base) => change({ api_base })}
+                      onCommit={onCommit}
+                      placeholder={defaultApiBase || t("modelRegistry.editor.apiBasePlaceholder")}
+                      value={selectedModel.api_base}
+                    />
+                    {defaultApiBase ? <small className="settings-hint">{t("modelRegistry.editor.apiBaseDefaultHint", { apiBase: defaultApiBase })}</small> : null}
+                  </MiniField>
+                ) : (
+                  <MiniField as="div" help={t("modelRegistry.editor.authFileHelp")} label={t("modelRegistry.editor.authFileLabel")}>
+                    <CommitTextField
+                      ariaLabel={t("modelRegistry.editor.authFileLabel")}
+                      onChange={(auth_file) => change({ auth_file })}
+                      onCommit={onCommit}
+                      placeholder={authFilePlaceholder(modelCandidatesQuery.data)}
+                      value={selectedModel.auth_file}
+                    />
+                  </MiniField>
+                )}
+                <MiniField as="div" help={t("modelRegistry.editor.capabilityUnspecifiedHint")} label={t("modelRegistry.editor.inputTypesLabel")}>
+                  <Row gap="tight" className="settings-model-capabilities">
+                    {([
+                      ["supports_image_input", "modelRegistry.editor.supportsImageInputLabel"],
+                      ["supports_pdf_input", "modelRegistry.editor.supportsPdfInputLabel"],
+                      ["supports_audio_input", "modelRegistry.editor.supportsAudioInputLabel"],
+                      ["supports_video_input", "modelRegistry.editor.supportsVideoInputLabel"],
+                    ] as const).map(([field, label]) => (
+                      <CapabilityChip key={field} label={t(label)} onChange={(value) => choose({ [field]: value })} value={selectedModel[field]} />
+                    ))}
+                  </Row>
+                </MiniField>
+                <MiniField as="div" help={t("modelRegistry.editor.priceHelp")} label={t("modelRegistry.editor.pricingHeading")}>
+                  {/* An API-key model is costed from the bundled price table, so its
+                      price is shown, not asked for. */}
+                  <Row gap="normal" className="settings-model-price-pair">
+                    {([
+                      ["input_price_per_1m", "input_per_1m", "modelRegistry.editor.inputPriceLabel"],
+                      ["output_price_per_1m", "output_per_1m", "modelRegistry.editor.outputPriceLabel"],
+                    ] as const).map(([field, listed, label]) => showsApiKey && catalogPrice === null ? null : (
+                      <label key={field}><span>{t(label)}</span>
+                        {showsApiKey && catalogPrice !== null
+                          ? <output className="settings-model-price-value">{formatPrice(catalogPrice[listed])}</output>
+                          : <NumberField onChange={(value) => change({ [field]: value })} onCommit={onCommit} value={selectedModel[field]} />}
+                      </label>
+                    ))}
+                  </Row>
+                  {modelPriceQuery.data === undefined ? null : (
+                    <small className="settings-hint">
+                      {t(showsApiKey
+                        ? catalogPrice === null ? "modelRegistry.editor.priceUnknown" : "modelRegistry.editor.priceAutomatic"
+                        : catalogPrice === null ? "modelRegistry.editor.priceNotEstimated" : "modelRegistry.editor.priceEstimated")}
+                    </small>
+                  )}
+                </MiniField>
+                <MiniField as="div" label={t("modelRegistry.editor.streamResponsesLabel")}>
+                  <Inline as="label" className="settings-switch">
+                    <input
+                      aria-label={t("modelRegistry.editor.streamResponsesLabel")}
+                      checked={selectedModel.stream}
+                      onChange={(event) => choose({ stream: event.target.checked })}
+                      role="switch"
+                      type="checkbox"
+                    />
+                    <span aria-hidden="true" />
+                  </Inline>
+                </MiniField>
+                <MiniField as="div" help={t("modelRegistry.editor.argumentsHint")} label={t("modelRegistry.editor.argumentsHeading")}>
+                  <KeyValueEditor onChange={(args) => change({ args })} onCommit={onCommit} value={selectedModel.args} />
+                </MiniField>
               </Grid>
             </DisclosurePanel>
           </>
@@ -725,20 +499,20 @@ function CapabilityChip({ label, onChange, value }: {
 
 function MiniField({
   as: Element = "label",
+  children,
   help,
   label,
-  value,
 }: {
   as?: "div" | "label";
+  children: ReactNode;
   /** What the field is for, behind a help mark. */
   help?: string;
   label: string;
-  value: ReactNode;
 }) {
   return (
     <Element className="settings-mini-field">
       <span>{label}<HelpMark text={help} /></span>
-      <Grid columns="implicit" gap="tight" className="settings-mini-field-control">{value}</Grid>
+      <Grid columns="implicit" gap="tight" className="settings-mini-field-control">{children}</Grid>
     </Element>
   );
 }
@@ -801,44 +575,14 @@ function KeyValueEditor({
   value: Record<string, string>;
 }) {
   const entries = Object.entries(value);
+  const replace = (index: number, ...next: [string, string][]) => onChange(Object.fromEntries(entries.flatMap((entry, at) => at === index ? next : [entry])));
   return (
     <Grid columns="single" gap="normal" className="settings-list-editor">
       {entries.map(([key, itemValue], index) => (
         <Grid columns="implicit" gap="normal" className="settings-kv-row" key={`${index}:${key}`}>
-          <CommitTextField
-            onChange={(nextKey) =>
-              onChange(
-                Object.fromEntries(
-                  entries.map((entry, itemIndex) =>
-                    itemIndex === index ? [nextKey, itemValue] : entry,
-                  ),
-                ),
-              )
-            }
-            onCommit={onCommit}
-            value={key}
-          />
-          <CommitTextField
-            onChange={(nextValue) =>
-              onChange(
-                Object.fromEntries(
-                  entries.map((entry, itemIndex) =>
-                    itemIndex === index ? [key, nextValue] : entry,
-                  ),
-                ),
-              )
-            }
-            onCommit={onCommit}
-            value={itemValue}
-          />
-          <Button
-            onClick={() => {
-              onChange(
-                Object.fromEntries(entries.filter((_, itemIndex) => itemIndex !== index)),
-              );
-              onCommit?.();
-            }}
-          >
+          <CommitTextField onChange={(nextKey) => replace(index, [nextKey, itemValue])} onCommit={onCommit} value={key} />
+          <CommitTextField onChange={(nextValue) => replace(index, [key, nextValue])} onCommit={onCommit} value={itemValue} />
+          <Button onClick={() => { replace(index); onCommit?.(); }}>
             <Trash size={15} />
           </Button>
         </Grid>

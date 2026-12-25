@@ -13,7 +13,6 @@ import { useNoticeStore } from "@/app/noticeStore";
 import { setupProviderTestUiApiV1SetupProviderTestPost } from "@/generated/ui/client";
 import {
   ModelRegistryEditor,
-  ModelRegistryToolbar,
   type ModelListStatus,
   type ModelTestResult,
 } from "@/domains/modelRegistry/ModelRegistryEditor";
@@ -29,8 +28,7 @@ import {
 } from "@/domains/modelRegistry/modelConnect";
 import { ModelConnectForm } from "@/domains/modelRegistry/ModelConnectForm";
 import {
-  defaultApiBaseForProvider,
-  draftsFromUnknownModelSettingsValue,
+  draftsFromModelEntries,
   modelSettingsPatchFromDrafts,
   providerDetailForName,
 } from "@/domains/modelRegistry/modelRegistryMappers";
@@ -49,14 +47,13 @@ import type {
 } from "@/generated/ui/schemas";
 import type {
   LocalizedSettingsDocument,
-  LocalizedSettingsField,
   LocalizedSettingsGroup,
 } from "./settingsPresentation";
 import type { ScopedSettingsTarget } from "@/domains/settings/scopedSettingsTarget";
 import type {
   DashboardRuntimeAccountUsageView,
 } from "@/generated/ui/schemas";
-import type { ProviderDescriptor } from "@/generated/ui/schemas";
+import { ProviderOptionsCatalogView, type ProviderDescriptor } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { failureStatement, FailureNote } from "@/infra/platform/failurePresentation";
 import {
@@ -64,6 +61,7 @@ import {
   mutationRequestOptions,
 } from "@/infra/platform/mutationIntent";
 import { Button } from "@/primitives/Button";
+import { Select } from "@/primitives/Select";
 import { ConfirmDialog } from "@/primitives/dialog/ConfirmDialog";
 import { AnchoredPopover } from "@/primitives/popover/AnchoredPopover";
 import {
@@ -77,8 +75,6 @@ import {
   fieldEditableAtTarget,
   findScopedField,
   inheritedValueOptionLabel,
-  isRecord,
-  type ModelsFieldMetadataView,
 } from "./scopedFieldMetadata";
 import { useAutoSave } from "./useAutoSave";
 import { SettingsDraftRecovery, useImmediateSettingsSave, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
@@ -86,8 +82,6 @@ import { settingsFieldAnchorId } from "./settingsSearch";
 import { CapacityMeter } from "@/primitives/CapacityMeter";
 import { settingsGroupAnchorId } from "./settingsSearch";
 import { hint, whenTruncated } from "@/primitives/tooltip";
-
-type EditableModelDraft = ModelRegistryDraft;
 
 type AccountUsageDetailView = {
   label: string;
@@ -119,7 +113,7 @@ export function ModelsSection({
   const [testResults, setTestResults] = useState<Map<string, ModelTestResult>>(new Map());
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
 
-  async function handleTest(model: EditableModelDraft) {
+  async function handleTest(model: ModelRegistryDraft) {
     if (testingModelId !== null) {
       return;
     }
@@ -156,15 +150,13 @@ export function ModelsSection({
     scopedSettingsDocument === null
       ? null
       : findScopedField(scopedSettingsDocument, "models.default_model_id");
-  const providerDetails = modelProviderDetails(scopedRegistryField);
+  const registryMetadata = scopedRegistryField?.metadata;
+  const providerDetails = useMemo(() => ProviderOptionsCatalogView.safeParse(registryMetadata).data?.protocol_details ?? [], [registryMetadata]);
   const effectiveDefaultModelId =
     typeof scopedDefaultModelValueField?.effective_value === "string"
       ? scopedDefaultModelValueField.effective_value
       : "";
-  const registrySourceModels =
-    scopedRegistryField !== null
-      ? editableModelDraftsFromScopedValue(scopedRegistryField.effective_value)
-      : [];
+  const registrySourceModels = draftsFromModelEntries(scopedRegistryField?.effective_value, "settings-model");
   const {
     probes: subscriptionProbes,
     recheck: recheckSubscriptions,
@@ -174,7 +166,7 @@ export function ModelsSection({
     useSubscriptionProbes(api, providerDetails, onRefreshScopedSettings);
   const [{ defaultModelId, modelsDraft }, setRegistryDraft] = useState({ defaultModelId: effectiveDefaultModelId, modelsDraft: registrySourceModels });
   const setDefaultModelId = (value: string) => setRegistryDraft(current => ({ ...current, defaultModelId: value }));
-  const setModelsDraft = (value: EditableModelDraft[] | ((current: EditableModelDraft[]) => EditableModelDraft[])) => setRegistryDraft(current => ({ ...current, modelsDraft: typeof value === "function" ? value(current.modelsDraft) : value }));
+  const setModelsDraft = (value: ModelRegistryDraft[] | ((current: ModelRegistryDraft[]) => ModelRegistryDraft[])) => setRegistryDraft(current => ({ ...current, modelsDraft: typeof value === "function" ? value(current.modelsDraft) : value }));
   const latestCanonical = useRef({ document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels });
   latestCanonical.current = { document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels };
   const recovery = useSettingsDraftRecovery();
@@ -204,12 +196,8 @@ export function ModelsSection({
 
   useEffect(() => {
     if (modelEdits.current.version !== modelEdits.current.saved) return;
-    const nextModels =
-      scopedRegistryField !== null
-        ? editableModelDraftsFromScopedValue(scopedRegistryField.effective_value)
-        : [];
     setDefaultModelId(effectiveDefaultModelId);
-    setModelsDraft(nextModels);
+    setModelsDraft(registrySourceModels);
   }, [effectiveDefaultModelId, scopedRegistryField?.effective_value]);
 
   const selectedModelIndex = selectedIndexIn(modelsDraft, selectedModelId, defaultModelId);
@@ -261,13 +249,9 @@ export function ModelsSection({
     ...providerDetails.map((detail) => detail.name),
     ...modelsDraft.map((model) => model.protocol),
   ]);
-  const duplicateRegistryIds = new Set(
-    [...new Set(modelsDraft.map((model) => model.model_id.trim()).filter((id) => id.length > 0))]
-      .filter((id) => modelsDraft.filter((model) => model.model_id.trim() === id).length > 1),
-  );
   function updateModel(
     index: number,
-    updater: (model: EditableModelDraft) => EditableModelDraft,
+    updater: (model: ModelRegistryDraft) => ModelRegistryDraft,
   ) {
     markModelEdit();
     setRegistryDraft(current => {
@@ -283,7 +267,7 @@ export function ModelsSection({
   }
 
   /** Adds one model to the registry, makes it the reader's place and saves. */
-  function addDraft(draft: EditableModelDraft) {
+  function addDraft(draft: ModelRegistryDraft) {
     markModelEdit();
     setModelsDraft((current) => [...current, draft]);
     if (!defaultModelId) setDefaultModelId(draft.model_id);
@@ -314,7 +298,7 @@ export function ModelsSection({
     }
   }
 
-  function duplicateModel(model: EditableModelDraft) {
+  function duplicateModel(model: ModelRegistryDraft) {
     const modelId = uniqueModelId(`${model.model_id}-copy`, modelsDraft.map((candidate) => candidate.model_id));
     addDraft({ ...model, id: `settings-model:copy:${modelId}`, model_id: modelId });
   }
@@ -341,7 +325,7 @@ export function ModelsSection({
 
   // The single removal authority. The default model never reaches it: its menu
   // item is disabled, so a live reference cannot be deleted from under itself.
-  function removeModel(removed: EditableModelDraft) {
+  function removeModel(removed: ModelRegistryDraft) {
     markModelEdit();
     const nextModels = modelsDraft.filter((model) => model.id !== removed.id);
     setModelsDraft(nextModels);
@@ -349,10 +333,6 @@ export function ModelsSection({
     setLocalError("");
     bumpModelsCommit();
   }
-  const defaultModelEffectiveValue =
-    typeof scopedDefaultModelValueField?.effective_value === "string"
-      ? scopedDefaultModelValueField.effective_value
-      : null;
   const defaultModelLocalValue =
     typeof scopedDefaultModelValueField?.local_value === "string"
       ? scopedDefaultModelValueField.local_value
@@ -367,7 +347,7 @@ export function ModelsSection({
     ...new Set(
       [
         ...registryModelIds,
-        defaultModelEffectiveValue ?? "",
+        effectiveDefaultModelId,
         defaultModelLocalValue ?? "",
       ]
         .map((value) => value.trim())
@@ -378,7 +358,7 @@ export function ModelsSection({
     ? defaultModelId
     : (defaultModelLocalValue ?? "");
 
-  function modelStatus(model: EditableModelDraft): ModelListStatus {
+  function modelStatus(model: ModelRegistryDraft): ModelListStatus {
     const provider = providerDetails.find((detail) => detail.name === model.protocol);
     return provider?.requires_api_key === true && model.api_key_ref === "" && model.api_key === "" ? "attention" : "ready";
   }
@@ -416,16 +396,25 @@ export function ModelsSection({
       </div>
     ) : (
       <div id={settingsFieldAnchorId("models.default_model_id")} tabIndex={-1}>
-        <ModelRegistryToolbar
-          defaultModelDetail={undefined}
-          defaultModelLabel={scopedDefaultModelValueField.title}
-          defaultModelOptions={[
-            { label: inheritedValueOptionLabel(scopedDefaultModelValueField), value: "" },
-            ...defaultModelOptions.map((option) => ({ label: option, value: option })),
-          ]}
-          defaultModelValue={defaultModelSelectValue}
-          onDefaultModelChange={changeDefaultModel}
-        />
+        <Grid columns="implicit" gap="loose" className="model-registry-detail-toolbar">
+          <Grid columns="single" gap="tight" className="model-registry-default-field">
+            <Grid as="label" align="center" columns="implicit" gap="normal" className="model-registry-default-control">
+              <span>{scopedDefaultModelValueField.title}</span>
+              <Select
+                // The inherited choice keeps this list non-empty, so this string never reaches the screen.
+                ariaLabel={scopedDefaultModelValueField.title}
+                emptyOptionsMessage={scopedDefaultModelValueField.title}
+                onChange={changeDefaultModel}
+                options={[
+                  { label: inheritedValueOptionLabel(scopedDefaultModelValueField), value: "" },
+                  ...defaultModelOptions.map((option) => ({ label: option, value: option })),
+                ]}
+                placeholder={scopedDefaultModelValueField.title}
+                value={defaultModelSelectValue}
+              />
+            </Grid>
+          </Grid>
+        </Grid>
       </div>
     );
 
@@ -442,7 +431,7 @@ export function ModelsSection({
           const registryValue = reloaded?.fields.find((field) => field.key === "models.models")?.effective_value;
           modelEdits.current.saved = modelEdits.current.version;
           setDefaultModelId(typeof defaultValue === "string" ? defaultValue : "");
-          setModelsDraft(editableModelDraftsFromScopedValue(registryValue));
+          setModelsDraft(draftsFromModelEntries(registryValue, "settings-model"));
           setSaveFailure(null);
         } catch (failure) { setSaveFailure(failure); }
       }} />
@@ -522,10 +511,10 @@ export function ModelsSection({
                   onTest={() => { void handleTest(selectedModel); }}
                   source={modelSourceLine(selectedModel, providerDetails)}
                   testing={testingModelId === selectedModel.id}
-                  title={displayModelLabel(selectedModel, duplicateRegistryIds)}
+                  title={displayModelLabel(selectedModel, duplicateModelIds)}
                 />
               )}
-              duplicateNames={duplicateRegistryIds}
+              duplicateNames={duplicateModelIds}
               emptyTitle={t("settings.modelsSection.noRegisteredModelsTitle")}
               listFooter={registryEditable ? (
                 <LocalSubscriptionList
@@ -545,25 +534,6 @@ export function ModelsSection({
               onAdd={() => setAdding(true)}
               onChange={updateModel}
               onCommit={bumpModelsCommit}
-              onProviderChange={(model, nextProvider, nextProviderDetail) => {
-                const currentProviderDetail = providerDetailForName(
-                  providerDetails,
-                  model.protocol,
-                );
-                const currentApiBase = model.api_base.trim();
-                const currentProviderDefault = defaultApiBaseForProvider(currentProviderDetail);
-                const nextProviderDefault = defaultApiBaseForProvider(nextProviderDetail);
-                const nextApiBase =
-                  currentApiBase.length === 0 || currentApiBase === currentProviderDefault
-                    ? nextProviderDefault
-                    : model.api_base;
-                return {
-                  ...model,
-                  protocol: nextProvider,
-                  auth_mode: nextProviderDetail?.auth_mode ?? null,
-                  api_base: nextApiBase,
-                };
-              }}
               onSelect={(index) => {
                 setSelectedModelId(modelsDraft[index]?.model_id ?? null);
                 setAdding(false);
@@ -585,7 +555,7 @@ export function ModelsSection({
 }
 
 function modelTestSignature(
-  model: EditableModelDraft,
+  model: ModelRegistryDraft,
   providerDetails: readonly ProviderDescriptor[],
 ): string {
   return JSON.stringify({
@@ -606,7 +576,7 @@ export function selectedIndexIn(
 
 /** How a model reaches its provider, in the words of the list and the detail head. */
 function modelSourceLine(
-  model: EditableModelDraft,
+  model: ModelRegistryDraft,
   providerDetails: readonly ProviderDescriptor[],
   brief = false,
 ): string {
@@ -619,7 +589,7 @@ function modelSourceLine(
 function ModelDetailHead({ editable, isDefault, model, onDelete, onDuplicate, onSetDefault, onTest, source, testing, title }: {
   editable: boolean;
   isDefault: boolean;
-  model: EditableModelDraft;
+  model: ModelRegistryDraft;
   onDelete: () => void;
   onDuplicate: () => void;
   onSetDefault: () => void;
@@ -782,53 +752,13 @@ function parseAccountUsageDetail(line: string): AccountUsageDetailView {
   };
 }
 
-function modelProviderDetails(field: LocalizedSettingsField | null): ProviderDescriptor[] {
-  if (!isModelsFieldMetadata(field?.metadata)) {
-    return [];
-  }
-  return field.metadata.protocol_details;
-}
-
-function isModelsFieldMetadata(value: unknown): value is ModelsFieldMetadataView {
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (!Array.isArray(value.protocol_details)) {
-    return false;
-  }
-  return value.protocol_details.every(isProviderDescriptor);
-}
-
-function isProviderDescriptor(value: unknown): value is ProviderDescriptor {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.name === "string"
-    && typeof value.auth_mode === "string"
-    && (typeof value.default_api_base_url === "string" || value.default_api_base_url === null)
-    && typeof value.auth_label === "string"
-    && typeof value.auth_copy === "string"
-    && typeof value.requires_api_key === "boolean"
-    && typeof value.accepts_auth_file === "boolean"
-    && typeof value.account_usage_access_mode === "string"
-    && (value.supports_custom_base_url === undefined || typeof value.supports_custom_base_url === "boolean")
-    && (typeof value.auth_file_path === "string" || value.auth_file_path === null)
-    && typeof value.login_status === "string"
-  );
-}
-
 function uniqueSorted(items: string[]): string[] {
   return [...new Set(items.filter(Boolean))].sort((left, right) => left.localeCompare(right));
 }
 
-function editableModelDraftsFromScopedValue(value: unknown): EditableModelDraft[] {
-  return draftsFromUnknownModelSettingsValue(value, "settings-model");
-}
-
 function validateRegistryForSave(
   defaultModelId: string,
-  models: readonly EditableModelDraft[],
+  models: readonly ModelRegistryDraft[],
 ): string | null {
   if (models.length === 0) {
     return t("settings.modelsSection.validation.addAtLeastOneModel");

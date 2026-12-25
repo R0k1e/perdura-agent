@@ -184,8 +184,8 @@ function documentWith(models: readonly Entry[], defaultId: string, descriptors: 
       field.local_value = defaultId;
     }
     if (field.key === "models.models") {
-      field.effective_value = models;
-      field.local_value = models;
+      field.effective_value = models.map((model) => ({ ...model, api_key_ref: model.api_key_ref ?? "" }));
+      field.local_value = models.map((model) => ({ ...model, api_key_ref: model.api_key_ref ?? "" }));
       field.metadata = { protocol_details: descriptors };
     }
   }

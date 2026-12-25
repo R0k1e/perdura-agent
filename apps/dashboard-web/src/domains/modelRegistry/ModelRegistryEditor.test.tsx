@@ -9,10 +9,7 @@ import type {
   DashboardModelPriceView,
   DashboardProviderModelsView,
 } from "@/generated/ui/schemas";
-import {
-  ModelRegistryEditor,
-  ModelRegistryToolbar,
-} from "./ModelRegistryEditor";
+import { ModelRegistryEditor } from "./ModelRegistryEditor";
 import type { ModelRegistryDraft } from "./modelRegistryDraft";
 import { modelDiscoveryNotice } from "@/infra/modelDiscoveryNotice";
 import { t } from "@/infra/i18n/t";
@@ -571,11 +568,10 @@ describe("ModelRegistryEditor", () => {
       expect(apply(onChange, 0)).toMatchObject({ supports_pdf_input: true, supports_image_input: null, supports_audio_input: null, supports_video_input: null });
     });
 
-    it("commits the provider change immediately and routes it through onProviderChange", async () => {
+    it("commits the provider change immediately and moves a default API base to the new provider's", async () => {
       const onChange = vi.fn();
       const onCommit = vi.fn();
-      const onProviderChange = vi.fn((model: ModelRegistryDraft, provider: string) => ({ ...model, protocol: provider, api_base: "" }));
-      await renderEditor({ onChange, onCommit, onProviderChange });
+      await renderEditor({ onChange, onCommit });
 
       await act(async () => trigger(t("modelRegistry.editor.providerLabel"))?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
       const option = [...document.querySelectorAll('[role="option"]')].find((candidate) => candidate.textContent === t("modelRegistry.subscriptionImport.claudeCodeLabel"));
@@ -584,8 +580,8 @@ describe("ModelRegistryEditor", () => {
         option?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
 
-      expect(apply(onChange, 0)).toMatchObject({ protocol: "claude-code", api_base: "" });
-      expect(onProviderChange).toHaveBeenCalledWith(expect.objectContaining({ protocol: "openai" }), "claude-code", expect.objectContaining({ name: "claude-code" }));
+      expect(apply(onChange, 0)).toMatchObject({ protocol: "claude-code", auth_mode: "local_subscription", api_base: "" });
+      expect(apply(onChange, 0, buildDraft({ api_base: "https://proxy.example/v1" })).api_base).toBe("https://proxy.example/v1");
       expect(onCommit).toHaveBeenCalledTimes(1);
     });
   });
@@ -756,48 +752,5 @@ describe("ModelRegistryEditor", () => {
       expect(effortTrigger()?.textContent).toBe("xhigh");
       expect([...container.querySelectorAll(".settings-model-fields small.settings-hint")].map((hint) => hint.textContent)).toContain(t("modelRegistry.editor.reasoningEffortModelNotFound"));
     });
-  });
-});
-
-describe("ModelRegistryToolbar", () => {
-  it("keeps the default-model label and select in one shared toolbar", async () => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    globalThis.ResizeObserver = TestResizeObserver;
-    Element.prototype.scrollIntoView = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onDefaultModelChange = vi.fn();
-
-    await act(async () => {
-      root.render(
-        <ModelRegistryToolbar
-          defaultModelLabel="Default model"
-          defaultModelOptions={[
-            { label: "GPT-5.5", value: "gpt-5.5" },
-            { label: "GPT-5.4", value: "gpt-5.4" },
-          ]}
-          defaultModelValue="gpt-5.5"
-          onDefaultModelChange={onDefaultModelChange}
-        />,
-      );
-    });
-
-    const toolbar = container.querySelector(".model-registry-detail-toolbar");
-    const defaultControl = toolbar?.querySelector(".model-registry-default-control");
-    expect(Array.from(defaultControl?.children ?? []).map((child) => child.tagName)).toEqual(["SPAN", "DIV"]);
-    expect(defaultControl?.querySelector(".labeled-select-field")).toBeNull();
-    expect(toolbar?.textContent).toContain("Default model");
-    expect(toolbar?.textContent).toContain("GPT-5.5");
-
-    const selectTrigger = toolbar?.querySelector('[aria-haspopup="listbox"]');
-    await act(async () => selectTrigger?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    const option = [...document.querySelectorAll('[role="option"]')].find((candidate) => candidate.textContent === "GPT-5.4");
-    await act(async () => {
-      option?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      option?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    expect(onDefaultModelChange).toHaveBeenCalledWith("gpt-5.4");
-    document.body.innerHTML = "";
   });
 });
