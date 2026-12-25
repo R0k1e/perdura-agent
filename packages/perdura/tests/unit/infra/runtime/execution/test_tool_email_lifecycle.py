@@ -9,25 +9,37 @@ real over a provider-boundary mailbox double.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from helpers.actor_deadline import actor_test_deadline
+from helpers.code_call_operations import CodeCallContext
+from helpers.context_view import ContextView
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
 from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
-from helpers.native_publication import NativePublication
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.interaction_support import AcceptingInteractionSupport
+from helpers.lived_context import open_lived_context
+from helpers.native_im_run import _NoWorkspaceMessages
+from helpers.native_publication import ProjectedSubmissionFiles
 from helpers.plugin_acquisition_context import (
     CurrentLineage,
     CurrentPermissionOperations,
 )
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.execution.syscall import SyscallName, SyscallRequest
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.syscall import (
+    OperationPhase,
+    SyscallName,
+    SyscallRequest,
+)
 from perdura.abi.execution.tool_invocation import set_tool_invoker
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
@@ -62,6 +74,9 @@ from perdura.app.provider_request import (
     ResolvedEmailDeliveryEnvelope,
     SendAttempt,
 )
+from perdura.infra.persistence.context.layout import context_resources_root
+from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
@@ -73,7 +88,10 @@ from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.command_table import context_commands
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.rows import RESOURCE
 from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.instance.gateways import InstanceGatewayState, SetEmailBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
@@ -95,7 +113,7 @@ from perdura.primitive.identities import (
 )
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
-    context_id=ContextId("long-context"), run_id=RunId("run-0")
+    context_id=ContextId("long-context"), run_id=None
 )
 
 _ACCOUNT = "main"
@@ -383,13 +401,13 @@ class _EmailStepCtx:
     email_operations: _MailboxOperations = field(default_factory=_MailboxOperations)
     operation_id: OperationId = field(default_factory=lambda: OperationId("op-email"))
     context_id: ContextId = _CONTEXT_ID
-    run_id: RunId = field(default_factory=lambda: RunId("run-0"))
+    run_id: RunId | None = None
     outbound: list[EmailOutboundIntent] = field(default_factory=list)
     run_owned_operations: RunOwnedOperationExecutor | None = None
     workdir: Path | None = None
 
     instance_id = LOCAL_INSTANCE_ID
-    boundary: object = None
+    code: CodeCallContext | None = None
 
     def __post_init__(self):
         account = _connection().credential_selection.account
@@ -413,9 +431,8 @@ class _EmailStepCtx:
                 for target in (account, peer)
             )
         )
-        self.permission_operations = CurrentPermissionOperations(
-            ContextLivePermissions(self.context_id, source)
-        )
+        self.live_permissions = ContextLivePermissions(self.context_id, source)
+        self.permission_operations = CurrentPermissionOperations(self.live_permissions)
 
     async def require_permissions(
         self, requirements, *, reason="", ownership=(), **kwargs
@@ -469,8 +486,90 @@ def _connected_runtime(
     )
 
 
+class _ResourceCommands:
+    """The stored Context as a registration of its bytes reaches it."""
+
+    def __init__(self, root: Path, held) -> None:
+        def stored(context_id, record):
+            return ContentAddressedResourceStore(
+                context_resources_root(root, context_id)
+            ).verify(record)
+
+        self.held = held
+        self.commands = context_commands(
+            skill_is_effective=lambda *_: False, bytes_match=stored
+        )
+
+    async def read(self, context_id, question):
+        return await self.held.read(context_id, question)
+
+    async def now(self, context_id):
+        return await self.held.now(context_id)
+
+    async def submit(self, context_id, command, *, deadline):
+        del context_id, deadline
+        committed = await self.held.store.run(
+            self.commands,
+            command.name,
+            command.data,
+            command_id=str(command.command_id),
+        )
+        return committed.receipt
+
+
+@asynccontextmanager
+async def _running_code(root: Path) -> AsyncIterator[CodeCallContext]:
+    """A stored Context of this connection's owner, in which code is running."""
+
+    held = await open_lived_context(root / "domain.db", context_id=_CONTEXT_ID)
+    try:
+        inference = await held.answers(await held.hears("Do it"))
+        claim = await held.runs("code", inference)
+        yield CodeCallContext(root, held, inference, claim)
+    finally:
+        await held.close()
+
+
+async def _executor(
+    context: _EmailStepCtx, arguments, **collaborators: object
+) -> RunOwnedOperationExecutor:
+    """The product's executor of the recorded mail call."""
+
+    code = context.code
+    assert code is not None
+    call = await code.records_call(
+        str(context.request.name), arguments, phase=OperationPhase.EXECUTING
+    )
+    return code.executor(
+        call,
+        services={
+            "live_permissions": context.live_permissions,
+            "context_messages": _NoWorkspaceMessages(),
+            "interaction_support": AcceptingInteractionSupport(),
+            "filesystem_projection": _projection(code.root),
+            **collaborators,
+        },
+    )
+
+
+def _projection(root: Path) -> ContextFilesystemProjection:
+    return ContextFilesystemProjection(
+        context_id=_CONTEXT_ID,
+        run_id=None,
+        workdir=root,
+        workspace_access=FileAccess.READ_WRITE,
+        shared_root=root / "shared",
+        user_root=root,
+        workspace_namespace=FilesystemNamespace.HOST,
+        user_namespace=FilesystemNamespace.HOST,
+    )
+
+
 def _step_ctx(
-    runtime: _ConnectionRuntime, operation: str, *, root: Path | None = None
+    runtime: _ConnectionRuntime,
+    operation: str,
+    *,
+    code: CodeCallContext | None = None,
 ) -> _EmailStepCtx:
     return _EmailStepCtx(
         request=SyscallRequest(
@@ -479,19 +578,13 @@ def _step_ctx(
             arguments={"name": _ACCOUNT},
         ),
         email_connections=EmailConnectionUseCases(runtime),
-        boundary=NativeRunOperationBoundary(root) if root is not None else None,
+        code=code,
     )
 
 
 async def _invoke_email(provider, arguments, context):
     if context.run_owned_operations is None:
-        if context.boundary is None:
-            raise AssertionError(
-                "The email fixture requires its allocated canonical source"
-            )
-        context.run_owned_operations = context.boundary.executor(
-            str(context.request.name), arguments, operation_id=context.operation_id
-        )
+        context.run_owned_operations = await _executor(context, arguments)
     registration = next(
         item for item in provider.ops() if item.name == context.request.name
     )
@@ -508,19 +601,20 @@ async def _invoke_email(provider, arguments, context):
 
 async def test_reply_preserves_the_original_reply_relationship(tmp_path: Path) -> None:
     runtime = _connected_runtime()
-    ctx = _step_ctx(runtime, "email.reply", root=tmp_path)
+    async with _running_code(tmp_path) as code:
+        ctx = _step_ctx(runtime, "email.reply", code=code)
 
-    receipt = await _invoke_email(
-        EmailExecutionProvider(),
-        {
-            "name": _ACCOUNT,
-            "folder": "INBOX",
-            "imap_uid": "101",
-            "text": "Thanks, looks good.",
-            "connection_id": _connection().connection_id,
-        },
-        ctx,
-    )
+        receipt = await _invoke_email(
+            EmailExecutionProvider(),
+            {
+                "name": _ACCOUNT,
+                "folder": "INBOX",
+                "imap_uid": "101",
+                "text": "Thanks, looks good.",
+                "connection_id": _connection().connection_id,
+            },
+            ctx,
+        )
 
     intent = ctx.outbound[0]
     assert receipt["status"] == "queued"
@@ -543,8 +637,6 @@ async def test_outbound_attachment_is_named_by_the_path_the_agent_supplied(
     reports = tmp_path / "reports"
     reports.mkdir()
     (reports / "report.pdf").write_bytes(b"%PDF-1.4 quarterly")
-    access = NativeRunOperationBoundary(tmp_path)
-    publication = NativePublication(access)
     arguments = {
         "name": _ACCOUNT,
         "subject": "Quarterly numbers",
@@ -553,26 +645,33 @@ async def test_outbound_attachment_is_named_by_the_path_the_agent_supplied(
         "files": [str(reports / "report.pdf")],
         "connection_id": _connection().connection_id,
     }
-    recorded = access.executor(
-        "email.send", arguments, operation_id=OperationId("op-email")
-    )
-    executor = replace(
-        recorded,
-        services=replace(
-            recorded.services, submission_files=publication, resources=publication
-        ),
-    )
-    context = _step_ctx(_connected_runtime(), "email.send")
-    context.run_owned_operations = executor
+    async with _running_code(tmp_path) as code:
+        context = _step_ctx(_connected_runtime(), "email.send", code=code)
+        context.run_owned_operations = await _executor(
+            context,
+            arguments,
+            submission_files=ProjectedSubmissionFiles(_projection(tmp_path)),
+            resources=ContextResourceServices(
+                tmp_path,
+                _ResourceCommands(tmp_path, code.held),
+                actor_test_deadline,
+            )(_CONTEXT_ID),
+        )
 
-    receipt = await _invoke_email(EmailExecutionProvider(), arguments, context)
+        receipt = await _invoke_email(EmailExecutionProvider(), arguments, context)
 
-    posted = access.state.communication.posted_message(MessageId(receipt["message_id"]))
-    (attachment,) = posted.attachments
-    assert access.state.results.current() == ()
-    assert attachment.name == "report.pdf"
-    resource = access.state.resources.require(attachment.resource_id)
-    assert publication.store.read(resource) == (reports / "report.pdf").read_bytes()
+        view = await code.rows(ContextView.of)
+        posted = view.message(MessageId(receipt["message_id"]))
+        (attachment,) = posted.attachments
+        assert view.results == ()
+        assert attachment.name == "report.pdf"
+        resource = view.ask(
+            lambda rows: rows.get(RESOURCE, str(attachment.resource_id))
+        )
+        store = ContentAddressedResourceStore(
+            context_resources_root(tmp_path, _CONTEXT_ID)
+        )
+        assert store.read(resource) == (reports / "report.pdf").read_bytes()
 
 
 async def test_attachment_ownership_is_explicit_in_the_public_result(
@@ -580,19 +679,20 @@ async def test_attachment_ownership_is_explicit_in_the_public_result(
 ) -> None:
     runtime = _connected_runtime()
 
-    attached = await _invoke_email(
-        EmailExecutionProvider(),
-        {"name": _ACCOUNT, "connection_id": _connection().connection_id},
-        _step_ctx(runtime, "email.attach", root=tmp_path),
-    )
-    binding = SetEmailBinding.model_validate(runtime.submitted[0].data).binding
-    detached = await _invoke_email(
-        EmailExecutionProvider(),
-        {"name": _ACCOUNT, "connection_id": _connection().connection_id},
-        _step_ctx(
-            _connected_runtime(bindings=(binding,)), "email.detach", root=tmp_path
-        ),
-    )
+    async with _running_code(tmp_path) as code:
+        attached = await _invoke_email(
+            EmailExecutionProvider(),
+            {"name": _ACCOUNT, "connection_id": _connection().connection_id},
+            _step_ctx(runtime, "email.attach", code=code),
+        )
+        binding = SetEmailBinding.model_validate(runtime.submitted[0].data).binding
+        detached = await _invoke_email(
+            EmailExecutionProvider(),
+            {"name": _ACCOUNT, "connection_id": _connection().connection_id},
+            _step_ctx(
+                _connected_runtime(bindings=(binding,)), "email.detach", code=code
+            ),
+        )
 
     assert attached == {"status": "attached", "binding_id": str(binding.binding_id)}
     assert binding.owner_context_id == _CONTEXT_ID

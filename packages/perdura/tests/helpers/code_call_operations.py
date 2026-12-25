@@ -15,6 +15,7 @@ from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.json import JsonObject
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -24,7 +25,7 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
-from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
@@ -104,6 +105,17 @@ class CodeCallContext:
 
     async def now(self, context_id: ContextId) -> ContextNow:
         return await self.held.now(context_id)
+
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
+        assert context_id == self.context_id
+        path = self.held.store.log.path
+        return read_context_rows(path, context_id, context_now)
+
+    def read_at_once[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        assert context_id == self.context_id
+        return read_context_rows(self.held.store.log.path, context_id, question)
 
     async def read_command_receipt(self, *asked: object) -> object:
         return await self.held.read_command_receipt(*asked)
