@@ -2,9 +2,7 @@ import { Grid, Inline, Row } from "@/primitives/StyleUtilities";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/primitives/Button";
 import { useNoticeStore } from "@/app/noticeStore";
-import type {
-  ScopedSettingsPatch,
-} from "@/generated/ui/schemas";
+import { RetryConfig, type ScopedSettingsPatch } from "@/generated/ui/schemas";
 import type { LocalizedSettingsDocument, LocalizedSettingsField } from "./settingsPresentation";
 import type { ScopedSettingsTarget } from "@/domains/settings/scopedSettingsTarget";
 import { t } from "@/infra/i18n/t";
@@ -17,13 +15,13 @@ import { useAutoSave } from "./useAutoSave";
 import { SettingsDraftRecovery, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
 import {
   buildScopedSettingsDraft,
-  buildScopedSettingsPatch,
   getByPath,
-  hasScopedSettingsPatch,
+  scopedSettingsPatch,
   setByPath,
   type DraftRecord,
 } from "./scopedSettingsState";
 import {
+  isRecord,
   ownerScopeResetOptionLabel,
   presentScopedFieldValue,
 } from "./scopedFieldMetadata";
@@ -46,80 +44,36 @@ type PrimitiveControlKind =
   | "timezone"
   | "boolean";
 
-type RetryFieldName =
-  | "max_attempts"
-  | "wait_min"
-  | "wait_max"
-  | "wait_multiplier";
-
-type RetryDraftValue = {
-  max_attempts: number;
-  wait_min: number;
-  wait_max: number;
-  wait_multiplier: number;
-};
-
-const RETRY_CONTROLS: ReadonlyArray<{
-  label: TranslationKey;
-  name: RetryFieldName;
-}> = [
+const RETRY_CONTROLS = [
   { label: "settings.scopedSection.retryControls.maxAttempts", name: "max_attempts" },
   { label: "settings.scopedSection.retryControls.waitMin", name: "wait_min" },
   { label: "settings.scopedSection.retryControls.waitMax", name: "wait_max" },
   { label: "settings.scopedSection.retryControls.waitMultiplier", name: "wait_multiplier" },
-];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+] as const satisfies readonly { label: TranslationKey; name: keyof RetryConfig }[];
 
 /** The value a boolean control renders: an explicit draft value, otherwise the effective one. */
 function resolvedControlValue(field: LocalizedSettingsField, value: unknown): unknown {
   return value == null && field.control_kind === "boolean" ? field.effective_value : value;
 }
 
+const PRIMITIVE_CONTROL_KINDS: readonly PrimitiveControlKind[] = ["number", "timezone", "boolean"];
+
 function controlKindFor(field: LocalizedSettingsField): PrimitiveControlKind | null {
-  if (field.control_kind === "number") {
-    return "number";
-  }
-  if (field.control_kind === "timezone") {
-    return "timezone";
-  }
-  if (field.control_kind === "boolean") {
-    return "boolean";
-  }
-  return null;
+  return PRIMITIVE_CONTROL_KINDS.find((kind) => kind === field.control_kind) ?? null;
 }
 
-function retryFieldValue(
-  draft: DraftRecord,
-  name: RetryFieldName,
-): number | null {
-  const draftValue = getByPath(draft, `execution.retry.${name}`);
-  return typeof draftValue === "number" ? draftValue : null;
+function requiresRestart(field: LocalizedSettingsField): boolean {
+  return isRecord(field.metadata) && field.metadata.restart_required === true;
 }
 
-function effectiveRetryFieldValue(
-  field: LocalizedSettingsField,
-  name: RetryFieldName,
-): number | null {
-  const effectiveRetry = field.effective_value;
-  if (!isRecord(effectiveRetry)) {
-    return null;
-  }
-  const value = effectiveRetry[name];
-  return typeof value === "number" ? value : null;
+const NOTIFICATION_FIELD_KEYS = ["notifications.interaction_popup_enabled", "notifications.interaction_sound_enabled"];
+
+function isNotificationField(field: LocalizedSettingsField): boolean {
+  return NOTIFICATION_FIELD_KEYS.includes(field.key);
 }
 
-function localRetryFieldValue(
-  field: LocalizedSettingsField,
-  name: RetryFieldName,
-): number | null {
-  const localRetry = field.local_value;
-  if (!isRecord(localRetry)) {
-    return null;
-  }
-  const value = localRetry[name];
+function numberIn(retry: unknown, name: string): number | null {
+  const value = isRecord(retry) ? retry[name] : null;
   return typeof value === "number" ? value : null;
 }
 
@@ -129,31 +83,10 @@ function secretStatus(value: unknown): string | null {
     : t("settings.readOnlySummary.secretConfigured");
 }
 
-function updateRetryDraft(
-  draft: DraftRecord,
-  field: LocalizedSettingsField,
-  name: RetryFieldName,
-  value: unknown,
-): DraftRecord {
-  const localRetry = getByPath(draft, field.key);
-  const effectiveRetry = field.effective_value;
-  const base =
-    isRecord(localRetry) ? localRetry : isRecord(effectiveRetry) ? effectiveRetry : null;
-  const retryValue: RetryDraftValue = {
-    max_attempts: typeof base?.max_attempts === "number" ? base.max_attempts : 10,
-    wait_min: typeof base?.wait_min === "number" ? base.wait_min : 1,
-    wait_max: typeof base?.wait_max === "number" ? base.wait_max : 60,
-    wait_multiplier: typeof base?.wait_multiplier === "number" ? base.wait_multiplier : 2,
-  };
-  const nextValue = typeof value === "number" ? value : Number(value);
-  return setByPath(
-    draft,
-    "execution.retry",
-    {
-      ...retryValue,
-      [name]: nextValue,
-    },
-  );
+/** One changed retry number over what this scope sets, or what applies here. */
+function withRetryNumber(draft: DraftRecord, field: LocalizedSettingsField, name: string, value: unknown): DraftRecord {
+  const stated = RetryConfig.safeParse(getByPath(draft, field.key) ?? field.effective_value).data ?? RetryConfig.parse({});
+  return setByPath(draft, field.key, { ...stated, [name]: Number(value) });
 }
 
 /**
@@ -299,10 +232,7 @@ export function ScopedSettingsSection({
     }
   }
 
-  let comparison = draft;
-  for (const key of edits.current.keys()) comparison = setByPath(comparison, key, undefined);
-  const patch = buildScopedSettingsPatch(draft, comparison);
-  const dirty = edits.current.size > 0 && hasScopedSettingsPatch(patch);
+  const dirty = edits.current.size > 0;
 
   const [commitSignal, setCommitSignal] = useState(0);
   const bumpCommit = useCallback(() => setCommitSignal((n) => n + 1), []);
@@ -311,7 +241,7 @@ export function ScopedSettingsSection({
     const dispatchedEdits = new Map(edits.current);
     const dispatchedBaseline = latestBaseline.current;
     try {
-      await save(patch);
+      await save(scopedSettingsPatch(draft, dispatchedEdits.keys()));
       for (const [key, version] of dispatchedEdits) {
         if (edits.current.get(key) === version) edits.current.delete(key);
       }
@@ -333,9 +263,7 @@ export function ScopedSettingsSection({
   const visibleFields = fieldKeys.flatMap((key) => document.fields.filter(
     (field) => field.key === key && field.supported_scopes.includes(target.scope),
   ));
-  const groupRequiresRestart = groupTitle !== undefined && !compact && visibleFields.length > 0 && visibleFields.every(
-    (field) => isRecord(field.metadata) && field.metadata.restart_required === true,
-  );
+  const groupRequiresRestart = groupTitle !== undefined && !compact && visibleFields.length > 0 && visibleFields.every(requiresRestart);
 
   const fieldsByKey = new Map(document.fields.map((field) => [field.key, field] as const));
   // A field whose declaration depends on a boolean field is off while that
@@ -348,7 +276,7 @@ export function ScopedSettingsSection({
   }
 
   function fieldRestartNote(field: LocalizedSettingsField) {
-    return !groupRequiresRestart && isRecord(field.metadata) && field.metadata.restart_required === true
+    return !groupRequiresRestart && requiresRestart(field)
       ? <span className="perdura-text-metadata settings-tag" role="note" {...tooltip(t("settings.scopedSection.restartRequired"), "top")}>{t("settings.scopedSection.restartTag")}</span>
       : null;
   }
@@ -356,18 +284,15 @@ export function ScopedSettingsSection({
   function renderFieldNodes(fieldsToRender: readonly LocalizedSettingsField[]) {
     let notificationGateRendered = false;
     return fieldsToRender.map((field) => {
-      const notificationField = field.key === "notifications.interaction_popup_enabled"
-        || field.key === "notifications.interaction_sound_enabled";
       if (compact && prerequisiteOff(field)) return null;
-      if (notificationField && !readOnly) {
+      if (isNotificationField(field) && !readOnly) {
         if (notificationGateRendered) return null;
         notificationGateRendered = true;
         const needsRecovery = popupCapability === "denied" || popupCapability === "unavailable";
         const stillBlocked = rechecked && !popupBusy && needsRecovery;
         const canAuthorize = popupCapability === null || popupCapability === "prompt"
           || (popupCapability === "denied" && runtimeMode !== "web-browser");
-        const notificationFields = fieldsToRender.filter((candidate) => candidate.key === "notifications.interaction_popup_enabled"
-          || candidate.key === "notifications.interaction_sound_enabled");
+        const notificationFields = fieldsToRender.filter(isNotificationField);
         const settingsAction = canOpenSettings ? (
           <Button
             aria-busy={settingsNavigation === "pending" ? true : undefined}
@@ -437,16 +362,14 @@ export function ScopedSettingsSection({
       }
       if (field.control_kind === "retry") {
         const retryControls = RETRY_CONTROLS.map(({ label, name }) => {
-              const effectiveValue = effectiveRetryFieldValue(field, name);
-              const ownedValue = localRetryFieldValue(field, name);
               const presentation = presentScopedValue({
-                effectiveValue,
+                effectiveValue: numberIn(field.effective_value, name),
                 inheritedFrom: field.inherited_from,
-                localValue: ownedValue,
+                localValue: numberIn(field.local_value, name),
               });
               const localValue = readOnly
                 ? presentation.text
-                : retryFieldValue(draft, name);
+                : numberIn(getByPath(draft, field.key), name);
               return (
                 <SettingField
                   anchorId={settingsFieldAnchorId(`${field.key}.${name}`)}
@@ -458,9 +381,7 @@ export function ScopedSettingsSection({
                     editable={!readOnly && field.editable}
                     kind="number"
                     onChange={(next) => {
-                      updateDraft(field.key, (current) =>
-                        updateRetryDraft(current, field, name, next),
-                      );
+                      updateDraft(field.key, (current) => withRetryNumber(current, field, name, next));
                     }}
                     onCommit={bumpCommit}
                     placeholder={presentation.text}
@@ -505,7 +426,7 @@ export function ScopedSettingsSection({
           anchorId={settingsFieldAnchorId(field.key)}
           dependent={field.depends_on != null && !compact}
           description={compact ? compactDescription(field) : undefined}
-          help={compact || notificationField ? undefined : field.description}
+          help={compact || isNotificationField(field) ? undefined : field.description}
           key={field.key}
           label={field.title}
         >
@@ -527,13 +448,12 @@ export function ScopedSettingsSection({
   }
 
   function compactDescription(field: LocalizedSettingsField): string | undefined {
-    const firstRestart = visibleFields.find((candidate) => isRecord(candidate.metadata) && candidate.metadata.restart_required === true);
+    const firstRestart = visibleFields.find(requiresRestart);
     return firstRestart?.key === field.key ? t("settings.scopedSection.restartRequired") : undefined;
   }
 
   function fieldControl(field: LocalizedSettingsField, controlKind: PrimitiveControlKind, value: unknown) {
-    const notificationField = field.key === "notifications.interaction_popup_enabled"
-      || field.key === "notifications.interaction_sound_enabled";
+    const notificationField = isNotificationField(field);
     const presentation = presentScopedFieldValue(field);
     const popupField = field.key === "notifications.interaction_popup_enabled";
     const popupBlocked = popupField && popupCapability !== "granted";

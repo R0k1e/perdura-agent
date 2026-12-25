@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildScopedSettingsDraft,
-  buildScopedSettingsPatch,
+  scopedSettingsPatch,
   scopedSettingsDocumentMatchesTarget,
 } from "./scopedSettingsState";
 import type { DashboardScopedSettingsDocumentView } from "@/generated/ui/schemas";
@@ -74,87 +74,27 @@ describe("native Settings document ownership", () => {
   });
 });
 
-describe("buildScopedSettingsPatch", () => {
-  it("produces a scoped patch from changed local values only", () => {
-    const baseline = buildScopedSettingsDraft(document, [
+describe("scopedSettingsPatch", () => {
+  it("states the edited keys of every kind and nothing else", () => {
+    const draft = {
+      ...buildScopedSettingsDraft(document, ["profile.user_timezone", "execution.temperature"]),
+      diagnostics: { trace_enabled: true, retention_max_diagnostics: 900 },
+      execution: { temperature: 0.2, observation_window_ceiling: 60, subagents_enabled: false, seed: null },
+      notifications: { interaction_popup_enabled: true },
+    };
+
+    expect(scopedSettingsPatch(draft, [
       "profile.user_timezone",
+      "execution.observation_window_ceiling",
+      "execution.subagents_enabled",
       "execution.seed",
-    ]);
-    const draft = {
-      ...baseline,
-      profile: { user_timezone: "America/New_York" },
-      execution: {
-        ...((baseline.execution as Record<string, unknown>) ?? {}),
-        temperature: 0.6,
-        retry: {
-          max_attempts: 5,
-          wait_min: 2,
-          wait_max: 30,
-          wait_multiplier: 3,
-        },
-      },
-    };
-
-    expect(buildScopedSettingsPatch(draft, baseline)).toEqual({
-      profile: {
-        user_timezone: "America/New_York",
-      },
-      execution: {
-        temperature: 0.6,
-        retry: {
-          max_attempts: 5,
-          wait_min: 2,
-          wait_max: 30,
-          wait_multiplier: 3,
-        },
-      },
+      "diagnostics.retention_max_diagnostics",
+      "notifications.interaction_popup_enabled",
+    ])).toEqual({
+      diagnostics: { retention_max_diagnostics: 900 },
+      execution: { observation_window_ceiling: 60, seed: null, subagents_enabled: false },
+      notifications: { interaction_popup_enabled: true },
+      profile: { user_timezone: null },
     });
   });
-
-  it("writes a changed observation window ceiling into the execution patch", () => {
-    const baseline = { execution: { observation_window: 10, observation_window_ceiling: 40 } };
-    const draft = { execution: { observation_window: 10, observation_window_ceiling: 60 } };
-
-    expect(buildScopedSettingsPatch(draft, baseline)).toEqual({
-      execution: { observation_window_ceiling: 60 },
-    });
-  });
-
-  it("writes a changed subagent creation boolean into the execution patch", () => {
-    const baseline = { execution: { subagents_enabled: true } };
-    const draft = { execution: { subagents_enabled: false } };
-
-    expect(buildScopedSettingsPatch(draft, baseline)).toEqual({
-      execution: { subagents_enabled: false },
-    });
-  });
-
-  it("writes notification preferences into the backend settings patch", () => {
-    const baseline = {
-      notifications: {
-        interaction_popup_enabled: false,
-        interaction_sound_enabled: false,
-      },
-    };
-    const draft = {
-      notifications: {
-        interaction_popup_enabled: true,
-        interaction_sound_enabled: true,
-      },
-    };
-
-    expect(buildScopedSettingsPatch(draft, baseline)).toEqual({
-      notifications: {
-        interaction_popup_enabled: true,
-        interaction_sound_enabled: true,
-      },
-    });
-  });
-});
-
-it("builds native diagnostic patches from boolean and number controls", () => {
-  expect(buildScopedSettingsPatch(
-    { diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } },
-    { diagnostics: { trace_enabled: false, retention_max_diagnostics: 500, evaluation_preset: false } },
-  )).toEqual({ diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } });
 });
