@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import TypedDict
 
 import pytest
-from helpers.aging_context import CONTEXT_ID, open_aging_context
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import CONTEXT, open_context_store
+from helpers.conversation_rows import state_facts
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
@@ -131,19 +133,14 @@ def test_a_result_stored_as_random_bytes_reads_as_its_operation_returned_it() ->
 async def test_typed_pages_pass_over_retired_facts_and_raw_history_keeps_them(
     tmp_path: Path,
 ) -> None:
-    async with open_aging_context(tmp_path) as context:
-        await context.read_wake("first")
-        await context.read_wake("second")
-    database = tmp_path / "domain.db"
+    store = await open_context_store(tmp_path / "written.db")
+    await state_facts(store, "before", "retired", "after")
+    await store.log.close()
+    database = tmp_path / "written.db"
     with sqlite3.connect(database) as connection:
-        sequences = [
-            seq
-            for (seq,) in connection.execute(
-                "SELECT seq FROM message_log WHERE name = 'event.timer_armed' "
-                "OR name = 'event.fired' ORDER BY seq"
-            )
-        ]
-        retired = sequences[0]
+        (retired,) = connection.execute(
+            "SELECT seq FROM message_log WHERE message_id = 'retired'"
+        ).fetchone()
         connection.execute(
             "UPDATE message_log SET name = 'work.wait.registered', "
             "schema_version = 1, data_json = ? WHERE seq = ?",
@@ -156,9 +153,9 @@ async def test_typed_pages_pass_over_retired_facts_and_raw_history_keeps_them(
         )
     log = await SQLiteMessageLog.open_read_only(
         database,
-        definitions=context.definitions,
+        definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+        owner_id=ActorStateOwnerId(str(CONTEXT)),
     )
     try:
         high_water = int(await log.high_water())
