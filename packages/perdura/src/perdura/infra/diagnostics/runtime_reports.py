@@ -23,6 +23,7 @@ from perdura.kernel.context.maintenance_report import (
     maintenance_runs,
     maintenance_settlements,
 )
+from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.context.wake_ledger import (
     LoggedMessage,
     WakeLedger,
@@ -30,7 +31,6 @@ from perdura.kernel.context.wake_ledger import (
     wake_ledger,
     wake_message_ids,
 )
-from perdura.kernel.execution.usage import recorded_requests
 from perdura.primitive.identities import ContextId
 
 

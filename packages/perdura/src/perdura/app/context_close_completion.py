@@ -38,7 +38,7 @@ class ContextCloseCommandPort(Protocol):
 
 
 class ClosedContextSnapshots(Protocol):
-    async def current(self, context_id: ContextId) -> ContextNow: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
 
 class ContextCloseCompletion:
@@ -76,7 +76,7 @@ class ContextCloseCompletion:
             entry = directory.entry(descendant_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 continue
-            descendant = await self._contexts.current(descendant_id)
+            descendant = await self._contexts.now(descendant_id)
             if descendant.record.lifecycle is not ContextLifecycle.CLOSED:
                 return False
         return True

@@ -14,6 +14,7 @@ from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_senten
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
+    OperationOutcome,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -26,7 +27,8 @@ from perdura.abi.notice.message import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_close_completion import ContextCloseCommandPort
-from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.app.context_runtime_queries import ContextQuestions
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
@@ -36,8 +38,8 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
-from perdura.kernel.context.operation_source import calls_left_by_code
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import active_inference
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -45,21 +47,18 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_CANCELLED,
-    RecordSyscallCancelled,
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
+from perdura.kernel.syscall.operation_rows import calls_left_by_code
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     OccurredAt,
     RuntimeComponentId,
 )
-
-
-class ClosingContextSnapshots(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-    async def current(self, context_id: ContextId) -> ContextState: ...
 
 
 class ClosingRunExecution(Protocol):
@@ -81,11 +80,15 @@ def cascade_close_command_id(
     )
 
 
+def _active(rows: ContextRows) -> InferenceAdmission | None:
+    return active_inference(rows)
+
+
 class ContextRunClosing:
     def __init__(
         self,
         *,
-        contexts: ClosingContextSnapshots,
+        contexts: ContextQuestions,
         directory: Callable[[], ContextDirectory],
         commands: ContextCloseCommandPort,
         coordinator: ContextAdmissionCoordinator,
@@ -103,12 +106,12 @@ class ContextRunClosing:
 
     async def __call__(self, context_id: ContextId) -> None:
         async with self._coordinator.hold():
-            state = await self._contexts.snapshot(context_id)
+            state = await self._contexts.now(context_id)
             if state.record.lifecycle is not ContextLifecycle.CLOSING:
                 raise ValueError(
                     "Run close settlement requires its own closing Context"
                 )
-            active = state.code_runs.active_inference()
+            active = await self._contexts.read(context_id, _active)
             if active is not None:
                 command_id = CommandId(
                     derive_intent_digest(
@@ -142,8 +145,7 @@ class ContextRunClosing:
                         deadline=self._deadline(),
                     )
                 except ContextCommandRefused:
-                    current = await self._contexts.snapshot(context_id)
-                    if current.code_runs.active_inference() is not None:
+                    if await self._contexts.read(context_id, _active) is not None:
                         raise
             await self._cancel_waiting_calls_held(context_id)
             await self.close_open_descendants_held(
@@ -154,7 +156,7 @@ class ContextRunClosing:
     async def _cancel_waiting_calls_held(self, context_id: ContextId) -> None:
         """End the calls that still wait for an approval after their code ended."""
 
-        for operation in calls_left_by_code(await self._contexts.current(context_id)):
+        for operation in await self._contexts.read(context_id, calls_left_by_code):
             command_id = derive_syscall_command_id(
                 operation.operation_id, "context-closed"
             )
@@ -162,23 +164,26 @@ class ContextRunClosing:
                 context_id,
                 Command(
                     command_id=command_id,
-                    name=RECORD_SYSCALL_CANCELLED,
-                    data=RecordSyscallCancelled(
+                    name=RECORD_OPERATION,
+                    data=RecordOperation(
                         operation_id=operation.operation_id,
-                        message_id=derive_message_id(command_id, 0),
                         occurred_at=self._clock(),
-                        error=SyscallError(
-                            category=SyscallErrorCategory.POLICY,
-                            code=SyscallErrorCode("context_closed_before_approval"),
-                            developer=DeveloperDiagnostic(
-                                summary="The Context closed before this call was approved"
+                        end_message_id=derive_message_id(command_id, 0),
+                        end=OperationEnd(
+                            outcome=OperationOutcome.CANCELLED,
+                            error=SyscallError(
+                                category=SyscallErrorCategory.POLICY,
+                                code=SyscallErrorCode("context_closed_before_approval"),
+                                developer=DeveloperDiagnostic(
+                                    summary="The Context closed before this call was approved"
+                                ),
+                                agent_sentence=call_outcome_sentence(
+                                    str(operation.request.name),
+                                    CallOutcome.NOT_STARTED,
+                                    "its Context closed before a decision",
+                                ),
+                                details={"operation_id": str(operation.operation_id)},
                             ),
-                            agent_sentence=call_outcome_sentence(
-                                str(operation.request.name),
-                                CallOutcome.NOT_STARTED,
-                                "its Context closed before a decision",
-                            ),
-                            details={"operation_id": str(operation.operation_id)},
                         ),
                     ),
                 ),
@@ -216,7 +221,7 @@ class ContextRunClosing:
                     ) is ContextLifecycle.CLOSED and await self._has_open_descendant(
                         directory, context_id, read_lifecycle
                     ):
-                        state = await self._contexts.current(context_id)
+                        state = await self._contexts.now(context_id)
                         if state.record.lifecycle is not ContextLifecycle.CLOSED:
                             continue
                         await self.close_open_descendants_held(
@@ -256,7 +261,7 @@ class ContextRunClosing:
             entry = directory.entry(descendant_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 continue
-            descendant = await self._contexts.current(descendant_id)
+            descendant = await self._contexts.now(descendant_id)
             if descendant.record.lifecycle is not ContextLifecycle.OPEN:
                 continue
             command_id = cascade_close_command_id(

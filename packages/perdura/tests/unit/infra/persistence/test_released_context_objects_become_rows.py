@@ -151,6 +151,26 @@ def test_the_work_of_an_agent_is_in_its_context_once_and_in_order(
     assert not {name for name in tables if name.startswith("actor_state")}
 
 
+def test_a_lost_result_body_does_not_keep_an_agent_from_opening(
+    released: sqlite3.Connection, tmp_path: Path
+) -> None:
+    named = [
+        record
+        for record in released_records(released, "context.operation")
+        if record.fields.get("value_ref") is not None
+    ]
+    assert named
+    for bodies in (tmp_path / "instance/contexts").glob("*/resources"):
+        shutil.rmtree(bodies)
+
+    rows = _written(released)
+
+    assert any(
+        "operation " in item.entry.text
+        for item in rows.where(SECTION_ENTRY, "segment", "tail")
+    )
+
+
 def test_a_summary_stands_for_the_steps_it_replaced(
     released: sqlite3.Connection,
 ) -> None:

@@ -5,12 +5,14 @@ keeps what the model reads as entries, which grow by one with each fact. The
 upgrade writes the entries of everything before it once: each Message, the code
 of each former Step with how it ended, and the summary that had replaced older
 Steps. Nothing reads the archive of a former Step for a prompt afterwards.
+An entry says how a call ended and never its result, so a result body the
+store lost does not keep its Agent from opening.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.kernel.communication.message_rows import message_entry
@@ -32,18 +34,18 @@ from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
     MESSAGE,
-    OPERATION,
     ContextTransaction,
 )
-from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
 )
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
 
 type _Timed = tuple[OccurredAt, ContextEntry]
 type _Work = tuple[CodeRunRecord, ArchivedCodeRun]
+# The calls of each code, by the claim it ran under.
+type CallsByClaim = Mapping[MessageId, Sequence[NativeOperationRecord]]
 
 _CODE = "code"
 _SETTLEMENT = "settlement"
@@ -66,7 +68,7 @@ def _operation_line(operation: NativeOperationRecord) -> str:
     )
 
 
-def _operation_lines(rows: RowReader, record: CodeRunRecord) -> tuple[str, ...]:
+def _operation_lines(calls: CallsByClaim, record: CodeRunRecord) -> tuple[str, ...]:
     """What each call of the code came to, the Runtime's own left out.
 
     One call may be several operations; they say the same thing once.
@@ -75,7 +77,7 @@ def _operation_lines(rows: RowReader, record: CodeRunRecord) -> tuple[str, ...]:
     if record.claim_id is None:
         return ()
     lines: dict[tuple[str, str], str] = {}
-    for operation in rows.where(OPERATION, "claim", str(record.claim_id)):
+    for operation in calls.get(record.claim_id, ()):
         request = operation.request
         if (
             request.tool_name is None
@@ -88,7 +90,9 @@ def _operation_lines(rows: RowReader, record: CodeRunRecord) -> tuple[str, ...]:
     return tuple(lines.values())
 
 
-def _outcome_text(rows: RowReader, record: CodeRunRecord, kept: ArchivedCodeRun) -> str:
+def _outcome_text(
+    calls: CallsByClaim, record: CodeRunRecord, kept: ArchivedCodeRun
+) -> str:
     lines: list[str] = []
     interrupted = kept.status is ArchivedCodeRunStatus.INTERRUPTED
     if interrupted:
@@ -102,12 +106,12 @@ def _outcome_text(rows: RowReader, record: CodeRunRecord, kept: ArchivedCodeRun)
         lines.append(f"stdout:\n{kept.stdout}")
     if kept.error is not None and not interrupted:
         lines.append(kept.error.summary)
-    lines.extend(_operation_lines(rows, record))
+    lines.extend(_operation_lines(calls, record))
     return "\n".join(lines)
 
 
 def _entries_of(
-    rows: RowReader, record: CodeRunRecord, kept: ArchivedCodeRun
+    calls: CallsByClaim, record: CodeRunRecord, kept: ArchivedCodeRun
 ) -> Iterator[_Timed]:
     """The code of one former Step and how it ended, each at its time."""
 
@@ -133,7 +137,7 @@ def _entries_of(
         ContextEntry(
             id=context_entry_id("tail", _SETTLEMENT, code_run_id),
             kind=_SETTLEMENT,
-            text=_outcome_text(rows, record, kept)[:ENTRY_TEXT_CHARS],
+            text=_outcome_text(calls, record, kept)[:ENTRY_TEXT_CHARS],
             sources=(code_run_id,),
         ),
     )
@@ -174,7 +178,7 @@ def _in_time_order(
         following = next(waiting, None)
 
 
-def write_context_entries(tx: ContextTransaction) -> None:
+def write_context_entries(tx: ContextTransaction, calls: CallsByClaim) -> None:
     """Write the entries of a Context whose other rows are written."""
 
     archive = {kept.code_run_id: kept for kept in tx.all(CODE_RUN_ARCHIVE)}
@@ -198,7 +202,7 @@ def write_context_entries(tx: ContextTransaction) -> None:
         (at, entry.model_copy(update={"version": version}))
         for record, kept in work
         if record.origin is CodeRunOrigin.INFERENCE and record.seq > covered
-        for at, entry in _entries_of(tx, record, kept)
+        for at, entry in _entries_of(calls, record, kept)
     ]
     context = tx.context
     messages = [
@@ -226,4 +230,4 @@ def write_context_entries(tx: ContextTransaction) -> None:
     )
 
 
-__all__ = ["write_context_entries"]
+__all__ = ["CallsByClaim", "write_context_entries"]

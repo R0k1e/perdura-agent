@@ -477,6 +477,12 @@ class _DraftRows:
     def values(self, kind: str, lookup: str) -> Iterable[str]:
         raise ValueError("Declarations are read whole")
 
+    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+        raise ValueError("Declarations are read whole")
+
+    def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]:
+        raise ValueError("Declarations are read whole")
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:

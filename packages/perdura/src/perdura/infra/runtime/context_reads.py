@@ -35,6 +35,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.pending_requests import answerable, open_requests
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -180,10 +181,9 @@ class LocalOperatorContextReads:
     ) -> NativeOperationRecord | None:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
-        try:
-            return await self._contexts.read_current_operation(context_id, operation_id)
-        except LookupError:
-            return None
+        return await self._contexts.read(
+            context_id, lambda rows: rows.get(OPERATION, operation_id)
+        )
 
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextNow
