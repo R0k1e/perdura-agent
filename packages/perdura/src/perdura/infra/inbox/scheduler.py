@@ -461,6 +461,8 @@ class ContextLanes:
         self._code_running: dict[MessageId, _RunningCode] = {}
         self._code_ended = anyio.Event()
         self._code_residency_broken = False
+        # Moves forward when a running CodeRun widens policy so revoking that
+        # grant while idle still looks like a narrowing to the next CodeRun.
         self._resident_policy: CurrentFilePolicy | None = None
         self._dispatching: MessageId | None = None
         self._inference_dispatch: tuple[OperationId, anyio.CancelScope] | None = None
@@ -1699,7 +1701,9 @@ class ContextLanes:
                 active.cancel("The operator cancelled this CodeRun")
             else:
                 # What was widened here counts as held from now on, so taking
-                # it back is a narrowing.
+                # it back is a narrowing; moving `_resident_policy` forward too
+                # ensures an idle revocation before the next CodeRun replaces
+                # the resident process.
                 active.policy = held
                 if self._resident_policy is not None and held.keeps_authority_of(
                     self._resident_policy

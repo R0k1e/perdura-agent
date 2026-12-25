@@ -1344,3 +1344,93 @@ async def test_upgraded_released_store_lists_workspace_grants_with_unknown_time_
 
     async with open_lane_host(root) as host:
         assert (await _list_task_permissions(host))["contexts"] == []
+
+
+async def test_widened_grant_revoked_while_idle_replaces_resident_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "widened-idle-revoke"
+    with CountingOrigin() as origin:
+        with QueuedInferenceServer(["Noted."] * 10) as inference:
+            await configure_local_provider(root, inference.port, monkeypatch)
+            inference.answer_when(
+                "mark-initial-process",
+                execute_python_turn("Mark process.", MARK_THIS_PROCESS),
+            )
+            inference.answer_when(
+                "widen-during-run",
+                execute_python_turn(
+                    "Fetch with for_task grant and confirm same process.",
+                    _fetch(origin.base_url, "/widened") + IS_THE_MARKED_PROCESS,
+                ),
+            )
+            inference.answer_when(
+                "check-after-idle-revoke",
+                execute_python_turn(
+                    "Check whether resident process was replaced.",
+                    IS_THE_MARKED_PROCESS,
+                ),
+            )
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                workspace_id = await _open_workspace(
+                    host, "Idle revoke after mid-run widening", "idle-widen-ws"
+                )
+
+                # CodeRun 1 boots and marks the resident process under empty grants.
+                await post_directed_message(host, workspace_id, "mark-initial-process")
+                await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 1
+                    and _idle(current)
+                    and parked(current),
+                    what="first code run marking the resident process",
+                )
+
+                # CodeRun 2 runs in that same process and gains a for_task grant
+                # while running, then finishes so the process goes idle.
+                await post_directed_message(host, workspace_id, "widen-during-run")
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_has_unanswered,
+                    what="card during second code run",
+                )
+                await _respond(host, workspace_id, _cards(asked)[-1], "for_task")
+                widened = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 2
+                    and _idle(current)
+                    and parked(current),
+                    what="second code run finishing in the same marked process",
+                )
+                assert widened.code_run_ends[1].outcome is CodeRunOutcome.SUCCEEDED
+                assert widened.code_run_ends[1].value_excerpt == "True"
+
+                # Revoke the grant while no code is running.
+                entry = AlwaysAllowEntry(
+                    kind=EscalationKind.NETWORK,
+                    target=f"{origin.host}:{origin.port}",
+                ).model_dump(mode="json")
+                receipt = await _revoke_task_permission(
+                    host, workspace_id, entry, "revoke-while-idle"
+                )
+                assert receipt["revoked"] is True
+
+                # CodeRun 3 must run in a freshly replaced process.
+                await post_directed_message(
+                    host, workspace_id, "check-after-idle-revoke"
+                )
+                checked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 3
+                    and _idle(current)
+                    and parked(current),
+                    what="third code run checking for process replacement",
+                )
+                assert checked.code_run_ends[2].outcome is CodeRunOutcome.SUCCEEDED
+                assert checked.code_run_ends[2].value_excerpt == "False"
