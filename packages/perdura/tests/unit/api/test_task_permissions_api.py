@@ -193,10 +193,12 @@ class _TaskPermissionRuntime(SettingsRows):
         self,
         *contexts: HeldContext,
         fail_reads: dict[ContextId, Exception] | None = None,
+        hide_messages: bool = False,
     ) -> None:
         super().__init__(*contexts)
         self._by_id = {ctx.context_id: ctx for ctx in contexts}
         self._fail_reads = fail_reads or {}
+        self._hide_messages = hide_messages
         self._stores = {ctx.context_id: _CommandBackingStore(ctx) for ctx in contexts}
         self._clock = 5000.0
         self.kinds_read: dict[ContextId, list[str]] = {}
@@ -272,6 +274,8 @@ class _TaskPermissionRuntime(SettingsRows):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
+        if self._hide_messages:
+            return None
         store = self._stores.get(context_id)
         return None if store is None else store.get_message(message_id)
 
@@ -544,3 +548,30 @@ async def test_public_sdk_lists_and_revokes_task_permissions() -> None:
         )
         assert isinstance(revoked, Success)
         assert revoked.unwrap().revoked is True
+
+
+async def test_revoke_fails_when_committed_fact_cannot_be_read_back() -> None:
+    personal = held_context(_PERSONAL)
+    workspace = held_context(_WORKSPACE, parent_context_id=_PERSONAL)
+    workspace.write(
+        lambda tx: tx.put(
+            tx.context.model_copy(update={"title": "Research"}),
+            ContextWorkspaceGrants(entries=(_HOST,)),
+        )
+    )
+    runtime = _TaskPermissionRuntime(personal, workspace, hide_messages=True)
+    grants = HostApprovalGrants()
+    grants.grant(str(_WORKSPACE), 0, (_HOST,))
+    app = _app(runtime, grants=grants)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            f"/api/v1/contexts/{_WORKSPACE}/task-permissions/revoke",
+            json={"entry": _HOST.model_dump(mode="json")},
+            headers={"Idempotency-Key": "revoke-unreadable-fact"},
+        )
+
+    assert response.status_code == 500, response.text
+    assert _HOST not in grants.entries_for(str(_WORKSPACE), 0)

@@ -275,14 +275,22 @@ async def revoke_context_task_permission(
             ),
         )
         approval_grants.revoke(str(context_id), entry)
-        stored_id = stored_message_id(command_id, receipt.message_ids) or message_id
+        stored_id = stored_message_id(command_id, receipt.message_ids)
+        if stored_id is None:
+            raise RuntimeError(
+                "Workspace grant revocation receipt does not identify its canonical fact"
+            )
         positioned = await runtime.get_message(context_id, stored_id)
-        revoked = (
-            positioned[2].data.removed
-            if positioned is not None
-            and isinstance(positioned[2].data, ContextWorkspaceGrantRevoked)
-            else True
-        )
+        if (
+            positioned is None
+            or positioned[2].meta.id != stored_id
+            or not isinstance(positioned[2].data, ContextWorkspaceGrantRevoked)
+            or positioned[2].data.context_id != context_id
+        ):
+            raise RuntimeError(
+                "Workspace grant revocation fact could not be read back after commit"
+            )
+        revoked = positioned[2].data.removed
     return TaskPermissionRevocation(
         context_id=context_id,
         entry=entry,
