@@ -9,6 +9,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import (
     CodeRunCancelled,
     DetachedCallCannotAsk,
+    NonInteractiveCallCannotAsk,
 )
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -76,10 +77,12 @@ def require_live_call(
     request = submission.inference_origin
     if require_interactive and request is not None:
         admission = rows.get(INFERENCE, str(request.operation_id))
-        if admission is None or admission.interaction_mode in {
-            None,
-            RunInteractionMode.NON_INTERACTIVE,
-        }:
+        if (
+            admission is not None
+            and admission.interaction_mode is RunInteractionMode.NON_INTERACTIVE
+        ):
+            raise NonInteractiveCallCannotAsk(_UNAVAILABLE)
+        if admission is None or admission.interaction_mode is None:
             raise ContextCommandRefused(_UNAVAILABLE)
     if claim.context_id != context.context_id or claim.goal_revision != goal_revision(
         rows

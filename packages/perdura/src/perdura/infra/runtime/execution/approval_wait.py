@@ -38,7 +38,10 @@ from perdura.kernel.communication.card_queries import (
     covered_by_a_standing_grant,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.operation_source import CodeRunCancelled
+from perdura.kernel.context.operation_source import (
+    CodeRunCancelled,
+    NonInteractiveCallCannotAsk,
+)
 from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import MESSAGE
@@ -169,6 +172,12 @@ async def finish_posted_approvals(
                 read = await contexts.read(context_id, answers)
             except CodeRunCancelled as error:
                 raise _suspended_with_its_code() from error
+            except NonInteractiveCallCannotAsk as error:
+                raise PermissionUnavailableError(
+                    requirements,
+                    disclosure=disclosure,
+                    reason=PermissionUnavailableReason.NON_INTERACTIVE,
+                ) from error
             except (ContextCommandRefused, ContextAccessDenied) as error:
                 raise PermissionUnavailableError(
                     requirements,

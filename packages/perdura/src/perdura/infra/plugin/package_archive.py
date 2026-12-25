@@ -1253,12 +1253,14 @@ def _classified_entries(
                 f"required={MANIFEST_PATH!r}"
             )
         canonical_entries = dict(source_entries)
-        canonical_entries[MANIFEST_PATH] = _canonical_manifest_bytes(
+        document = _parse_manifest_document(
             source_entries[MANIFEST_PATH],
             location=location,
         )
+        _manifest_from_document(document, location=location)
+        canonical_entries[MANIFEST_PATH] = canonical_json(document).encode("utf-8")
         _require_fixed_entries(canonical_entries, location=location)
-        return canonical_entries, ()
+        return canonical_entries, _unknown_manifest_field_warnings(document)
     if _LEGACY_MANIFEST_PATH in source_entries:
         raise ValueError(
             "Plugin package requires the canonical JSON manifest; "
@@ -2278,6 +2280,28 @@ def _manifest_from_document(document: JsonObject, *, location: Path) -> PluginMa
             "Plugin package manifest validation failed; "
             f"location={location!s} reason={error}"
         ) from error
+
+
+_KNOWN_MANIFEST_FIELDS = frozenset(
+    field.alias or name for name, field in PluginManifest.model_fields.items()
+)
+
+
+def _unknown_manifest_field_warnings(document: JsonObject) -> tuple[Violation, ...]:
+    """Warn on top-level manifest keys outside the declared PluginManifest schema."""
+
+    return tuple(
+        Violation(
+            severity=RuleSeverity.WARNING,
+            rule_id=RuleId.MANIFEST_UNKNOWN_FIELD,
+            remediation=Remediation(
+                problem=f"unknown manifest field {field!r}",
+                fix=f"remove '{field}' or correct it to a known manifest field",
+                location=f"{MANIFEST_PATH}:{field}",
+            ),
+        )
+        for field in sorted(set(document).difference(_KNOWN_MANIFEST_FIELDS))
+    )
 
 
 def _canonical_manifest_bytes(content: bytes, *, location: Path) -> bytes:

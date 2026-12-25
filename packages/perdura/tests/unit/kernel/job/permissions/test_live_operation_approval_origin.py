@@ -203,6 +203,37 @@ async def test_non_interactive_in_sandbox_effect_does_not_need_card_admission(
     assert (await context.held.call(call)).authorization is None
 
 
+async def test_non_interactive_refusal_says_nobody_can_be_asked_and_how_to_authorize(
+    context: CodeCallContext,
+) -> None:
+    call = await context.records_call(_TOOL)
+    executor = context.executor(call, services=communication_services(context))
+    goal_epoch = await context.rows(lambda rows: context_of(rows).permission_goal_epoch)
+
+    def unattended(tx) -> None:
+        admission = inference_of_code(tx, context.claim.code_run_id)
+        tx.put(
+            admission.model_copy(
+                update={"interaction_mode": RunInteractionMode.NON_INTERACTIVE}
+            )
+        )
+
+    await context.held.store.step(unattended)
+    interactions = _admitted_interactions(
+        context, executor, goal_epoch=goal_epoch, operation_id=call.operation_id
+    )
+    with pytest.raises(PermissionUnavailableError) as refused:
+        async with context.coordinator.hold():
+            await interactions.require_permissions(
+                (_leaving(),), reason="Run outside sandbox"
+            )
+    assert refused.value.reason is PermissionUnavailableReason.NON_INTERACTIVE
+    sentence = refused.value.agent_sentence
+    assert "nobody can be asked" in sentence
+    assert "beforehand" in sentence
+    assert await _cards(context) == ()
+
+
 def _admitted_interactions(
     context: CodeCallContext,
     executor: RunOwnedOperationExecutor,

@@ -43,3 +43,7 @@ class CodeRunCancelled(ContextCommandRefused):
 
 class DetachedCallCannotAsk(ContextCommandRefused):
     """A person decided on this call after its code ended; it asks no more."""
+
+
+class NonInteractiveCallCannotAsk(ContextCommandRefused):
+    """This run is non-interactive, so nobody can be asked for approval."""

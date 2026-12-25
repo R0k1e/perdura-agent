@@ -33,6 +33,7 @@ class RuleId(StrEnum):
     """
 
     # ── manifest (static) ─────────────────────────────────────────────────
+    MANIFEST_UNKNOWN_FIELD = "PLG-MANIFEST-UNKNOWN-FIELD"
     MANIFEST_FOREIGN_COMPONENT_DROPPED = "PLG-MANIFEST-FOREIGN-COMPONENT-DROPPED"
 
     APP_PROFILE = "PLG-APP-PROFILE"

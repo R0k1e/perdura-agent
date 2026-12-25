@@ -518,6 +518,25 @@ def test_h2_legal_plugin_with_only_optional_gaps(tmp_path: Path) -> None:
     assert all(v.severity is RuleSeverity.WARNING for v in violations)
 
 
+def test_unknown_manifest_field_warns_with_its_name(tmp_path: Path) -> None:
+    manifest = _base()
+    manifest["bogus_field"] = 1
+    target = _write_plugin(tmp_path / "p", manifest=manifest)
+
+    violations = validate_plugin(target)
+    unknown = [v for v in violations if v.rule_id is RuleId.MANIFEST_UNKNOWN_FIELD]
+    assert len(unknown) == 1
+    assert unknown[0].severity is RuleSeverity.WARNING
+    assert "bogus_field" in unknown[0].remediation.problem
+    assert unknown[0].remediation.location == "plugin.json:bogus_field"
+    assert not any(v.severity is RuleSeverity.ERROR for v in violations)
+
+    clean = _write_plugin(tmp_path / "clean", manifest=_base())
+    assert not any(
+        v.rule_id is RuleId.MANIFEST_UNKNOWN_FIELD for v in validate_plugin(clean)
+    )
+
+
 # ── Cross-cutting invariants ───────────────────────────────────────────────
 
 

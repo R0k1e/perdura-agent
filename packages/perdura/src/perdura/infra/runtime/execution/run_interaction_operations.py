@@ -139,6 +139,7 @@ from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
     DetachedCallCannotAsk,
+    NonInteractiveCallCannotAsk,
 )
 from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import escalation_item, object_covers
@@ -876,6 +877,12 @@ class RunInteractionOperations:
             # it had does not stand for another one.
             raise PermissionDeniedError(
                 vector, disclosure=disclosure, refusal=decision.refusal
+            ) from error
+        except NonInteractiveCallCannotAsk as error:
+            raise PermissionUnavailableError(
+                vector,
+                reason=PermissionUnavailableReason.NON_INTERACTIVE,
+                disclosure=disclosure,
             ) from error
         except ContextCommandRefused as error:
             raise PermissionUnavailableError(

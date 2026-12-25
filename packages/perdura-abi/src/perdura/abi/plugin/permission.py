@@ -860,7 +860,12 @@ class PermissionUnavailableError(PermissionError):
         self.reason = reason
         self.disclosure = disclosure
         super().__init__(
-            "Required authority is unavailable in non-interactive execution"
+            (
+                "This run is non-interactive, so nobody can be asked for "
+                "approval; authorize the required permission beforehand "
+                "through workspace or instance permissions, or run "
+                "interactively"
+            )
             if reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required authority"
         )
@@ -868,7 +873,12 @@ class PermissionUnavailableError(PermissionError):
     @property
     def agent_sentence(self) -> str:
         return permission_refusal_sentence(
-            "Required permission is unavailable in non-interactive execution."
+            (
+                "This run is non-interactive, so nobody can be asked for "
+                "approval; authorize the required permission beforehand "
+                "through workspace or instance permissions, or run "
+                "interactively."
+            )
             if self.reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required permission.",
             pending=False,
