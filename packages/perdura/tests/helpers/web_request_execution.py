@@ -6,14 +6,12 @@ filesystem capabilities and every permission decision use production authorities
 
 import asyncio
 import json
-import math
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import anyio
 import httpx
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
@@ -21,8 +19,6 @@ from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.handle_work import (
     EffectEntry,
     HandleWork,
-    HandleWorkResult,
-    HandleWorkTimedOut,
     PreparedHandleWork,
 )
 from perdura.abi.execution.network import (
@@ -107,7 +103,7 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallRequest,
     RecordSyscallSuccess,
 )
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
+from perdura.kernel.vfs.dispatcher import VFSDispatcher, finished_work
 from perdura.plugins.builtin.web.driver import WebDownloadDriver, WebRequestDriver
 from perdura.primitive.identities import (
     CommandId,
@@ -280,17 +276,9 @@ class _BegunWork(VFSDispatcher):
         ctx: StepKernelCtx,
         entry: EffectEntry | None = None,
     ) -> SyscallResult:
-        with anyio.move_on_after(math.inf if self.seconds is None else self.seconds):
-            value = await self.work.run()
-            if isinstance(value, HandleWorkResult):
-                value = value.value
-            return SyscallResult(value=value)
-        raise HandleWorkTimedOut(
-            self.seconds or 0.0,
-            None
-            if self.work.stopped is None
-            else self.work.stopped(OperationOutcome.TIMED_OUT),
-        )
+        if entry is None:
+            raise TypeError("Begun work is finished under the entry of its call")
+        return await finished_work(self.work, self.seconds, entry)
 
 
 @dataclass

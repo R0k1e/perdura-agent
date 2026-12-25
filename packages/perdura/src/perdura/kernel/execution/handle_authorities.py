@@ -36,6 +36,7 @@ from perdura.kernel.context.observation_rows import (
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import MESSAGE, OPERATION, SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.work.projection import work_item_handle_data
+from perdura.kernel.delivery.send_rows import sends_of, shown_on_dashboard
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
@@ -271,6 +272,9 @@ class CommunicationMessageAuthority:
             if message is None:
                 return None
             content = message.content
+            deliveries = [send.progress for send in sends_of(rows, message.message_id)]
+            if shown_on_dashboard(rows, message.message_id):
+                deliveries.append("succeeded")
             return DurableControlObservation(
                 refresh_details=True,
                 data={
@@ -279,7 +283,7 @@ class CommunicationMessageAuthority:
                     if isinstance(content, TextMessageContent)
                     else content.kind.value,
                     "replies": len(rows.where(MESSAGE, "reply_to", raw_id)),
-                    "delivery": "committed",
+                    "delivery": ", ".join(dict.fromkeys(deliveries)) or "committed",
                 },
             )
 
@@ -346,11 +350,15 @@ class InteractionRequestAuthority:
                 or card.content.request.intent is not self.intent
             ):
                 return None
-            answered = response_to(rows, card.message_id) is not None
+            # A card that never arrived is not waited for: its await says so.
+            ended = response_to(rows, card.message_id) is not None or any(
+                send.settled and not send.delivered
+                for send in sends_of(rows, card.message_id)
+            )
             return DurableControlObservation(
                 data={"message_id": raw_id},
                 states=HandleStates(
-                    result=ResultState.COMPLETED if answered else ResultState.PENDING
+                    result=ResultState.COMPLETED if ended else ResultState.PENDING
                 ),
             )
 

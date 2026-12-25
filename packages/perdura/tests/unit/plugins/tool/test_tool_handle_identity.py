@@ -11,19 +11,23 @@ import cloudpickle
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import register_standard_plugins
-from helpers.compound_context_facts import observations
+from helpers.handle_work import HandleWorkHost, NativeHandleWorkHost
 from helpers.native_handle_result import bind_handle_runtime
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
 )
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkFailed,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.network import TaskSessionControlledEgressRoute
 from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
@@ -37,13 +41,13 @@ from perdura.abi.execution.sandbox import (
     SandboxProfile,
 )
 from perdura.abi.execution.syscall import (
+    OPERATION_FAILURE_BY_OUTCOME,
     OperationOutcome,
     OperationPhase,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallName,
-    SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
@@ -75,8 +79,6 @@ from perdura.abi.plugin.tool_result import (
 )
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
     HandleReady,
     ShellInvocationIdentity,
 )
@@ -99,9 +101,6 @@ from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -109,13 +108,6 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_vi
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.handle_ready import (
-    HANDLE_READY,
-)
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_REQUEST,
-    RecordSyscallRequest,
-)
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -125,7 +117,6 @@ from perdura.plugins.builtin.shell.driver import (
 )
 from perdura.plugins.builtin.web.driver import WebDownloadHandle
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -237,7 +228,7 @@ class _ExternalShellSession:
 
     async def cancel_invocation(self, invocation_id: str) -> ShellCancelOutcome:
         del invocation_id
-        raise AssertionError("cancelling is outside these scenarios")
+        return ShellCancelOutcome.CANCELLED
 
     async def stop(self) -> None:
         self._ledger.append("stop")
@@ -330,40 +321,39 @@ class _ShellSandbox(SandboxCtxBus):
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
         )
         super().__init__(process)
-        self._operations = {
-            registration.name: registration.provider for registration in driver.ops()
+        self._prepare = {
+            registration.name: registration.prepare for registration in driver.ops()
         }
         self.boundary = boundary
+        self.host = (
+            HandleWorkHost() if boundary is None else NativeHandleWorkHost(boundary)
+        )
         self.calls: list[tuple[str, JsonObject]] = []
-        self.last_executor: RunOwnedOperationExecutor | None = None
 
     async def sys_call(
         self, op: str, args: JsonObject | None = None
     ) -> SandboxBoundaryValue:
         arguments: JsonObject = dict(args or {})
         self.calls.append((op, arguments))
-        executor = (
-            None
-            if self.boundary is None
-            else self.boundary.executor(
-                op, arguments, operation_id=OperationId(f"source:{len(self.calls)}")
-            )
-        )
-        self.last_executor = executor
         if op == OperationOperation.RESULT_READ.value:
-            if executor is None:
+            if self.boundary is None:
                 raise AssertionError(
                     "A result read requires canonical operation records"
                 )
+            executor = self.boundary.executor(
+                op, arguments, operation_id=OperationId(f"source:{len(self.calls)}")
+            )
             return await executor.operation(OperationOperation.RESULT_READ, arguments)
         assert self.run_id is not None
         context = _kernel_context(
             context_id=self.context_id,
             run_id=self.run_id,
             workdir=Path(self.workdir),
-            operations=executor,
+            operations=self.host,
         )
-        return await self._operations[op](arguments, context)
+        prepare = self._prepare[op]
+        assert prepare is not None
+        return await self.host.call(prepare, op, arguments, context)
 
 
 async def _open_session(
@@ -372,10 +362,12 @@ async def _open_session(
     *,
     session_id: str = "session-owned",
 ) -> str:
-    provider = next(
-        item.provider for item in driver.ops() if item.name == "shell.new_session"
+    result = await HandleWorkHost().call(
+        driver.prepare_new_session,
+        "shell.new_session",
+        {"connect_id": session_id},
+        context,
     )
-    result = await provider({"connect_id": session_id}, context)
     identity = result.get("session_id") if isinstance(result, dict) else None
     if not isinstance(identity, str):
         raise AssertionError(
@@ -386,7 +378,6 @@ async def _open_session(
 
 def _driver(factory: _ExternalShellFactory) -> ShellDriver:
     return ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=factory,
         boundary_violation_detector=detect_boundary_violation,
@@ -722,7 +713,7 @@ _ASYNC_RESULT_HANDLES = (
 class _PendingInvocation:
     driver: ShellDriver
     handle: ShellInvocationHandle
-    operations: RunOwnedOperationExecutor
+    host: HandleWorkHost
     access: NativeRunOperationBoundary
 
 
@@ -751,12 +742,12 @@ async def _spawn_never_finishing_invocation(
     session = ShellSessionHandle(session_id=session_id, workdir=str(tmp_path))
     session.mark_session_live()
     handle = await session.spawn(["sleep", "600"]).handle()
-    if not isinstance(handle, ShellInvocationHandle) or sandbox.last_executor is None:
+    if not isinstance(handle, ShellInvocationHandle):
         raise AssertionError(
             "spawn must return a Handle backed by a recorded operation"
         )
     return _PendingInvocation(
-        driver=driver, handle=handle, operations=sandbox.last_executor, access=access
+        driver=driver, handle=handle, host=sandbox.host, access=access
     )
 
 
@@ -781,14 +772,6 @@ class _RecoveryRuntime:
         return await self.boundary.family.submit(command)
 
 
-def _shell_identity(handle: ShellInvocationHandle) -> ShellInvocationIdentity:
-    return ShellInvocationIdentity(
-        invocation_id=handle.invocation_id,
-        session_id=handle.session_id,
-        command=list(handle.command),
-    )
-
-
 def _syscall_error(summary: str) -> SyscallError:
     return SyscallError(
         category=SyscallErrorCategory.EXTERNAL,
@@ -796,14 +779,6 @@ def _syscall_error(summary: str) -> SyscallError:
         developer=DeveloperDiagnostic(summary=summary),
         agent_sentence=summary,
         details={},
-    )
-
-
-def _committed_readiness(access: NativeRunOperationBoundary) -> tuple[HandleReady, ...]:
-    return tuple(
-        HandleReady.model_validate(message.data)
-        for message in observations(access.family.messages)
-        if message.meta.name == HANDLE_READY
     )
 
 
@@ -828,13 +803,14 @@ async def test_async_result_handles_commit_one_operation_before_the_factory_retu
 
     pending = await _spawn_never_finishing_invocation(tmp_path)
 
-    record = pending.operations.handle_operation_record(pending.handle.operation_id)
+    record = pending.host.handle_operation_record(pending.handle.operation_id)
     assert record is not None, (
         "the AsyncResult factory returned before its OperationRecord was "
         f"committed; operation_id={pending.handle.operation_id!r}"
     )
     assert record.phase is OperationPhase.EXECUTING
-    assert record.request.name == SyscallName("shell.invocation")
+    assert record.request.name == SyscallName("shell.spawn")
+    assert record.request.arguments["command"] == ["sleep", "600"]
 
 
 @pytest.mark.anyio
@@ -845,7 +821,7 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 
     assert pending.handle.result_state is ResultState.PENDING
     assert not pending.handle.consumed
-    record = pending.operations.handle_operation_record(pending.handle.operation_id)
+    record = pending.host.handle_operation_record(pending.handle.operation_id)
     assert record is not None
     assert record.outcome is None, (
         f"the factory waited for the underlying operation to finish; record={record!r}"
@@ -855,122 +831,77 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 
 
 @pytest.mark.anyio
-async def test_awaiting_an_async_result_reads_the_ready_record_and_types_each_outcome(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "outcome",
+    [item for item in OperationOutcome if item is not OperationOutcome.SUCCEEDED],
+)
+async def test_awaiting_an_async_result_raises_the_error_of_its_outcome(
+    tmp_path: Path, outcome: OperationOutcome
 ) -> None:
-    succeeded = await _spawn_never_finishing_invocation(tmp_path / "succeeded")
-    await succeeded.operations.complete_handle_operation(
-        HandleCompletionWithResult(
-            operation_id=succeeded.handle.operation_id,
-            identity=_shell_identity(succeeded.handle),
-            operation="shell.invocation",
-            status=OperationOutcome.SUCCEEDED,
-            result=SyscallResult(
-                value={"exit_code": 0, "stdout": "done", "stderr": ""},
+    access = NativeRunOperationBoundary(tmp_path)
+    bind_handle_runtime(access)
+    sandbox = _ShellSandbox(
+        _driver(_ExternalShellFactory()),
+        context_id=access.template.context_id,
+        run_id=access.template.run_id,
+        workdir=tmp_path,
+        boundary=access,
+    )
+    set_sandbox_ctx(sandbox)
+    fields: JsonObject = {
+        "invocation_id": "invocation-1",
+        "session_id": "session-1",
+        "command": ["false"],
+    }
+
+    async def run() -> object:
+        raise HandleWorkFailed(_syscall_error("the command ended"), outcome=outcome)
+
+    async def begin(ctx: StepKernelCtx) -> HandleWork:
+        del ctx
+        return HandleWork(handle=fields, run=run)
+
+    async def prepare(arguments: JsonObject, ctx: StepKernelCtx) -> PreparedHandleWork:
+        del ctx
+        return PreparedHandleWork(
+            provider_input=arguments, begin=begin, requirements=()
+        )
+
+    handle = ShellInvocationHandle.model_validate(
+        await sandbox.host.call(
+            prepare,
+            "shell.spawn",
+            {"command": ["false"]},
+            _kernel_context(
+                context_id=access.template.context_id,
+                run_id=access.template.run_id,
+                workdir=tmp_path,
+                operations=sandbox.host,
             ),
         )
     )
 
-    readiness = _committed_readiness(succeeded.access)
-    assert [ready.status for ready in readiness] == [OperationOutcome.SUCCEEDED]
-    assert readiness[0].operation_id == succeeded.handle.operation_id
-    committed = succeeded.operations.handle_operation_record(
-        succeeded.handle.operation_id
-    )
-    assert committed is not None
-    assert committed.outcome is OperationOutcome.SUCCEEDED
-    assert committed.result is not None
-    result = await succeeded.handle
-    assert isinstance(result, dict)
-    assert {key: value for key, value in result.items() if value is not None} == (
-        committed.result.value
-    )
-    assert succeeded.handle.result_state is ResultState.COMPLETED
-
-    terminal_outcomes = tuple(
-        outcome
-        for outcome in OperationOutcome
-        if outcome is not OperationOutcome.SUCCEEDED
-    )
-    raised_types: dict[OperationOutcome, str] = {}
-    for status in terminal_outcomes:
-        pending = await _spawn_never_finishing_invocation(tmp_path / status.value)
-        await pending.operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=pending.handle.operation_id,
-                identity=_shell_identity(pending.handle),
-                operation="shell.invocation",
-                status=status,
-                error=_syscall_error(f"the invocation ended {status.value}"),
-            )
-        )
-
-        readiness = _committed_readiness(pending.access)
-        assert [ready.status for ready in readiness] == [status]
-        record = pending.operations.handle_operation_record(pending.handle.operation_id)
-        assert record is not None
-        assert record.outcome is status
-
-        with pytest.raises(KernelError) as raised:
-            await pending.handle
-        raised_types[status] = type(raised.value).__name__
-
-    assert len(set(raised_types.values())) == len(terminal_outcomes), (
-        "awaiting must report a distinct typed error for each terminal outcome so "
-        "the Agent can tell an uncertain effect from a refused one; "
-        f"raised={ {status.value: name for status, name in raised_types.items()}!r}"
-    )
+    assert (await sandbox.host.ended(handle.operation_id)).outcome is outcome
+    with pytest.raises(KernelError) as raised:
+        await handle
+    assert type(raised.value) is OPERATION_FAILURE_BY_OUTCOME[outcome][1]
 
 
 @pytest.mark.anyio
-async def test_restart_settles_uncertain_operations_and_tells_the_waiting_owner(
+async def test_a_restart_states_that_the_end_of_a_running_command_is_unknown(
     tmp_path: Path,
 ) -> None:
     pending = await _spawn_never_finishing_invocation(tmp_path)
-    executing_id = pending.handle.operation_id
-    never_dispatched = OperationId("handle:shell:job-1:never-dispatched")
-    await pending.access.family.submit(
-        Command(
-            command_id=CommandId("request:never-dispatched"),
-            name=RECORD_SYSCALL_REQUEST,
-            data=RecordSyscallRequest(
-                host_handle_source_operation_id=None,
-                operation_id=never_dispatched,
-                context_id=pending.operations.context_id,
-                run_id=pending.operations.run_id,
-                origin=pending.operations.operation_origin,
-                request=SyscallRequest(
-                    name=SyscallName("shell.invocation"),
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "identity": _shell_identity(pending.handle).model_dump(
-                            mode="json"
-                        )
-                    },
-                ),
-                message_id=MessageId("request-never-dispatched"),
-                occurred_at=OccurredAt(10.0),
-                deadline_at=OccurredAt(40.0),
-            ),
-        ),
-    )
+    context_id = pending.access.template.context_id
+    # The Host that ran the command is gone, and it wrote no end.
+    await pending.host.running.release_context(context_id)
 
     await RecordedOperationRecovery(_RecoveryRuntime(pending.access)).catch_up(
-        pending.operations.context_id
+        context_id
     )
 
-    operations = pending.access.state.operations
-    assert operations.require(never_dispatched).outcome is OperationOutcome.TIMED_OUT
-    assert operations.require(executing_id).outcome is OperationOutcome.OUTCOME_UNKNOWN
-
-    readiness = _committed_readiness(pending.access)
-    assert {ready.operation_id: ready.status for ready in readiness} == {
-        never_dispatched: OperationOutcome.TIMED_OUT,
-        executing_id: OperationOutcome.OUTCOME_UNKNOWN,
-    }, (
-        "restart recovery must tell the owner about each settled operation so it "
-        f"can decide whether to create a new one; readiness={readiness!r}"
-    )
+    operation = pending.access.state.operations.require(pending.handle.operation_id)
+    assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
 
 
 def test_shell_public_surface_keeps_invocation_and_session_identities() -> None:
@@ -1083,43 +1014,30 @@ def test_tool_result_projection_never_becomes_a_second_fact_authority() -> None:
 
 
 @pytest.mark.anyio
-async def test_releasing_a_context_drops_the_invocation_spawned_through_its_handle(
-    tmp_path: Path,
-) -> None:
+async def test_cancelling_a_command_ends_its_one_operation(tmp_path: Path) -> None:
     pending = await _spawn_never_finishing_invocation(tmp_path)
-    assert pending.driver.holds(
-        pending.handle.identity_data(), context_id=pending.operations.context_id
-    )
-    await pending.driver.release_context(pending.operations.context_id)
-    assert not pending.driver.holds(
-        pending.handle.identity_data(), context_id=pending.operations.context_id
-    )
+
+    await pending.handle.cancel()
+
+    record = await pending.host.ended(pending.handle.operation_id)
+    assert record.outcome is OperationOutcome.CANCELLED
+    assert [
+        item.operation_id for item in pending.host.handle_operation_records()
+    ].count(record.operation_id) == 1
 
 
 @pytest.mark.anyio
-async def test_settling_an_invocation_releases_its_live_resource_but_keeps_the_result(
-    tmp_path,
-    monkeypatch,
-):
-    completed = asyncio.Event()
-    original = RunOwnedOperationExecutor.complete_handle_operation
-
-    async def record(executor, completion):
-        await original(executor, completion)
-        completed.set()
-
-    monkeypatch.setattr(RunOwnedOperationExecutor, "complete_handle_operation", record)
+async def test_a_finished_command_keeps_its_result_after_its_session_is_gone(
+    tmp_path: Path,
+) -> None:
     pending = await _spawn_never_finishing_invocation(
         tmp_path, factory=_ExternalShellFactory(settle_invocations=True)
     )
-    await asyncio.wait_for(completed.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
     try:
+        await pending.host.ended(pending.handle.operation_id)
         result = await pending.handle
         assert result["exit_code"] == 0
-        await pending.driver.release_context(pending.operations.context_id)
+        await pending.driver.release_context(pending.access.template.context_id)
         assert await pending.handle == result
-        assert not pending.driver.holds(
-            pending.handle.identity_data(), context_id=pending.operations.context_id
-        )
     finally:
         await pending.driver.shutdown()

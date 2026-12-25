@@ -21,6 +21,7 @@ from perdura.abi.execution.handle_work import (
 from perdura.abi.execution.run_owned_operations import RunOwnedOperationContext
 from perdura.abi.execution.syscall import (
     OperationOutcome,
+    SyscallError,
     SyscallRequest,
     SyscallResult,
 )
@@ -233,7 +234,7 @@ class VFSDispatcher:
                     # step of `run`, so a cancel in between still reaches the
                     # cleanup of `run` and no work is left without an owner.
                     entry.hand_over(value)
-                    value = await _finished_work(value, prepared.timeout_seconds, entry)
+                    value = await finished_work(value, prepared.timeout_seconds, entry)
                 return _masked_result(value, resolved)
         finally:
             prepared.close()
@@ -368,21 +369,28 @@ async def _invoke(
         return _provider_result(await prepared.invoke(ctx))
 
 
-async def _finished_work(
+async def finished_work(
     work: HandleWork, seconds: float | None, entry: EffectEntry
 ) -> SyscallResult:
+    """The result of handed-over work, inside the time its call allows."""
+
     limit = math.inf if seconds is None else seconds
     with anyio.move_on_after(limit):
-        value = await work.run()
+        try:
+            value = await work.run()
+        except TimeoutError as error:
+            # A limit inside the work, such as the one of a connection.
+            raise HandleWorkTimedOut(None, _timed_out(work)) from error
         if isinstance(value, HandleWorkResult):
             if value.shell_execution is not None:
                 entry.measured(value.shell_execution)
             value = value.value
         return _provider_result(value)
-    raise HandleWorkTimedOut(
-        limit,
-        None if work.stopped is None else work.stopped(OperationOutcome.TIMED_OUT),
-    )
+    raise HandleWorkTimedOut(limit, _timed_out(work))
+
+
+def _timed_out(work: HandleWork) -> SyscallError | None:
+    return None if work.stopped is None else work.stopped(OperationOutcome.TIMED_OUT)
 
 
 def _provider_result(value: object) -> SyscallResult:

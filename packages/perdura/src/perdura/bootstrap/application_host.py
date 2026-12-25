@@ -67,13 +67,11 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
 )
-from perdura.app.delivery_executor import (
-    ContextDeliveryResourceReader,
-    DurableDeliveryExecutor,
+from perdura.app.diagnostics_queries import DiagnosticsQueries
+from perdura.app.email_connection_restore import (
     restore_email_connections,
     retry_email_restores,
 )
-from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.mcp_oauth_use_cases import (
@@ -91,6 +89,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_port_use_cases import PluginPortUseCases
 from perdura.app.provider_configuration_service import ProviderConfigurationService
+from perdura.app.provider_request import ContextDeliveryResourceReader
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.app.setup_dashboard_service import SetupApplicationService
@@ -210,7 +209,6 @@ from perdura.infra.runtime.config.runtime_queries import (
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_initialization import (
-    default_file_refusals,
     personal_context_intent,
 )
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
@@ -218,6 +216,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ContextObserverSupervisor,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.app_shell_executor import AppShellExecutor
 from perdura.infra.runtime.execution.context_shell_executor import (
     ContextShellExecutor,
@@ -246,9 +245,7 @@ from perdura.infra.runtime.instance_lifecycle import (
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.message_history import LocalMessageHistoryReads
-from perdura.infra.runtime.permission_rule_migration import (
-    migrate_stored_permission_rules,
-)
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.provider_delivery import ProviderDeliveryResolverFactory
 from perdura.infra.runtime.runtime_observer import LogAdvanceObservation
@@ -1197,24 +1194,8 @@ async def _open_context_services(
                 context_id=ContextId(new_object_id(ObjectKind.AGENT)),
                 operation_id=OperationId(new_object_id(ObjectKind.OPERATION)),
                 builtin_packages=host.builtin_identities,
-                file_refusals=default_file_refusals(host_home=Path.home()),
             )
             await context.execution_authorities.provisioning.create(intent)
-            security = runtime.host_security()
-            migration_started = monotonic()
-            await migrate_stored_permission_rules(
-                contexts=owners.actors,
-                instance=runtime,
-                home=Path.home(),
-                instance_private_root=security.instance_private_root,
-                timeout_seconds=(
-                    host.bootstrap.runtime.execution.runtime_operation_timeout_seconds
-                ),
-            )
-            logger.debug(
-                "[startup] Context permission migration took {:.3f} s",
-                monotonic() - migration_started,
-            )
             yield context
 
 
@@ -1266,12 +1247,11 @@ async def _open_live_host(
                     email=email,
                     gateway_specs=host.registry.list_gateway_specs(),
                 ).build()
-                delivery = DurableDeliveryExecutor(
+                outbound = OutboundSends(
                     runtime=context.runtime,
                     providers=providers,
                     resources=ContextDeliveryResourceReader(context.runtime),
-                    delivery_policies=context.runtime.transports,
-                    prepare_delivery=context.runtime.transports.prepare,
+                    transports=context.runtime.transports,
                     secret_resolvers=delivery_secrets,
                 )
                 python_runtime = compose_context_python_runtime(
@@ -1286,13 +1266,13 @@ async def _open_live_host(
                 )
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
-                    deliveries=delivery,
                     diagnostic_sink=host.diagnostics,
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
+                running_effects = RunningEffects()
                 execution = compose_context_scheduler(
-                    host, runtime, context, python_runtime
+                    host, runtime, context, python_runtime, running_effects
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,
@@ -1316,6 +1296,7 @@ async def _open_live_host(
                     coordinator=context.admission,
                     configurations=context.configurations,
                     shell=context_shell,
+                    running=running_effects,
                     instance_root=host.instance_root,
                 )
                 host.app_commands.bind_default_runner(app_shell)
@@ -1323,7 +1304,7 @@ async def _open_live_host(
                     host,
                     context,
                     schedule=schedule,
-                    delivery=delivery,
+                    outbound=outbound,
                     ingress=CommunicationIngressService(
                         context.runtime,
                         workspaces=context.inbound_workspaces,

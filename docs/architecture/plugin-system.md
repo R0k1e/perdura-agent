@@ -486,12 +486,6 @@ they never hold Context or execution mutable state. Unused declarations allocate
 live client or driver. Import or contract failure fails the requesting use,
 leaves other owners running and remains retryable at later demand.
 
-Perdura cannot see what a Plugin it does not ship keeps in memory, so a Context
-that has started one keeps its owner, with that owner's memory and connections,
-until the Host stops, unless the Plugin's driver lists its open sessions with
-`held_by(context_id=...)`, which returns `HeldResource` values, and closes one
-with `release_held(resource, context_id=...)`.
-
 Trusted executable Plugins run Host-side behaviors at their declared runtime
 boundaries. Their admission child validates declarations. A workspace-authored
 App supplies no Host-side code. Its closed profile allows a trusted page kind

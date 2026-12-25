@@ -73,7 +73,6 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import context_actor_artifacts
-from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -257,14 +256,13 @@ async def compose_context_owners(
     context_transports = ContextTransportPreparation(
         instance_state=lambda: runtime.state,
         instance_policies=host.registry.resolve_delivery_policy,
-        targets=ContextDeliveryTargets(contexts),
+        contexts=contexts,
         configurations=context_configurations,
         coordinator=context_admission,
     )
     context_commands = ContextCommandAdmission(
         actors=contexts,
         coordinator=context_admission,
-        transports=context_transports,
     )
     return ContextOwners(
         actors=contexts,

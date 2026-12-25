@@ -92,6 +92,8 @@ from perdura.kernel.context.work.publications import (
     ResultPublication,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.delivery.send_rows import open_sends
+from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.claims import find_input, goal_revision, is_opening_input
@@ -425,6 +427,20 @@ class ContextView:
         return self._where(OPERATION, "claim", str(claim_id))
 
     @property
+    def sends(self) -> tuple[Send, ...]:
+        """Every message on its way to an external recipient, or ended there."""
+
+        return tuple(
+            send for item in self.operations if (send := send_of(item)) is not None
+        )
+
+    @property
+    def open_sends(self) -> tuple[Send, ...]:
+        """The sends that neither arrived nor were given up."""
+
+        return self.ask(open_sends)
+
+    @property
     def grounded_writes(self) -> tuple[GroundedWriteVersion, ...]:
         return self._all(GROUNDED_WRITE_VERSION)
 
@@ -525,6 +541,11 @@ class ContextView:
 
     def find_input(self, message_id: MessageId) -> InboxEntry | None:
         return _found(self.inputs, "message_id", message_id)
+
+    def received_as(self, source_message_id: MessageId) -> MessageId | None:
+        """The id under which this Context received a Message of another one."""
+
+        return self._state.inbox.received_as(source_message_id)
 
     def inputs_named(self, name: MessageName) -> tuple[InboxEntry, ...]:
         return tuple(item for item in self.inputs if item.name == name)

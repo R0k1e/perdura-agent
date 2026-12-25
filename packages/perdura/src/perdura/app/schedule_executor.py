@@ -32,10 +32,8 @@ from perdura.kernel.context.events.firing_rows import subscription_row
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import SCHEDULE
 from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
     EventTimerTarget,
     SchedulePhase,
-    SchedulePurpose,
     ScheduleRecord,
 )
 from perdura.kernel.messaging.command import Command
@@ -77,10 +75,6 @@ class ScheduleRuntime(ContextReads, Protocol):
     def command_time(self) -> OccurredAt: ...
 
 
-class DeliveryScheduleCatchUp(Protocol):
-    async def catch_up(self, context_id: ContextId) -> None: ...
-
-
 class RuntimeDiagnosticSink(Protocol):
     """Structural match for `perdura.infra.telemetry.runtime_diagnostics
     .RuntimeDiagnosticSink`: `perdura.app` cannot import that infra module, so
@@ -97,7 +91,6 @@ class DurableScheduleExecutor:
         self,
         *,
         runtime: ScheduleRuntime,
-        deliveries: DeliveryScheduleCatchUp,
         diagnostic_sink: RuntimeDiagnosticSink | None = None,
         clock: Callable[[], float] = wall_clock_time,
         idle_maintenance: Callable[
@@ -106,7 +99,6 @@ class DurableScheduleExecutor:
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._deliveries = deliveries
         self._diagnostic_sink = diagnostic_sink
         self._clock = clock
         self._idle_maintenance = idle_maintenance
@@ -190,9 +182,7 @@ class DurableScheduleExecutor:
         fired_at: OccurredAt,
     ) -> None:
         command_id = _fire_command_id(schedule)
-        if schedule.purpose is SchedulePurpose.EVENT_TIMER and self._missed(
-            schedule, fired_at
-        ):
+        if self._missed(schedule, fired_at):
             await self._runtime.submit(
                 context_id,
                 _missed_event_timer_command(
@@ -204,29 +194,15 @@ class DurableScheduleExecutor:
                 deadline=self._runtime.new_deadline(),
             )
             return
-        if schedule.purpose is SchedulePurpose.EVENT_TIMER:
-            await self._runtime.submit(
-                context_id,
-                _event_timer_command(
-                    await self._timer(context_id, schedule),
-                    schedule,
-                    command_id,
-                    fired_at,
-                ),
-                deadline=self._runtime.new_deadline(),
-            )
-            return
-        if schedule.purpose is SchedulePurpose.DELIVERY_RETRY:
-            if not isinstance(schedule.target, DeliveryRetryTarget):
-                raise ValueError(
-                    "delivery retry schedule requires DeliveryRetryTarget; "
-                    f"schedule_id={schedule.schedule_id!r}"
-                )
-            await self._deliveries.catch_up(context_id)
-            return
-        raise ValueError(
-            "schedule executor received unsupported purpose; "
-            f"schedule_id={schedule.schedule_id!r} purpose={schedule.purpose!r}"
+        await self._runtime.submit(
+            context_id,
+            _event_timer_command(
+                await self._timer(context_id, schedule),
+                schedule,
+                command_id,
+                fired_at,
+            ),
+            deadline=self._runtime.new_deadline(),
         )
 
     async def _timer(
@@ -333,7 +309,6 @@ def _fire_command_id(schedule: ScheduleRecord) -> CommandId:
 
 __all__ = [
     "MISSED_FIRING_GRACE_SECONDS",
-    "DeliveryScheduleCatchUp",
     "DurableScheduleExecutor",
     "ScheduleRuntime",
 ]

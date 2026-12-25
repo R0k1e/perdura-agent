@@ -53,13 +53,7 @@ Workspace or child Agent may close or reopen a Context below its own; see
 No Agent closes, cancels or pauses its own Context: it ends its work by
 settling its WorkItems. A workspace is never closed by Perdura; only the
 person's archive or delete closes it. Perdura closes an idle child Agent
-instead. One question on the rows of a Context says whether it has anything left
-to do. A Context that has nothing rests: it stays open, a Host start gives it
-no owner, and one that has an owner loses it after
-`runtime.residency.code_idle_reclaim_seconds` without a commit, unless its code
-has a process or a driver holds a session of it. The next commit that reaches
-it opens it again. Closing a child Agent is a further answer to the same
-question, asked about every open child Agent by the
+instead. The reclaim decision is asked about every open child Agent by the
 residency reconcile loop, at each log advance and at Host start, before its
 views open. Under the admission hold it closes a child Agent that is open and
 not paused, that owns no open WorkItem, and whose subtree has no running

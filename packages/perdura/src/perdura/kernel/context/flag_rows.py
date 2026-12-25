@@ -66,12 +66,7 @@ from perdura.kernel.context.rows import (
     context_of,
     latest,
 )
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_SUCCEEDED,
-    DeliveryAbandoned,
-    DeliverySucceeded,
-)
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -456,7 +451,11 @@ def _call_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
     """A call's end, or a Plugin's Message: the call it names, if it names one."""
 
     named = _named(entry.body, "operation_id")
-    return () if named is None else _call(rows, rows.get(OPERATION, named))
+    operation = None if named is None else rows.get(OPERATION, named)
+    send = send_of(operation)
+    if send is not None:
+        return _posted_here(rows, send.message_id)
+    return _call(rows, operation)
 
 
 def _run_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
@@ -513,12 +512,6 @@ INPUT_FLAGS = {
     HANDLE_READY: _handle,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_named_by),
     CONTEXT_RESULT_DELIVERED: _call_named_by,
-    DELIVERY_SUCCEEDED: lambda rows, entry: _posted_here(
-        rows, DeliverySucceeded.model_validate(entry.body).message_id
-    ),
-    DELIVERY_ABANDONED: lambda rows, entry: _posted_here(
-        rows, DeliveryAbandoned.model_validate(entry.body).message_id
-    ),
     # Facts of releases that ran the model in Runs and Steps.
     parse_message_name("run.skill_activated"): _run_named_by,
     parse_message_name("run.skill_deactivated"): _run_named_by,

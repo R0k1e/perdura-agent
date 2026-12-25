@@ -205,97 +205,6 @@ _approval_scope: ContextVar[_ApprovalScope | None] = ContextVar(
 )
 
 
-def always_allow_from_rules(
-    rules: tuple[ObjectPermissionRule, ...],
-    *,
-    home: PurePath,
-    instance_private_root: PurePath | None = None,
-) -> tuple[AlwaysAllowEntry, ...]:
-    """Turn stored permission rules that name a leaving into always-allow entries.
-
-    A rule that names no leaving, and every stored denial, is dropped. The
-    result replaces those rules; it does not consult them again.
-    """
-
-    entries: list[AlwaysAllowEntry] = []
-    for rule in rules:
-        if rule.level is PermissionLevel.NONE:
-            continue
-        for entry in _entries_for_rule(
-            rule, home=home, instance_private_root=instance_private_root
-        ):
-            if entry not in entries:
-                entries.append(entry)
-    return tuple(entries)
-
-
-def _entries_for_rule(
-    rule: ObjectPermissionRule,
-    *,
-    home: PurePath,
-    instance_private_root: PurePath | None,
-) -> tuple[AlwaysAllowEntry, ...]:
-    target = rule.object
-    if isinstance(target, AllPermissionObjects):
-        return tuple(AlwaysAllowEntry(kind=kind, target="*") for kind in EscalationKind)
-    if isinstance(target, FilesystemPermissionObject):
-        protected = path_is_protected(
-            PurePath(target.path),
-            home=home,
-            instance_private_root=instance_private_root,
-        )
-        extent = (
-            GrantExtent.CONTAINING
-            if target.extent is FilesystemObjectExtent.DIRECTORY
-            else GrantExtent.EXACT
-        )
-        if rule.level is PermissionLevel.READ:
-            if not protected:
-                return ()
-            return (
-                AlwaysAllowEntry(
-                    kind=EscalationKind.READ_PROTECTED,
-                    target=target.path,
-                    extent=extent,
-                ),
-            )
-        entries = [
-            AlwaysAllowEntry(
-                kind=EscalationKind.WRITE_OUTSIDE, target=target.path, extent=extent
-            )
-        ]
-        if protected:
-            entries.append(
-                AlwaysAllowEntry(
-                    kind=EscalationKind.READ_PROTECTED,
-                    target=target.path,
-                    extent=extent,
-                )
-            )
-        return tuple(entries)
-    if isinstance(target, ExecutionEnvironmentPermissionObject):
-        if target.boundary is ExecutionEnvironmentBoundary.SANDBOX:
-            return ()
-        return (
-            escalation_item(EscalationKind.SHELL_EXTERNAL, target_requirement(rule)),
-        )
-    if isinstance(target, PluginBindingPermissionObject):
-        if rule.level is not PermissionLevel.READ_WRITE:
-            return ()
-        return (
-            AlwaysAllowEntry(
-                kind=EscalationKind.PLUGIN_CHANGE, target=target.package_name
-            ),
-        )
-    if isinstance(target, NetworkEndpointPermissionObject):
-        return (
-            AlwaysAllowEntry(
-                kind=EscalationKind.NETWORK, target=f"{target.host}:{target.port}"
-            ),
-        )
-    return ()
-
-
 def note_allow_once(
     entries: tuple[AlwaysAllowEntry, ...],
     *,
@@ -469,10 +378,6 @@ def write_inside_sandbox(
         and level_covers(default.level, PermissionLevel.READ_WRITE)
         for default in ownership
     )
-
-
-def target_requirement(rule: ObjectPermissionRule) -> PermissionRequirement:
-    return PermissionRequirement(object=rule.object, level=PermissionLevel.READ_WRITE)
 
 
 def escalation_item(

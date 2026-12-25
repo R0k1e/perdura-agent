@@ -1,5 +1,6 @@
 """Prepare actual effective packages before invoking the sole Context writer."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
@@ -7,8 +8,7 @@ from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_transport_preparation import ContextTransportPreparation
-from perdura.app.im_activation_completion import has_im_activation_delivery
+from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -18,32 +18,29 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    FireDeliveryRetry,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-)
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.delivery.send_rows import sends_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
     PositionedMessage,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_ready,
     terminal_syscall_payload,
 )
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
 
 
-class ContextCommandActorPort(Protocol):
+class ContextCommandActorPort(ContextReads, Protocol):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-    async def current(self, context_id: ContextId) -> ContextState: ...
     async def read_command_receipt(
         self, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None: ...
@@ -58,11 +55,9 @@ class ContextCommandAdmission:
         *,
         actors: ContextCommandActorPort,
         coordinator: ContextAdmissionCoordinator,
-        transports: ContextTransportPreparation,
     ) -> None:
         self._actors = actors
         self._coordinator = coordinator
-        self._transports = transports
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -74,20 +69,6 @@ class ContextCommandAdmission:
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         self._coordinator.require_held()
-        # Durable receipt reads and recovering the owner are runtime admission.
-        with outside_the_syscall_ceiling():
-            receipt = await self._actors.read_command_receipt(
-                context_id, command.command_id
-            )
-        if receipt is None and isinstance(
-            command.data,
-            (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
-        ):
-            # Only a delivery's transport is prepared before its Command; the
-            # target is a current partition, so no history is read.
-            await self._transports.prepare_delivery_held(
-                context_id, command.data.delivery_id
-            )
         return await self._actors.submit(context_id, command, deadline=deadline)
 
     async def submit_if_operation_pending(
@@ -106,14 +87,13 @@ class ContextCommandAdmission:
             )
         async with self._coordinator.hold():
             with outside_the_syscall_ceiling():
-                current = await self._actors.snapshot(context_id)
-            operation = current.operations.require(operation_id)
+                operation, greeted = await self._actors.read(
+                    context_id, lambda rows: _with_greeting(rows, operation_id)
+                )
             if operation.context_id != context_id:
                 raise ValueError("Conditional settlement names another Context")
             if operation.run_id is None:
-                matches = terminal.visible_name is None and has_im_activation_delivery(
-                    current, operation
-                )
+                matches = terminal.visible_name is None and greeted
             else:
                 ready = handle_completion_ready(command)
                 matches = (
@@ -161,47 +141,72 @@ class ContextCommandAdmission:
         deadline: LocalDeadline,
     ) -> AppendReceipt | None:
         self._coordinator.require_held()
-        with outside_the_syscall_ceiling():
-            current = await self._actors.snapshot(context_id)
-        operation = current.operations.require(operation_id)
-        identity = handle_public_identity(operation)
         data = command.data
+        if not isinstance(data, PostCommunicationMessage):
+            raise ValueError("Conditional IM ingress requires its canonical Message")
+        with outside_the_syscall_ceiling():
+            pending = await self._actors.read(
+                context_id, _awaits_first_message(context_id, operation_id, data)
+            )
+        if not pending:
+            return None
+        return await self.submit_held(context_id, command, deadline=deadline)
+
+
+def _operation(rows: RowReader, operation_id: OperationId) -> NativeOperationRecord:
+    operation = rows.get(OPERATION, str(operation_id))
+    if operation is None:
+        raise LookupError(f"Operation not found: {operation_id}")
+    return operation
+
+
+def _with_greeting(
+    rows: RowReader, operation_id: OperationId
+) -> tuple[NativeOperationRecord, bool]:
+    """A call, and whether it is an activation whose posted greeting ends it."""
+
+    operation = _operation(rows, operation_id)
+    if operation.request.name != IMOperation.ACTIVATION.value:
+        return operation, False
+    identity = handle_public_identity(operation)
+    return operation, (
+        isinstance(identity, IMActivationIdentity)
+        and identity.delivery is not None
+        and bool(sends_of(rows, identity.delivery.message_id))
+    )
+
+
+def _awaits_first_message(
+    context_id: ContextId, operation_id: OperationId, data: PostCommunicationMessage
+) -> Callable[[RowReader], bool]:
+    """Whether this activation still waits, and the Message is for it."""
+
+    def awaits(rows: RowReader) -> bool:
+        operation = _operation(rows, operation_id)
+        identity = handle_public_identity(operation)
         if (
             operation.context_id != context_id
             or operation.request.name != IMOperation.ACTIVATION.value
             or not isinstance(identity, IMActivationIdentity)
             or identity.delivery is None
-            or not isinstance(data, PostCommunicationMessage)
         ):
             raise ValueError(
                 "Conditional IM ingress requires its exact activation owner"
             )
         if operation.outcome is not None:
-            return None
-        endpoint = current.communication.endpoint(data.sender_endpoint_id).endpoint
-        descriptor = endpoint.descriptor
-        delivery = next(
-            (
-                record
-                for record in current.delivery.deliveries
-                if record.message_id == identity.delivery.message_id
-            ),
-            None,
-        )
+            return False
+        descriptor = endpoint_row(rows, data.sender_endpoint_id).endpoint.descriptor
+        greeting = next(iter(sends_of(rows, identity.delivery.message_id)), None)
+        target = None if greeting is None else greeting.delivery.provider_target
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
             or descriptor.session is None
             or (descriptor.platform, descriptor.connection)
             != (identity.platform, identity.name)
-            or delivery is None
-            or not isinstance(delivery.provider_target, ImDeliveryTarget)
-            or not isinstance(
-                delivery.provider_target.binding, PreparedAccountDeliveryBinding
-            )
-            or descriptor.setup_account != delivery.provider_target.binding.account
-            or not current.communication.is_member(
-                data.channel_id, data.sender_endpoint_id
-            )
+            or not isinstance(target, ImDeliveryTarget)
+            or not isinstance(target.binding, PreparedAccountDeliveryBinding)
+            or descriptor.setup_account != target.binding.account
+            or not is_member(rows, data.channel_id, data.sender_endpoint_id)
             or not (
                 identity.delivery.channel_id == str(data.channel_id)
                 or (
@@ -213,4 +218,6 @@ class ContextCommandAdmission:
             raise ValueError(
                 "Conditional IM ingress differs from its authorized binding"
             )
-        return await self.submit_held(context_id, command, deadline=deadline)
+        return True
+
+    return awaits

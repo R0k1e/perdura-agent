@@ -1,0 +1,215 @@
+"""The outbound sends of a Context on its rows, and what the end of one causes."""
+
+from __future__ import annotations
+
+import json
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.channel import SentMessageDelivery, SentMessageDeliveryState
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
+from perdura.kernel.communication.channel_rows import channel_members
+from perdura.kernel.communication.messages import (
+    ImDeliveryTarget,
+    PreparedAccountDeliveryBinding,
+)
+from perdura.kernel.communication.models import (
+    ImEndpointDescriptor,
+    InteractionRequestContent,
+)
+from perdura.kernel.context.context_sections import ContextEntry
+from perdura.kernel.context.context_tail import fact_entry_id
+from perdura.kernel.context.rows import (
+    ENDPOINT,
+    INPUT,
+    MESSAGE,
+    OPERATION,
+    ContextTransaction,
+    context_of,
+)
+from perdura.kernel.context.section_rows import append_to_tail
+from perdura.kernel.delivery.notices import notice_of, refused_before_inbound
+from perdura.kernel.delivery.sends import Send, send_of
+from perdura.kernel.inbox.claims import receive_own_fact
+from perdura.kernel.messaging.rows import RowReader, row_key
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.identities import MessageId
+from pydantic import JsonValue
+
+
+def open_sends(rows: RowReader) -> tuple[Send, ...]:
+    """The sends that have not ended, in the order the Messages were posted."""
+
+    return tuple(
+        send
+        for operation in rows.where(OPERATION, "open", "1")
+        if (send := send_of(operation)) is not None
+    )
+
+
+def sends_of(rows: RowReader, message_id: MessageId) -> tuple[Send, ...]:
+    """The sends of one Message, one for each external recipient."""
+
+    return tuple(
+        send
+        for operation in rows.where(OPERATION, "sends_message", row_key(message_id))
+        if (send := send_of(operation)) is not None
+    )
+
+
+def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
+    """Each send that failed and whose end the Agent has not read, oldest first."""
+
+    return tuple(
+        send
+        for entry in rows.where(INPUT, "unclaimed", "1")
+        if (send := ended_send(rows, entry.name, entry.body)) is not None
+        and not send.delivered
+    )
+
+
+def shown_on_dashboard(rows: RowReader, message_id: MessageId) -> bool:
+    """Whether a Dashboard reads this Message, which storing it delivered."""
+
+    posted = rows.get(MESSAGE, str(message_id))
+    return posted is not None and any(
+        member.endpoint_id != posted.sender_endpoint_id
+        and isinstance(member.descriptor, ImEndpointDescriptor)
+        and member.descriptor.platform == DASHBOARD_PLATFORM
+        for member in channel_members(rows, posted.channel_id)
+    )
+
+
+def message_delivery(rows: RowReader, message_id: MessageId) -> SentMessageDelivery:
+    """Whether one posted Message was delivered, read from its sends.
+
+    An unsettled send outranks a failed one, because the Message's outcome is
+    not known until every send of it has ended.
+    """
+
+    found = sends_of(rows, message_id)
+    if not found:
+        return SentMessageDelivery(
+            message_id=message_id,
+            state=SentMessageDeliveryState.DELIVERED
+            if shown_on_dashboard(rows, message_id)
+            else SentMessageDeliveryState.NOT_ROUTED,
+        )
+    if any(not send.settled for send in found):
+        return SentMessageDelivery(
+            message_id=message_id, state=SentMessageDeliveryState.PENDING
+        )
+    error = next((send.error for send in found if not send.delivered), None)
+    if error is None:
+        return SentMessageDelivery(
+            message_id=message_id, state=SentMessageDeliveryState.DELIVERED
+        )
+    return SentMessageDelivery(
+        message_id=message_id,
+        state=SentMessageDeliveryState.FAILED,
+        error_category=error.category.value,
+        error_detail=error.detail,
+        possibly_delivered=error.possibly_delivered,
+    )
+
+
+def tell_sender(tx: ContextTransaction, send: Send) -> None:
+    """Make the end this commit just wrote an input of the Context that sent.
+
+    A greeting tells through its activation, except one the provider refused
+    until the person writes: that notice names the action somebody owes.
+    """
+
+    greets = send.delivery.activation is not None
+    action = refused_before_inbound(send) if greets else None
+    if context_of(tx).lifecycle is not ContextLifecycle.OPEN or (
+        action is None and (greets or not _code_sent(tx, send))
+    ):
+        return
+    receive_own_fact(tx)
+    kind, body = send_notice(tx, send)
+    append_to_tail(
+        tx,
+        ContextEntry(
+            id=fact_entry_id("delivery", str(tx.facts[-1].meta.id)),
+            kind="delivery",
+            text=f"{kind}: " + json.dumps(body, ensure_ascii=False),
+            sources=(str(send.message_id),),
+        ),
+    )
+
+
+def send_notice(rows: RowReader, send: Send) -> tuple[str, JsonValue]:
+    """The kind and the body under which the model reads the end of a send."""
+
+    greeted, target = send.delivery.activation, send.delivery.provider_target
+    action = None if greeted is None else refused_before_inbound(send)
+    if greeted is not None and action is not None:
+        activation = rows.get(OPERATION, str(greeted.operation_id))
+        if (
+            activation is None
+            or activation.outcome is not None
+            or not isinstance(target, ImDeliveryTarget)
+            or setup_conversation(rows, target) is not None
+        ):
+            # Nobody has to write any more.
+            action = None
+    return notice_of(send, action)
+
+
+def ended_send(rows: RowReader, name: MessageName, body: JsonValue) -> Send | None:
+    """The send whose end an input of this name is, None for every other input."""
+
+    if name not in CALL_END_MESSAGE_NAMES or not isinstance(body, dict):
+        return None
+    return send_of(rows.get(OPERATION, str(body["operation_id"])))
+
+
+def _code_sent(rows: RowReader, send: Send) -> bool:
+    """Whether code of this Context sent it. A card has its own reply."""
+
+    posted = rows.get(MESSAGE, str(send.message_id))
+    return (
+        posted is not None
+        and posted.code_run_id is not None
+        and posted.sender_endpoint_id
+        == context_endpoint_id(context_of(rows).context_id)
+        and not isinstance(posted.content, InteractionRequestContent)
+    )
+
+
+def setup_conversation(
+    rows: RowReader, target: ImDeliveryTarget
+) -> ImEndpointDescriptor | None:
+    """The conversation in which the greeted person reaches this account."""
+
+    if (
+        not isinstance(target.binding, PreparedAccountDeliveryBinding)
+        or not target.setup_person
+    ):
+        return None
+    account = target.binding.account
+    return next(
+        (
+            descriptor
+            for row in rows.all(ENDPOINT)
+            if isinstance(descriptor := row.endpoint.descriptor, ImEndpointDescriptor)
+            and descriptor.session is not None
+            and descriptor.setup_person == target.setup_person
+            and descriptor.setup_account == account
+        ),
+        None,
+    )
+
+
+__all__ = [
+    "ended_send",
+    "message_delivery",
+    "open_sends",
+    "send_notice",
+    "sends_of",
+    "setup_conversation",
+    "shown_on_dashboard",
+    "tell_sender",
+    "unread_failed_sends",
+]

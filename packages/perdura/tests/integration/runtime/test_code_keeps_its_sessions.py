@@ -46,7 +46,6 @@ from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicWorkspaceArchiveRequest
@@ -78,7 +77,7 @@ class _Conversation:
                 lambda current: (
                     len(current.code_run_ends) > count
                     and not current.open_code_runs
-                    and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
+                    and current.active_inference is None
                 )
                 or bool(_asking(current).keys() - answered),
                 f"the code of {marker} to ask or to end with its request",

@@ -469,7 +469,7 @@ def channel_message_view(
             request=content.request,
             lifecycle=interaction_request_lifecycle(
                 communication=state.communication,
-                delivery=state.delivery,
+                operations=state.current_operations,
                 request_message_id=message.message_id,
                 owning_run_phase=RunPhase(admission.lifecycle.phase.value)
                 if admission is not None and admission.lifecycle is not None

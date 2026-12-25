@@ -35,7 +35,6 @@ from helpers.runtime_budgets import (
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
     execute_agent_program,
-    network_endpoint_rule,
     patch_context_permission_rules,
     read_written_json_object,
 )
@@ -90,7 +89,6 @@ from perdura.sdk import (
 )
 from perdura.sdk import ContextId as SDKContextId
 from perdura.sdk._generated.models import (
-    NetworkNamespace,
     OwnerScopeKind,
     PermissionLevel,
 )
@@ -266,19 +264,8 @@ def _register_subscribe_and_park_program() -> object:
 _RETURN_AFTER_WAKE_PROGRAM = "The webhook delivery arrived."
 
 
-def _network_rule() -> ObjectPermissionRuleDraft:
-    return network_endpoint_rule(
-        instance_id=str(LOCAL_INSTANCE_ID),
-        namespace=NetworkNamespace.HOST,
-        host="hooks.example.com",
-        port=443,
-    )
-
-
 def _configure_webhook_context(
     app: object,
-    *,
-    include_network: bool,
 ) -> Callable[[ContextCreated], Awaitable[None]]:
     async def configure(created: ContextCreated) -> None:
         rules = [
@@ -294,8 +281,6 @@ def _configure_webhook_context(
                 lifetime=PermissionRuleLifetime.TASK,
             )
         ]
-        if include_network:
-            rules.append(_network_rule())
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://perdura.test",
@@ -317,15 +302,12 @@ async def _start_agent_program(
     *,
     app: object,
     inference: QueuedInferenceServer,
-    include_network: bool = True,
 ) -> ContextCreated:
     return await create_agent_context(
         client,
         task,
         inference=inference,
-        configure_created=_configure_webhook_context(
-            app, include_network=include_network
-        ),
+        configure_created=_configure_webhook_context(app),
         idempotency_key=f"start:{task}",
     )
 
@@ -952,7 +934,7 @@ async def test_pending_delivery_fires_once_after_host_restart(
             client,
             "register before delivery recovery",
             inference=inference,
-            configure_created=_configure_webhook_context(app, include_network=True),
+            configure_created=_configure_webhook_context(app),
         )
         context_id = ContextId(run.context_id)
         report = await read_written_json_object(
@@ -1047,7 +1029,7 @@ async def test_register_uses_enabled_network_without_an_endpoint_rule(
             client,
             "register and be asked for Network",
             inference=inference,
-            configure_created=_configure_webhook_context(app, include_network=False),
+            configure_created=_configure_webhook_context(app),
         )
         report = await read_written_json_object(
             store_root,
@@ -1088,7 +1070,7 @@ async def test_another_context_cannot_list_subscribe_or_remove_an_owned_endpoint
             client,
             "owner registers",
             inference=inference,
-            configure_created=_configure_webhook_context(app, include_network=True),
+            configure_created=_configure_webhook_context(app),
         )
         owner_report = await read_written_json_object(
             store_root,

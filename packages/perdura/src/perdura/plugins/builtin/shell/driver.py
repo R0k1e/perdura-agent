@@ -14,13 +14,12 @@
 #     Background command; inherits session's current cwd via /proc/{pid}/cwd.
 #
 #   await invocation → plain dict with {'exit_code', 'stdout', 'stderr', ...}
-#     Read the mapping result after the matching handle.ready mailbox notice;
 #     use keys, not object attributes.
 #     invocation.done / invocation.status for non-blocking status introspection.
 #
-# Recorded-operation idempotency:
-#   spawn():            1 named kernel operation (validation only).
-#   await invocation:   1 named kernel operation (get_record + result).
+# One command is one kernel operation, and its record holds the command's end.
+# The runtime runs the command's Handle work; this driver keeps only the live
+# sessions and the processes that run now.
 # Handle design:
 #   ShellSessionHandle and ShellInvocationHandle are pure Pydantic value objects (BaseHandle subclasses).
 #   No _ctx / _fd / _proc / _shell_ref fields.  Context is obtained at call time
@@ -35,11 +34,19 @@ import shlex
 import subprocess
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, NamedTuple, Protocol, runtime_checkable
+from typing import ClassVar, NamedTuple
 
 from anyio import CancelScope
 from loguru import logger
@@ -60,16 +67,22 @@ from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkCancellation,
+    HandleWorkFailed,
+    HandleWorkResult,
+    PreparedHandleWork,
+    handle_token,
+)
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
 from perdura.abi.execution.network import (
     NetworkEgressPort,
-    TaskSessionControlledEgressRoute,
 )
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.process_environment import require_caller_environment_names
 from perdura.abi.execution.run_owned_operations import (
-    RunOwnedOperationPort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox import (
@@ -116,13 +129,13 @@ from perdura.abi.plugin.host_ports import (
     PreparedEffectPort,
     kernel_op,
 )
-from perdura.abi.plugin.network_permission import OngoingOperationEgressPort
 from perdura.abi.plugin.permission import (
     CommandAction,
     CommandOperation,
     CommandRunsAs,
     CommandScript,
     CommandScriptSource,
+    ExecutionEnvironmentPermissionObject,
     FilesystemRefusalAliases,
     PermissionLevel,
     PermissionRequirement,
@@ -130,7 +143,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
 from perdura.abi.plugin.resource_driver import (
-    FDResource,
     HeldResource,
     ResourceDriver,
 )
@@ -199,7 +211,6 @@ from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     HandleCompletionWithResult,
     HandleIdentityKind,
-    HandleOperationSubmission,
     ShellInvocationExecutionBoundary,
     ShellInvocationExecutionKind,
     ShellInvocationIdentity,
@@ -248,14 +259,7 @@ from perdura.plugins.builtin.shell.output import (
     recorded_order,
     redacted_output,
 )
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
-    this_completion_was_cancelled,
-)
-from perdura.primitive.identities import ContextId, RunId, SecretName
+from perdura.primitive.identities import ContextId, SecretName
 from perdura.primitive.text import Keep, fold_text, whole_at
 from perdura.primitive.text_redaction import redact_exact_object, redact_exact_text
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
@@ -279,21 +283,6 @@ _HISTORY_DEFAULT_LIMIT = 50
 _REDACTED_OUTPUT_MARK = "[redacted-secret]"
 
 
-def _normalize_invocation_timeout(
-    timeout: int | None,
-    *,
-    operation: str,
-) -> int | None:
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise ValueError(
-            f"{operation}: timeout must be a positive integer or null; "
-            f"timeout={timeout!r}"
-        )
-    return timeout
-
-
 # Each stream's share of the one sentence a timed-out invocation states; the
 # whole of what was produced is in the error's details.
 _TIMED_OUT_TAIL_CHARS = 1000
@@ -308,14 +297,15 @@ def _stream_text(value: object) -> str:
 
 
 def _shell_call_label(
-    identity: ShellInvocationIdentity, injected_secrets: frozenset[str]
+    request: "ShellInvocationArguments", injected_secrets: frozenset[str]
 ) -> str:
     """`shell.spawn(command=[...])` with this invocation's injected secrets masked."""
 
     masked = redact_exact_object(
-        list(identity.command), _injected_secret_replacements(injected_secrets)
+        list(request.command), _injected_secret_replacements(injected_secrets)
     )
-    return call_label("shell.spawn", {"command": masked}) or "shell.spawn"
+    operation = request.operation
+    return call_label(operation, {"command": masked}) or operation
 
 
 def shell_invocation_timed_out(
@@ -477,29 +467,15 @@ _RUNNING_NOTES: Mapping[ShellRunningAs, str] = {
 
 
 class ShellCommandBlocked(KernelError):
-    """Command matched a blocklist rule, or a refused form, and was rejected.
+    """A command form this Task environment has another way for; it did not run."""
 
-    Expected: the Agent is told which rule matched and that the command did
-    not run, so it changes its approach or tells the user.
-    """
-
-    def __init__(self, *, rule: str | None = None, instead: str | None = None) -> None:
-        self.rule = rule
+    def __init__(self, instead: str) -> None:
         self.instead = instead
-        super().__init__(
-            f"command blocked by Shell blocklist: rule={rule!r}"
-            if instead is None
-            else instead
-        )
+        super().__init__(instead)
 
     @property
     def agent_sentence(self) -> str:
-        if self.instead is not None:
-            return f"This command did not run. {self.instead}."
-        return (
-            f"This command matches the Shell blocklist rule {self.rule!r} and did "
-            "not run. Change the approach, or tell the user it needs this command."
-        )
+        return f"This command did not run. {self.instead}."
 
 
 class ShellRateLimitExceeded(KernelError):
@@ -521,13 +497,6 @@ class ShellRateLimitExceeded(KernelError):
             f"{self.window:g} seconds, its rate limit, so this one did not run. "
             "It runs once the window has room."
         )
-
-
-def _matched_blocklist_rule(
-    command: tuple[str, ...], blocklist: list[str]
-) -> str | None:
-    display = _argv_display(command).lower()
-    return next((pattern for pattern in blocklist if pattern in display), None)
 
 
 class ShellInvocationRunsInSessionShell(KernelError):
@@ -1391,19 +1360,18 @@ class _OneShotShellTool(Tool):
         reason = _normalize_justification(
             justification, operation=f"shell.{self.operation}"
         )
-        timeout_value = _normalize_invocation_timeout(
-            timeout,
-            operation=f"shell.{self.operation}",
+        call = bind_shell_spawn(
+            {"command": command, "timeout": timeout, "env": env, "input": input}
         )
         result = await self._ctx.sys_call(
             f"shell.{self.operation}",
             {
                 "command": command,
                 "justification": reason,
-                "timeout": timeout_value,
+                "timeout": call.timeout,
                 "cwd": cwd,
-                "env": ShellDriver._coerce_env(env),
-                "input": ShellDriver._coerce_secret_arg(input),
+                "env": dict(call.env),
+                "input": call.input,
             },
         )
         return _one_shot_handle(
@@ -1522,39 +1490,7 @@ class ShellExternalTool(_OneShotShellTool):
         )
 
 
-# ── ShellResource / ShellDriver — kernel-side VFS driver ─────────────────────
-
-
-class ShellResource(FDResource):
-    resource_type = "shell"
-
-    def __init__(
-        self,
-        session_id: str = "",
-        shared_resource_identity: str = "",
-        close_session: Callable[[], Awaitable[None]] | None = None,
-        release_shared: Callable[[], Awaitable[None]] | None = None,
-    ) -> None:
-        self.session_id = session_id
-        self.shared_resource_identity = shared_resource_identity
-        self._close_session = close_session
-        self._release_shared = release_shared
-
-    async def close(self) -> None:
-        close_session = self._close_session
-        if close_session is not None:
-            await close_session()
-            self._close_session = None
-
-    async def release_shared(self) -> None:
-        release_shared = self._release_shared
-        if release_shared is not None:
-            await release_shared()
-            return
-        raise RuntimeError(
-            "ShellResource.release_shared: missing shared release hook; "
-            f"session_id={self.session_id!r}"
-        )
+# ── ShellDriver — the live sessions and the commands that run now ─────────────
 
 
 def _protected_root_change_is_inert(
@@ -1614,49 +1550,39 @@ def _protected_root_change_is_inert(
 class _ShellSession:
     """Authoritative driver-side record for one live shell session.
 
-    Single source of truth for the session's runtime state. The agent-side
-    ShellSessionHandle stays an immutable identity-only value object; cwd and the
-    sandbox boundary live here so there is no duplicated authority. ``workdir`` /
-    ``shared_dir`` / ``process_boundary`` are retained so the session can be
-    rebuilt only as a new immutable session identity when its profile changes.
+    The Agent-side ShellSessionHandle is an identity only; the shell, its cwd
+    and the sandbox boundary it was started under live here.
     """
 
     session_id: str
     context_id: str
     workdir: Path
-    shared_dir: Path | None
     process_boundary: ResolvedProcessBoundary
     sandbox_profile: SandboxProfile
     filesystem_plan: ExecutionFilesystemPlan
     shell: PersistentShellPort
-    last_known_cwd: str
-    release_driver_session: Callable[[], Awaitable[None]]
     context_owner: ContextShellLaunchOwner | None
 
-    async def close(self) -> None:
-        await self.release_driver_session()
 
-    @property
-    def writable_roots(self) -> tuple[str, ...]:
-        """In-sandbox writable roots exactly as the effective profile states them.
+def _writable_roots(workdir: Path, profile: SandboxProfile) -> tuple[str, ...]:
+    """In-sandbox writable roots exactly as the effective profile states them.
 
-        The profile already carries every logical destination the Task
-        filesystem projection produced, so the agent-facing boundary is read
-        from it rather than reconstructed from directory names here. The Host
-        home is one of them when the profile presents it as a copy-on-write
-        view: a write there succeeds and reaches only Task-private bytes, so an
-        Agent told otherwise would be told something false.
-        """
-        process_home = self.sandbox_profile.process_home
-        return tuple(
-            sorted(
-                {
-                    os.path.realpath(str(self.workdir)),
-                    *self.sandbox_profile.file_write_roots,
-                    *(() if process_home is None else (process_home.host_home,)),
-                }
-            )
+    The profile already carries every logical destination the Task filesystem
+    projection produced. The Host home is one of them when the profile presents
+    it as a copy-on-write view: a write there succeeds and reaches only
+    Task-private bytes, so an Agent told otherwise would be told something false.
+    """
+
+    home = profile.process_home
+    return tuple(
+        sorted(
+            {
+                os.path.realpath(str(workdir)),
+                *profile.file_write_roots,
+                *(() if home is None else (home.host_home,)),
+            }
         )
+    )
 
 
 def _withheld_roots(profile: SandboxProfile) -> tuple[str, ...]:
@@ -1737,70 +1663,23 @@ def _profile_system_path_judgement(profile: SandboxProfile) -> Callable[[str], b
     return system_path
 
 
-@runtime_checkable
-class CancellableShellInvocation(Protocol):
-    """An invocation that owns more than a future and must be told to stop.
+class ShellInvocationArguments(ShellSpawnArguments):
+    """One command, whichever of the shell calls asked for it.
 
-    A one-shot invocation runs its own process, so cancelling its future
-    alone would leave that process running. A session-spawned invocation
-    does not satisfy this Protocol: the Agent's cancel ends it through its
-    session, and a released Job's session is closed with the Job.
+    A session gives it a cwd and an environment. ``shell.sudo`` and
+    ``shell.external`` name no session and run in ``workdir``.
     """
 
-    async def cancel(self) -> None: ...
-
-
-@dataclass
-class _OneShotInvocation:
-    invocation_id: str
-    future: asyncio.Future[ShellResult]
-    process: OneShotShellProcessPort | None = None
-    cancel_requested: bool = False
+    kind: ShellInvocationExecutionKind = ShellInvocationExecutionKind.PERSISTENT_SESSION
+    session_id: str = ""
+    workdir: str = ""
+    justification: str = ""
 
     @property
-    def completion(self) -> asyncio.Future[ShellResult]:
-        return self.future
-
-    @property
-    def running_as(self) -> ShellRunningAs | None:
-        if self.future.done():
-            return None
-        if self.process is None:
-            return ShellRunningAs.NOT_STARTED
-        return ShellRunningAs.PROCESS_GROUP
-
-    def output(self) -> ShellOutput:
-        process = self.process
-        if process is None:
-            return ShellOutput(stdout="", stderr="")
-        return process.output()
-
-    async def cancel(self) -> None:
-        self.cancel_requested = True
-        process = self.process
-        if process is not None:
-            await process.cancel()
-        if not self.future.done():
-            self.future.cancel()
-
-
-@dataclass(frozen=True)
-class _LiveShellInvocation:
-    context_id: ContextId
-    invocation: ShellInvocationPort
-    secrets: frozenset[str] = field(default_factory=frozenset, repr=False)
-
-
-class PreparedShellOneShot(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    command: tuple[str, ...] = Field(min_length=1)
-    cwd: str
-    timeout: int | None = None
-    env: tuple[tuple[str, str | OpaqueSecretRef], ...] = ()
-    input: str | OpaqueSecretRef | None = None
-    justification: str = Field(min_length=1)
-    invocation_id: str = Field(min_length=1)
+    def operation(self) -> str:
+        if self.kind is ShellInvocationExecutionKind.PERSISTENT_SESSION:
+            return "shell.spawn"
+        return f"shell.{self.kind.value}"
 
 
 class _OneShotInput(NamedTuple):
@@ -1811,7 +1690,7 @@ class _OneShotInput(NamedTuple):
     secret: SecretName | None
 
 
-def _one_shot_input(request: PreparedShellOneShot) -> _OneShotInput:
+def _one_shot_input(request: ShellInvocationArguments) -> _OneShotInput:
     """The identity and shown text of a one-shot command's input.
 
     Text on standard input is part of the command a person approves, so its
@@ -1843,35 +1722,81 @@ def _one_shot_input(request: PreparedShellOneShot) -> _OneShotInput:
     )
 
 
-@dataclass
-class _ShellLaunchLease:
+@dataclass(frozen=True)
+class _RunningCommand:
+    """A command the runtime is running, for the calls that read or end it."""
+
+    operation_id: OperationId
+    request: ShellInvocationArguments
+    written: Callable[[], ShellOutput]
+    secrets: frozenset[str] = field(repr=False)
+    # Only a command of a session has these; sudo and external run alone.
+    placed: tuple[_ShellSession, ShellInvocationPort] | None = None
+
+    def output(self) -> ShellOutput:
+        """What the command has written, with its injected secrets masked."""
+
+        return redacted_output(
+            self.written(), _injected_secret_replacements(self.secrets)
+        )
+
+    @property
+    def running_as(self) -> ShellRunningAs | None:
+        """Where the command is; ``None`` once it ended."""
+
+        if self.placed is None:
+            return ShellRunningAs.PROCESS_GROUP
+        return self.placed[1].running_as
+
+
+class _CommandCancelled(Exception):
+    """The session ended this command alone, as its cancel asked."""
+
+
+@dataclass(frozen=True)
+class _ShellLaunch:
+    """The held directory and task environment a shell process starts from."""
+
     target: FilesystemTargetPort
     directory: FilesystemDirectoryPort
+    task_environment: PreparedTaskEnvironmentPort | None
     requirements: tuple[PermissionRequirement, ...]
     ownership: tuple[PermissionRequirement, ...]
     refusal_aliases: FilesystemRefusalAliases
-    recheck: Callable[[StepKernelCtx], None]
-    task_environment: PreparedTaskEnvironmentPort | None
-    transferred: bool = False
-    released: bool = False
+    # Refuses a start whose execution principal is no longer the granted one.
+    require_principal: Callable[[ShellLaunchContext], None]
+
+    @asynccontextmanager
+    async def admitted(
+        self, ctx: ShellLaunchContext
+    ) -> AsyncIterator[tuple[ExecutionFilesystemPlan, CapturedTaskDotenv]]:
+        """The filesystem plan and dotenv, while the held sources are current."""
+
+        dotenv = CapturedTaskDotenv(job_text=None, task_text=None)
+        if self.task_environment is not None:
+            dotenv = await self.task_environment.capture(
+                ctx,
+                requirements=self.requirements,
+                ownership=self.ownership,
+                refusal_aliases=self.refusal_aliases,
+            )
+        async with ctx.authorized_execution(
+            self.requirements,
+            ownership=self.ownership,
+            refusal_aliases=self.refusal_aliases,
+            verify=(self.target,),
+        ) as plan:
+            self.directory.require_current()
+            if self.task_environment is not None:
+                self.task_environment.require_current()
+            self.require_principal(ctx)
+            yield plan, dotenv
 
     def close(self) -> None:
-        if not self.transferred:
-            self.release()
-
-    def release(self) -> None:
-        if not self.released:
-            self.released = True
-            if self.task_environment is not None:
-                self.task_environment.close()
-            self.directory.close()
-            self.target.close()
-
-
-class PreparedShellSpawn(ShellSpawnArguments):
-    session_id: str = Field(min_length=1)
-    workdir: str = ""
-    invocation_id: str = Field(min_length=1)
+        if self.task_environment is not None:
+            self.task_environment.close()
+        self.directory.close()
+        self.target.close()
 
 
 class PreparedShellSession(BaseModel):
@@ -1879,15 +1804,6 @@ class PreparedShellSession(BaseModel):
 
     connect_id: str = Field(min_length=1)
     workdir: str | None = None
-
-
-@dataclass(frozen=True)
-class PreparedPersistentShellSession:
-    launch: Callable[[ShellLaunchContext], Awaitable[None]]
-    requirements: tuple[PermissionRequirement, ...]
-    ownership: tuple[PermissionRequirement, ...]
-    refusal_aliases: FilesystemRefusalAliases
-    close: Callable[[], None]
 
 
 def _session_write_requirement(
@@ -1904,59 +1820,103 @@ def _session_write_requirement(
     )
 
 
-class PreparedShellResource(BaseModel):
+class ShellSessionCall(BaseModel):
+    """A call on an open session, or on what a closed one ran."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    session_id: str = ""
+    session_id: str = Field(min_length=1)
+    limit: int = Field(default=_HISTORY_DEFAULT_LIMIT, gt=0)
+
+
+class ShellInvocationCall(BaseModel):
+    """A call on one command; its Operation is the command's identity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId = Field(min_length=1)
     invocation_id: str = ""
-    operation_id: str = ""
-    limit: int = Field(default=50, gt=0)
+    limit: int = Field(default=_HISTORY_DEFAULT_LIMIT, gt=0)
 
 
-class ShellInvocationCallWire(BaseModel):
-    """Invocation-method wire, including handle execution identity.
+def _call_of_a_handle[Call: BaseModel](
+    model: type[Call], arguments: JsonObject
+) -> Call:
+    """The part of a Handle's call that decides; it also sends what it shows."""
 
-    ``cancel`` sends ``ShellInvocationHandle`` identity. Kind and boundary are
-    checked against the canonical operation record and are not retained on the
-    prepared resource. Omitting both states no execution claim and does not
-    select a boundary; stating one without the other is refused.
+    return model.model_validate(
+        {name: value for name, value in arguments.items() if name in model.model_fields}
+    )
+
+
+_COMMAND_OPERATIONS = frozenset({"shell.spawn", "shell.sudo", "shell.external"})
+
+
+def _command_record(ctx: StepKernelCtx, operation_id: OperationId) -> OperationRecord:
+    """The recorded shell command of this Context, whichever code started it."""
+
+    record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
+    if (
+        record is None
+        or record.context_id != ctx.context_id
+        or record.request.name not in _COMMAND_OPERATIONS
+    ):
+        raise PermissionError("Shell invocation belongs to another Context")
+    return record
+
+
+def _session_records(
+    ctx: StepKernelCtx, session_id: str
+) -> Iterator[tuple[OperationRecord, JsonObject]]:
+    """Every recorded command of this Context that named the session."""
+
+    for record in require_run_owned_operations(ctx).handle_operation_records():
+        arguments = record.request.arguments
+        if (
+            record.context_id == ctx.context_id
+            and record.request.name == "shell.spawn"
+            and isinstance(arguments, dict)
+            and arguments.get("session_id") == session_id
+        ):
+            yield record, arguments
+
+
+def _tails(stdout: str, stderr: str) -> dict[str, object]:
+    return {
+        f"{name}_tail": fold_text(
+            text, limit=_OBSERVE_TAIL_CHARS, keep=Keep.END, where=_OBSERVE_WHERE
+        ).text
+        for name, text in (("stdout", stdout), ("stderr", stderr))
+    }
+
+
+def _filled_inputs(
+    request: ShellSpawnArguments,
+) -> tuple[dict[str, str], str | None, frozenset[str]]:
+    """The environment, the stdin text and the secrets a command starts with.
+
+    The Host boundary has already filled every reference the call's contract
+    declares. A reference still present means the call did not cross the
+    boundary, which fails closed. Neither ever goes on argv.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    session_id: str = ""
-    invocation_id: str = ""
-    operation_id: str = ""
-    limit: int = Field(default=50, gt=0)
-    execution_kind: ShellInvocationExecutionKind | None = None
-    execution_boundary: ShellInvocationExecutionBoundary | None = None
-
-
-def _prepared_invocation_call(
-    arguments: JsonObject,
-) -> tuple[
-    PreparedShellResource,
-    tuple[ShellInvocationExecutionKind, ShellInvocationExecutionBoundary] | None,
-]:
-    """Validate an invocation wire, then keep the prepared resource locator."""
-
-    wire = ShellInvocationCallWire.model_validate(arguments)
-    prepared = PreparedShellResource(
-        session_id=wire.session_id,
-        invocation_id=wire.invocation_id,
-        operation_id=wire.operation_id,
-        limit=wire.limit,
-    )
-    kind = wire.execution_kind
-    boundary = wire.execution_boundary
-    if kind is None and boundary is None:
-        return prepared, None
-    if kind is None or boundary is None:
-        raise ValueError(
-            "shell invocation identity requires execution_kind and "
-            "execution_boundary together"
+    filled = filled_arguments()
+    env: object = dict(request.env) if filled is None else filled.get("env") or {}
+    stdin: object = request.input if filled is None else filled.get("input")
+    if contains_secret_reference((env, stdin)):
+        raise RuntimeError(
+            "shell: a secret reference reached the shell unfilled; "
+            "the boundary fills a declared secret input before the call runs"
         )
-    return prepared, (kind, boundary)
+    return (
+        _ENVIRONMENT.validate_python(env),
+        _STDIN.validate_python(stdin),
+        frozenset(boundary_credentials()),
+    )
+
+
+_ENVIRONMENT = TypeAdapter(dict[str, str])
+_STDIN: TypeAdapter[str | None] = TypeAdapter(str | None)
 
 
 class ShellDriver(ResourceDriver):
@@ -1964,7 +1924,6 @@ class ShellDriver(ResourceDriver):
 
     def __init__(
         self,
-        blocklist: list[str],
         *,
         process_registry: object | None = None,
         open_shell_session: OpenPersistentShellSessionPort,
@@ -1973,7 +1932,6 @@ class ShellDriver(ResourceDriver):
         open_task_shell_process: OpenOneShotShellProcessPort | None = None,
         open_external_shell_process: OpenOneShotShellProcessPort | None = None,
     ) -> None:
-        self._blocklist = [p.lower() for p in blocklist]
         self._process_registry = process_registry
         self._open_shell_session_port = open_shell_session
         self._execution_environment = execution_environment
@@ -1982,22 +1940,18 @@ class ShellDriver(ResourceDriver):
         self._open_external_shell_process_port = open_external_shell_process
         # Host-side shell session pool: session_id → authoritative session record.
         self._sessions: dict[str, _ShellSession] = {}
-        # Session identities this driver stopped. A stopped identity is never
-        # rebuilt: the external bash process, its cwd and its exported
-        # environment are gone, so silently starting a fresh process under the
-        # old name would hand the Agent a different resource wearing the same
-        # identity. Scoped to this driver instance, exactly like _sessions, so a
-        # host restart still admits the reconnect path.
+        # Session identities this driver stopped, with the Context that held
+        # each. A stopped identity is never rebuilt: the external bash process,
+        # its cwd and its exported environment are gone, so a fresh process
+        # under the old name would hand the Agent a different resource wearing
+        # the same identity. Scoped to this driver instance, exactly like
+        # _sessions, so a host restart still admits the reconnect path.
         self._released_sessions: dict[str, str] = {}
         # Each Context's default session identity, for shell.spawn.
         self._default_sessions: dict[str, str] = {}
-        self._invocations: dict[str, _LiveShellInvocation] = {}
-        self._completions = HandleCompletionTasks()
+        # The commands that run now, by their Operation.
+        self._running: dict[OperationId, _RunningCommand] = {}
         self._sessions_lock = asyncio.Lock()
-
-    def _shell(self, session_id: str) -> PersistentShellPort | None:
-        session = self._sessions.get(session_id)
-        return session.shell if session is not None else None
 
     def _default_session_id(self, context_id: str) -> str:
         """The default session's identity; a closed or failed one is replaced."""
@@ -2168,141 +2122,111 @@ class ShellDriver(ResourceDriver):
 
         return read_allowed, home_miss
 
-    def _augment_with_boundary(
+    def _boundary_evidence(
         self,
-        data: dict[str, object],
-        session_id: str,
+        result: ShellResult,
         *,
-        operation_id: str,
-        network: tuple[PermissionRefusal, ...] | None = None,
-        process_boundary: ResolvedProcessBoundary | None = None,
-        writable_roots: tuple[str, ...] = (),
-        sandbox_profile: SandboxProfile | None = None,
-        cwd: str = "",
-        askable: bool = True,
+        process_boundary: ResolvedProcessBoundary,
+        profile: SandboxProfile,
+        writable_roots: tuple[str, ...],
+        cwd: str,
     ) -> dict[str, object]:
-        """Attach this invocation's exact authority refusals and File evidence.
+        """What the File boundary refused while the command ran, read-only.
 
-        Read-only: the kernel and the Host egress authority already enforced
-        their boundaries; this surfaces what they refused so the agent learns
-        the writable roots, the denied path when recoverable, and the exact
-        Network endpoints no permission reached. A transport observation — a
-        reset connection, a TLS end-of-file, a proxy's 403 — is never read here:
-        the refusal itself is the authority, and it arrives structured.
+        A transport observation (a reset connection, a proxy's 403) is never
+        read here: a network refusal is the authority's own and arrives
+        structured.
         """
-        session = self._sessions.get(session_id)
-        if session is None and process_boundary is None:
-            return _merge_network_refusals(data, network or ())
-        if network is not None:
-            resolved_network = network
-        elif session is not None:
-            resolved_network = session.shell.close_network_invocation(operation_id)
-        else:
-            resolved_network = ()
-        exit_code = data.get("exit_code")
-        stderr = data.get("stderr")
-        if not isinstance(stderr, str):
-            return _merge_network_refusals(data, resolved_network)
-        exit_code_value = exit_code if isinstance(exit_code, int) else None
-        if session is not None:
-            resolved_boundary = session.process_boundary
-            resolved_roots = session.writable_roots
-            resolved_profile: SandboxProfile | None = session.sandbox_profile
-            resolved_cwd = os.path.realpath(session.shell.get_cwd())
-        else:
-            resolved_boundary = process_boundary
-            resolved_roots = writable_roots
-            resolved_profile = sandbox_profile
-            resolved_cwd = os.path.realpath(cwd or ".")
-        if resolved_boundary is None:
-            return _merge_network_refusals(data, resolved_network)
-        read_allowed = None
-        home_miss = None
-        withheld = None
-        system_path = None
-        if resolved_profile is not None:
-            read_allowed, home_miss = self._private_home_shell_judgement(
-                resolved_profile
+
+        read_allowed, home_miss = self._private_home_shell_judgement(profile)
+        return (
+            self._detect_boundary_violation(
+                exit_code=result.exit_code,
+                stderr=result.stderr,
+                writable_roots=writable_roots,
+                cwd=os.path.realpath(cwd),
+                process_boundary=process_boundary,
+                readable_roots=(),
+                withheld_roots=_withheld_roots(profile),
+                home_miss=home_miss,
+                read_allowed=read_allowed,
+                withheld=_profile_withheld_judgement(profile),
+                system_path=_profile_system_path_judgement(profile),
             )
-            withheld = _profile_withheld_judgement(resolved_profile)
-            system_path = _profile_system_path_judgement(resolved_profile)
-        fields = self._detect_boundary_violation(
-            exit_code=exit_code_value,
-            stderr=stderr,
-            writable_roots=resolved_roots,
-            cwd=resolved_cwd,
-            process_boundary=resolved_boundary,
-            readable_roots=(),
-            withheld_roots=(
-                () if resolved_profile is None else _withheld_roots(resolved_profile)
-            ),
-            home_miss=home_miss,
-            read_allowed=read_allowed,
-            withheld=withheld,
-            system_path=system_path,
+            or {}
         )
-        if fields is None:
-            return _merge_network_refusals(data, resolved_network)
-        return _merge_network_refusals({**data, **fields}, resolved_network)
 
     @classmethod
     def operation_declarations(
         cls,
     ) -> tuple[KernelOperationRegistration, ...]:
-        providers = (
-            ("shell.new_session", cls.shell_new_session),
-            ("shell.spawn", cls.shell_spawn),
-            ("shell.sudo", cls.shell_sudo),
-            ("shell.external", cls.shell_external),
-            ("shell.invocation_cancel", cls.shell_invocation_cancel),
-            ("shell.invocation_history", cls.shell_invocation_history),
-            ("shell.invocation_observe", cls.shell_invocation_observe),
-            ("shell.session_history", cls.shell_session_history),
-            ("shell.close", cls.shell_close),
-        )
+        # Runtime-owned shells and processes: a spawn returns, and a close or
+        # cancel stops a local process.
         return tuple(
-            # Runtime-owned shells and processes: a spawn returns, and a close
-            # or cancel stops a local process.
             kernel_op(
                 name,
-                provider,
+                prepare,
                 ceiling=SyscallCeiling.LOCAL,
-                prepare={
-                    "shell.sudo": KernelPreparationBinding(
-                        cls.prepare_sudo, owner_type=cls
-                    ),
-                    "shell.external": KernelPreparationBinding(
-                        cls.prepare_external, owner_type=cls
-                    ),
-                    "shell.spawn": KernelPreparationBinding(
-                        cls.prepare_spawn, owner_type=cls
-                    ),
-                    "shell.new_session": KernelPreparationBinding(
-                        cls.prepare_new_session, owner_type=cls
-                    ),
-                    "shell.invocation_cancel": KernelPreparationBinding(
-                        cls.prepare_invocation_cancel, owner_type=cls
-                    ),
-                    "shell.invocation_history": KernelPreparationBinding(
-                        cls.prepare_invocation_history, owner_type=cls
-                    ),
-                    "shell.invocation_observe": KernelPreparationBinding(
-                        cls.prepare_invocation_observe, owner_type=cls
-                    ),
-                    "shell.session_history": KernelPreparationBinding(
-                        cls.prepare_session_history, owner_type=cls
-                    ),
-                    "shell.close": KernelPreparationBinding(
-                        cls.prepare_close, owner_type=cls
-                    ),
-                }.get(name),
+                prepare=KernelPreparationBinding(prepare, owner_type=cls),
             )
-            for name, provider in providers
+            for name, prepare in (
+                ("shell.new_session", cls.prepare_new_session),
+                ("shell.spawn", cls.prepare_spawn),
+                ("shell.sudo", cls.prepare_sudo),
+                ("shell.external", cls.prepare_external),
+                ("shell.invocation_cancel", cls.prepare_invocation_cancel),
+                ("shell.invocation_history", cls.prepare_invocation_history),
+                ("shell.invocation_observe", cls.prepare_invocation_observe),
+                ("shell.session_history", cls.prepare_session_history),
+                ("shell.close", cls.prepare_close),
+            )
         )
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
         return tuple(
             operation.bind_to(self) for operation in self.operation_declarations()
+        )
+
+    # ── Commands ──────────────────────────────────────────────────────────────
+
+    async def prepare_spawn(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        request = _command_arguments(
+            arguments,
+            kind=ShellInvocationExecutionKind.PERSISTENT_SESSION,
+            session_id=arguments.get("session_id")
+            or self._default_session_id(str(ctx.context_id)),
+        )
+        launch = await self._prepare_session_launch(
+            PreparedShellSession(
+                connect_id=request.session_id, workdir=request.workdir or None
+            ),
+            ctx,
+            more=(_session_write_requirement(ctx, request.session_id),),
+        )
+
+        async def begin(current: StepKernelCtx) -> HandleWork:
+            session = await self._join_or_open(
+                request.session_id,
+                launch,
+                current,
+                AgentShellLaunchOwner(current.run_id),
+            )
+            running = await self._start_in_session(
+                session, request, current.operation_id, current.network_egress
+            )
+            return self._handle_work(
+                running, lambda: self._finished_in_session(running)
+            )
+
+        return PreparedHandleWork(
+            provider_input=request,
+            begin=begin,
+            requirements=launch.requirements,
+            ownership=launch.ownership,
+            refusal_aliases=launch.refusal_aliases,
+            release=launch.close,
         )
 
     async def prepare_sudo(
@@ -2326,459 +2250,445 @@ class ShellDriver(ResourceDriver):
         *,
         kind: ShellInvocationExecutionKind,
     ) -> PreparedEffectPort:
-        raw = dict(arguments)
-        values = self._coerce_env(raw.get("env"))
-        raw["env"] = tuple(
-            (
-                name,
-                value
-                if isinstance(value, str | OpaqueSecretRef)
-                else OpaqueSecretRef.model_validate(value),
-            )
-            for name, value in values.items()
+        cwd = arguments.get("cwd")
+        request = _command_arguments(
+            {name: value for name, value in arguments.items() if name != "cwd"},
+            kind=kind,
+            workdir=str(cwd or ctx.workdir or "."),
         )
-        body = self._agent_input_body(raw)
-        raw["input"] = (
-            OpaqueSecretRef.model_validate(body) if isinstance(body, dict) else body
+        reason = _normalize_justification(
+            request.justification, operation=request.operation
         )
-        raw["cwd"] = str(raw.get("cwd") or ctx.workdir or ".")
-        raw["invocation_id"] = str(raw.get("invocation_id") or uuid.uuid4().hex)
-        request = PreparedShellOneShot.model_validate(raw)
-        if not Path(request.cwd).is_absolute():
-            raise ValueError("Shell cwd must be absolute")
-        _normalize_invocation_timeout(request.timeout, operation=f"shell.{kind.value}")
-        _normalize_justification(request.justification, operation=f"shell.{kind.value}")
-        reject_secret_placeholders(request.command, sink="shell.command")
-        blocked = _matched_blocklist_rule(request.command, self._blocklist)
-        if blocked is not None:
-            raise ShellCommandBlocked(rule=blocked)
-        target = await ctx.prepare_file_service_target(
-            request.cwd, required_access=FileAccess.READ_ONLY
-        )
-        try:
-            admission = await ctx.admit_filesystem(
-                target, required_access=FileAccess.READ_ONLY
-            )
-            directory = target.retain_directory(admission.observation)
-            try:
-                cwd_requirement = admission.requirement
-                principal = self._execution_environment(kind, ctx)
-                command_input = _one_shot_input(request)
-                # The leaving names this exact command and its standard input
-                # in this directory, so a grant of it is not a grant of every
-                # command or script run there.
-                environment_requirement = PermissionRequirement(
+        given = _one_shot_input(request)
+        # The leaving names this exact command and its standard input in this
+        # directory, so a grant of it is not a grant of every command or script
+        # run there.
+        launch = await self._prepare_launch(
+            request.workdir,
+            ctx,
+            kind,
+            lambda principal, path: (
+                PermissionRequirement(
                     object=principal.model_copy(
                         update={
-                            "argv": tuple(request.command),
-                            "cwd": target.canonical_path,
-                            "input_digest": command_input.digest,
+                            "argv": request.command,
+                            "cwd": path,
+                            "input_digest": given.digest,
                         }
                     ),
                     level=PermissionLevel.READ_WRITE,
-                )
-                action = CommandAction(
-                    operation=CommandOperation.SUDO
-                    if kind is ShellInvocationExecutionKind.SUDO
-                    else CommandOperation.EXTERNAL,
-                    argv=tuple(request.command),
-                    cwd=target.canonical_path,
-                    runs_as=_one_shot_runs_as(),
-                    justification=request.justification.strip(),
-                    runs_any_code=command_runs_any_code(tuple(request.command)),
-                    script=command_input.script,
-                    stdin_secret=command_input.secret,
-                )
-                task_environment = (
-                    await ctx.prepare_task_environment(
-                        workdir=Path(target.canonical_path), shared_dir=ctx.shared_dir
-                    )
-                    if kind is ShellInvocationExecutionKind.SUDO
-                    else None
-                )
-                requirements = (
-                    environment_requirement,
-                    cwd_requirement,
-                    *(
-                        task_environment.requirements
-                        if task_environment is not None
-                        else ()
-                    ),
-                )
-                ownership = ctx.filesystem_ownership
-                aliases = tuple(
-                    dict.fromkeys(
-                        (
-                            (cwd_requirement, admission.refusal_aliases),
-                            *(
-                                task_environment.refusal_aliases
-                                if task_environment is not None
-                                else ()
-                            ),
-                        )
-                    )
-                )
-                request = request.model_copy(update={"cwd": target.canonical_path})
-            except BaseException:
-                directory.close()
-                raise
-        except BaseException:
-            target.close()
-            raise
-
-        def recheck(current: StepKernelCtx) -> None:
-            if (current.instance_id, current.context_id, current.run_id) != (
-                ctx.instance_id,
-                ctx.context_id,
-                ctx.run_id,
-            ):
-                raise PermissionError("Prepared Shell command belongs to another Run")
-
-            directory.require_current()
-            if task_environment is not None:
-                task_environment.require_current()
-            if self._execution_environment(kind, current) != principal:
-                raise PermissionError("Prepared Shell principal has changed")
-
-        lease = _ShellLaunchLease(
-            target,
-            directory,
-            requirements,
-            ownership,
-            aliases,
-            recheck,
-            task_environment,
-        )
-
-        async def execute(
-            frozen: PreparedShellOneShot, current: StepKernelCtx
-        ) -> JsonValue:
-            async with current.authorized_execution(
-                requirements,
-                ownership=ownership,
-                refusal_aliases=aliases,
-                verify=(target,),
-            ):
-                lease.recheck(current)
-                payload = frozen.model_dump(mode="python")
-                payload["command"] = list(frozen.command)
-                payload["env"] = dict(frozen.env)
-                result = await self._submit_one_shot_shell_operation(
-                    payload, current, execution_kind=kind, launch_intent=lease
-                )
-                return _JSON_OBJECT_ADAPTER.validate_python(result)
-
-        return PreparedEffect(
-            provider_input=request,
-            _execute=execute,
-            requirements=requirements,
-            ownership=ownership,
-            refusal_aliases=aliases,
-            _close=lease.close,
-            display=action,
-        )
-
-    async def prepare_spawn(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        call = bind_shell_spawn(arguments)
-        request = validate_tool_arguments(
-            PreparedShellSpawn,
-            {
-                **arguments,
-                "session_id": arguments.get("session_id")
-                or self._default_session_id(str(ctx.context_id)),
-                "command": call.command,
-                "timeout": call.timeout,
-                "env": call.env,
-                "input": call.input,
-                "invocation_id": str(
-                    arguments.get("invocation_id") or uuid.uuid4().hex
                 ),
+            ),
+            with_task_environment=kind is ShellInvocationExecutionKind.SUDO,
+        )
+        path = launch.target.canonical_path
+        placed = request.model_copy(update={"workdir": path})
+
+        return PreparedHandleWork(
+            provider_input=placed,
+            begin=partial(self._start_one_shot, placed, launch),
+            requirements=launch.requirements,
+            ownership=launch.ownership,
+            refusal_aliases=launch.refusal_aliases,
+            release=launch.close,
+            display=CommandAction(
+                operation=CommandOperation.SUDO
+                if kind is ShellInvocationExecutionKind.SUDO
+                else CommandOperation.EXTERNAL,
+                argv=request.command,
+                cwd=path,
+                runs_as=_one_shot_runs_as(),
+                justification=reason,
+                runs_any_code=command_runs_any_code(request.command),
+                script=given.script,
+                stdin_secret=given.secret,
+            ),
+        )
+
+    async def _start_one_shot(
+        self,
+        request: ShellInvocationArguments,
+        launch: _ShellLaunch,
+        ctx: StepKernelCtx,
+    ) -> HandleWork:
+        env, stdin, secrets = _filled_inputs(request)
+        sandboxed = request.kind is ShellInvocationExecutionKind.SUDO
+        port = (
+            self._open_task_shell_process_port
+            if sandboxed
+            else self._open_external_shell_process_port
+        )
+        if port is None:
+            raise RuntimeError(
+                f"{request.operation}: runtime process port is unavailable"
+            )
+        cwd = Path(request.workdir)
+        workdir = cwd if ctx.workdir is None else Path(ctx.workdir)
+        operation_id = ctx.operation_id
+        process: OneShotShellProcessPort | None = None
+        try:
+            async with launch.admitted(ctx) as (plan, dotenv):
+                process = await port(
+                    command=request.command,
+                    workdir=workdir,
+                    cwd=cwd,
+                    context_id=ctx.context_id,
+                    run_id=ctx.run_id,
+                    process_boundary=ctx.process_boundary,
+                    sandbox_profile=plan.profile,
+                    filesystem_plan=plan,
+                    launch_directory=launch.directory,
+                    task_dotenv=dotenv,
+                    shared_dir=ctx.shared_dir,
+                    network_egress=ctx.network_egress,
+                    task_session_controlled_routes=ctx.task_session_controlled_routes,
+                    environment=env,
+                    operation_id=str(operation_id),
+                )
+        except BaseException as error:
+            if process is not None:
+                with CancelScope(shield=True):
+                    await process.cancel()
+            if not secrets or not isinstance(error, Exception):
+                raise
+            raise SecretMaskedError(error, secret_mask(secrets)) from None
+        started = process
+
+        async def finished() -> tuple[ShellResult, dict[str, object]]:
+            try:
+                result = await started.result(
+                    stdin_text=stdin,
+                    timeout=None if request.timeout is None else float(request.timeout),
+                    operation_id=str(operation_id),
+                )
+            except asyncio.CancelledError:
+                with CancelScope(shield=True):
+                    await started.cancel()
+                raise
+            # An external command runs as the Host: no Task boundary refused it.
+            evidence = (
+                self._boundary_evidence(
+                    result,
+                    process_boundary=ctx.process_boundary,
+                    profile=plan.profile,
+                    writable_roots=_writable_roots(workdir, plan.profile),
+                    cwd=str(cwd),
+                )
+                if sandboxed
+                else {}
+            )
+            return result, _merge_network_refusals(evidence, started.network_refusals)
+
+        return self._handle_work(
+            _RunningCommand(operation_id, request, started.output, secrets), finished
+        )
+
+    async def _start_in_session(
+        self,
+        session: _ShellSession,
+        request: ShellInvocationArguments,
+        operation_id: OperationId,
+        network_egress: NetworkEgressPort | None,
+    ) -> _RunningCommand:
+        """Queue one command in its session, in the order the calls came."""
+
+        env, stdin, secrets = _filled_inputs(request)
+        shell = session.shell
+        async with self._sessions_lock:
+            if network_egress is not None:
+                shell.refresh_network_egress(network_egress)
+            shell.begin_network_invocation(str(operation_id))
+            try:
+                invocation = await shell.spawn_with_env(
+                    request.command, request.timeout, env=env or None, stdin_text=stdin
+                )
+            except BaseException as error:
+                shell.close_network_invocation(str(operation_id))
+                if not isinstance(error, Exception):
+                    raise
+                raise SecretMaskedError(error, secret_mask(secrets)) from None
+        return _RunningCommand(
+            operation_id, request, invocation.output, secrets, (session, invocation)
+        )
+
+    async def _finished_in_session(
+        self, running: _RunningCommand
+    ) -> tuple[ShellResult, dict[str, object]]:
+        if running.placed is None:
+            raise TypeError("A session command requires its session")
+        session, invocation = running.placed
+        shell, operation_id = session.shell, str(running.operation_id)
+        try:
+            await asyncio.wait((invocation.completion,))
+        except asyncio.CancelledError:
+            with CancelScope(shield=True):
+                await shell.cancel_invocation(invocation.invocation_id)
+            raise
+        finally:
+            # A command that ended without a result still stops collecting
+            # refusals: an error carries none.
+            network = shell.close_network_invocation(operation_id)
+        if invocation.completion.cancelled():
+            raise _CommandCancelled
+        result = invocation.completion.result()
+        return result, _merge_network_refusals(
+            self._boundary_evidence(
+                result,
+                process_boundary=session.process_boundary,
+                profile=session.sandbox_profile,
+                writable_roots=_writable_roots(
+                    session.workdir, session.sandbox_profile
+                ),
+                cwd=shell.get_cwd(),
+            ),
+            network,
+        )
+
+    def _handle_work(
+        self,
+        running: _RunningCommand,
+        finished: Callable[[], Awaitable[tuple[ShellResult, dict[str, object]]]],
+    ) -> HandleWork:
+        request, operation_id = running.request, running.operation_id
+        self._running[operation_id] = running
+
+        async def run() -> HandleWorkResult:
+            try:
+                return await self._command_result(running, finished)
+            finally:
+                self._running.pop(operation_id, None)
+
+        return HandleWork(
+            handle={
+                "invocation_id": handle_token(operation_id),
+                "command": list(request.command),
+                "session_id": request.session_id,
             },
-            hints={"command": SHELL_SPAWN_COMMAND_HINT},
+            run=run,
+            stopped=lambda _outcome: _cancelled_command(running),
         )
-        reject_secret_placeholders(request.command, sink="shell.command")
-        blocked = _matched_blocklist_rule(request.command, self._blocklist)
-        if blocked is not None:
-            raise ShellCommandBlocked(rule=blocked)
-        session = self._grant_session_holder(request.session_id, ctx)
-        principal = self._execution_environment(
-            ShellInvocationExecutionKind.PERSISTENT_SESSION, ctx
-        )
-        environment_requirement = PermissionRequirement(
-            object=principal, level=PermissionLevel.READ_WRITE
-        )
-        session_requirement = _session_write_requirement(ctx, request.session_id)
-        session_preparation = await self.prepare_new_session(
-            {"connect_id": request.session_id, "workdir": request.workdir or None}, ctx
-        )
-        requirements = (
-            *session_preparation.requirements,
-            environment_requirement,
-            session_requirement,
-        )
-        ownership = (
-            *session_preparation.ownership,
-            environment_requirement,
-            session_requirement,
-        )
-        aliases = session_preparation.refusal_aliases
 
-        async def execute(
-            frozen: PreparedShellSpawn, current: StepKernelCtx
-        ) -> JsonValue:
-            if (current.instance_id, current.context_id, current.run_id) != (
-                ctx.instance_id,
-                ctx.context_id,
-                ctx.run_id,
-            ):
-                raise PermissionError("Prepared Shell command belongs to another Run")
-            await session_preparation.invoke(current)
-            active_session = self._sessions.get(frozen.session_id)
-            if active_session is None or (
-                session is not None and active_session is not session
-            ):
-                raise PermissionError("Prepared Shell session has been replaced")
-            if (
-                self._execution_environment(
-                    ShellInvocationExecutionKind.PERSISTENT_SESSION, current
-                )
-                != principal
-            ):
-                raise PermissionError("Prepared Shell principal has changed")
-            async with current.authorized_execution(
-                requirements, ownership=ownership, refusal_aliases=aliases
-            ) as plan:
-                async with self._sessions_lock:
-                    await self._reject_revoked_profile(
-                        frozen.session_id, filesystem_plan=plan
-                    )
-                resource = self._new_shell_resource(
-                    frozen.session_id, context_id=current.context_id
-                )
-                result = await self.write(
-                    resource,
-                    {
-                        "mode": "spawn",
-                        "command": list(frozen.command),
-                        "timeout": frozen.timeout,
-                        "env": dict(frozen.env),
-                        "input": frozen.input,
-                        "invocation_id": frozen.invocation_id,
-                    },
-                    current,
-                    expected_session=active_session,
-                )
-                return {
-                    **_JSON_OBJECT_ADAPTER.validate_python(result),
-                    "command": list(frozen.command),
-                    "session_id": frozen.session_id,
-                }
+    async def _command_result(
+        self,
+        running: _RunningCommand,
+        finished: Callable[[], Awaitable[tuple[ShellResult, dict[str, object]]]],
+    ) -> HandleWorkResult:
+        """One command's result, or the failure it ended with.
 
-        return PreparedEffect(
-            provider_input=request,
-            _execute=execute,
-            requirements=requirements,
-            ownership=ownership,
-            refusal_aliases=aliases,
-            _close=session_preparation.close,
+        The exit status is the command's own answer, not a failure of the
+        invocation. A command the sandbox refused that did not exit 0 is one,
+        as every other asynchronous Handle reports a refusal.
+        """
+
+        invocation_id = handle_token(running.operation_id)
+        try:
+            completed, evidence = await finished()
+        except _CommandCancelled:
+            raise HandleWorkFailed(
+                _cancelled_command(running), outcome=OperationOutcome.CANCELLED
+            ) from None
+        except (subprocess.TimeoutExpired, TimeoutError) as error:
+            timeout = running.request.timeout
+            raise HandleWorkFailed(
+                shell_invocation_timed_out(
+                    error,
+                    call=_shell_call_label(running.request, running.secrets),
+                    invocation_id=invocation_id,
+                    timeout_seconds=None if timeout is None else float(timeout),
+                    injected_secrets=running.secrets,
+                ),
+                outcome=OperationOutcome.TIMED_OUT,
+            ) from None
+        except Exception as error:
+            raise HandleWorkFailed(_failed_command(running, error)) from None
+        recorded = redacted_output(
+            completed.output, _injected_secret_replacements(running.secrets)
         )
+        result: dict[str, object] = {
+            "exit_code": completed.exit_code,
+            "stdout": recorded.stdout,
+            "stderr": recorded.stderr,
+            OUTPUT_ORDER_KEY: committed_order(recorded.order),
+            **evidence,
+        }
+        if completed.stdout_overflowed:
+            result["stdout_overflowed"] = True
+        denial = shell_boundary_denial(result, invocation_id=invocation_id)
+        if denial is not None:
+            raise HandleWorkFailed(denial)
+        return HandleWorkResult(_JSON_OBJECT_ADAPTER.validate_python(result))
+
+    # ── Sessions ──────────────────────────────────────────────────────────────
 
     async def prepare_new_session(
         self, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
         request = PreparedShellSession.model_validate(arguments)
-        if request.connect_id.startswith("event-"):
-            raise PermissionError("A subscription receiver belongs to its firing")
-        owner = AgentShellLaunchOwner(ctx.run_id)
-        prepared = await self.prepare_persistent_session(request, ctx, owner)
+        launch = await self._prepare_session_launch(request, ctx)
 
         async def execute(
-            frozen: PreparedShellSession, current: StepKernelCtx
+            session: PreparedShellSession, current: StepKernelCtx
         ) -> JsonValue:
-            if current.run_id != owner.run_id:
-                raise PermissionError("Prepared Shell session belongs to another Run")
-            await prepared.launch(current)
-            return {"session_id": frozen.connect_id}
+            await self._join_or_open(
+                session.connect_id,
+                launch,
+                current,
+                AgentShellLaunchOwner(current.run_id),
+            )
+            return {"session_id": session.connect_id}
 
         return PreparedEffect(
             provider_input=request,
             _execute=execute,
-            requirements=prepared.requirements,
-            ownership=prepared.ownership,
-            refusal_aliases=prepared.refusal_aliases,
-            _close=prepared.close,
+            requirements=launch.requirements,
+            ownership=launch.ownership,
+            refusal_aliases=launch.refusal_aliases,
+            _close=launch.close,
         )
 
-    async def prepare_persistent_session(
+    async def _prepare_session_launch(
         self,
         request: PreparedShellSession,
         ctx: ShellLaunchContext,
-        owner: ShellLaunchOwner,
         *,
-        before_open: ShellReleaseFence | None = None,
-        initial_operation_id: OperationId | None = None,
-        invocation_requirements: tuple[PermissionRequirement, ...] = (),
-    ) -> PreparedPersistentShellSession:
+        more: tuple[PermissionRequirement, ...] = (),
+    ) -> _ShellLaunch:
         self._reject_released_session(request.connect_id, ctx)
         session = self._grant_session_holder(request.connect_id, ctx)
-        if not isinstance(owner, AgentShellLaunchOwner) and session is not None:
-            raise PermissionError("A Context invocation requires a fresh Shell session")
         workdir = (
             session.workdir
             if session is not None
             else Path(request.workdir or ctx.workdir or ".")
         )
-        if not workdir.is_absolute():
-            raise ValueError("Shell session workdir must be absolute")
-        target = await ctx.prepare_file_service_target(
-            str(workdir), required_access=FileAccess.READ_ONLY
+        return await self._prepare_launch(
+            str(workdir),
+            ctx,
+            ShellInvocationExecutionKind.PERSISTENT_SESSION,
+            lambda principal, _path: (
+                PermissionRequirement(
+                    object=principal, level=PermissionLevel.READ_WRITE
+                ),
+                *more,
+            ),
+            with_task_environment=session is None,
         )
-        try:
+
+    async def _prepare_launch(
+        self,
+        path: str,
+        ctx: ShellLaunchContext,
+        kind: ShellInvocationExecutionKind,
+        environment: Callable[
+            [ExecutionEnvironmentPermissionObject, str],
+            tuple[PermissionRequirement, ...],
+        ],
+        *,
+        with_task_environment: bool,
+    ) -> _ShellLaunch:
+        """Hold the directory a shell process starts in and what it asks for."""
+
+        if not Path(path).is_absolute():
+            raise ValueError("Shell working directory must be absolute")
+        principal = self._execution_environment(kind, ctx)
+
+        def require_principal(current: ShellLaunchContext) -> None:
+            # A sudo command follows the sandbox in force when it starts, and
+            # on Linux the name of its principal follows with it.
+            if (
+                kind is not ShellInvocationExecutionKind.SUDO
+                and self._execution_environment(kind, current) != principal
+            ):
+                raise PermissionError("Prepared Shell principal has changed")
+
+        with ExitStack() as held:
+            target = await ctx.prepare_file_service_target(
+                path, required_access=FileAccess.READ_ONLY
+            )
+            held.callback(target.close)
             admission = await ctx.admit_filesystem(
                 target, required_access=FileAccess.READ_ONLY
             )
             directory = target.retain_directory(admission.observation)
-            try:
-                cwd_requirement = admission.requirement
-                environment = self._execution_environment(
-                    ShellInvocationExecutionKind.PERSISTENT_SESSION, ctx
+            held.callback(directory.close)
+            task_environment = (
+                await ctx.prepare_task_environment(
+                    workdir=Path(target.canonical_path), shared_dir=ctx.shared_dir
                 )
-                environment_requirement = PermissionRequirement(
-                    object=environment, level=PermissionLevel.READ_WRITE
-                )
-                task_environment = (
-                    await ctx.prepare_task_environment(
-                        workdir=Path(target.canonical_path), shared_dir=ctx.shared_dir
-                    )
-                    if session is None
-                    else None
-                )
-                requirements = (
-                    environment_requirement,
-                    cwd_requirement,
-                    *invocation_requirements,
-                    *(
-                        task_environment.requirements
-                        if task_environment is not None
-                        else ()
-                    ),
-                )
-                ownership = (
-                    *ctx.filesystem_ownership,
-                    environment_requirement,
-                    *invocation_requirements,
-                )
-                aliases = tuple(
-                    dict.fromkeys(
-                        (
-                            (cwd_requirement, admission.refusal_aliases),
-                            *(
-                                task_environment.refusal_aliases
-                                if task_environment is not None
-                                else ()
-                            ),
-                        )
-                    )
-                )
-            except BaseException:
-                directory.close()
-                raise
-        except BaseException:
-            target.close()
-            raise
-
-        async def launch(current: ShellLaunchContext) -> None:
-            if not isinstance(owner, AgentShellLaunchOwner) and current is not ctx:
-                raise PermissionError(
-                    "Prepared Shell session belongs to another invocation"
-                )
-            if (current.instance_id, current.context_id) != (
-                ctx.instance_id,
-                ctx.context_id,
-            ):
-                raise PermissionError(
-                    "Prepared Shell session belongs to another Context"
-                )
-            if (
-                self._execution_environment(
-                    ShellInvocationExecutionKind.PERSISTENT_SESSION, current
-                )
-                != environment
-            ):
-                raise PermissionError("Prepared Shell principal has changed")
-            task_dotenv = (
-                await task_environment.capture(
-                    current,
-                    requirements=requirements,
-                    ownership=ownership,
-                    refusal_aliases=aliases,
-                )
-                if task_environment is not None
-                else CapturedTaskDotenv(job_text=None, task_text=None)
+                if with_task_environment
+                else None
             )
-            async with current.authorized_execution(
-                requirements,
-                ownership=ownership,
-                refusal_aliases=aliases,
-                verify=(target,),
-            ) as plan:
-                directory.require_current()
-                if task_environment is not None:
-                    task_environment.require_current()
-                async with self._sessions_lock:
-                    opened = self._sessions.get(request.connect_id)
-                    # A concurrent first command of this Context opened it
-                    # while this one waited for the lock.
-                    joined = (
-                        session is None
-                        and opened is not None
-                        and isinstance(owner, AgentShellLaunchOwner)
-                        and opened.context_owner is None
-                        and opened.context_id == str(current.context_id)
-                    )
-                    if opened is not session and not joined:
-                        raise PermissionError(
-                            "Prepared Shell session has been replaced"
-                        )
-                    self._reject_released_session(request.connect_id, current)
-                    if opened is not None:
-                        await self._reject_revoked_profile(
-                            request.connect_id, filesystem_plan=plan
-                        )
-                    else:
-                        if before_open is not None:
-                            await before_open()
-                        await self._open_shell_session(
-                            request.connect_id,
-                            str(current.context_id),
-                            Path(target.canonical_path),
-                            current.shared_dir,
-                            owner,
-                            current.process_boundary,
-                            plan.profile,
-                            current.network_egress,
-                            current.task_session_controlled_routes,
-                            filesystem_plan=plan,
-                            launch_directory=directory,
-                            task_dotenv=task_dotenv,
-                            initial_operation_id=initial_operation_id,
-                        )
-
-        def close() -> None:
-            if task_environment is not None:
-                task_environment.close()
-            directory.close()
-            target.close()
-
-        return PreparedPersistentShellSession(
-            launch=launch,
-            requirements=requirements,
-            ownership=ownership,
-            refusal_aliases=aliases,
-            close=close,
+            held.pop_all()
+        cwd = admission.requirement
+        asked = environment(principal, target.canonical_path)
+        # A shell session is the Context's own; a sudo or external command is not.
+        owned = asked if kind is ShellInvocationExecutionKind.PERSISTENT_SESSION else ()
+        sources = () if task_environment is None else task_environment.requirements
+        aliases = () if task_environment is None else task_environment.refusal_aliases
+        return _ShellLaunch(
+            target=target,
+            directory=directory,
+            task_environment=task_environment,
+            requirements=(*asked, cwd, *sources),
+            ownership=(*ctx.filesystem_ownership, *owned),
+            refusal_aliases=tuple(
+                dict.fromkeys(((cwd, admission.refusal_aliases), *aliases))
+            ),
+            require_principal=require_principal,
         )
+
+    async def _join_or_open(
+        self,
+        session_id: str,
+        launch: _ShellLaunch,
+        ctx: ShellLaunchContext,
+        owner: ShellLaunchOwner,
+        *,
+        before_open: ShellReleaseFence | None = None,
+        initial_operation_id: OperationId | None = None,
+    ) -> _ShellSession:
+        """The live session of this identity, started if nothing holds it yet.
+
+        The bash process starts here and not at the first command, so its
+        lifetime has a Host owner before anything runs in it.
+        """
+
+        async with launch.admitted(ctx) as (plan, dotenv), self._sessions_lock:
+            self._reject_released_session(session_id, ctx)
+            session = self._grant_session_holder(session_id, ctx)
+            if session is not None:
+                await self._reject_revoked_profile(session, filesystem_plan=plan)
+                return session
+            if before_open is not None:
+                await before_open()
+            workdir = Path(launch.target.canonical_path)
+            shell = await self._open_shell_session_port(
+                workdir=workdir,
+                shared_dir=ctx.shared_dir,
+                context_id=ctx.context_id,
+                owner=owner,
+                process_boundary=ctx.process_boundary,
+                sandbox_profile=plan.profile,
+                filesystem_plan=plan,
+                launch_directory=launch.directory,
+                task_dotenv=dotenv,
+                process_registry=self._process_registry,
+                network_egress=ctx.network_egress,
+                task_session_controlled_routes=ctx.task_session_controlled_routes,
+                initial_operation_id=initial_operation_id,
+            )
+            session = self._sessions[session_id] = _ShellSession(
+                session_id=session_id,
+                context_id=str(ctx.context_id),
+                workdir=workdir,
+                process_boundary=ctx.process_boundary,
+                sandbox_profile=plan.profile,
+                filesystem_plan=plan,
+                shell=shell,
+                context_owner=owner
+                if not isinstance(owner, AgentShellLaunchOwner)
+                else None,
+            )
+            return session
 
     async def run_subscription_spawn(
         self,
@@ -2791,43 +2701,34 @@ class ShellDriver(ResourceDriver):
         authorize_open: Callable[[], Awaitable[ResolvedSecretArguments | None]],
         stdout_limit: int | None = None,
     ) -> SubscriptionShellOutcome:
-        self._validate_session_command(call.command)
+        """Run one App command in a session of its own, which ends with it."""
+
+        request = ShellInvocationArguments(**dict(call), session_id=identity.session_id)
+        _require_runnable(request)
         if identity.command != call.command:
             raise PermissionError("Spawn arguments differ from the recorded invocation")
-        env = self._coerce_env(dict(call.env))
-        require_caller_environment_names(
-            dict.fromkeys(env, ""), source="shell invocation environment"
-        )
         resolved: ResolvedSecretArguments | None = None
 
         async def before_open() -> None:
             nonlocal resolved
             resolved = await authorize_open()
 
-        prepared = await self.prepare_persistent_session(
+        launch = await self._prepare_session_launch(
             PreparedShellSession(connect_id=identity.session_id),
             ctx,
-            owner,
-            before_open=before_open,
-            initial_operation_id=operation_id,
-            invocation_requirements=(
-                _session_write_requirement(ctx, identity.session_id),
-            ),
+            more=(_session_write_requirement(ctx, identity.session_id),),
         )
-        session = None
+        session: _ShellSession | None = None
         completion: HandleCompletion | None = None
-
-        async def capture(outcome: HandleCompletion) -> None:
-            nonlocal completion
-            completion = outcome
-
         try:
-            await prepared.launch(ctx)
-            session = self._sessions[identity.session_id]
-            if session.context_owner != owner:
-                raise PermissionError(
-                    "Prepared Shell receiver belongs to another invocation"
-                )
+            session = await self._join_or_open(
+                identity.session_id,
+                launch,
+                ctx,
+                owner,
+                before_open=before_open,
+                initial_operation_id=operation_id,
+            )
             if stdout_limit is not None:
                 if not isinstance(session.shell, BoundedShellCapture):
                     raise OperationRefused(
@@ -2835,37 +2736,33 @@ class ShellDriver(ResourceDriver):
                     )
                 session.shell.bound_output(stdout_limit)
             with bound_secret_arguments(resolved):
-                invocation, secrets = await self._launch_persistent_invocation(
-                    session.shell,
-                    identity=identity,
-                    operation_id=operation_id,
-                    timeout=call.timeout,
-                    env=env,
-                    stdin=call.input,
-                    network_egress=ctx.network_egress,
-                    before_release=None,
+                running = await self._start_in_session(
+                    session, request, operation_id, ctx.network_egress
                 )
-            self._invocations[identity.invocation_id] = _LiveShellInvocation(
-                ctx.context_id, invocation, secrets
-            )
-            await self._record_shell_outcome(
-                invocation.completion,
-                complete=capture,
-                operation_id=operation_id,
-                identity=identity,
-                injected_secrets=secrets,
-                askable=False,
-                timeout_seconds=None if call.timeout is None else float(call.timeout),
-            )
-        finally:
-            self._invocations.pop(identity.invocation_id, None)
             try:
-                try:
-                    prepared.close()
-                finally:
-                    if session is not None:
-                        with CancelScope(shield=True):
-                            await session.close()
+                ended = await self._command_result(
+                    running, lambda: self._finished_in_session(running)
+                )
+            except HandleWorkFailed as failure:
+                completion = HandleCompletionWithError(
+                    operation_id=operation_id,
+                    identity=identity,
+                    operation="shell.invocation",
+                    status=failure.outcome,
+                    error=failure.error,
+                )
+            else:
+                completion = HandleCompletionWithResult(
+                    operation_id=operation_id,
+                    identity=identity,
+                    operation="shell.invocation",
+                    result=SyscallResult(value=ended.value),
+                )
+        finally:
+            launch.close()
+            try:
+                with CancelScope(shield=True):
+                    await self._close_shell_session(identity.session_id)
             except Exception as error:
                 if completion is None:
                     raise ShellReceiverReleaseUncertain(
@@ -2875,8 +2772,7 @@ class ShellDriver(ResourceDriver):
                     "Shell receiver release failed after completion; operation_id={}",
                     operation_id,
                 )
-        if completion is None:
-            raise RuntimeError("The Context's Shell invocation has no outcome")
+        invocation = None if running.placed is None else running.placed[1]
         return SubscriptionShellOutcome(
             completion=completion,
             execution=invocation.execution_interval()
@@ -2884,375 +2780,34 @@ class ShellDriver(ResourceDriver):
             else None,
         )
 
-    async def _prepare_resource(
-        self, arguments: JsonObject, ctx: StepKernelCtx, *, operation: str
-    ) -> PreparedEffectPort:
-        invocation_call = operation in {
-            "invocation_cancel",
-            "invocation_history",
-            "invocation_observe",
-        }
-        execution_claim: (
-            tuple[ShellInvocationExecutionKind, ShellInvocationExecutionBoundary] | None
-        ) = None
-        if invocation_call:
-            request, execution_claim = _prepared_invocation_call(arguments)
-        else:
-            request = PreparedShellResource.model_validate(arguments)
-        session = self._sessions.get(request.session_id)
-        if session is None and ctx.run_id is None:
-            holder = self._session_holder(request.session_id, ctx, operation)
-            if holder is not None:
-                return await holder._prepare_resource(
-                    arguments, ctx, operation=operation
-                )
-        record_identity = None
-        history_proof = None
-        if invocation_call:
-            operations = require_run_owned_operations(ctx)
-            record = operations.handle_operation_record(
-                OperationId(request.operation_id)
-            )
-            if record is None or record.context_id != ctx.context_id:
-                raise PermissionError("Shell invocation belongs to another Context")
-            if not isinstance(record.request.arguments, dict):
-                raise PermissionError("Shell invocation has no canonical identity")
-            record_identity = ShellInvocationIdentity.model_validate(
-                record.request.arguments.get("identity")
-            )
-            claimed_kind = record_identity.execution_kind
-            claimed_boundary = record_identity.execution_boundary
-            if execution_claim is not None:
-                claimed_kind, claimed_boundary = execution_claim
-            if (
-                record_identity.invocation_id,
-                record_identity.session_id,
-                record_identity.execution_kind,
-                record_identity.execution_boundary,
-            ) != (
-                request.invocation_id,
-                request.session_id,
-                claimed_kind,
-                claimed_boundary,
-            ):
-                raise PermissionError("Shell invocation identity does not match")
-            resource_kind = "shell_invocation"
-            resource_identity = request.operation_id
-        else:
-            if request.session_id.startswith("event-"):
-                raise PermissionError("A subscription receiver belongs to its firing")
-            self._require_not_closed(request.session_id, ctx)
-            if operation == "session_history" and session is None:
-                for candidate in require_run_owned_operations(
-                    ctx
-                ).handle_operation_records():
-                    if candidate.context_id != ctx.context_id or not isinstance(
-                        candidate.request.arguments, dict
-                    ):
-                        continue
-                    identity = candidate.request.arguments.get("identity")
-                    if (
-                        isinstance(identity, dict)
-                        and identity.get("kind") == "shell_invocation"
-                        and identity.get("session_id") == request.session_id
-                    ):
-                        history_proof = (
-                            candidate.operation_id,
-                            ShellInvocationIdentity.model_validate(identity),
-                        )
-                        break
-            if not request.session_id or (
-                history_proof is None
-                and (
-                    session is None
-                    or not self.shell_session_is_owned(
-                        context_id=ctx.context_id, session_id=request.session_id
-                    )
-                )
-            ):
-                raise PermissionError(
-                    "Shell session has no owning live or canonical record"
-                )
-            resource_kind = "shell_session"
-            resource_identity = request.session_id
-        requirement = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=ctx.context_id,
-                resource_kind=resource_kind,
-                resource_identity=resource_identity,
-            ),
-            level=PermissionLevel.READ_WRITE
-            if operation in {"invocation_cancel", "close"}
-            else PermissionLevel.READ,
-        )
-
-        # The existing canonical operation/session records establish ownership;
-        # explicit NONE is still evaluated by the sole current resolver.
-        async def execute(
-            frozen: PreparedShellResource, current: StepKernelCtx
-        ) -> JsonValue:
-            if (current.instance_id, current.context_id, current.run_id) != (
-                ctx.instance_id,
-                ctx.context_id,
-                ctx.run_id,
-            ):
-                raise PermissionError("Prepared Shell resource belongs to another Run")
-            if (
-                frozen.session_id
-                and session is not None
-                and self._sessions.get(frozen.session_id) is not session
-            ):
-                raise PermissionError("Prepared Shell session has been replaced")
-            if history_proof is not None:
-                proof = require_run_owned_operations(current).handle_operation_record(
-                    history_proof[0]
-                )
-                if (
-                    proof is None
-                    or proof.context_id != current.context_id
-                    or not isinstance(proof.request.arguments, dict)
-                    or ShellInvocationIdentity.model_validate(
-                        proof.request.arguments.get("identity")
-                    )
-                    != history_proof[1]
-                ):
-                    raise PermissionError("Prepared Shell history source has changed")
-            if record_identity is not None:
-                live = require_run_owned_operations(current).handle_operation_record(
-                    OperationId(frozen.operation_id)
-                )
-                if (
-                    live is None
-                    or live.context_id != current.context_id
-                    or not isinstance(live.request.arguments, dict)
-                    or ShellInvocationIdentity.model_validate(
-                        live.request.arguments.get("identity")
-                    )
-                    != record_identity
-                ):
-                    raise PermissionError("Prepared Shell invocation has been replaced")
-            async with current.authorized_execution(
-                (requirement,), ownership=(requirement,)
-            ):
-                handler = {
-                    "invocation_cancel": self.shell_invocation_cancel,
-                    "invocation_history": self.shell_invocation_history,
-                    "invocation_observe": self.shell_invocation_observe,
-                    "session_history": self.shell_session_history,
-                    "close": self.shell_close,
-                }[operation]
-                return _JSON_OBJECT_ADAPTER.validate_python(
-                    await handler(frozen.model_dump(mode="json"), current)
-                )
-
-        return PreparedEffect(
-            provider_input=request,
-            _execute=execute,
-            requirements=(requirement,),
-            ownership=(requirement,),
-        )
-
-    def _session_holder(
-        self, session_id: str, ctx: StepKernelCtx, operation: str
-    ) -> "ShellDriver | None":
-        """The driver an earlier view of this Context opened the session on.
-
-        A CodeRun's call reads the Context's current configuration, so a
-        session an earlier call opened may belong to the driver of a view built
-        before that configuration changed.
-        """
-
-        operations = require_run_owned_operations(ctx)
-        if not session_id or not isinstance(
-            operations, ContextExecutionRegistrarSource
-        ):
-            return None
-        return next(
-            (
-                registrar
-                for registrar in operations.acquired_execution_registrars(
-                    f"shell.{operation}"
-                )
-                if isinstance(registrar, ShellDriver)
-                and registrar is not self
-                and registrar.shell_session_is_owned(
-                    context_id=ctx.context_id, session_id=session_id
-                )
-            ),
-            None,
-        )
-
-    async def prepare_invocation_cancel(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare_resource(
-            arguments, ctx, operation="invocation_cancel"
-        )
-
-    async def prepare_invocation_history(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare_resource(
-            arguments, ctx, operation="invocation_history"
-        )
-
-    async def prepare_invocation_observe(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare_resource(
-            arguments, ctx, operation="invocation_observe"
-        )
-
-    async def prepare_session_history(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare_resource(arguments, ctx, operation="session_history")
-
-    async def prepare_close(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare_resource(arguments, ctx, operation="close")
-
-    async def shell_new_session(
-        self,
-        args: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        await self.open(args, ctx)
-        session_id = str(args.get("connect_id") or "")
-        if not session_id:
-            raise RuntimeError(
-                "ShellDriver.shell_new_session: connect_id is required for shell.new_session"
-            )
-        return {"session_id": session_id}
-
-    async def _open_shell_session(
-        self,
-        session_id: str,
-        context_id: str,
-        workdir: Path,
-        shared_dir: Path | None,
-        owner: ShellLaunchOwner,
-        process_boundary: ResolvedProcessBoundary,
-        sandbox_profile: SandboxProfile,
-        network_egress: NetworkEgressPort | None,
-        task_session_controlled_routes: tuple[TaskSessionControlledEgressRoute, ...],
-        *,
-        filesystem_plan: ExecutionFilesystemPlan,
-        launch_directory: FilesystemDirectoryPort,
-        task_dotenv: CapturedTaskDotenv,
-        initial_operation_id: OperationId | None,
-    ) -> None:
-        """Start an isolated bash process for *session_id* and return a driver fd.
-
-        The bash subprocess is started eagerly (not lazily) so that kernel-side
-        ownership of the process lifetime is established before any sandbox-side
-        run() call arrives.
-        """
-        shell = await self._open_shell_session_port(
-            workdir=workdir,
-            shared_dir=shared_dir,
-            context_id=ContextId(context_id),
-            owner=owner,
-            process_boundary=process_boundary,
-            sandbox_profile=sandbox_profile,
-            filesystem_plan=filesystem_plan,
-            launch_directory=launch_directory,
-            task_dotenv=task_dotenv,
-            process_registry=self._process_registry,
-            network_egress=network_egress,
-            task_session_controlled_routes=task_session_controlled_routes,
-            initial_operation_id=initial_operation_id,
-        )
-
-        async def _release_driver_session() -> None:
-            await self._close_shell_session(session_id)
-
-        self._sessions[session_id] = _ShellSession(
-            session_id=session_id,
-            context_id=context_id,
-            workdir=workdir,
-            shared_dir=shared_dir,
-            process_boundary=process_boundary,
-            sandbox_profile=sandbox_profile,
-            filesystem_plan=filesystem_plan,
-            shell=shell,
-            last_known_cwd=os.path.realpath(str(workdir)),
-            release_driver_session=_release_driver_session,
-            context_owner=owner
-            if not isinstance(owner, AgentShellLaunchOwner)
-            else None,
-        )
-
-    async def open(self, args: dict[str, Any], ctx: StepKernelCtx) -> FDResource:
-        arguments = _JSON_OBJECT_ADAPTER.validate_python(args)
-        if not arguments.get("connect_id"):
-            arguments["connect_id"] = uuid.uuid4().hex
-        prepared = await self.prepare_new_session(arguments, ctx)
-        try:
-            await prepared.invoke(ctx)
-        finally:
-            prepared.close()
-        return self._new_shell_resource(
-            str(arguments["connect_id"]), context_id=ctx.context_id
-        )
-
-    def _new_shell_resource(self, session_id: str, *, context_id: str) -> ShellResource:
-        async def _close_session() -> None:
-            await self._close_shell_session(session_id)
-
-        async def _release_shared() -> None:
-            await self._release_shared_session(
-                context_id=context_id, session_id=session_id
-            )
-
-        return ShellResource(
-            session_id=session_id,
-            close_session=_close_session,
-            release_shared=_release_shared,
-        )
-
-    async def _release_shared_session(self, context_id: str, session_id: str) -> None:
-        session = self._sessions.get(session_id)
-        if session is None or session.context_id != context_id:
-            raise RuntimeError(
-                "ShellDriver._release_shared_session: Task does not own session; "
-                f"context_id={context_id!r}, session_id={session_id!r}"
-            )
-        await self._close_shell_session(session_id)
-
     async def _close_shell_session(self, session_id: str) -> None:
         async with self._sessions_lock:
             session = self._sessions.get(session_id)
-            if session is None or session.context_owner is None:
-                self._released_sessions.setdefault(
-                    session_id, "" if session is None else session.context_id
-                )
             if session is not None:
-                await session.shell.stop()
-                self._sessions.pop(session_id)
+                await self._end_session(session)
+
+    async def _end_session(self, session: _ShellSession) -> None:
+        """Stop one session for good; the caller holds ``_sessions_lock``."""
+
+        if session.context_owner is None:
+            self._released_sessions.setdefault(session.session_id, session.context_id)
+        await session.shell.stop()
+        self._sessions.pop(session.session_id, None)
 
     async def _reject_revoked_profile(
         self,
-        session_id: str,
+        session: _ShellSession,
         *,
         filesystem_plan: ExecutionFilesystemPlan,
     ) -> None:
         """Spend a session identity whose filesystem profile no longer applies.
 
-        Committed File permission facts change the effective
-        profile carried by the next request. Comparing it here is what makes a
-        revoked workspace unreachable without any component watching a
-        revision.
-
-        Callers already hold ``_sessions_lock``.
+        Committed File permission facts change the effective profile carried by
+        the next request. Comparing it here is what makes a revoked workspace
+        unreachable without any component watching a revision.
         """
 
         profile = filesystem_plan.profile
-        session = self._sessions.get(session_id)
-        if session is None:
-            return
         same_placement = (
             session.filesystem_plan.sources.bindings == filesystem_plan.sources.bindings
             and session.filesystem_plan.bindings == filesystem_plan.bindings
@@ -3275,12 +2830,10 @@ class ShellDriver(ResourceDriver):
         )
         if not same_placement:
             changed_fields = (*changed_fields, "filesystem_placement")
-        self._released_sessions.setdefault(session_id, session.context_id)
-        await session.shell.stop()
-        self._sessions.pop(session_id)
+        await self._end_session(session)
         raise RuntimeError(
             "[ShellDriver] session filesystem profile was revoked: "
-            f"session_id={session_id!r}, context_id={session.context_id!r}, "
+            f"session_id={session.session_id!r}, context_id={session.context_id!r}, "
             f"started_profile={session.sandbox_profile.profile_id!r}, "
             f"changed_fields={changed_fields!r}; the Task "
             "filesystem or permission profile changed after this session "
@@ -3300,1161 +2853,392 @@ class ShellDriver(ResourceDriver):
             "create a new session"
         )
 
-    async def _resolve_identity_resource(
-        self,
-        ctx: StepKernelCtx,
-        *,
-        session_id: str,
-        workdir: str = "",
-    ) -> ShellResource:
-        if not session_id:
-            raise ValueError("shell operation: session_id is required")
-        prepared = await self.prepare_new_session(
-            {"connect_id": session_id, "workdir": workdir or None}, ctx
-        )
-        try:
-            await prepared.invoke(ctx)
-        finally:
-            prepared.close()
-        session = self._sessions[session_id]
-        if ctx.network_egress is not None:
-            session.shell.refresh_network_egress(ctx.network_egress)
-        return self._new_shell_resource(session_id, context_id=ctx.context_id)
+    # ── Calls on what is open or was run ──────────────────────────────────────
 
-    async def shell_spawn(
-        self, data: dict[str, object], ctx: StepKernelCtx
-    ) -> dict[str, object]:
-        prepared = await self.prepare_spawn(
-            _JSON_OBJECT_ADAPTER.validate_python(data), ctx
-        )
-        try:
-            return _JSON_OBJECT_ADAPTER.validate_python(await prepared.invoke(ctx))
-        finally:
-            prepared.close()
+    def _holder(
+        self, ctx: StepKernelCtx, operation: str, holds: "Callable[[ShellDriver], bool]"
+    ) -> "ShellDriver":
+        """The driver of this Context that holds the session or the command.
 
-    async def shell_sudo(
-        self, data: dict[str, object], ctx: StepKernelCtx
-    ) -> dict[str, object]:
-        prepared = await self.prepare_sudo(
-            _JSON_OBJECT_ADAPTER.validate_python(data), ctx
-        )
-        try:
-            return _JSON_OBJECT_ADAPTER.validate_python(await prepared.invoke(ctx))
-        finally:
-            prepared.close()
+        A CodeRun's call reads the Context's current configuration, so what an
+        earlier call opened may belong to the driver of a view built before
+        that configuration changed.
+        """
 
-    async def shell_external(
-        self, data: dict[str, object], ctx: StepKernelCtx
-    ) -> dict[str, object]:
-        prepared = await self.prepare_external(
-            _JSON_OBJECT_ADAPTER.validate_python(data), ctx
-        )
-        try:
-            return _JSON_OBJECT_ADAPTER.validate_python(await prepared.invoke(ctx))
-        finally:
-            prepared.close()
-
-    async def _submit_one_shot_shell_operation(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-        *,
-        execution_kind: ShellInvocationExecutionKind,
-        launch_intent: _ShellLaunchLease,
-    ) -> dict[str, object]:
-        operation = execution_kind.value
-        raw_command = data.get("command")
-        if (
-            not isinstance(raw_command, list)
-            or not raw_command
-            or not all(isinstance(part, str) and part for part in raw_command)
-        ):
-            raise TypeError(f"shell.{operation}: command must be a non-empty argv list")
-        command = tuple(str(part) for part in raw_command)
-        raw_timeout = data.get("timeout")
-        if raw_timeout is not None and not isinstance(raw_timeout, int):
-            raise TypeError(f"shell.{operation}: timeout must be an integer or null")
-        timeout = _normalize_invocation_timeout(
-            raw_timeout,
-            operation=f"shell.{operation}",
-        )
-        _normalize_justification(
-            data.get("justification"),
-            operation=f"shell.{operation}",
-        )
-        raw_cwd = data.get("cwd")
-        if raw_cwd is not None and (
-            not isinstance(raw_cwd, str) or not Path(raw_cwd).is_absolute()
-        ):
-            raise ValueError(f"shell.{operation}: cwd must be an absolute path or null")
-        cwd = Path(str(raw_cwd or ctx.workdir or ".")).resolve()
-        env = self._coerce_env(data.get("env"))
-        stdin = self._agent_input_body(data)
-        invocation_id = str(data.get("invocation_id") or uuid.uuid4().hex)
-        operation_id = OperationId(f"handle:shell:{ctx.context_id}:{invocation_id}")
-        identity = ShellInvocationIdentity(
-            invocation_id=invocation_id,
-            command=command,
-            execution_kind=execution_kind,
-            execution_boundary=(
-                ShellInvocationExecutionBoundary.HOST
-                if execution_kind is ShellInvocationExecutionKind.EXTERNAL
-                else ShellInvocationExecutionBoundary.TASK_SANDBOX
+        operations = require_run_owned_operations(ctx)
+        if holds(self) or not isinstance(operations, ContextExecutionRegistrarSource):
+            return self
+        return next(
+            (
+                registrar
+                for registrar in operations.acquired_execution_registrars(operation)
+                if isinstance(registrar, ShellDriver) and holds(registrar)
             ),
+            self,
         )
-        operations = require_run_owned_operations(ctx)
-        invocation = _OneShotInvocation(
-            invocation_id=invocation_id,
-            future=asyncio.get_running_loop().create_future(),
-        )
-        self._invocations[invocation_id] = _LiveShellInvocation(
-            ContextId(str(ctx.context_id)), invocation
-        )
-        await operations.submit_handle_operation(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation="shell.invocation",
-                timeout_seconds=None if timeout is None else float(timeout),
-            )
-        )
-        launch_intent.transferred = True
-        try:
-            self._completions.schedule(
-                operation_id,
-                lambda: self._complete_one_shot_operation(
-                    invocation=invocation,
-                    operations=operations,
-                    operation_id=operation_id,
-                    identity=identity,
-                    command=command,
-                    cwd=cwd,
-                    timeout=timeout,
-                    env=env,
-                    stdin=stdin,
-                    execution_kind=execution_kind,
-                    ctx=ctx,
-                    launch_intent=launch_intent,
-                ),
-                run_id=ctx.run_id,
-                context_id=ContextId(str(ctx.context_id)),
-                on_finished=launch_intent.release,
-                settlement=CompletionSettlement(
-                    operations=operations,
-                    identity=identity,
-                    operation="shell.invocation",
-                ),
-            )
-        except BaseException:
-            launch_intent.release()
-            raise
-        return {
-            "invocation_id": invocation_id,
-            "operation_id": str(operation_id),
-            "command": list(command),
-        }
-
-    async def _complete_one_shot_operation(
-        self,
-        *,
-        invocation: _OneShotInvocation,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: ShellInvocationIdentity,
-        command: tuple[str, ...],
-        cwd: Path,
-        timeout: int | None,
-        env: dict[str, str | OpaqueSecretRef | dict[str, object]],
-        stdin: str | OpaqueSecretRef | dict[str, object] | None,
-        execution_kind: ShellInvocationExecutionKind,
-        ctx: StepKernelCtx,
-        launch_intent: _ShellLaunchLease,
-    ) -> None:
-        try:
-            injected_secrets: frozenset[str] = frozenset()
-            process_boundary: ResolvedProcessBoundary | None = None
-            writable_roots: tuple[str, ...] = ()
-            sandbox_profile: SandboxProfile | None = None
-            network: tuple[PermissionRefusal, ...] = ()
-            try:
-                if invocation.cancel_requested:
-                    invocation.future.cancel()
-                else:
-                    task_dotenv = (
-                        await launch_intent.task_environment.capture(
-                            ctx,
-                            requirements=launch_intent.requirements,
-                            ownership=launch_intent.ownership,
-                            refusal_aliases=launch_intent.refusal_aliases,
-                        )
-                        if launch_intent.task_environment is not None
-                        else CapturedTaskDotenv(job_text=None, task_text=None)
-                    )
-                    async with ctx.authorized_execution(
-                        launch_intent.requirements,
-                        ownership=launch_intent.ownership,
-                        refusal_aliases=launch_intent.refusal_aliases,
-                        verify=(launch_intent.target,),
-                    ) as plan:
-                        launch_intent.recheck(ctx)
-                        resolved_env, stdin_text, injected_secrets = (
-                            self._resolve_secret_injection(
-                                env=env,
-                                stdin=stdin,
-                                op=f"shell.{execution_kind.value}",
-                            )
-                        )
-                        self._invocations[identity.invocation_id] = (
-                            _LiveShellInvocation(
-                                ContextId(str(ctx.context_id)),
-                                invocation,
-                                injected_secrets,
-                            )
-                        )
-                        combined_environment = resolved_env or {}
-                        port = (
-                            self._open_task_shell_process_port
-                            if execution_kind is ShellInvocationExecutionKind.SUDO
-                            else self._open_external_shell_process_port
-                        )
-                        if port is None:
-                            raise RuntimeError(
-                                f"shell.{execution_kind.value}: runtime process port is unavailable"
-                            )
-                        process = await port(
-                            command=command,
-                            workdir=Path(ctx.workdir)
-                            if ctx.workdir is not None
-                            else cwd,
-                            cwd=cwd,
-                            context_id=ctx.context_id,
-                            run_id=ctx.run_id,
-                            process_boundary=ctx.process_boundary,
-                            sandbox_profile=plan.profile,
-                            filesystem_plan=plan,
-                            launch_directory=launch_intent.directory,
-                            task_dotenv=task_dotenv,
-                            shared_dir=ctx.shared_dir,
-                            network_egress=ctx.network_egress,
-                            task_session_controlled_routes=ctx.task_session_controlled_routes,
-                            environment=combined_environment,
-                            operation_id=str(operation_id),
-                        )
-                    invocation.process = process
-                    process_boundary = (
-                        ctx.process_boundary
-                        if execution_kind is ShellInvocationExecutionKind.SUDO
-                        else None
-                    )
-                    if process_boundary is not None:
-                        sandbox_profile = ctx.effective_sandbox_profile
-                        process_home = ctx.effective_sandbox_profile.process_home
-                        writable_roots = tuple(
-                            sorted(
-                                {
-                                    os.path.realpath(str(ctx.workdir or cwd)),
-                                    *ctx.effective_sandbox_profile.file_write_roots,
-                                    *(
-                                        ()
-                                        if process_home is None
-                                        else (process_home.host_home,)
-                                    ),
-                                }
-                            )
-                        )
-                    result = await process.result(
-                        stdin_text=stdin_text,
-                        timeout=None if timeout is None else float(timeout),
-                        operation_id=str(operation_id),
-                    )
-                    network = process.network_refusals
-                    if invocation.cancel_requested:
-                        # The cancel killed this process and waited for its exit,
-                        # so the result it produced is the cancellation's, not
-                        # the command's own completion.
-                        invocation.future.cancel()
-                    else:
-                        invocation.future.set_result(result)
-            except asyncio.CancelledError:
-                if not invocation.future.done():
-                    invocation.future.cancel()
-                # This coroutine *is* the completion task, so a cancellation it was
-                # itself asked for means its Job or owner is going away: recording
-                # an outcome below would command exactly the actor the caller
-                # cancelled this task to stop commanding.
-                if this_completion_was_cancelled():
-                    raise
-            except Exception as error:
-                if not invocation.future.done():
-                    invocation.future.set_exception(error)
-            await self._record_shell_outcome(
-                invocation.future,
-                complete=operations.complete_handle_operation,
-                operation_id=operation_id,
-                identity=identity,
-                injected_secrets=injected_secrets,
-                network=network if invocation.process is not None else (),
-                process_boundary=process_boundary,
-                writable_roots=writable_roots,
-                sandbox_profile=sandbox_profile,
-                cwd=str(cwd),
-                # An OS error alone does not prove a canonical File target.
-                # Requestability requires the held filesystem identity artifact.
-                askable=False,
-                timeout_seconds=None if timeout is None else float(timeout),
-            )
-        finally:
-            launch_intent.release()
-            self._invocations.pop(identity.invocation_id, None)
-
-    async def shell_invocation_observe(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        """Read a running invocation's partial output without waiting or consuming it.
-
-        Non-blocking, non-consuming counterpart to ``shell_invocation_get``.
-        A settled invocation reads only the output retained in its Operation.
-        Both streams are read as they stand, for a session invocation and a
-        sessionless one alike. Idempotent, so a repeated observation remains
-        safe even when the live invocation is already gone.
-        """
-        session_id = str(data.get("session_id") or "")
-        invocation_id = str(data.get("invocation_id") or "")
-        if not invocation_id:
-            raise ValueError("shell.invocation_observe: invocation_id is required")
-        str(getattr(ctx, "run_id", "") or "")
-        operations = require_run_owned_operations(ctx)
-        record = operations.handle_operation_record(
-            OperationId(str(data.get("operation_id") or ""))
-        )
-        if record is None or record.context_id != ctx.context_id:
-            raise RuntimeError("shell.invocation_observe: operation access denied")
-        arguments = record.request.arguments
-        identity = arguments.get("identity") if isinstance(arguments, dict) else None
-        if not isinstance(identity, dict) or (
-            identity.get("invocation_id"),
-            identity.get("session_id", ""),
-        ) != (invocation_id, session_id):
-            raise RuntimeError("shell.invocation_observe: operation identity mismatch")
-        if not session_id or record.phase is OperationPhase.SETTLED:
-            return self._observe_snapshot(invocation_id, record)
-        self._require_held_session(session_id, ctx)
-        async with self._sessions_lock:
-            return self._observe_snapshot(invocation_id, record)
-
-    async def shell_invocation_cancel(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        """End one invocation, and nothing else its session holds.
-
-        A session invocation is ended by its session: taken out of the queue,
-        or its process group killed. The session, its state and the invocations
-        queued behind it are not touched, and one running inside the session's
-        own bash is refused rather than ended by closing the session.
-        """
-        operation_id = OperationId(str(data.get("operation_id") or ""))
-        session_id = str(data.get("session_id") or "")
-        invocation_id = str(data.get("invocation_id") or "")
-        if not operation_id or not invocation_id:
-            raise OperationRefused(
-                "shell.invocation_cancel: it needs the invocation to cancel.",
-                details={
-                    "operation_id": str(operation_id),
-                    "session_id": session_id,
-                    "invocation_id": invocation_id,
-                },
-            )
-        str(ctx.run_id or "")
-        operations = require_run_owned_operations(ctx)
-        record = operations.handle_operation_record(operation_id)
-        if record is None or record.context_id != ctx.context_id:
-            raise RuntimeError(
-                "ShellDriver.shell_invocation_cancel: operation access denied; "
-                f"operation_id={operation_id!r} context_id={ctx.context_id!r}"
-            )
-        if record.result is not None or record.error is not None:
-            return {"cancelled": False, "invocation_id": invocation_id}
-        live = self._invocations.get(invocation_id)
-        invocation = None if live is None else live.invocation
-        if invocation is None or invocation.completion.done():
-            return {"cancelled": False, "invocation_id": invocation_id}
-        if session_id:
-            shell = self._require_held_session(session_id, ctx).shell
-            outcome = await shell.cancel_invocation(invocation.invocation_id)
-            if outcome is ShellCancelOutcome.RUNS_IN_SESSION_SHELL:
-                raise ShellInvocationRunsInSessionShell(
-                    "shell.invocation_cancel: the invocation runs in the "
-                    f"session's own bash; session_id={session_id!r} "
-                    f"invocation_id={invocation_id!r}"
-                )
-            return {
-                "cancelled": outcome is ShellCancelOutcome.CANCELLED,
-                "invocation_id": invocation_id,
-            }
-        await self._cancel_live_invocation(invocation)
-        return {"cancelled": True, "invocation_id": invocation_id}
 
     @staticmethod
-    async def _cancel_live_invocation(invocation: ShellInvocationPort) -> None:
-        """Stop one live invocation, whatever shape its handle has.
+    def _prepared_call[Call: BaseModel](
+        call: Call,
+        ctx: StepKernelCtx,
+        execute: Callable[[Call, StepKernelCtx], Awaitable[JsonValue]],
+        *,
+        resource_kind: str,
+        resource_identity: str,
+        level: PermissionLevel,
+    ) -> PreparedEffectPort:
+        # What the driver's table and the recorded rows hold proves ownership;
+        # an explicit NONE is still judged by the one check of the call.
+        requirement = PermissionRequirement(
+            object=RuntimeResourcePermissionObject(
+                instance_id=ctx.instance_id,
+                context_id=ctx.context_id,
+                resource_kind=resource_kind,
+                resource_identity=resource_identity,
+            ),
+            level=level,
+        )
+        return PreparedEffect(
+            provider_input=call,
+            _execute=execute,
+            requirements=(requirement,),
+            ownership=(requirement,),
+        )
 
-        A one-shot invocation owns a process it must terminate as well as a
-        future, and states that by satisfying `CancellableShellInvocation`; a
-        session-spawned handle owns only the future. This is the one place
-        that difference is read, so a Job release and the Agent's own
-        `cancel()` stop an invocation the same way.
+    def _prepared_command_call(
+        self,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+        operation: str,
+        execute: "Callable[[ShellDriver, ShellInvocationCall, StepKernelCtx], Awaitable[JsonValue]]",
+        level: PermissionLevel = PermissionLevel.READ,
+    ) -> PreparedEffectPort:
+        call = _call_of_a_handle(ShellInvocationCall, arguments)
+        _command_record(ctx, call.operation_id)
+        holder = self._holder(
+            ctx, operation, lambda driver: call.operation_id in driver._running
+        )
+        return self._prepared_call(
+            call,
+            ctx,
+            partial(execute, holder),
+            resource_kind="shell_invocation",
+            resource_identity=str(call.operation_id),
+            level=level,
+        )
+
+    async def prepare_invocation_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return self._prepared_command_call(
+            arguments,
+            ctx,
+            "shell.invocation_cancel",
+            ShellDriver._cancel_invocation,
+            PermissionLevel.READ_WRITE,
+        )
+
+    async def prepare_invocation_history(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return self._prepared_command_call(
+            arguments,
+            ctx,
+            "shell.invocation_history",
+            ShellDriver._invocation_history,
+        )
+
+    async def prepare_invocation_observe(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return self._prepared_command_call(
+            arguments,
+            ctx,
+            "shell.invocation_observe",
+            ShellDriver._observe_invocation,
+        )
+
+    async def prepare_session_history(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        call = _call_of_a_handle(ShellSessionCall, arguments)
+        holder = self._session_holder(call.session_id, ctx, "shell.session_history")
+        if not holder.shell_session_is_owned(
+            context_id=ctx.context_id, session_id=call.session_id
+        ) and not any(_session_records(ctx, call.session_id)):
+            raise PermissionError(
+                "Shell session has no owning live or canonical record"
+            )
+        return self._prepared_call(
+            call,
+            ctx,
+            self._session_history,
+            resource_kind="shell_session",
+            resource_identity=call.session_id,
+            level=PermissionLevel.READ,
+        )
+
+    async def prepare_close(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        call = _call_of_a_handle(ShellSessionCall, arguments)
+        holder = self._session_holder(call.session_id, ctx, "shell.close")
+        if not holder.shell_session_is_owned(
+            context_id=ctx.context_id, session_id=call.session_id
+        ):
+            raise PermissionError(
+                "Shell session has no owning live or canonical record"
+            )
+        return self._prepared_call(
+            call,
+            ctx,
+            holder._close_session,
+            resource_kind="shell_session",
+            resource_identity=call.session_id,
+            level=PermissionLevel.READ_WRITE,
+        )
+
+    def _session_holder(
+        self, session_id: str, ctx: StepKernelCtx, operation: str
+    ) -> "ShellDriver":
+        holder = self._holder(
+            ctx,
+            operation,
+            lambda driver: driver.shell_session_is_owned(
+                context_id=ctx.context_id, session_id=session_id
+            ),
+        )
+        holder._require_not_closed(session_id, ctx)
+        return holder
+
+    async def _observe_invocation(
+        self, call: ShellInvocationCall, ctx: StepKernelCtx
+    ) -> JsonValue:
+        """Where a command is and the end of what it wrote; consumes nothing."""
+
+        record = _command_record(ctx, call.operation_id)
+        running = self._running.get(call.operation_id)
+        if record.phase is OperationPhase.SETTLED:
+            retained = (
+                record.result.value
+                if record.result is not None
+                else None
+                if record.error is None
+                else record.error.details
+            )
+            output = retained if isinstance(retained, dict) else {}
+            exit_code = output.get("exit_code")
+            # The recorded outcome is the one authority: the same mapping the
+            # [Handles] row and await use states this snapshot.
+            snapshot: dict[str, object] = {
+                "status": result_state_for_operation_outcome(record.outcome).value,
+                "outcome": None if record.outcome is None else record.outcome.value,
+                "exit_code": exit_code if isinstance(exit_code, int) else None,
+                **_tails(
+                    str(output.get("stdout") or ""), str(output.get("stderr") or "")
+                ),
+                "note": "invocation is no longer live; await the Handle for its recorded outcome",
+            }
+            return _JSON_OBJECT_ADAPTER.validate_python(snapshot)
+        self._require_open_session_of(record, ctx)
+        output_so_far = (
+            ShellOutput(stdout="", stderr="") if running is None else running.output()
+        )
+        running_as = None if running is None else running.running_as
+        return _JSON_OBJECT_ADAPTER.validate_python(
+            {
+                "status": ResultState.PENDING.value,
+                **({} if running_as is None else {"running_as": running_as.value}),
+                **_tails(output_so_far.stdout, output_so_far.stderr),
+                # Only the recorded outcome states how a command ended.
+                "note": (
+                    "the command has ended and its outcome is being recorded; "
+                    "await invocation reads it"
+                )
+                if running_as is None
+                else _RUNNING_NOTES[running_as],
+            }
+        )
+
+    def _require_open_session_of(
+        self, record: OperationRecord, ctx: StepKernelCtx
+    ) -> None:
+        """Refuse to read a pending command whose session was closed."""
+
+        arguments = record.request.arguments
+        session_id = arguments.get("session_id") if isinstance(arguments, dict) else ""
+        if session_id:
+            self._require_not_closed(str(session_id), ctx)
+
+    async def _cancel_invocation(
+        self, call: ShellInvocationCall, ctx: StepKernelCtx
+    ) -> JsonValue:
+        """End one command, and nothing else its session holds.
+
+        The session ends its own command first, because only it knows whether
+        the command can be ended alone: it is taken out of the queue or its
+        process group is killed, and one that runs in the session's own bash is
+        refused. The runtime then records the end.
         """
 
-        if isinstance(invocation, CancellableShellInvocation):
-            await invocation.cancel()
-            return
-        if not invocation.completion.done():
-            invocation.completion.cancel()
+        running = self._running.get(call.operation_id)
+        cancelled = False
+        if running is not None:
+            ended = ShellCancelOutcome.CANCELLED
+            if running.placed is not None:
+                session, invocation = running.placed
+                ended = await session.shell.cancel_invocation(invocation.invocation_id)
+            if ended is ShellCancelOutcome.RUNS_IN_SESSION_SHELL:
+                raise ShellInvocationRunsInSessionShell(
+                    "shell.invocation_cancel: the invocation runs in the session's "
+                    f"own bash; operation_id={call.operation_id!r}"
+                )
+            if ended is ShellCancelOutcome.CANCELLED:
+                operations = require_run_owned_operations(ctx)
+                if not isinstance(operations, HandleWorkCancellation):
+                    raise TypeError("This Host cannot end the work of a Handle")
+                recorded = await operations.cancel_handle_work(call.operation_id)
+                cancelled = recorded or running.placed is not None
+        return {"cancelled": cancelled, "invocation_id": call.invocation_id}
 
-    async def shell_session_history(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        session_id = str(data.get("session_id") or "")
-        raw_limit = data.get("limit", _HISTORY_DEFAULT_LIMIT)
-        if not isinstance(raw_limit, int):
-            raise OperationRefused(
-                "shell.session_history: limit must be an integer.",
-                details={"limit_type": type(raw_limit).__name__},
-            )
-        limit = raw_limit
-        if not session_id or limit <= 0:
-            raise OperationRefused(
-                "shell.session_history: it needs a session and a positive limit.",
-                details={"session_id": session_id, "limit": limit},
-            )
+    async def _session_history(
+        self, call: ShellSessionCall, ctx: StepKernelCtx
+    ) -> JsonValue:
         summaries: list[ShellSessionInvocationSummary] = []
-        operations = require_run_owned_operations(ctx)
-        for record in operations.handle_operation_records():
-            if record.context_id != ctx.context_id:
-                continue
-            arguments = record.request.arguments
-            if not isinstance(arguments, dict):
-                continue
-            identity = arguments.get("identity")
-            if not isinstance(identity, dict):
-                continue
-            if identity.get("kind") != "shell_invocation":
-                continue
-            if identity.get("session_id") != session_id:
-                continue
+        for record, arguments in _session_records(ctx, call.session_id):
             result = record.result.value if record.result is not None else None
-            exit_code = (
-                result.get("exit_code")
-                if isinstance(result, dict) and isinstance(result.get("exit_code"), int)
-                else None
-            )
+            exit_code = result.get("exit_code") if isinstance(result, dict) else None
+            command = arguments.get("command")
             summaries.append(
                 ShellSessionInvocationSummary(
-                    invocation_id=str(identity.get("invocation_id") or ""),
-                    command=tuple(str(part) for part in identity.get("command", [])),
+                    invocation_id=handle_token(record.operation_id),
+                    command=tuple(str(part) for part in command)
+                    if isinstance(command, list)
+                    else (),
                     status=operation_status_label(record),
-                    exit_code=exit_code,
+                    exit_code=exit_code if isinstance(exit_code, int) else None,
                 )
             )
-        return _history_payload(list(summaries), limit=limit)
+        return _JSON_OBJECT_ADAPTER.validate_python(
+            _history_payload(summaries, limit=call.limit)
+        )
 
-    async def shell_invocation_history(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        session_id = str(data.get("session_id") or "")
-        invocation_id = str(data.get("invocation_id") or "")
-        raw_limit = data.get("limit", _HISTORY_DEFAULT_LIMIT)
-        if not isinstance(raw_limit, int):
-            raise OperationRefused(
-                "shell.invocation_history: limit must be an integer.",
-                details={"limit_type": type(raw_limit).__name__},
-            )
-        limit = raw_limit
-        if limit <= 0:
-            raise OperationRefused(
-                "shell.invocation_history: limit must be positive.",
-                details={"limit": limit},
-            )
-        operation_id = OperationId(str(data.get("operation_id") or ""))
-        operations = require_run_owned_operations(ctx)
-        record = operations.handle_operation_record(operation_id)
-        str(ctx.run_id or "")
-        if record is None or record.context_id != ctx.context_id:
-            raise RuntimeError(
-                "ShellDriver.shell_invocation_history: operation access denied; "
-                f"operation_id={operation_id!r} context_id={ctx.context_id!r}"
-            )
-        arguments = record.request.arguments
-        if not isinstance(arguments, dict):
-            raise RuntimeError(
-                "ShellDriver.shell_invocation_history: operation arguments are not "
-                f"an object; operation_id={operation_id!r} "
-                f"arguments_type={type(arguments).__name__!r}"
-            )
-        identity = arguments.get("identity")
-        if not isinstance(identity, dict):
-            raise RuntimeError(
-                "ShellDriver.shell_invocation_history: operation identity is missing; "
-                f"operation_id={operation_id!r} identity_type="
-                f"{type(identity).__name__!r}"
-            )
-        if (
-            identity.get("session_id") != session_id
-            or identity.get("invocation_id") != invocation_id
-        ):
-            raise RuntimeError(
-                "ShellDriver.shell_invocation_history: operation identity mismatch; "
-                f"operation_id={operation_id!r} expected_session_id={session_id!r} "
-                f"actual_session_id={identity.get('session_id')!r} "
-                f"expected_invocation_id={invocation_id!r} "
-                f"actual_invocation_id={identity.get('invocation_id')!r}"
-            )
+    async def _invocation_history(
+        self, call: ShellInvocationCall, ctx: StepKernelCtx
+    ) -> JsonValue:
+        record = _command_record(ctx, call.operation_id)
+        output: ShellOutput | None = None
         if record.result is not None:
             result = record.result.value
             if not isinstance(result, dict):
                 raise RuntimeError(
-                    "ShellDriver.shell_invocation_history: terminal result is not an "
-                    f"object; operation_id={operation_id!r} "
-                    f"result_type={type(result).__name__!r}"
+                    "shell.invocation_history: the recorded result is not an object; "
+                    f"operation_id={call.operation_id!r}"
                 )
             order = recorded_order(result.get(OUTPUT_ORDER_KEY))
             if order is None:
                 raise ShellOutputOrderNotRecorded(
                     "shell.invocation_history: the committed result holds no "
-                    f"output order; operation_id={operation_id!r}"
+                    f"output order; operation_id={call.operation_id!r}"
                 )
-            return _history_payload(
-                list(
-                    _all_output_records(
-                        ShellOutput(
-                            stdout=str(result.get("stdout") or ""),
-                            stderr=str(result.get("stderr") or ""),
-                            order=order,
-                        )
-                    )
-                ),
-                limit=limit,
+            output = ShellOutput(
+                stdout=str(result.get("stdout") or ""),
+                stderr=str(result.get("stderr") or ""),
+                order=order,
             )
-        if session_id:
-            self._require_held_session(session_id, ctx)
-        live = self._invocations.get(invocation_id)
-        invocation = None if live is None else live.invocation
-        if invocation is None:
-            return _history_payload([], limit=limit)
-        return _history_payload(
-            list(_all_output_records(self._output_so_far(invocation_id, invocation))),
-            limit=limit,
+        elif record.phase is not OperationPhase.SETTLED:
+            self._require_open_session_of(record, ctx)
+            running = self._running.get(call.operation_id)
+            output = None if running is None else running.output()
+        return _JSON_OBJECT_ADAPTER.validate_python(
+            _history_payload(
+                [] if output is None else _all_output_records(output), limit=call.limit
+            )
         )
 
-    def _output_so_far(
-        self, invocation_id: str, invocation: ShellInvocationPort
-    ) -> ShellOutput:
-        """What a live invocation has written, with its injected secrets masked."""
-
-        return redacted_output(
-            invocation.output(),
-            _injected_secret_replacements(self._invocations[invocation_id].secrets),
-        )
+    async def _close_session(
+        self, call: ShellSessionCall, ctx: StepKernelCtx
+    ) -> JsonValue:
+        self._require_held_session(call.session_id, ctx)
+        await self._close_shell_session(call.session_id)
+        return {"ok": True, "closed": True, "session_id": call.session_id}
 
     async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
+        """A Context opens no shell until a command asks for one."""
 
     async def release_context(self, context_id: ContextId) -> None:
-        try:
-            await self._completions.release_context(context_id)
-        finally:
-            for invocation_id, live in tuple(self._invocations.items()):
-                if live.context_id == context_id:
-                    self._invocations.pop(invocation_id, None)
-            for session_id, session in tuple(self._sessions.items()):
-                if session.context_id == str(context_id):
-                    await self._close_shell_session(session_id)
+        for session_id, session in tuple(self._sessions.items()):
+            if session.context_id == str(context_id):
+                await self._close_shell_session(session_id)
 
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
-        self._invocations.clear()
         for session_id in tuple(self._sessions):
             await self._close_shell_session(session_id)
 
-    def _schedule_shell_completion(
-        self,
-        future: asyncio.Future[ShellResult],
-        *,
-        run_id: RunId | None,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: ShellInvocationIdentity,
-        injected_secrets: frozenset[str],
-        context_id: ContextId,
-    ) -> None:
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete_shell_operation(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                injected_secrets=injected_secrets,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation="shell.invocation",
-            ),
+
+def _command_arguments(
+    arguments: JsonObject, *, kind: ShellInvocationExecutionKind, **placed: object
+) -> ShellInvocationArguments:
+    """The one validated form of a spawn, sudo or external call."""
+
+    call = bind_shell_spawn(arguments)
+    request = validate_tool_arguments(
+        ShellInvocationArguments,
+        {**arguments, **dict(call), "kind": kind, **placed},
+        hints={"command": SHELL_SPAWN_COMMAND_HINT},
+    )
+    _require_runnable(request)
+    return request
+
+
+def _require_runnable(request: ShellInvocationArguments) -> None:
+    command = request.command
+    if request.kind is ShellInvocationExecutionKind.PERSISTENT_SESSION and any(
+        command[index : index + 3]
+        in (("uv", "pip", "install"), ("uv", "pip", "uninstall"))
+        for index in range(len(command) - 2)
+    ):
+        raise ShellCommandBlocked(
+            "Use me.packages to install or remove Python distributions "
+            "in this Task environment"
         )
+    reject_secret_placeholders(command, sink="shell.command")
+    require_caller_environment_names(
+        dict.fromkeys(dict(request.env), ""), source="shell invocation environment"
+    )
 
-    async def _complete_shell_operation(
-        self,
-        future: asyncio.Future[ShellResult],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: ShellInvocationIdentity,
-        injected_secrets: frozenset[str],
-    ) -> None:
-        try:
-            await self._record_shell_outcome(
-                future,
-                complete=operations.complete_handle_operation,
-                operation_id=operation_id,
-                identity=identity,
-                injected_secrets=injected_secrets,
-            )
-        finally:
-            self._invocations.pop(identity.invocation_id, None)
-            # An invocation that ended without a result still stops collecting
-            # refusals: a cancelled or timed-out operation carries an error, and
-            # an error carries no canonical refusal to fabricate one from.
-            session = self._sessions.get(identity.session_id)
-            if session is not None:
-                session.shell.close_network_invocation(str(operation_id))
 
-    async def _record_shell_outcome(
-        self,
-        future: asyncio.Future[ShellResult],
-        *,
-        complete: Callable[[HandleCompletion], Awaitable[None]],
-        operation_id: OperationId,
-        identity: ShellInvocationIdentity,
-        injected_secrets: frozenset[str],
-        network: tuple[PermissionRefusal, ...] | None = None,
-        process_boundary: ResolvedProcessBoundary | None = None,
-        writable_roots: tuple[str, ...] = (),
-        sandbox_profile: SandboxProfile | None = None,
-        cwd: str = "",
-        askable: bool = True,
-        timeout_seconds: float | None = None,
-    ) -> None:
-        try:
-            completed = await await_operation_outcome(future)
-        except HandleOperationCancelled:
-            await complete(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.CANCELLED,
-                    error=SyscallError(
-                        category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("shell_invocation_cancelled"),
-                        developer=DeveloperDiagnostic(
-                            summary=f"Shell invocation {identity.invocation_id!r} was cancelled"
-                        ),
-                        agent_sentence=call_outcome_sentence(
-                            _shell_call_label(identity, injected_secrets),
-                            CallOutcome.CANCELLED,
-                        ),
-                        details={"invocation_id": identity.invocation_id},
-                    ),
-                )
-            )
-            return
-        except (subprocess.TimeoutExpired, TimeoutError) as error:
-            await complete(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.TIMED_OUT,
-                    error=shell_invocation_timed_out(
-                        error,
-                        call=_shell_call_label(identity, injected_secrets),
-                        invocation_id=identity.invocation_id,
-                        timeout_seconds=timeout_seconds,
-                        injected_secrets=injected_secrets,
-                    ),
-                )
-            )
-            return
-        except Exception as error:
-            await complete(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.FAILED,
-                    error=SyscallError(
-                        category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("shell_invocation_failed"),
-                        developer=DeveloperDiagnostic(
-                            summary=(
-                                f"Shell invocation {identity.invocation_id!r} failed: "
-                                + upstream_error_text(
-                                    body=None,
-                                    text=str(error),
-                                    error_type=type(error).__name__,
-                                    credentials=secret_mask(injected_secrets).forms,
-                                ).message
-                            )
-                        ),
-                        agent_sentence=call_failure_sentence(
-                            _shell_call_label(identity, injected_secrets),
-                            upstream_error_text(
-                                body=None,
-                                text=str(error),
-                                error_type=type(error).__name__,
-                                credentials=secret_mask(injected_secrets).forms,
-                            ).message,
-                        ),
-                        details={"exception_type": type(error).__name__},
-                    ),
-                )
-            )
-            return
-        recorded = redacted_output(
-            completed.output,
-            _injected_secret_replacements(injected_secrets),
-        )
-        command_result: dict[str, object] = {
-            "exit_code": completed.exit_code,
-            "stdout": recorded.stdout,
-            "stderr": recorded.stderr,
-            OUTPUT_ORDER_KEY: committed_order(recorded.order),
-        }
-        if completed.stdout_overflowed:
-            command_result["stdout_overflowed"] = True
-        observed = self._augment_with_boundary(
-            command_result,
-            identity.session_id,
-            operation_id=str(operation_id),
-            network=network,
-            process_boundary=process_boundary,
-            writable_roots=writable_roots,
-            sandbox_profile=sandbox_profile,
-            askable=askable,
-            cwd=cwd,
-        )
-        denial = shell_boundary_denial(observed, invocation_id=identity.invocation_id)
-        if denial is not None:
-            # The sandbox refused this command and it did not exit 0: a
-            # failure, as every other asynchronous Handle reports a refusal,
-            # carrying the output.
-            await complete(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.FAILED,
-                    error=denial,
-                )
-            )
-            return
-        # The exit status is the command's own answer, not a failure of the
-        # invocation: the Operation succeeds and its result carries exit_code,
-        # with the boundary evidence of what was refused along the way.
-        await complete(
-            HandleCompletionWithResult(
-                operation_id=operation_id,
-                identity=identity,
-                operation="shell.invocation",
-                result=SyscallResult(value=observed),
-            )
-        )
+def _cancelled_command(running: _RunningCommand) -> SyscallError:
+    invocation_id = handle_token(running.operation_id)
+    return SyscallError(
+        category=SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode("shell_invocation_cancelled"),
+        developer=DeveloperDiagnostic(
+            summary=f"Shell invocation {invocation_id!r} was cancelled"
+        ),
+        agent_sentence=call_outcome_sentence(
+            _shell_call_label(running.request, running.secrets), CallOutcome.CANCELLED
+        ),
+        details={"invocation_id": invocation_id},
+    )
 
-    def _observe_snapshot(
-        self, invocation_id: str, record: OperationRecord
-    ) -> dict[str, object]:
-        live = self._invocations.get(invocation_id)
-        if live is None or record.phase is OperationPhase.SETTLED:
-            value = (
-                record.result.value
-                if record.result is not None
-                else record.error.details
-                if record.error is not None
-                else None
-            )
-            output = value if isinstance(value, dict) else {}
-            exit_code = output.get("exit_code")
-            # The recorded outcome is the one authority: the same mapping the
-            # [Handles] row and await use states this snapshot.
-            return {
-                "status": result_state_for_operation_outcome(record.outcome).value,
-                "outcome": None if record.outcome is None else record.outcome.value,
-                "exit_code": exit_code if isinstance(exit_code, int) else None,
-                "stdout_tail": fold_text(
-                    str(output.get("stdout") or ""),
-                    limit=_OBSERVE_TAIL_CHARS,
-                    keep=Keep.END,
-                    where=_OBSERVE_WHERE,
-                ).text,
-                "stderr_tail": fold_text(
-                    str(output.get("stderr") or ""),
-                    limit=_OBSERVE_TAIL_CHARS,
-                    keep=Keep.END,
-                    where=_OBSERVE_WHERE,
-                ).text,
-                "note": "invocation is no longer live; await the Handle for its recorded outcome",
-            }
-        handle = live.invocation
-        output = self._output_so_far(invocation_id, handle)
-        tails: dict[str, object] = {
-            "stdout_tail": fold_text(
-                output.stdout,
-                limit=_OBSERVE_TAIL_CHARS,
-                keep=Keep.END,
-                where=_OBSERVE_WHERE,
-            ).text,
-            "stderr_tail": fold_text(
-                output.stderr,
-                limit=_OBSERVE_TAIL_CHARS,
-                keep=Keep.END,
-                where=_OBSERVE_WHERE,
-            ).text,
-        }
-        future = handle.completion
-        if not future.done():
-            running_as = handle.running_as or ShellRunningAs.NOT_STARTED
-            return {
-                "status": ResultState.PENDING.value,
-                "running_as": running_as.value,
-                **tails,
-                "note": _RUNNING_NOTES[running_as],
-            }
-        # The command has ended but its outcome is not recorded yet; only the
-        # recorded outcome states how it ended.
-        return {
-            "status": ResultState.PENDING.value,
-            **tails,
-            "note": (
-                "the command has ended and its outcome is being recorded; "
-                "await invocation reads it"
-            ),
-        }
 
-    async def shell_close(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        session_id = str(data.get("session_id") or "")
-        if not session_id:
-            raise ValueError("shell.close: session_id is required")
-        self._require_held_session(session_id, ctx)
-        await self._release_shared_session(
-            context_id=ctx.context_id, session_id=session_id
-        )
-        return {"ok": True, "closed": True, "session_id": session_id}
-
-    async def write(
-        self,
-        resource: FDResource,
-        args: dict[str, Any],
-        ctx: StepKernelCtx,
-        *,
-        expected_session: _ShellSession | None = None,
-    ) -> object:
-        mode: str = args.get("mode", "")
-        if mode in ("record", "get_record"):
-            return {
-                "exit_code": args.get("exit_code", 0),
-                "stdout": args.get("stdout", ""),
-                "stderr": args.get("stderr", ""),
-            }
-
-        raw_command = args.get("command", "")
-        if not isinstance(raw_command, list) or not all(
-            isinstance(part, str) for part in raw_command
-        ):
-            raise TypeError(
-                "shell.write: command must be a non-empty list of argv strings"
-            )
-        command = tuple(raw_command)
-        if not command:
-            raise ValueError("shell.write: command argv must not be empty")
-        self._validate_session_command(command)
-
-        async with self._sessions_lock:
-            shell_resource = resource if isinstance(resource, ShellResource) else None
-            session_id = shell_resource.session_id if shell_resource is not None else ""
-            if mode == "spawn" and (
-                expected_session is None
-                or self._sessions.get(session_id) is not expected_session
-            ):
-                raise PermissionError(
-                    "Shell command requires its prepared live session"
-                )
-            shell = self._shell(session_id)
-            if shell is None:
-                return {"ok": True}
-
-            timeout_raw = args.get("timeout")
-            if timeout_raw is not None and not isinstance(timeout_raw, int):
-                raise TypeError("shell.write: timeout must be an integer or null")
-            timeout_int = _normalize_invocation_timeout(
-                timeout_raw,
-                operation="shell.write",
-            )
-            if mode == "spawn":
-                invocation_id = str(args.get("invocation_id") or uuid.uuid4().hex)
-                operation_id = OperationId(
-                    f"handle:shell:{ctx.context_id}:{invocation_id}"
-                )
-                operations = require_run_owned_operations(ctx)
-                identity = ShellInvocationIdentity(
-                    invocation_id=invocation_id,
-                    session_id=session_id,
-                    command=command,
-                )
-
-                async def record_before_release() -> None:
-                    await operations.submit_handle_operation(
-                        HandleOperationSubmission(
-                            operation_id=operation_id,
-                            identity=identity,
-                            operation="shell.invocation",
-                            timeout_seconds=(
-                                None if timeout_int is None else float(timeout_int)
-                            ),
-                        )
-                    )
-
-                # The command outlives this call: while its own Operation and
-                # the code that started it are live, its traffic asks through
-                # that Operation.
-                network_egress = ctx.network_egress
-                if isinstance(network_egress, OngoingOperationEgressPort):
-                    network_egress = network_egress.for_operation(str(operation_id))
-                handle, injected_secrets = await self._launch_persistent_invocation(
-                    shell,
-                    identity=identity,
-                    operation_id=operation_id,
-                    timeout=timeout_int,
-                    env=self._coerce_env(args.get("env")),
-                    stdin=self._agent_input_body(args),
-                    network_egress=network_egress,
-                    before_release=record_before_release,
-                )
-                self._invocations[invocation_id] = _LiveShellInvocation(
-                    ContextId(str(ctx.context_id)), handle, injected_secrets
-                )
-                owning_context_id = ContextId(str(ctx.context_id))
-                self._completions.register_context_work(
-                    operation_id,
-                    run_id=ctx.run_id,
-                    context_id=owning_context_id,
-                    close=partial(self._cancel_live_invocation, handle),
-                )
-                handle.completion.add_done_callback(
-                    lambda future: self._schedule_shell_completion(
-                        future,
-                        run_id=ctx.run_id,
-                        operations=operations,
-                        operation_id=operation_id,
-                        identity=identity,
-                        injected_secrets=injected_secrets,
-                        context_id=owning_context_id,
-                    )
-                )
-                return {
-                    "invocation_id": invocation_id,
-                    "operation_id": str(operation_id),
-                }
-
-            # Default: run command and await result.
-            if timeout_int is None:
-                raise ValueError(
-                    "shell.write: timeout=null is only supported for spawn mode"
-                )
-            run_operation_id = str(ctx.operation_id)
-            if ctx.network_egress is not None:
-                shell.refresh_network_egress(ctx.network_egress)
-            shell.begin_network_invocation(run_operation_id)
-            try:
-                run_result = await asyncio.wait_for(
-                    shell.execute(command, timeout_int), timeout=float(timeout_int)
-                )
-            except TimeoutError:
-                raise TimeoutError(
-                    f"shell command timed out after {timeout_int}s — "
-                    f"use session.spawn() for long-running commands: {list(command)!r}"
-                ) from None
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(
-                    f"shell command timed out after {timeout_int}s — "
-                    f"use session.spawn() for long-running commands: {list(command)!r}"
-                ) from None
-            return self._augment_with_boundary(
-                {
-                    "exit_code": run_result.exit_code,
-                    "stdout": run_result.stdout,
-                    "stderr": run_result.stderr,
-                },
-                session_id,
-                operation_id=run_operation_id,
-            )
-
-    def _validate_session_command(self, command: tuple[str, ...]) -> None:
-        if any(
-            command[index : index + 3]
-            in (("uv", "pip", "install"), ("uv", "pip", "uninstall"))
-            for index in range(len(command) - 2)
-        ):
-            raise ShellCommandBlocked(
-                instead=(
-                    "Use me.packages to install or remove Python distributions "
-                    "in this Task environment"
-                )
-            )
-        reject_secret_placeholders(command, sink="shell.command")
-        blocked = _matched_blocklist_rule(command, self._blocklist)
-        if blocked is not None:
-            raise ShellCommandBlocked(rule=blocked)
-
-    async def _launch_persistent_invocation(
-        self,
-        shell: PersistentShellPort,
-        *,
-        identity: ShellInvocationIdentity,
-        operation_id: OperationId,
-        timeout: int | None,
-        env: dict[str, str | OpaqueSecretRef | dict[str, object]],
-        stdin: str | OpaqueSecretRef | dict[str, object] | None,
-        network_egress: NetworkEgressPort | None,
-        before_release: ShellReleaseFence | None,
-    ) -> tuple[ShellInvocationPort, frozenset[str]]:
-        resolved_env, stdin_text, injected_secrets = self._resolve_secret_injection(
-            env=env, stdin=stdin, op="shell.spawn"
-        )
-        if network_egress is not None:
-            shell.refresh_network_egress(network_egress)
-
-        async def release() -> None:
-            if before_release is not None:
-                await before_release()
-            shell.begin_network_invocation(str(operation_id))
-
-        try:
-            invocation = await shell.spawn_with_env(
-                identity.command,
-                timeout,
-                env=resolved_env or None,
-                stdin_text=stdin_text,
-                before_release=release if before_release is not None else None,
-            )
-        except Exception as error:
-            raise SecretMaskedError(error, secret_mask(injected_secrets)) from None
-        return invocation, injected_secrets
-
-    def _resolve_secret_injection(
-        self,
-        *,
-        env: dict[str, str | OpaqueSecretRef | dict[str, object]],
-        stdin: str | OpaqueSecretRef | dict[str, object] | None,
-        op: str,
-    ) -> tuple[dict[str, str] | None, str | None, frozenset[str]]:
-        """The environment and stdin text a command starts with.
-
-        The Host boundary has already filled every reference the call's
-        contract declares, so the filled copy is read here and the values it
-        filled are returned for masking the command's output. A plain ``str``
-        passes through as it is. A reference still present means the call did
-        not cross the boundary, which fails closed.
-
-        Returns ``(env, stdin_text, injected_values)``. Neither ever goes on argv.
-        """
-        filled = filled_arguments()
-        if filled is not None:
-            env = self._coerce_env(filled.get("env"))
-            stdin = self._agent_input_body(filled)
-        if contains_secret_reference((env, stdin)):
-            raise RuntimeError(
-                f"{op}: a secret reference reached the shell unfilled; "
-                "the boundary fills a declared secret input before the call runs"
-            )
-        stdin_text: str | None = None
-        if stdin is not None:
-            if not isinstance(stdin, str):
-                raise OperationRefused(
-                    f"{op}: stdin must be text or an OpaqueSecretRef.",
-                    details={"stdin_type": type(stdin).__name__},
-                )
-            stdin_text = stdin
-        resolved_env = (
-            {key: value for key, value in env.items() if isinstance(value, str)}
-            if env
-            else None
-        )
-        return resolved_env, stdin_text, frozenset(boundary_credentials())
-
-    @staticmethod
-    def _coerce_secret_arg(
-        raw: object,
-    ) -> str | OpaqueSecretRef | dict[str, object] | None:
-        if raw is None or isinstance(raw, str | OpaqueSecretRef):
-            return raw
-        if isinstance(raw, dict):
-            return {str(key): value for key, value in raw.items()}
-        raise ValueError("shell: secret fields must be OpaqueSecretRef or dict")
-
-    @staticmethod
-    def _agent_input_body(
-        payload: Mapping[str, object],
-    ) -> str | OpaqueSecretRef | dict[str, object] | None:
-        """Read the Agent-facing spawn/sudo/external ``input`` body from a payload."""
-        return ShellDriver._coerce_secret_arg(payload.get("input"))
-
-    @staticmethod
-    def _coerce_env(
-        raw: object,
-    ) -> dict[str, str | OpaqueSecretRef | dict[str, object]]:
-        if raw is None:
-            return {}
-        if not isinstance(raw, dict):
-            raise ValueError("shell: env must be a dict")
-        coerced: dict[str, str | OpaqueSecretRef | dict[str, object]] = {}
-        for key, value in raw.items():
-            secret_arg = ShellDriver._coerce_secret_arg(value)
-            if secret_arg is None:
-                raise ValueError("shell: env values must be non-null")
-            coerced[str(key)] = secret_arg
-        return coerced
-
-    @staticmethod
-    def _secret_names(values: tuple[object, ...]) -> set[str]:
-        names: set[str] = set()
-        for value in values:
-            if isinstance(value, OpaqueSecretRef):
-                names.add(value.name)
-            elif isinstance(value, dict):
-                if value.get("kind") == "opaque_secret_ref" and isinstance(
-                    value.get("name"), str
-                ):
-                    name = value.get("name")
-                    if isinstance(name, str):
-                        names.add(name)
-        return names
-
-    async def close(self, resource: ShellResource, ctx: StepKernelCtx) -> None:
-        """Stop the external session once the closing Context is proven to own it."""
-        del ctx
-        await resource.release_shared()
+def _failed_command(running: _RunningCommand, error: Exception) -> SyscallError:
+    message = upstream_error_text(
+        body=None,
+        text=str(error),
+        error_type=type(error).__name__,
+        credentials=secret_mask(running.secrets).forms,
+    ).message
+    invocation_id = handle_token(running.operation_id)
+    return SyscallError(
+        category=SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode("shell_invocation_failed"),
+        developer=DeveloperDiagnostic(
+            summary=f"Shell invocation {invocation_id!r} failed: {message}"
+        ),
+        agent_sentence=call_failure_sentence(
+            _shell_call_label(running.request, running.secrets), message
+        ),
+        details={"exception_type": type(error).__name__},
+    )

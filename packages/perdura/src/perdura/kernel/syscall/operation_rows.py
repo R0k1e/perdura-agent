@@ -42,6 +42,8 @@ from perdura.kernel.context.value_index import ResultBodyValue
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.context.work.records import WorkWaitKind
 from perdura.kernel.context.work.wait_rows import end_waits
+from perdura.kernel.delivery.send_rows import tell_sender
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.execution.grounded_write_gate import (
     merge_grounded_write_versions,
     operation_grounded_write_versions,
@@ -62,6 +64,7 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
+    OperationEnd,
     RecordOperation,
     RecordSyscallRequest,
     operation_stages,
@@ -90,7 +93,7 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
         held = operation
     if held is None:
         return
-    if data.end is not None:
+    if isinstance(data.end, OperationEnd):
         _write_end(tx, held)
     elif data.queued is not None or data.started is not None:
         _require_live_source(tx, held, has_handle=has_handle)
@@ -131,6 +134,8 @@ def _write_end(tx: ContextTransaction, operation: NativeOperationRecord) -> None
         and not stopped_since_request(tx, operation)
     ):
         receive_own_fact(tx)
+    if (send := send_of(operation)) is not None:
+        tell_sender(tx, send)
     # A wait lost with its process keeps its answer until its code settles.
     if operation.outcome not in {
         OperationOutcome.SUCCEEDED,

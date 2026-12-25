@@ -5,18 +5,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
 from perdura.abi.execution.process_environment import (
     HostExecutionPolicy,
     HostExecutionSnapshot,
 )
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
     OperationPhase,
-    OperationRecord,
-    SyscallError,
-    SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.json import JsonObject
@@ -43,7 +39,6 @@ from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     ShellInvocationIdentity,
 )
-from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.abi.tool.shell_arguments import (
     SHELL_SPAWN_SECRET_INPUTS,
     ShellSpawnArguments,
@@ -78,25 +73,11 @@ from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
 )
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import (
-    derive_downstream_command_id,
-    derive_message_id,
-)
-from perdura.kernel.operation.handle_terminal_command import (
-    terminal_syscall_command,
-    terminal_syscall_command_name,
-)
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RecordSyscallExecutionStarted,
-    RecordSyscallRequest,
-)
+from perdura.kernel.syscall.commands import OperationEnd
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     OperationId,
 )
@@ -130,38 +111,6 @@ class ContextShellExecutor:
         self._host_execution = host_execution
         self._upstream_proxy = upstream_proxy
 
-    async def record_request(
-        self,
-        context_id: ContextId,
-        origin: ContextShellLaunchOwner,
-        operation_id: OperationId,
-        request: SyscallRequest,
-        command_id: CommandId,
-        *,
-        app_lineage: ContextLineage | None = None,
-    ) -> None:
-        now = self._runtime.command_time()
-        await self._runtime.commands.submit_held(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=RECORD_SYSCALL_REQUEST,
-                data=RecordSyscallRequest(
-                    context_id=context_id,
-                    run_id=None,
-                    operation_id=operation_id,
-                    origin=origin,
-                    request=request,
-                    app_lineage=app_lineage,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=now,
-                    deadline_at=None,
-                    host_handle_source_operation_id=None,
-                ),
-            ),
-            deadline=self._runtime.new_deadline(),
-        )
-
     async def launch_one(
         self,
         context_id: ContextId,
@@ -169,12 +118,11 @@ class ContextShellExecutor:
         operation_id: OperationId,
         identity: ShellInvocationIdentity,
         call: ShellSpawnArguments,
-        require_unstarted: Callable[[], OperationRecord],
+        require_unstarted: Callable[[], None],
+        entry: EffectEntry,
         *,
         stdout_limit: int | None = None,
-    ) -> tuple[
-        OperationOutcome, SyscallResult | SyscallError, ShellExecutionInterval | None
-    ]:
+    ) -> OperationEnd:
         async with self._coordinator.hold():
             state = await self._runtime.snapshot(context_id)
             require_unstarted()
@@ -216,8 +164,8 @@ class ContextShellExecutor:
                     )
 
         def egress_open() -> bool:
-            current = self._runtime.resident_state(context_id).operations.get(
-                operation_id
+            current = self._runtime.contexts.read_at_once(
+                context_id, lambda rows: rows.get(OPERATION, str(operation_id))
             )
             return (
                 current is not None
@@ -233,12 +181,14 @@ class ContextShellExecutor:
             admission=ContextNetworkAdmission(
                 context_id,
                 self._approval_grants,
-                self._runtime,
+                self._runtime.contexts,
                 ContextOwnedPermissions(
                     ContextLivePermissions(
                         context_id,
                         HeldPermissionLineage(
-                            self._runtime, self._configurations, self._coordinator
+                            self._runtime.contexts,
+                            self._configurations,
+                            self._coordinator,
                         ),
                     ),
                     self._coordinator,
@@ -259,26 +209,10 @@ class ContextShellExecutor:
 
         async def authorize_open() -> ResolvedSecretArguments | None:
             async with current_file_policy() as policy:
-                record = require_unstarted()
+                require_unstarted()
                 configuration = self._configurations.resolve_lineage(policy.lineage)
                 resolved = await self._resolve_secrets(call, configuration, policy)
-                name = RECORD_SYSCALL_EXECUTION_STARTED
-                command_id = derive_downstream_command_id(
-                    record.request_message_id, name
-                )
-                await self._runtime.commands.submit_held(
-                    context_id,
-                    Command(
-                        command_id=command_id,
-                        name=name,
-                        data=RecordSyscallExecutionStarted(
-                            operation_id=operation_id,
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=self._runtime.command_time(),
-                        ),
-                    ),
-                    deadline=self._runtime.new_deadline(),
-                )
+                await entry.start(None)
                 return resolved
 
         async with self._launch.acquire(
@@ -298,9 +232,13 @@ class ContextShellExecutor:
                 stdout_limit=stdout_limit,
             )
         completion = outcome.completion
-        if isinstance(completion, HandleCompletionWithError):
-            return completion.status, completion.error, outcome.execution
-        return completion.status, completion.result, outcome.execution
+        failed = isinstance(completion, HandleCompletionWithError)
+        return OperationEnd(
+            outcome=completion.status,
+            result=None if failed else completion.result,
+            error=completion.error if failed else None,
+            shell_execution=outcome.execution,
+        )
 
     def _resolve_driver(
         self, configuration: ResolvedContext, context_id: ContextId
@@ -385,42 +323,3 @@ class ContextShellExecutor:
             backend=self._secret_backend,
         )
         return fill_secret_leaves(arguments, leaves, resolver, selected)
-
-    async def settle(
-        self,
-        context_id: ContextId,
-        origin: ContextShellLaunchOwner,
-        operation_id: OperationId,
-        status: OperationOutcome,
-        payload: SyscallResult | SyscallError,
-        *,
-        execution: ShellExecutionInterval | None = None,
-    ) -> OperationOutcome:
-        async with self._coordinator.hold():
-            state = await self._runtime.snapshot(context_id)
-            record = state.operations.require(operation_id)
-            if record.origin != origin:
-                raise PermissionError(
-                    "Shell settlement differs from its recorded origin"
-                )
-            if record.outcome is not None:
-                return record.outcome
-            name = terminal_syscall_command_name(
-                operation_id=operation_id, status=status, terminal_payload=payload
-            )
-            await self._runtime.commands.submit_held(
-                context_id,
-                terminal_syscall_command(
-                    operation_id=operation_id,
-                    status=status,
-                    terminal_payload=payload,
-                    ready=None,
-                    command_id=derive_downstream_command_id(
-                        record.request_message_id, name
-                    ),
-                    occurred_at=self._runtime.command_time(),
-                    shell_execution=execution,
-                ),
-                deadline=self._runtime.new_deadline(),
-            )
-            return status

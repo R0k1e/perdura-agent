@@ -21,7 +21,6 @@ from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_CREATED,
     CHANNEL_RENAMED,
-    DELIVERY_REQUESTED,
     ENDPOINT_REGISTERED,
     ENDPOINT_REMOVED,
     MEMBER_ADDED,
@@ -974,8 +973,6 @@ def _reduce_message(
         return _reduce_message_posted(state, message)
     if name == READ_CURSOR_ADVANCED:
         return _reduce_channel_cursor(state, _payload(message, ReadCursorAdvanced))
-    if name == DELIVERY_REQUESTED:
-        return state
     raise CommunicationTransitionError(
         "reduce_communication: expected registered communication Message; "
         f"message_id={message.meta.id!r} name={name!r}"

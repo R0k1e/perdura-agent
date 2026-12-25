@@ -16,6 +16,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
+    MessageOperationOrigin,
     OperationOutcome,
     OperationPhase,
     SyscallError,
@@ -102,6 +103,9 @@ class RecordedOperationRecovery:
         """How this open call ends, or None while it goes on."""
 
         identity = operation.operation_id
+        if isinstance(operation.origin, MessageOperationOrigin):
+            # The loop that sends it also ends an attempt that was cut off.
+            return None
         if operation.phase is OperationPhase.EXECUTING:
             if _greeting_was_posted(rows, operation):
                 return None

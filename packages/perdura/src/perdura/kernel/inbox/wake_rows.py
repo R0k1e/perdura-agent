@@ -39,7 +39,6 @@ from perdura.kernel.context.skill.commands import (
     RunSkillActivated,
     RunSkillDeactivated,
 )
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
@@ -66,10 +65,9 @@ def entry_wakes(
         # A coroutine, a subscription or the router took it before the model.
         return False
     name = entry.name
-    if name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        return input_wakes(InboxInputKind.DELIVERY_SETTLED)
     if name in CALL_END_MESSAGE_NAMES:
-        # Only a call nobody awaited any more became an input of its own.
+        # Only a call nobody awaited any more became an input of its own, and
+        # the end of a send its sender has to know.
         return input_wakes(InboxInputKind.UNAWAITED_RESULT)
     if name == CONTEXT_MESSAGE_RECEIVED:
         return _was_sent_by_another(rows, entry)

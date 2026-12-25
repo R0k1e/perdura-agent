@@ -1,16 +1,19 @@
 """Complete IM Handles from the same durable delivery their sends observe."""
 
+from __future__ import annotations
+
+from typing import NamedTuple
+
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
-    OperationRecord,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallResult,
 )
-from perdura.abi.plugin.channel import SentMessageDeliveryState
+from perdura.abi.plugin.channel import SentMessageDelivery, SentMessageDeliveryState
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
@@ -24,6 +27,7 @@ from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     HandleCompletionWithResult,
+    IMActivationDelivery,
     IMActivationIdentity,
 )
 from perdura.app.im_session_attachment import im_session_channel_id
@@ -31,84 +35,66 @@ from perdura.app.im_setup_conversation import (
     SetupConversationRuntime,
     bind_setup_conversation,
 )
-from perdura.app.interaction_use_cases import sent_message_delivery
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
 )
-from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.delivery.send_rows import (
+    message_delivery,
+    sends_of,
+    setup_conversation,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
 )
 from perdura.kernel.operation.outbound_rows import AwaitedPerson
-from perdura.primitive.identities import CommandId, OccurredAt
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
-def has_im_activation_delivery(state: ContextState, operation: OperationRecord) -> bool:
-    """Prove restart ownership from the exact canonical greeting, not a task."""
-    if operation.request.name != IMOperation.ACTIVATION.value:
-        return False
-    identity = handle_public_identity(operation)
-    if not isinstance(identity, IMActivationIdentity) or identity.delivery is None:
-        return False
-    return any(
-        record.message_id == identity.delivery.message_id
-        for record in state.delivery.deliveries
-    )
+class _Greeted(NamedTuple):
+    """An open activation whose greeting has ended, and what that needs."""
+
+    operation: NativeOperationRecord
+    identity: IMActivationIdentity
+    greeting: IMActivationDelivery
+    delivery: SentMessageDelivery
+    target: ImDeliveryTarget | None
+    # The conversation the provider's receipt names.
+    receipt_conversation: str
+    # The conversation the person already writes in.
+    known_conversation: str
 
 
 async def im_activation_completion(
-    state: ContextState, now: OccurredAt, runtime: SetupConversationRuntime
+    context_id: ContextId, now: OccurredAt, runtime: SetupConversationRuntime
 ) -> Command | None:
-    """Return one terminal transition; the delivery observer serializes catch-up."""
-    for operation in state.operations.operations:
-        if operation.outcome is not None:
-            continue
-        if not has_im_activation_delivery(state, operation):
-            continue
-        identity = handle_public_identity(operation)
-        if not isinstance(identity, IMActivationIdentity) or identity.delivery is None:
-            raise ValueError("IM delivery proof lost its activation identity")
-        correlation = identity.delivery
-        delivery = sent_message_delivery(state.delivery, correlation.message_id)
-        if delivery.state is SentMessageDeliveryState.PENDING:
-            continue
+    """The end of one activation whose greeting was answered, None without one."""
+
+    for greeted in await runtime.read(context_id, _greeted_activations):
+        operation, identity, greeting, delivery = greeted[:4]
         delivered = delivery.state is SentMessageDeliveryState.DELIVERED
-        session_id = correlation.session_id
-        channel_id = correlation.channel_id
+        session_id = greeting.session_id
+        channel_id = greeting.channel_id
         first_message = False
-        if correlation.setup_person:
-            records = tuple(
-                record
-                for record in state.delivery.deliveries
-                if record.message_id == correlation.message_id
-            )
-            if len(records) != 1 or not isinstance(
-                records[0].provider_target, ImDeliveryTarget
-            ):
-                raise ValueError("Setup activation requires one canonical IM delivery")
-            record = records[0]
-            target = record.provider_target
-            if not isinstance(target, ImDeliveryTarget) or not isinstance(
-                target.binding, PreparedAccountDeliveryBinding
-            ):
+        if greeting.setup_person:
+            target = greeted.target
+            if target is None:
                 raise ValueError("Setup activation lost its prepared IM target")
             if delivered:
-                receipt = record.provider_receipt
-                if receipt is None or not receipt.im_conversation_id:
+                if not greeted.receipt_conversation:
                     raise ValueError(
                         "Setup acknowledgement names no actual conversation"
                     )
-                session_id = receipt.im_conversation_id
+                session_id = greeted.receipt_conversation
                 channel_id = await bind_setup_conversation(
                     runtime,
-                    state.record.context_id,
-                    AwaitedPerson(
-                        operation.operation_id, correlation.message_id, target
-                    ),
+                    context_id,
+                    AwaitedPerson(operation.operation_id, greeting.message_id, target),
                     session_id,
                 )
             elif (
@@ -116,71 +102,25 @@ async def im_activation_completion(
                 == DeliveryErrorCategory.UNSUPPORTED_CAPABILITY.value
                 and not delivery.possibly_delivered
             ):
-                bound = next(
-                    (
-                        descriptor
-                        for row in state.communication.endpoints
-                        if isinstance(
-                            (descriptor := row.endpoint.descriptor),
-                            ImEndpointDescriptor,
-                        )
-                        and descriptor.session is not None
-                        and descriptor.setup_person == correlation.setup_person
-                        and descriptor.setup_account is not None
-                        and descriptor.setup_account == target.binding.account
-                    ),
-                    None,
-                )
-                if bound is None or bound.session is None:
+                if not greeted.known_conversation:
                     continue
-                session_id = bound.session
+                session_id = greeted.known_conversation
                 channel_id = im_session_channel_id(
-                    state.record.context_id,
+                    context_id,
                     im_session_endpoint_id(
                         identity.platform, identity.name, session_id
                     ),
                 )
                 first_message = True
             else:
-                error = SyscallError(
-                    category=SyscallErrorCategory.EXTERNAL,
-                    code=SyscallErrorCode("im_setup_confirmation_failed"),
-                    developer=DeveloperDiagnostic(summary=delivery.error_detail),
-                    agent_sentence=stated_text_sentence(
-                        None,
-                        delivery.error_detail,
-                        FailureClause.DID_NOT_COMPLETE,
-                        subject="The IM confirmation send",
-                    ),
-                    details={
-                        "platform": identity.platform,
-                        "name": identity.name,
-                        **delivery.model_dump(mode="json"),
-                    },
-                )
-                return handle_completion_command(
-                    HandleCompletionWithError(
-                        operation_id=operation.operation_id,
-                        identity=identity,
-                        operation=IMOperation.ACTIVATION.value,
-                        status=OperationOutcome.OUTCOME_UNKNOWN
-                        if delivery.possibly_delivered
-                        else OperationOutcome.FAILED,
-                        error=error,
-                    ),
-                    context_id=state.record.context_id,
-                    owner_run_id=operation.run_id,
-                    command_id=CommandId(
-                        f"handle:{operation.operation_id}:delivery-terminal"
-                    ),
-                    occurred_at=now,
-                )
+                return _unconfirmed_setup(greeted, context_id=context_id, now=now)
+        attached = delivered or first_message
         result = IMActivationResult(
             status=(
                 IMActivationStatus.ATTACHED_BY_FIRST_MESSAGE
                 if first_message
                 else IMActivationStatus.CONNECTED
-                if delivered or first_message
+                if delivered
                 else IMActivationStatus.ATTACHED_VERIFICATION_FAILED
             ),
             platform=identity.platform,
@@ -188,46 +128,127 @@ async def im_activation_completion(
             activation_phase=IMActivationPhase.TASK_ATTACHED,
             next_action=(
                 IMActivationNextAction.USE_ATTACHED_SESSION
-                if delivered or first_message
+                if attached
                 else IMActivationNextAction.RETRY_VERIFICATION
             ),
-            context_addressable=delivered or first_message,
+            context_addressable=attached,
             attached_session_id=session_id,
             channel_id=str(channel_id),
-            setup_person_conversation=correlation.setup_person_conversation,
+            setup_person_conversation=greeting.setup_person_conversation,
             verification_delivered=delivered,
-            verification_message_id=""
-            if first_message
-            else str(correlation.message_id),
+            verification_message_id="" if first_message else str(greeting.message_id),
             verification_error_type=delivery.error_category,
             verification_error=delivery.error_detail,
             verification_possibly_delivered=delivery.possibly_delivered,
         )
-        completion = (
+        if not attached:
+            return _ended_in_error(
+                greeted,
+                im_activation_delivery_error(result),
+                context_id=context_id,
+                now=now,
+            )
+        return handle_completion_command(
             HandleCompletionWithResult(
                 operation_id=operation.operation_id,
                 identity=identity,
                 operation=IMOperation.ACTIVATION.value,
                 result=SyscallResult(value=result.model_dump(mode="json")),
-            )
-            if delivered or first_message
-            else HandleCompletionWithError(
-                operation_id=operation.operation_id,
-                identity=identity,
-                operation=IMOperation.ACTIVATION.value,
-                status=(
-                    OperationOutcome.OUTCOME_UNKNOWN
-                    if delivery.possibly_delivered
-                    else OperationOutcome.FAILED
-                ),
-                error=im_activation_delivery_error(result),
-            )
-        )
-        return handle_completion_command(
-            completion,
-            context_id=state.record.context_id,
+            ),
+            context_id=context_id,
             owner_run_id=operation.run_id,
-            command_id=CommandId(f"handle:{operation.operation_id}:delivery-terminal"),
+            command_id=_command_id(operation),
             occurred_at=now,
         )
     return None
+
+
+def _greeted_activations(rows: ContextRows) -> tuple[_Greeted, ...]:
+    """Each open activation whose greeting is sent or refused by now."""
+
+    found: list[_Greeted] = []
+    for operation in rows.where(OPERATION, "open", "1"):
+        if operation.request.name != IMOperation.ACTIVATION.value:
+            continue
+        identity = handle_public_identity(operation)
+        if not isinstance(identity, IMActivationIdentity) or identity.delivery is None:
+            continue
+        greeting = identity.delivery
+        sends = sends_of(rows, greeting.message_id)
+        if not sends or not all(send.settled for send in sends):
+            continue
+        target = sends[0].delivery.provider_target
+        if (
+            len(sends) != 1
+            or not isinstance(target, ImDeliveryTarget)
+            or not isinstance(target.binding, PreparedAccountDeliveryBinding)
+        ):
+            target = None
+        known = None if target is None else setup_conversation(rows, target)
+        receipt = sends[0].receipt
+        found.append(
+            _Greeted(
+                operation,
+                identity,
+                greeting,
+                message_delivery(rows, greeting.message_id),
+                target,
+                "" if receipt is None else receipt.im_conversation_id,
+                "" if known is None or known.session is None else known.session,
+            )
+        )
+    return tuple(found)
+
+
+def _unconfirmed_setup(
+    greeted: _Greeted, *, context_id: ContextId, now: OccurredAt
+) -> Command:
+    delivery, identity = greeted.delivery, greeted.identity
+    return _ended_in_error(
+        greeted,
+        SyscallError(
+            category=SyscallErrorCategory.EXTERNAL,
+            code=SyscallErrorCode("im_setup_confirmation_failed"),
+            developer=DeveloperDiagnostic(summary=delivery.error_detail),
+            agent_sentence=stated_text_sentence(
+                None,
+                delivery.error_detail,
+                FailureClause.DID_NOT_COMPLETE,
+                subject="The IM confirmation send",
+            ),
+            details={
+                "platform": identity.platform,
+                "name": identity.name,
+                **delivery.model_dump(mode="json"),
+            },
+        ),
+        context_id=context_id,
+        now=now,
+    )
+
+
+def _ended_in_error(
+    greeted: _Greeted, error: SyscallError, *, context_id: ContextId, now: OccurredAt
+) -> Command:
+    return handle_completion_command(
+        HandleCompletionWithError(
+            operation_id=greeted.operation.operation_id,
+            identity=greeted.identity,
+            operation=IMOperation.ACTIVATION.value,
+            status=OperationOutcome.OUTCOME_UNKNOWN
+            if greeted.delivery.possibly_delivered
+            else OperationOutcome.FAILED,
+            error=error,
+        ),
+        context_id=context_id,
+        owner_run_id=greeted.operation.run_id,
+        command_id=_command_id(greeted.operation),
+        occurred_at=now,
+    )
+
+
+def _command_id(operation: NativeOperationRecord) -> CommandId:
+    return CommandId(f"handle:{operation.operation_id}:delivery-terminal")
+
+
+__all__ = ["im_activation_completion"]

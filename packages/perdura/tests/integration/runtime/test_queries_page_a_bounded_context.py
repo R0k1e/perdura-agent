@@ -137,18 +137,24 @@ def _idle(state: ContextView) -> bool:
         )
         and not state.open_code_runs
         and not state.running_code
-        and not state.open_deliveries
+        and not state.open_sends
     )
 
 
 def _took(state: ContextView, message_id: MessageId) -> bool:
-    """Whether an inference that took this Message as input has ended."""
+    """Whether an inference that took this Message as input has ended.
 
+    An input that another Context sent has an id of its own here, and an
+    inference that takes several inputs at once names them by it.
+    """
+
+    received = state.received_as(message_id)
     return any(
         (
             admission.origin.input_message_id == message_id
             or admission.request_message_id == message_id
             or message_id in admission.additional_input_ids
+            or received in admission.additional_input_ids
         )
         and admission.lifecycle is not None
         and admission.lifecycle.phase in _ENDED
@@ -501,7 +507,11 @@ async def test_queries_over_a_bounded_context_page_the_store(
             assert stored["thread"].replies == tuple(
                 reply.message_id for reply in thread.replies
             )
-            period = ReceiptPeriodFacts.from_state(complete)
+            kept = await runtime.contexts.read_receipt_buckets(
+                context, complete.log_position
+            )
+            assert kept is not None
+            period = ReceiptPeriodFacts.from_state(complete, kept)
             assert tuple(sorted(stored["exchange"].received)) == period.received
             assert tuple(sorted(stored["exchange"].answered)) == period.answered
             assert stored["through"] == {

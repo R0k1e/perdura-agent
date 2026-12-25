@@ -70,7 +70,7 @@ from perdura.kernel.context.rows import (
     context_of,
     latest,
 )
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
+from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 
@@ -190,10 +190,7 @@ def person_waits(rows: RowReader) -> bool:
             for card in unanswered_requests(rows)
         )
         # A failed send no Inference has read is the person's to see.
-        or any(
-            entry.name == DELIVERY_ABANDONED
-            for entry in rows.where(INPUT, "unclaimed", "1")
-        )
+        or unread_failed_sends(rows)
         or _holds_unseen(rows)
     )
 

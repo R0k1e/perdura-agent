@@ -44,7 +44,6 @@ from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
 )
 from perdura.api.http.deps import HostServerState
@@ -283,21 +282,8 @@ def _catalog_read_rule() -> ObjectPermissionRuleDraft:
     )
 
 
-def _authoring_permissions(context_id: str | None = None) -> PermissionRulesDraft:
-    rules = [_catalog_read_rule()]
-    if context_id is not None:
-        rules.append(
-            ObjectPermissionRuleDraft(
-                object=PluginBindingPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    context_id=context_id,
-                    package_name=_PLUGIN_NAME,
-                ),
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            )
-        )
-    return PermissionRulesDraft(rules=rules)
+def _authoring_permissions() -> PermissionRulesDraft:
+    return PermissionRulesDraft(rules=[_catalog_read_rule()])
 
 
 def _creation_request(
@@ -395,7 +381,7 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                     await patch_context_permission_rules(
                         raw,
                         created.context_id,
-                        _authoring_permissions(created.context_id),
+                        _authoring_permissions(),
                         idempotency_key="authorize-calculator-workbench-binding",
                     )
                     await allow_instance_leavings(

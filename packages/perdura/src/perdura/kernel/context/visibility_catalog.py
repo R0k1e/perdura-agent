@@ -54,16 +54,6 @@ from perdura.kernel.context.skill.commands import (
     RUN_SKILL_DEACTIVATED,
 )
 from perdura.kernel.context.skill.presentation import SKILL_CHANGE_VISIBILITY
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_FAILED,
-    DELIVERY_SUCCEEDED,
-)
-from perdura.kernel.delivery.transform import (
-    DELIVERY_ABANDONED_VISIBILITY,
-    DELIVERY_FAILED_VISIBILITY,
-    DELIVERY_SUCCEEDED_VISIBILITY,
-)
 from perdura.kernel.execution.message_visibility import (
     RUN_COMPRESSION_REQUEST_VISIBILITY,
     RUN_MAINTENANCE_REQUEST_VISIBILITY,
@@ -125,9 +115,6 @@ def _own_context_input(
 
 _CORE_VISIBILITY: tuple[tuple[str, tuple[MessageName, ...], MessageVisibility], ...] = (
     ("core.communication", (MESSAGE_POSTED,), MESSAGE_POSTED_VISIBILITY),
-    ("core.delivery", (DELIVERY_FAILED,), DELIVERY_FAILED_VISIBILITY),
-    ("core.delivery", (DELIVERY_ABANDONED,), DELIVERY_ABANDONED_VISIBILITY),
-    ("core.delivery", (DELIVERY_SUCCEEDED,), DELIVERY_SUCCEEDED_VISIBILITY),
     ("core.context-change", (CONTEXT_CHANGED,), CONTEXT_CHANGED_VISIBILITY),
     (
         "core.context-metadata",

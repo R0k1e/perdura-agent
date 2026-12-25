@@ -7,7 +7,6 @@ from perdura.kernel.context.scheduling.definitions import (
 )
 from perdura.kernel.context.scheduling.models import (
     CancelSchedule,
-    DeliveryRetryTarget,
     EventTimerTarget,
     FireOrdinal,
     FireSchedule,
@@ -28,11 +27,7 @@ from perdura.kernel.context.scheduling.reducer import (
     reduce_schedule_fired,
     reduce_schedule_registered,
 )
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
 from perdura.primitive.identities import (
-    DeliveryId,
     MessageId,
 )
 from transitions import MachineError
@@ -53,46 +48,6 @@ def _registered_state() -> tuple[ScheduleState, ScheduleId]:
         ScheduleState(),
     )
     return reduce_schedule_registered(ScheduleState(), registration), schedule_id
-
-
-def test_all_schedule_purposes_have_closed_typed_targets() -> None:
-    registrations = (
-        RegisterSchedule(
-            schedule_id=ScheduleId("event"),
-            purpose=SchedulePurpose.EVENT_TIMER,
-            due_at=1.0,
-            target=EventTimerTarget(
-                subscription_id=SubscriptionId("sub"),
-                fire_ordinal=FireOrdinal(2),
-            ),
-        ),
-        RegisterSchedule(
-            schedule_id=ScheduleId("delivery"),
-            purpose=SchedulePurpose.DELIVERY_RETRY,
-            due_at=3.0,
-            target=DeliveryRetryTarget(
-                delivery_id=DeliveryId("delivery-1"),
-                next_attempt=AttemptOrdinal(4),
-            ),
-        ),
-    )
-
-    assert {registration.purpose for registration in registrations} == set(
-        SchedulePurpose
-    )
-
-
-def test_purpose_and_target_must_match() -> None:
-    with pytest.raises(ValueError, match=r"purpose.*target"):
-        RegisterSchedule(
-            schedule_id=ScheduleId("mismatch"),
-            purpose=SchedulePurpose.DELIVERY_RETRY,
-            due_at=1.0,
-            target=EventTimerTarget(
-                subscription_id=SubscriptionId("sub"),
-                fire_ordinal=FireOrdinal(1),
-            ),
-        )
 
 
 def test_fire_transitions_pending_schedule_to_terminal_fired() -> None:

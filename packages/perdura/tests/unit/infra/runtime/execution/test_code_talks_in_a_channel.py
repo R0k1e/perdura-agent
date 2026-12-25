@@ -4,7 +4,20 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
-from helpers.conversation_rows import AGENT, PERSON, channel_rows, post
+from helpers.conversation_rows import (
+    AGENT,
+    CHAT,
+    PERSON,
+    channel_rows,
+    endpoint_row,
+    im_endpoint,
+    post,
+)
+from helpers.email_delivery import (
+    email_delivery_account,
+    email_delivery_credentials,
+)
+from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.message_sends import message_send
 from helpers.stored_context import StoredContext
@@ -14,20 +27,41 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
+from perdura.abi.plugin.email import (
+    EmailAddress,
+    EmailDeliveryRoute,
+    EmailExecutionOwner,
+    EmailOutboundIntent,
+    EmailOutboundStatus,
+)
+from perdura.abi.plugin.gateway import (
+    IMAccountPermissionIdentity,
+    gateway_profile_id,
+)
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.message_commands import POST_MESSAGE
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    DirectDeliveryTarget,
+)
+from perdura.kernel.communication.messages import (
+    DeliveryTargetKind,
+    ImDeliveryTarget,
+)
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import CodeRunOperationSource
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.context.rows import MESSAGE, OPERATION
 from perdura.kernel.delivery.models import DeliveryError
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import row_key
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
@@ -39,6 +73,7 @@ from perdura.primitive.identities import (
 pytestmark = pytest.mark.anyio
 
 _ELSEWHERE = ChannelId("elsewhere")
+_ACCOUNT = IMAccountPermissionIdentity(principal="bot", service="slack")
 
 
 class _Call:
@@ -239,6 +274,97 @@ async def test_a_receipt_tells_how_the_send_to_someone_outside_fared(
     assert told is not None
     assert told["delivery_state"] == state
     assert told["delivery_id"] == row.operation_id
+
+
+async def test_a_post_to_someone_outside_waits_for_its_send(
+    context: LivedContext, tmp_path: Path
+) -> None:
+    await context.store.step(
+        lambda tx: tx.put(
+            endpoint_row(im_endpoint(CHAT, "slack", "team", "room")),
+            *channel_rows(_ELSEWHERE, AGENT, CHAT),
+        )
+    )
+    claim = await context.runs("code")
+    call = await context.calls(claim, "communication.channel.send", {})
+    operations = _operations(context, call, tmp_path)
+    message_id = derive_message_id(
+        operations.context.command_id(ChannelOperation.SEND.value), 0
+    )
+    owner = IMProfileOwner.instance()
+    account = prepared_im_delivery_binding(
+        owner=owner,
+        platform="slack",
+        name="team",
+        identity=_ACCOUNT,
+    )
+    target = DirectDeliveryTarget(
+        endpoint_id=CHAT,
+        provider_target=ImDeliveryTarget(
+            kind=DeliveryTargetKind.IM,
+            provider="slack",
+            chat_id="room",
+            profile_id=gateway_profile_id(owner, "slack", "team"),
+            profile_owner=owner,
+            binding=account,
+        ),
+    )
+    await context.happens(
+        POST_MESSAGE,
+        post(
+            str(message_id),
+            sender=AGENT,
+            channel_id=_ELSEWHERE,
+            code_run_id=claim.code_run_id,
+            delivery_targets=(target,),
+        ),
+    )
+
+    told = await operations.accepted_channel_send_result(
+        {"channel_id": str(_ELSEWHERE), "text": str(message_id)}
+    )
+
+    assert told is not None
+    assert told["delivery_state"] == "queued"
+    (send,) = await context.store.read(
+        lambda rows: rows.where(OPERATION, "sends_message", row_key(message_id))
+    )
+    assert told["delivery_id"] == send.operation_id
+    assert send.delivery is not None
+    assert send.delivery.provider_target == target.provider_target
+
+
+async def test_an_email_is_queued_with_the_one_send_its_post_asked_for(
+    context: LivedContext, tmp_path: Path
+) -> None:
+    call = await context.calls(await context.runs("code"), "email.send", {})
+    account = email_delivery_account("sender@example.test")
+
+    receipt = await _operations(context, call, tmp_path).submit_outbound_email(
+        EmailOutboundIntent(
+            account=account,
+            credential_selection=email_delivery_credentials(account),
+            route=EmailDeliveryRoute(
+                owner=IMProfileOwner.instance(),
+                name="main",
+                execution=EmailExecutionOwner(
+                    context_id=context.store.context_id, run_id=None
+                ),
+            ),
+            sender=EmailAddress(address="sender@example.test"),
+            to=(EmailAddress(address="to@example.test"),),
+            cc=(EmailAddress(address="cc@example.test"),),
+            subject="Report",
+            text="Ready",
+        )
+    )
+
+    (send,) = await context.store.read(
+        lambda rows: rows.where(OPERATION, "sends_message", row_key(receipt.message_id))
+    )
+    assert receipt.status is EmailOutboundStatus.QUEUED
+    assert receipt.delivery_id == send.operation_id
+    assert send.outcome is None
 
 
 async def test_code_reads_a_conversation_and_one_thread_of_it(

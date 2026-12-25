@@ -220,7 +220,7 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.workspace import workspace_of
-from perdura.kernel.delivery.attention import unread_failed_sends
+from perdura.kernel.delivery.notices import unread_failed_sends
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.usage import (
@@ -1228,7 +1228,7 @@ class ContextDashboardQueries:
         }
         shown.update(request.message_id for request in requests)
         shown.update(message.message_id for message in alerts)
-        shown.update(delivery.message_id for delivery, _ in unread_failed_sends(state))
+        shown.update(send.message_id for send in unread_failed_sends(state))
         state = await holding(reads, state, (await reads.by_id(shown)).values())
         # A row names each inference by the input that opened it, settled or not.
         state = await holding_settled_inputs(
@@ -2762,9 +2762,10 @@ class ContextDashboardQueries:
             )
         )
         failed: list[DashboardContextAlertView] = []
-        for delivery, failed_at in unread_failed_sends(state):
-            message = message_by_id(state.communication, delivery.message_id)
-            if message is None:
+        for send in unread_failed_sends(state):
+            message = message_by_id(state.communication, send.message_id)
+            failed_at = send.operation.terminal_at
+            if message is None or failed_at is None:
                 continue
             failed.append(
                 DashboardContextAlertView(

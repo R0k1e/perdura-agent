@@ -126,10 +126,14 @@ class HandleWorkFailed(Exception):
 
 
 class HandleWorkTimedOut(Exception):
-    """The work passed the time its call allowed."""
+    """The work passed the time its call allowed, or a limit of its own.
 
-    def __init__(self, seconds: float, error: SyscallError | None) -> None:
-        super().__init__(f"ran out of time after {seconds:g} seconds")
+    `seconds` is None for a limit of its own.
+    """
+
+    def __init__(self, seconds: float | None, error: SyscallError | None) -> None:
+        after = "" if seconds is None else f" after {seconds:g} seconds"
+        super().__init__(f"ran out of time{after}")
         self.error = error
 
 

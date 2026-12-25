@@ -15,14 +15,10 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import CommunicationSource
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.command_support import (
-    runtime_message,
-    validated_batch,
     validated_state,
     validated_value,
 )
 from perdura.kernel.communication.messages import (
-    DELIVERY_REQUESTED,
-    DeliveryRequested,
     MessagePosted,
     ProviderTarget,
 )
@@ -31,11 +27,11 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
+from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.resource.models import ResourceState
 from perdura.primitive.identities import (
     ChannelId,
     CommandName,
-    DeliveryId,
     EndpointId,
     MessageId,
     OccurredAt,
@@ -75,6 +71,10 @@ class PostCommunicationMessage(BaseModel):
     request_flags: RequestFlags | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The activation of an IM account this Message greets the person for.
+    greets_for: GreetedActivation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     receiving_run_id: RunId | None = None
     expected_members: tuple[EndpointId, ...] | None = None
 
@@ -103,16 +103,6 @@ class PostCommunicationMessageFingerprint(BaseModel):
     expected_members: tuple[EndpointId, ...] | None = None
 
 
-class DeliveryRequestDraft(BaseModel):
-    """Pure delivery obligation planned beside, but not instead of, one Message."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    fact_message_id: MessageId
-    delivery_id: DeliveryId
-    endpoint_id: EndpointId
-    provider_target: ProviderTarget
-
-
 class ResourceAuthorizationValidator(Protocol):
     """Injected Job-resource authority; communication does not own resources."""
 
@@ -122,16 +112,6 @@ class ResourceAuthorizationValidator(Protocol):
         resource_ids: tuple[ResourceId, ...],
         resources: ResourceState,
     ) -> None: ...
-
-
-class DeliveryRequestPlanner(Protocol):
-    """Pure adapter-free delivery-obligation planning seam."""
-
-    def __call__(
-        self,
-        command: PostCommunicationMessage,
-        state: CommunicationState,
-    ) -> tuple[DeliveryRequestDraft, ...]: ...
 
 
 def project_post_message_fingerprint(data: BaseModel) -> BaseModel:
@@ -160,8 +140,7 @@ def decide_post_message(
     *,
     resources: ResourceState,
     resource_validator: ResourceAuthorizationValidator,
-    delivery_planner: DeliveryRequestPlanner,
-) -> tuple[Message, ...]:
+) -> Message:
     validated_command = validated_value(command, PostCommunicationMessage)
     validated_communication = validated_state(state)
     if validated_command.expected_members is not None:
@@ -200,7 +179,7 @@ def decide_post_message(
             request_flags=validated_command.request_flags,
         ),
     )
-    reduced = reduce_communication(validated_communication, posted)
+    reduce_communication(validated_communication, posted)
     resource_ids = tuple(
         attachment.resource_id for attachment in validated_command.attachments
     )
@@ -209,29 +188,4 @@ def decide_post_message(
         resource_ids,
         resources,
     )
-    drafts = delivery_planner(validated_command, validated_communication)
-    if len({draft.delivery_id for draft in drafts}) != len(drafts):
-        raise ValueError(
-            "decide_post_message: delivery planner returned duplicate DeliveryId; "
-            f"message_id={validated_command.message_id!r} "
-            f"delivery_count={len(drafts)}"
-        )
-    for draft in drafts:
-        validated_communication.endpoint(draft.endpoint_id)
-    delivery_messages = tuple(
-        runtime_message(
-            message_id=draft.fact_message_id,
-            name=DELIVERY_REQUESTED,
-            occurred_at=validated_command.occurred_at,
-            payload=DeliveryRequested(
-                delivery_id=draft.delivery_id,
-                message_id=validated_command.message_id,
-                endpoint_id=draft.endpoint_id,
-                provider_target=draft.provider_target,
-            ),
-            caused_by=validated_command.message_id,
-        )
-        for draft in drafts
-    )
-    validated_batch(reduced, delivery_messages)
-    return (posted, *delivery_messages)
+    return posted

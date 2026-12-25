@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.context_store import CONTEXT, open_context_store
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.stored_context import StoredContext
 from opentelemetry.sdk.trace import TracerProvider
@@ -15,7 +15,12 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
-from perdura.abi.plugin.events import FIRE_EVENT_TIMER, TimerEverySource
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    FireOrdinal,
+    SubscriptionId,
+    TimerEverySource,
+)
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -27,18 +32,15 @@ from perdura.app.schedule_executor import (
 )
 from perdura.kernel.context.events.commands import RECORD_MISSED_EVENT_TIMER
 from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
+    EventTimerTarget,
     ScheduleCancelReason,
     SchedulePhase,
     SchedulePurpose,
     ScheduleRecord,
 )
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
-    ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -67,30 +69,12 @@ class _RecordingDiagnosticSink:
         self.published.append(diagnostic)
 
 
-class _Deliveries:
-    """Sends again what waited, and so uses up its schedule."""
-
-    def __init__(self, store: ContextStore) -> None:
-        self._store = store
-        self.contexts: list[ContextId] = []
-
-    async def catch_up(self, context_id: ContextId) -> None:
-        self.contexts.append(context_id)
-        await self._store.step(
-            lambda tx: tx.put(
-                _RETRY.model_copy(
-                    update={"phase": SchedulePhase.FIRED, "fired_at": OccurredAt(10.0)}
-                )
-            )
-        )
-
-
-_RETRY = ScheduleRecord(
-    schedule_id=ScheduleId("retry"),
-    purpose=SchedulePurpose.DELIVERY_RETRY,
+_TIMER = ScheduleRecord(
+    schedule_id=ScheduleId("timer"),
+    purpose=SchedulePurpose.EVENT_TIMER,
     due_at=OccurredAt(5.0),
-    target=DeliveryRetryTarget(
-        delivery_id=DeliveryId("delivery-1"), next_attempt=AttemptOrdinal(2)
+    target=EventTimerTarget(
+        subscription_id=SubscriptionId("gone"), fire_ordinal=FireOrdinal(1)
     ),
 )
 
@@ -113,9 +97,7 @@ async def test_a_due_timer_fires_once_and_waits_for_its_next_time(
     store = await _waiting(tmp_path, timer_at=5.0)
     context = StoredContext(store, commands=EVENT_COMMANDS, time=1.0)
     sink = _RecordingDiagnosticSink()
-    executor = DurableScheduleExecutor(
-        runtime=context, deliveries=_Deliveries(store), diagnostic_sink=sink
-    )
+    executor = DurableScheduleExecutor(runtime=context, diagnostic_sink=sink)
     context.time = 7.0
 
     assert await executor.reconcile(CONTEXT) == OccurredAt(10.0)
@@ -135,7 +117,7 @@ async def test_a_missed_timer_is_recorded_once_instead_of_fired(
 ) -> None:
     store = await _waiting(tmp_path, timer_at=5.0)
     context = StoredContext(store, commands=EVENT_COMMANDS, time=started_at)
-    executor = DurableScheduleExecutor(runtime=context, deliveries=_Deliveries(store))
+    executor = DurableScheduleExecutor(runtime=context)
     context.time = found_at
 
     due = await executor.reconcile(CONTEXT)
@@ -149,29 +131,12 @@ async def test_a_missed_timer_is_recorded_once_instead_of_fired(
     await store.log.close()
 
 
-async def test_a_delivery_retry_is_left_to_the_delivery_executor(
-    tmp_path: Path,
-) -> None:
-    store = await _waiting(tmp_path, _RETRY)
-    context = StoredContext(store, time=10.0)
-    deliveries = _Deliveries(store)
-    sink = _RecordingDiagnosticSink()
-
-    await DurableScheduleExecutor(
-        runtime=context, deliveries=deliveries, diagnostic_sink=sink
-    ).reconcile(CONTEXT)
-
-    assert deliveries.contexts == [CONTEXT]
-    assert context.submitted == []
-    assert sink.published == []
-    await store.log.close()
-
-
 async def test_nothing_fires_before_the_nearest_time_that_is_still_waited_for(
     tmp_path: Path, recorded_schedule_spans: InMemorySpanExporter
 ) -> None:
-    cancelled = _RETRY.model_copy(
+    cancelled = _TIMER.model_copy(
         update={
+            "schedule_id": ScheduleId("schedule-cancelled"),
             "phase": SchedulePhase.CANCELLED,
             "cancel_reason": ScheduleCancelReason.REQUESTED,
         }
@@ -181,7 +146,7 @@ async def test_nothing_fires_before_the_nearest_time_that_is_still_waited_for(
     sink = _RecordingDiagnosticSink()
 
     due_at = await DurableScheduleExecutor(
-        runtime=context, deliveries=_Deliveries(store), diagnostic_sink=sink
+        runtime=context, diagnostic_sink=sink
     ).reconcile(CONTEXT)
 
     assert due_at == OccurredAt(30.0)
@@ -202,7 +167,6 @@ async def test_a_schedule_its_command_left_waiting_is_reported_and_raised(
     for reports in (sink, None):
         executor = DurableScheduleExecutor(
             runtime=_StuckContext(store, time=10.0),
-            deliveries=_Deliveries(store),
             diagnostic_sink=reports,
         )
         with pytest.raises(ValueError, match="did not terminalize"):

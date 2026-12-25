@@ -57,12 +57,7 @@ from perdura.kernel.context.skill.commands import (
     RunSkillDeactivated,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_SUCCEEDED,
-    DeliveryAbandoned,
-    DeliverySucceeded,
-)
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
 from perdura.kernel.inbox.entries import InboxEntry, inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
@@ -464,7 +459,11 @@ def _plugin_fact(state: ContextState, entry: InboxEntry) -> _Sources:
     payload = entry.body
     if not isinstance(payload, dict) or payload.get("operation_id") is None:
         return ()
-    return _call(state, state.operations.get(OperationId(str(payload["operation_id"]))))
+    operation = state.operations.get(OperationId(str(payload["operation_id"])))
+    send = send_of(operation)
+    if send is not None:
+        return _posted_here(state, send.message_id)
+    return _call(state, operation)
 
 
 def _delegated(state: ContextState, delegation_id: MessageId) -> _Sources:
@@ -504,12 +503,6 @@ INPUT_FLAGS: Mapping[
     HANDLE_READY: _handle,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _plugin_fact),
     CONTEXT_RESULT_DELIVERED: _plugin_fact,
-    DELIVERY_SUCCEEDED: lambda state, entry: _posted_here(
-        state, DeliverySucceeded.model_validate(entry.body).message_id
-    ),
-    DELIVERY_ABANDONED: lambda state, entry: _posted_here(
-        state, DeliveryAbandoned.model_validate(entry.body).message_id
-    ),
     RUN_SKILL_ACTIVATED: lambda state, entry: _known(
         state, RunSkillActivated.model_validate(entry.body).run_id
     ),

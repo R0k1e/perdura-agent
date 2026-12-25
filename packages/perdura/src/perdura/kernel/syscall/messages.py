@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
@@ -29,6 +29,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.abi.tool.results import ShellExecutionInterval
+from perdura.kernel.delivery.models import DeliveryError, OutboundDelivery
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.legacy.steps import StepPromptRecord
@@ -59,6 +60,7 @@ SYSCALL_REQUESTED = parse_message_name("syscall.requested")
 SYSCALL_AUTHORIZATION_NOTED = parse_message_name("syscall.authorization_noted")
 SYSCALL_QUEUED = parse_message_name("syscall.queued")
 SYSCALL_EXECUTION_STARTED = parse_message_name("syscall.execution_started")
+SYSCALL_POSTPONED = parse_message_name("syscall.postponed")
 SYSCALL_SUCCEEDED = parse_message_name("syscall.succeeded")
 SYSCALL_FAILED = parse_message_name("syscall.failed")
 SYSCALL_OUTCOME_UNKNOWN = parse_message_name("syscall.outcome_unknown")
@@ -89,6 +91,9 @@ class SyscallRequested(BaseModel):
         JsonValue,
         ExternalProtocolData(protocol="syscall.prompt-definition"),
     ] = None
+    delivery: OutboundDelivery | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("run_id")
     @classmethod
@@ -165,6 +170,16 @@ class SyscallQueued(BaseModel):
     deadline_at: OccurredAt | None
 
 
+class SyscallPostponed(BaseModel):
+    """An outbound send certainly did not arrive and is tried again later."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    error: DeliveryError
+    next_attempt_at: OccurredAt
+
+
 class SyscallAuthorizationNoted(BaseModel):
     """Pre-effect authorization evidence. The phase stays REQUEST_COMMITTED."""
 
@@ -225,6 +240,7 @@ SYSCALL_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
     (SYSCALL_AUTHORIZATION_NOTED, SyscallAuthorizationNoted),
     (SYSCALL_QUEUED, SyscallQueued),
     (SYSCALL_EXECUTION_STARTED, SyscallExecutionStarted),
+    (SYSCALL_POSTPONED, SyscallPostponed),
     (SYSCALL_SUCCEEDED, SyscallSucceeded),
     *((name, SyscallSettledInError) for name in SETTLEMENT_OUTCOME_BY_MESSAGE),
 )
@@ -272,6 +288,7 @@ def operation_after(
             host_source_operation_id=payload.host_source_operation_id,
             host_handle_source_operation_id=payload.host_handle_source_operation_id,
             phase=OperationPhase.REQUEST_COMMITTED,
+            delivery=payload.delivery,
         )
     if held is None:
         raise ValueError(
@@ -304,11 +321,26 @@ def operation_after(
         )
     if message.meta.name == SYSCALL_EXECUTION_STARTED:
         started = _payload(message, SyscallExecutionStarted)
-        executing = transition_operation(held, OperationPhase.EXECUTING)
+        executing = _with_delivery(
+            transition_operation(held, OperationPhase.EXECUTING),
+            lambda delivery: {
+                "attempts": delivery.attempts + 1,
+                "next_attempt_at": None,
+            },
+        )
         if not started.returned_handle:
             return executing
         return executing.model_copy(
             update={"returned_handle": True, "deadline_at": started.deadline_at}
+        )
+    if message.meta.name == SYSCALL_POSTPONED:
+        postponed = _payload(message, SyscallPostponed)
+        return _with_delivery(
+            transition_operation(held, OperationPhase.REQUEST_COMMITTED),
+            lambda _: {
+                "next_attempt_at": postponed.next_attempt_at,
+                "last_error": postponed.error,
+            },
         )
     if message.meta.name == SYSCALL_SUCCEEDED:
         succeeded = _payload(message, SyscallSucceeded)
@@ -354,6 +386,18 @@ def _operation_id(message: Message) -> OperationId:
             f"message_id={message.meta.id!r} name={message.meta.name!r}"
         )
     return OperationId(named)
+
+
+def _with_delivery(
+    operation: NativeOperationRecord,
+    changes: Callable[[OutboundDelivery], dict[str, object]],
+) -> NativeOperationRecord:
+    if operation.delivery is None:
+        return operation
+    delivery = operation.delivery
+    return operation.model_copy(
+        update={"delivery": delivery.model_copy(update=changes(delivery))}
+    )
 
 
 def requested_prompt_definition(
@@ -501,12 +545,14 @@ __all__ = [
     "SYSCALL_FAILED",
     "SYSCALL_OUTCOME_UNKNOWN",
     "SYSCALL_PAYLOADS",
+    "SYSCALL_POSTPONED",
     "SYSCALL_QUEUED",
     "SYSCALL_REQUESTED",
     "SYSCALL_SUCCEEDED",
     "SYSCALL_TIMED_OUT",
     "SyscallAuthorizationNoted",
     "SyscallExecutionStarted",
+    "SyscallPostponed",
     "SyscallQueued",
     "SyscallRequested",
     "SyscallSettledInError",

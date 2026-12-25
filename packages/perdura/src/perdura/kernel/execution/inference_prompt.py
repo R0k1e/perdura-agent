@@ -29,9 +29,7 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TimezonePolicy,
 )
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
-    AgentViewContext,
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
 )
@@ -76,16 +74,7 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.context.section_rows import read_sections, sections_head
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_SUCCEEDED,
-    DeliveryAbandoned,
-    DeliverySucceeded,
-)
-from perdura.kernel.delivery.transform import (
-    project_delivery_failure,
-    project_delivery_success,
-)
+from perdura.kernel.delivery.send_rows import ended_send, send_notice
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -656,19 +645,11 @@ def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
             "message_id": str(message_id),
             "body": _idle_reminder_view(rows, body),
         }
-    if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        payload_type = (
-            DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned
-        )
-        fact = Message(meta=said.meta, data=payload_type.model_validate(body))
-        project = (
-            project_delivery_success
-            if said.name == DELIVERY_SUCCEEDED
-            else project_delivery_failure
-        )
-        body = project(fact, AgentViewContext()).data
+    kind = str(said.name)
+    if (send := ended_send(rows, said.name, body)) is not None:
+        kind, body = send_notice(rows, send)
     return {
-        "kind": str(said.name),
+        "kind": kind,
         "message_id": str(message_id),
         "body": body,
     }
@@ -830,7 +811,10 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
                 "instructions": revised.instructions,
             }
         }
-    if entry.name in CALL_END_MESSAGE_NAMES:
+    if (
+        entry.name in CALL_END_MESSAGE_NAMES
+        and ended_send(rows, entry.name, entry.body) is None
+    ):
         # A call waited for an approval longer than its code lived.
         ended = _inbox_input(rows, origin.input_message_id)
         operation = (

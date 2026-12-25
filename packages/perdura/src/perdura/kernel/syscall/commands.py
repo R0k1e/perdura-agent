@@ -39,6 +39,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.delivery.models import DeliveryError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
@@ -53,12 +54,14 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_POSTPONED,
     SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     SyscallAuthorizationNoted,
     SyscallExecutionStarted,
+    SyscallPostponed,
     SyscallQueued,
     SyscallRequested,
     SyscallSettledInError,
@@ -260,6 +263,15 @@ class OperationEnd(BaseModel):
         return self
 
 
+class OperationPostponed(BaseModel):
+    """A send that certainly did not arrive and waits for its next attempt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    error: DeliveryError
+    next_attempt_at: OccurredAt
+
+
 class RecordOperation(BaseModel):
     """Write one Operation's row: its request, its approval, start and end.
 
@@ -276,7 +288,7 @@ class RecordOperation(BaseModel):
     authorization: RecordSyscallAuthorization | None = None
     queued: RecordSyscallQueued | None = None
     started: RecordSyscallExecutionStarted | None = None
-    end: OperationEnd | None = None
+    end: OperationEnd | OperationPostponed | None = None
     end_message_id: MessageId | None = None
 
     @model_validator(mode="after")
@@ -435,7 +447,17 @@ def operation_stages(
         return
     if held is None:
         raise LookupError(f"Operation not found: {command.operation_id}")
-    if end.error is not None:
+    if isinstance(end, OperationPostponed):
+        yield after(
+            SYSCALL_POSTPONED,
+            message_id,
+            SyscallPostponed(
+                operation_id=command.operation_id,
+                error=end.error,
+                next_attempt_at=end.next_attempt_at,
+            ),
+        )
+    elif end.error is not None:
         yield after(
             MESSAGE_BY_SETTLEMENT_OUTCOME[end.outcome],
             message_id,
@@ -672,6 +694,7 @@ __all__ = [
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
     "OperationEnd",
+    "OperationPostponed",
     "RecordOperation",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",

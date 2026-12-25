@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import NamedTuple, Protocol
 
@@ -76,7 +76,6 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.interaction_rows import require_answer_is_current
 from perdura.kernel.communication.message_rows import response_to
-from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
@@ -99,8 +98,9 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
-from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
+from perdura.kernel.delivery.sends import sends_of, shown_on_dashboard
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -114,7 +114,7 @@ from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     PositionedMessage,
 )
-from perdura.primitive.derived_index import DerivedIndex
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -129,61 +129,33 @@ from perdura.primitive.identities import (
 from returns.result import Result
 
 
-def _deliveries_by_message(
-    delivery: DeliveryState,
-) -> Mapping[MessageId, tuple[DeliveryRecord, ...]]:
-    """Every delivery record, grouped by its Message, once per state value."""
-
-    def build() -> Mapping[MessageId, tuple[DeliveryRecord, ...]]:
-        grouped: dict[MessageId, list[DeliveryRecord]] = {}
-        for record in delivery.deliveries:
-            grouped.setdefault(record.message_id, []).append(record)
-        return {key: tuple(records) for key, records in grouped.items()}
-
-    return _DELIVERIES_BY_MESSAGE.of(delivery, build)
-
-
-_DELIVERIES_BY_MESSAGE: DerivedIndex[
-    DeliveryState, Mapping[MessageId, tuple[DeliveryRecord, ...]]
-] = DerivedIndex()
-
-
 def sent_message_delivery(
-    delivery: DeliveryState,
-    message_id: MessageId,
+    state: ContextState, message_id: MessageId
 ) -> SentMessageDelivery:
-    """Project the provider deliveries of one posted Message from Context state.
+    """Whether one posted Message was delivered, read from its sends.
 
-    The one reading of "was this Message delivered": a send receipt and an IM
-    activation both state it from here. An unsettled delivery outranks an
-    abandoned one, because the Message's outcome is not known until every
-    delivery of it has settled.
+    A send receipt and an IM activation both state it from here. An unsettled
+    send outranks a failed one, because the Message's outcome is not known
+    until every send of it has ended.
     """
 
-    records = _deliveries_by_message(delivery).get(message_id, ())
-    if not records:
+    found = sends_of(state.current_operations, message_id)
+    if not found:
+        posted = message_by_id(state.communication, message_id)
         return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.NOT_ROUTED
+            message_id=message_id,
+            state=SentMessageDeliveryState.DELIVERED
+            if posted is not None and shown_on_dashboard(state.communication, posted)
+            else SentMessageDeliveryState.NOT_ROUTED,
         )
-    if any(
-        record.phase not in (DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED)
-        for record in records
-    ):
+    if any(not send.settled for send in found):
         return SentMessageDelivery(
             message_id=message_id, state=SentMessageDeliveryState.PENDING
         )
-    abandoned = tuple(
-        record for record in records if record.phase is DeliveryPhase.ABANDONED
-    )
-    if not abandoned:
+    error = next((send.error for send in found if not send.delivered), None)
+    if error is None:
         return SentMessageDelivery(
             message_id=message_id, state=SentMessageDeliveryState.DELIVERED
-        )
-    error = abandoned[0].last_error
-    if error is None:
-        raise ValueError(
-            "sent_message_delivery: an abandoned delivery carries no error; "
-            f"message_id={message_id!r} delivery_id={abandoned[0].delivery_id!r}"
         )
     return SentMessageDelivery(
         message_id=message_id,
@@ -209,7 +181,7 @@ def _host_policy_refusal(
 def interaction_request_lifecycle(
     *,
     communication: CommunicationState,
-    delivery: DeliveryState,
+    operations: NativeOperationState,
     request_message_id: MessageId,
     owning_run_phase: RunPhase | None,
     owned_without_run: bool = False,
@@ -222,15 +194,8 @@ def interaction_request_lifecycle(
     ``applies`` is false for a waiting approval no positive answer can
     allow any more; such a request reads as unanswerable.
     """
-    records = tuple(
-        record
-        for record in _deliveries_by_message(delivery).get(request_message_id, ())
-        if not (
-            isinstance(record.provider_target, ImDeliveryTarget)
-            and record.provider_target.provider == "dashboard"
-        )
-    )
-    if len(records) > 1:
+    found = sends_of(operations, request_message_id)
+    if len(found) > 1:
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.INVALID
         )
@@ -248,35 +213,27 @@ def interaction_request_lifecycle(
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.POLICY_REFUSED
         )
-    if not records:
+    if not found:
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.AWAITING_RESPONSE
         )
-    record = records[0]
-    provider_message_id = (
-        record.provider_receipt.receipt_id
-        if record.provider_receipt is not None
-        else ""
-    )
-    error = (
-        InteractionDeliveryErrorView(
-            category=record.last_error.category.value,
-            detail=record.last_error.detail,
-        )
-        if record.last_error is not None
-        else None
-    )
-    if record.phase is DeliveryPhase.SUCCEEDED:
-        lifecycle_state = InteractionRequestLifecycleState.AWAITING_RESPONSE
-    elif record.phase is DeliveryPhase.ABANDONED:
-        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_FAILED
-    else:
+    send = found[0]
+    receipt, error = send.receipt, send.error
+    if not send.settled:
         lifecycle_state = InteractionRequestLifecycleState.DELIVERY_PENDING
+    elif send.delivered:
+        lifecycle_state = InteractionRequestLifecycleState.AWAITING_RESPONSE
+    else:
+        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_FAILED
     return InteractionRequestLifecycleView(
         state=lifecycle_state,
-        delivery_id=str(record.delivery_id),
-        provider_message_id=provider_message_id,
-        error=error,
+        delivery_id=str(send.operation.operation_id),
+        provider_message_id="" if receipt is None else receipt.receipt_id,
+        error=None
+        if error is None
+        else InteractionDeliveryErrorView(
+            category=error.category.value, detail=error.detail
+        ),
     )
 
 
