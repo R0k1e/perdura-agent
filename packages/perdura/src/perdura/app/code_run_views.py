@@ -271,7 +271,7 @@ def _handle_view(
         else:
             reference = ReferenceState.PRESENT
             details = work_item_handle_data(rows, work_item)
-            since = work_item.created_at
+            since = work_item.clock.created_at
     elif isinstance(raw_sub := identity.get("subscription_id"), str) and raw_sub:
         subscription = rows.get(SUBSCRIPTION, raw_sub)
         if subscription is None:
