@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-failed-command-shows-its-record"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: an approved command fails on Linux after its sandbox was narrowed, and the failure cuts the record that says why."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "53884591b031bdbe6c60bd601c8b08e132b5aca2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A failure of the approved command test states every record of its code in full."
+acceptance = ["The failure names the outcome, exit code, output and error of the command, and how its code ended."]
+
+[change.contract.autonomy]
+allowed = ["Choose names"]
+requires_confirmation = ["Changing what the test requires of the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give the assertions of the test the whole records as their message."
