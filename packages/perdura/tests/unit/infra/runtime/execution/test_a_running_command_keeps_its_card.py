@@ -15,6 +15,7 @@ import anyio
 import pytest
 from anyio.streams.memory import MemoryObjectSendStream
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_store import SOURCE
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.network import NetworkDestinationRequirement
@@ -51,6 +52,11 @@ from perdura.kernel.communication.interaction_commands import (
     ResolveInteraction,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
+    CancelCodeRun,
+    CodeRunCancelRequested,
+)
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
@@ -328,7 +334,19 @@ async def test_a_connection_waits_for_its_card_after_the_code_is_gone(
             running.start_soon(connect)
             await waits_on_what_is_stored()
             if how == "cancelled":
-                await context.stops()
+                await context.happens(
+                    CANCEL_CODE_RUN,
+                    CancelCodeRun(
+                        cancellation=CodeRunCancelRequested(
+                            context_id=code.context_id,
+                            code_run_id=code.code_run_id,
+                            reason="A person stopped it",
+                        ),
+                        message_id=MessageId("cancelled"),
+                        occurred_at=OccurredAt(context.time),
+                        source=SOURCE,
+                    ),
+                )
             else:
                 await context.ends(code)
                 end.set()
