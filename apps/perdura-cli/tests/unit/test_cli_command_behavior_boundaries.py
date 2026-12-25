@@ -30,12 +30,16 @@ def owner_token_file(tmp_path: Path) -> Path:
     return authority.path
 
 
+def _messages() -> dict[str, object]:
+    return {"messages": [], "has_more": False, "stream_cursor": "message-cursor"}
+
+
 class _RunHttpFixture:
-    """A Host that answers a creation POST with its receipt and counts reads."""
+    """A Host whose Context completes, once a first wait reached its limit."""
 
     def __init__(self) -> None:
         self.request_body = b""
-        self.reads = 0
+        self.waits: list[str] = []
         outer = self
 
         class _Handler(BaseHTTPRequestHandler):
@@ -56,10 +60,32 @@ class _RunHttpFixture:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
-                outer.reads += 1
-                self.send_response(404)
-                self.send_header("Content-Length", "0")
+                status, answer = 200, _messages()
+                if self.path.startswith("/api/v1/contexts/context-cli/completion?"):
+                    outer.waits.append(self.path)
+                    if len(outer.waits) == 1:
+                        status = 504
+                        answer = {
+                            "detail": {
+                                "code": "timeout",
+                                "message": "The wait reached its limit.",
+                                "request_id": self.headers["X-Request-ID"],
+                                "detail": None,
+                            }
+                        }
+                    else:
+                        answer = {
+                            "context_id": "context-cli",
+                            "stop": "completed",
+                            "error": None,
+                            "question": None,
+                        }
+                body = json.dumps(answer).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                self.wfile.write(body)
 
             def log_message(self, format: str, *args: object) -> None:
                 del format, args
@@ -213,7 +239,7 @@ def test_provider_test_cli_submits_the_complete_model_entry(
     }
 
 
-def test_connected_run_prints_the_creation_receipt_and_accepts_composed_json_flags(
+def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
     capsys: pytest.CaptureFixture[str],
     owner_token_file: Path,
 ) -> None:
@@ -240,16 +266,21 @@ def test_connected_run_prints_the_creation_receipt_and_accepts_composed_json_fla
                 "[]",
             ]
         )
-        reads = server.reads
 
     assert exit_code == 0
-    receipt = json.loads(capsys.readouterr().out)
-    assert receipt == {
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
         "context_id": "context-cli",
-        "channel_id": "channel-cli",
-        "message_cursor": "message-cursor",
+        "outcome": "completed",
+        "answer": None,
+        "error": None,
+        "question": None,
     }
-    assert reads == 0
+    # The Host ended the first wait at its own limit; the run said so and waited on.
+    assert len(server.waits) == 2
+    (waiting,) = (json.loads(line) for line in captured.err.splitlines())
+    assert waiting["context_id"] == "context-cli"
+    assert waiting["waiting"] is True
     submitted = json.loads(server.request_body)
     assert submitted["instructions"] == "ship the CLI contract"
     assert submitted["spec"] == {
@@ -434,7 +465,7 @@ def test_retired_domain_widening_flags_have_no_http_effect(
     capsys.readouterr()
     assert exit_code == 2
     assert server.request_body == b""
-    assert server.reads == 0
+    assert server.waits == []
 
 
 def test_the_retired_all_http_flag_is_rejected(

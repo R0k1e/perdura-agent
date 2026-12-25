@@ -1,6 +1,7 @@
 """Which pending Context inputs are still to admit their execution."""
 
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import read_by_retained_run
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy import runs as legacy_runs
@@ -35,4 +36,36 @@ def pending_context_event_origins(
         and item.unowned
         and item.message_id not in triggered
         and context_input_wakes(state, item.message_id, definitions)
+    )
+
+
+def holds_waking_input(
+    state: ContextState,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> bool:
+    """Whether an input nobody consumed yet will admit an execution."""
+
+    # An input that can still wake has no consumer, or a Run recorded before
+    # native execution has it, so it is live.
+    if pending_context_event_origins(state, definitions):
+        return True
+    runs = legacy_runs.retained_runs(state)
+    triggered = {run.invocation.wake_message_id for run in runs} | {
+        run.invocation.communication_origin.message_id
+        for run in runs
+        if run.invocation.communication_origin is not None
+    }
+    triggered.update(
+        item.origin.input_message_id for item in state.code_runs.admissions
+    )
+    triggered.update(
+        item.communication_origin.message_id
+        for item in state.code_runs.admissions
+        if item.communication_origin is not None
+    )
+    return any(
+        item.message_id not in triggered
+        and not read_by_retained_run(state, item.message_id)
+        and context_input_wakes(state, item.message_id, definitions)
+        for item in state.inbox.entries
     )

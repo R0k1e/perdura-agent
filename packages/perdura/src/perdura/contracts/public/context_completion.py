@@ -1,0 +1,63 @@
+"""Public read of how a Context's own work stands, and why it stopped."""
+
+from enum import StrEnum, unique
+
+from perdura.abi.plugin.interaction_protocol import InteractionIntent
+from perdura.primitive.identities import ChannelId, ContextId, MessageId
+from pydantic import BaseModel, ConfigDict, Field
+
+
+@unique
+class ContextStop(StrEnum):
+    """Why a Context does nothing more by itself."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CLOSED = "closed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+    AWAITING_ANSWER = "awaiting_answer"
+
+
+class ContextFailureView(BaseModel):
+    """Why the latest Inference failed; the provider fields are its own refusal."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    category: str
+    message: str = Field(min_length=1)
+    limit: str | None = None
+    provider_category: str | None = None
+    provider_code: str | None = None
+    cause_type: str | None = None
+
+
+class ContextOpenQuestion(BaseModel):
+    """The oldest request to the person that nobody answered yet."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: MessageId
+    channel_id: ChannelId
+    intent: InteractionIntent
+    title: str
+    body: str = ""
+
+
+class ContextCompletionView(BaseModel):
+    """``stop`` is absent while the Context runs or waits for its own work."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    stop: ContextStop | None = None
+    error: ContextFailureView | None = None
+    question: ContextOpenQuestion | None = None
+
+
+__all__ = [
+    "ContextCompletionView",
+    "ContextFailureView",
+    "ContextOpenQuestion",
+    "ContextStop",
+]

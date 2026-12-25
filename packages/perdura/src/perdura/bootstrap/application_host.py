@@ -60,6 +60,7 @@ from perdura.app.backend_dashboard import BackendServerState
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.context_activity_use_cases import ContextActivityUseCases
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
+from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_lifecycle_use_cases import (
     ReclaimedWorkspaceMessages,
@@ -1643,6 +1644,7 @@ async def _build_application_services(
     return ApplicationServices(
         activity=ContextActivityUseCases(context.activity),
         context_creation=context_creation,
+        context_completion=ContextCompletionUseCases(authorities.operator),
         work_items=WorkItemUseCases(
             runtime=authorities.operator,
             reopen_reclaimed=ReclaimedWorkspaceMessages(authorities.operator),

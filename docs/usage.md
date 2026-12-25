@@ -211,8 +211,9 @@ Override one run with `perdura run --sandbox read-only --approval on-request`.
 `perdura settings set` changes instance settings with `--sandbox`,
 `--approval` and `--network` / `--no-network`; `--subagents-enabled` /
 `--no-subagents-enabled` shows or hides the worker `agents.create` tool
-independently of them. `--non-interactive` answers plain confirmation and input
-requests but never a sandbox approval.
+independently of them. `--non-interactive` answers plain confirmations but never
+an approval: a run with an open approval ends with exit status 3. See
+[`perdura run`](sdk.md#perdura-run) for its result.
 
 If the OS sandbox is unavailable, the Host warns and continues without it;
 Perdura's own write checks stay active. Home and Permissions show the status

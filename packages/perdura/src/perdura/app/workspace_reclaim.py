@@ -52,7 +52,7 @@ from perdura.kernel.communication.stored_messages import StoredMessage
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.execution_input import (
     holds_input_to_judge,
-    pending_context_event_origins,
+    holds_waking_input,
 )
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.lifecycle_commands import (
@@ -72,8 +72,6 @@ from perdura.kernel.context.state import (
 )
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.inbox.inputs import read_by_retained_run
-from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -177,29 +175,7 @@ def _quiet(
         return False
     # Input that will admit an execution, such as an answer committed while the
     # goal was settling, is still to be worked on.
-    triggered = {
-        run.invocation.wake_message_id for run in legacy_runs.retained_runs(state)
-    } | {
-        run.invocation.communication_origin.message_id
-        for run in legacy_runs.retained_runs(state)
-        if run.invocation.communication_origin is not None
-    }
-    triggered.update(
-        item.origin.input_message_id for item in state.code_runs.admissions
-    )
-    triggered.update(
-        item.communication_origin.message_id
-        for item in state.code_runs.admissions
-        if item.communication_origin is not None
-    )
-    # An input that can still wake has no consumer, or a Run recorded before
-    # native execution has it, so it is live.
-    if pending_context_event_origins(state, definitions) or any(
-        item.message_id not in triggered
-        and not read_by_retained_run(state, item.message_id)
-        and context_input_wakes(state, item.message_id, definitions)
-        for item in state.inbox.entries
-    ):
+    if holds_waking_input(state, definitions):
         return False
 
     # Any request still shown to the person keeps the workspace, an approval
