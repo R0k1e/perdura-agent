@@ -12,7 +12,7 @@ repos:
       - id: check-yaml
       # A store a released build wrote is kept as that build wrote it.
       - id: check-added-large-files
-        exclude: '^(uv\.lock|apps/dashboard-desktop/third-party/uv/crates\.json|packages/perdura/tests/fixtures/persisted/released_(step_work|grants|commands|command_ends)_1/.*/domain\.db)$'
+        exclude: '^(uv\.lock|apps/dashboard-desktop/third-party/uv/crates\.json|packages/perdura/tests/fixtures/persisted/released_(step_work|grants|commands|command_ends|open_calls)_1/.*/domain\.db)$'
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.6

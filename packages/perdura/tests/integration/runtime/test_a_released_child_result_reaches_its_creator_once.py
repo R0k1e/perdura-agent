@@ -168,6 +168,32 @@ async def test_the_upgrade_order_of_the_two_stores_tells_the_same(
         await _told_once(root, personal, workspace, inference)
 
 
+@pytest.mark.parametrize(
+    "scenario", ["child_published", "child_unpublished", "children_told"]
+)
+async def test_an_open_workspace_stays_among_the_work_under_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    personal = ContextId(identities["personal_id"])
+    workspaces = identities.get("workspace_ids") or [identities["workspace_id"]]
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            await post_directed_message(host, personal, "What is under way?")
+            await _reached(
+                host_server_state(host.app),
+                context_id=personal,
+                predicate=lambda state: _native(state) >= 1 and parked(state),
+                what="Personal to answer",
+            )
+        first = json.dumps(inference.received_payloads[0])
+    state = first[first.index("[Current state]") :]
+    for workspace in workspaces:
+        assert f"[workspace:{workspace}]" in state
+
+
 def _native(state: ContextView) -> int:
     """How many Inferences this build ran; converted ones asked nothing."""
 

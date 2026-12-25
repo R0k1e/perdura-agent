@@ -23,8 +23,8 @@ upgrade, which its next model turn reads; a Run with no restart left fails as
 stopped before it finished, as the released build failed it at its restart,
 with its input left for the Context to answer; an Operation that had not
 started is cancelled, and one that had started ends with its outcome unknown,
-but for a workspace or Agent the Step recorded as opened, which ends with that
-Step. The log keeps its rows; the settlement time is the latest time the store
+but for a call that opened a workspace or Agent, which ends with the Step that
+recorded it or, where a kill cut that Step off, with the call's own result. The log keeps its rows; the settlement time is the latest time the store
 records.
 """
 
@@ -47,6 +47,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     SyscallResult,
 )
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -810,35 +811,62 @@ _OPENING_CALLS = frozenset(
 )
 
 
+# Each call of a Step that returned, by its Step and key, and what states it.
+type _Returned = Mapping[tuple[str, str | None], NativeOperationRecord]
+
+
+def _returned(
+    connection: sqlite3.Connection,
+) -> dict[tuple[str, str | None], NativeOperationRecord]:
+    return {
+        (
+            str(getattr(operation.origin, "step_id", "")),
+            operation.request.invocation_key,
+        ): operation
+        for partition in _OPERATION_PARTITIONS
+        for operation in (
+            NativeOperationRecord.model_validate(payload)
+            for _key, payload in _payloads(connection, partition)
+        )
+        if operation.request.name == TOOL_OUTCOME_SYSCALL
+        and operation.outcome is OperationOutcome.SUCCEEDED
+    }
+
+
 def _as_recorded(
-    operation: NativeOperationRecord, step: _Step
+    operation: NativeOperationRecord, step: _Step, returned: _Returned
 ) -> NativeOperationRecord:
     """An open call that opened a Context, ended as its Step recorded it.
 
     The Message that ended the Step states the call finished, so it ends the
-    Operation too and nothing is appended.
+    Operation too and nothing is appended. A Step a kill cut off recorded
+    nothing; the result of the call itself then states it.
     """
 
     if (
         operation.phase is not OperationPhase.EXECUTING
         or operation.request.name not in _OPENING_CALLS
-        or step.execution is None
-        or step.terminal_message_id is None
-        or step.terminal_at is None
-        or not any(
-            call.invocation_key == operation.request.invocation_key
-            and call.error is None
-            for call in step.execution.tool_calls
-        )
     ):
+        return operation
+    key = operation.request.invocation_key
+    if step.execution is not None and any(
+        call.invocation_key == key and call.error is None
+        for call in step.execution.tool_calls
+    ):
+        ended_by, ended_at = step.terminal_message_id, step.terminal_at
+    elif (result := returned.get((step.step_id, key))) is not None:
+        ended_by, ended_at = result.terminal_message_id, result.terminal_at
+    else:
+        return operation
+    if ended_by is None or ended_at is None:
         return operation
     return NativeOperationRecord.model_validate(
         {
             **dict(operation),
             "phase": OperationPhase.SETTLED,
             "outcome": OperationOutcome.SUCCEEDED,
-            "terminal_message_id": MessageId(step.terminal_message_id),
-            "terminal_at": OccurredAt(step.terminal_at),
+            "terminal_message_id": MessageId(ended_by),
+            "terminal_at": OccurredAt(ended_at),
             "result": SyscallResult(value=None),
         }
     )
@@ -926,6 +954,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     models: dict[str, NativeOperationRecord] = {}
     operations: dict[str, tuple[NativeOperationRecord, ...]] = {}
     calls: dict[str, set[str]] = {}
+    returned = _returned(connection)
     for partition in _OPERATION_PARTITIONS:
         kept = []
         for _key, payload in _payloads(connection, partition):
@@ -945,7 +974,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                 continue
             calls.setdefault(step.step_id, set()).add(str(operation.operation_id))
             rewritten, settlement = _settle(
-                _as_recorded(operation, step).model_copy(
+                _as_recorded(operation, step, returned).model_copy(
                     update={
                         "origin": CodeRunOperationOrigin(
                             claim_message_id=MessageId(step.started_message_id)

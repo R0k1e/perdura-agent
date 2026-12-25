@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from helpers.inbox_entries import inbox_entry
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.syscall import OperationOutcome
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.released_upgrade import (
@@ -40,6 +42,7 @@ from perdura.kernel.context.rows import (
     GOAL_REVISION,
     INPUT,
     MESSAGE,
+    OPERATION,
     READ_CURSOR,
     RESULT_VERSION,
     SECTIONS,
@@ -52,6 +55,7 @@ from pydantic import JsonValue
 
 _FIXTURES = Path(__file__).parents[3] / "fixtures" / "persisted"
 _STEPS = _FIXTURES / "released_step_work_1"
+_OPEN = _FIXTURES / "released_open_calls_1"
 _INPUTS = ("context.inbox_entry", "context.inbox_settled")
 
 
@@ -72,13 +76,22 @@ def _with_most(partition: str) -> Path:
     return max(sorted(_STEPS.glob("*/instance/contexts/*/domain.db")), key=held)
 
 
+def _opener(capture: Path) -> Path:
+    """The released Context that opened the others of a capture."""
+
+    identities = json.loads((capture / "identities.json").read_text())
+    opener = identities.get("personal_id") or identities["context_id"]
+    return context_store_path(capture / "instance", ContextId(opener))
+
+
 @pytest.fixture
 def released(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> Iterator[sqlite3.Connection]:
     """A released store as the transforms before the rows leave it, without inputs."""
 
-    store = _with_most(getattr(request, "param", "context.step"))
+    wanted = getattr(request, "param", "context.step")
+    store = wanted if isinstance(wanted, Path) else _with_most(wanted)
     shutil.copytree(store.parents[2], tmp_path / "instance", symlinks=True)
     copy = tmp_path / "instance" / store.relative_to(store.parents[2])
     with closing(sqlite3.connect(copy)) as connection:
@@ -187,6 +200,45 @@ def test_a_summary_stands_for_the_steps_it_replaced(
     assert first.key not in told
     assert {record.key for record in archive[1:]} <= told
     assert rows.get(CODE_RUN_ARCHIVE, first.key) is not None
+
+
+@pytest.mark.parametrize(
+    ("released", "call", "calls"),
+    [
+        pytest.param(_opener(_STEPS / scenario), "workspace.open", calls, id=scenario)
+        for scenario, calls in (
+            ("child_published", 1),
+            ("child_unpublished", 1),
+            ("children_told", 3),
+        )
+    ]
+    + [
+        pytest.param(_opener(_OPEN / scenario), call, 1, id=scenario)
+        for scenario, call in (
+            ("opened_workspace", "workspace.open"),
+            ("opened_helper", "agents.create"),
+        )
+    ],
+    indirect=["released"],
+)
+def test_a_call_that_opened_a_context_is_not_called_unknown(
+    released: sqlite3.Connection, call: str, calls: int
+) -> None:
+    rows = _written(released)
+
+    told = [
+        line
+        for entry in read_sections(rows).tail
+        for line in entry.text.splitlines()
+        if line.startswith(f"operation {call}:")
+    ]
+    assert told == [f"operation {call}: succeeded"] * calls
+    ends = [
+        operation.outcome
+        for operation in rows.all(OPERATION)
+        if operation.request.name == call
+    ]
+    assert ends == [OperationOutcome.SUCCEEDED] * calls
 
 
 @pytest.mark.parametrize("released", ["context.work_item"], indirect=True)

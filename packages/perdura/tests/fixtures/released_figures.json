@@ -163,6 +163,43 @@
       "spend": [null, null, null, null, null]
     }
   ],
+  "released_open_calls_1/opened_helper/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798225013.267854, null, null, "fake-model", 82, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798225013.267854, null, 82, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_open_calls_1/opened_workspace/instance": [
+    {
+      "steps": [
+        [1798225000.0966752, null, null, "fake-model", 64, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798225000.0966752, null, 64, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
   "released_secrets_1/instance": [
     {
       "steps": [],
