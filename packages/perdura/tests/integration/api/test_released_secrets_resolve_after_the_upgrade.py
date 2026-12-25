@@ -62,7 +62,7 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
         services = host_server_state(host.app).services
         runtime = services.runtime
         with pytest.raises(ContextRuntimeUnavailableError):
-            await view_context(runtime.contexts, context_id)
+            runtime.contexts.resident_state(context_id)
         assert stored() == {"fixture-context", "fixture-instance"}
 
         state = await view_context(runtime.contexts, context_id)

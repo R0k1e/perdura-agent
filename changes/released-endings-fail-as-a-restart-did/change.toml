@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-endings-fail-as-a-restart-did"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: an upgraded Context page counts as failed only the work a plain restart of v0.1.4 failed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "0b2d64eae13f577b51e3a08a6f1dc6e0a7ae945a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each released capture, upgraded and opened, shows the same number of failed Inferences on its Context page as a plain v0.1.4 restart of it failed."
+acceptance = ["killed_last and idle_maintenance show one failure each; the other unfinished classes none."]
+
+[change.contract.autonomy]
+allowed = ["Choose the captures the test reads"]
+requires_confirmation = ["Adding a stored field"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the failure count of the upgraded captures against v0.1.4 with a Host test."

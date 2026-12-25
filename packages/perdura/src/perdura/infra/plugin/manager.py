@@ -297,13 +297,14 @@ def _missing_config_sentence(
     plugin_name: str,
     missing_fields: tuple[str, ...],
 ) -> str:
-    if len(missing_fields) == 1:
-        return (
-            f"Plugin {plugin_name!r} is missing required configuration field "
-            f"{missing_fields[0]!r}."
-        )
     joined = ", ".join(repr(field) for field in missing_fields)
-    return f"Plugin {plugin_name!r} is missing required configuration fields: {joined}."
+    fields = "field" if len(missing_fields) == 1 else "fields:"
+    return (
+        f"Plugin {plugin_name!r} is missing required configuration {fields} {joined}. "
+        "No call sets it before the Plugin is enabled: the person stores a secret of "
+        "exactly this name under Settings > Secrets in the Dashboard. "
+        "Enable the Plugin again after that."
+    )
 
 
 __all__ = [

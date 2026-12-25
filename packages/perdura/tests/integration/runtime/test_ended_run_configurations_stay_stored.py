@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.aging_context import CONTEXT_ID, AgingContext, open_aging_context
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.dashboard_queries import dashboard_queries
 from helpers.host_state import host_server_state
@@ -264,11 +265,9 @@ async def test_work_after_a_restart_keeps_every_stored_configuration(
         ] == [_model(number) for number in (0, 1, 2, 3, 4, 9, 1)]
 
 
-def _latest_admission(host: LaneHost, context_id: str) -> InferenceAdmission:
-    state = host_server_state(host.app).services.runtime.resident_state(
-        ContextId(context_id)
-    )
-    return state.code_runs.admissions[-1]
+async def _latest_admission(host: LaneHost, context_id: str) -> InferenceAdmission:
+    runtime = host_server_state(host.app).services.runtime
+    return (await view_context(runtime, context_id)).inferences[-1]
 
 
 @pytest.mark.anyio
@@ -282,7 +281,7 @@ async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_infer
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             await converse(host, context_id, "First")
-            ended = _latest_admission(host, context_id).configuration_ref.sha256
+            ended = (await _latest_admission(host, context_id)).configuration_ref.sha256
             await admit_later_runs_under_another_configuration(host)
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Second")
@@ -304,7 +303,7 @@ async def test_a_context_answers_after_the_configuration_of_its_latest_inference
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             await converse(host, context_id, "First")
-            lost = _latest_admission(host, context_id)
+            lost = await _latest_admission(host, context_id)
             await admit_later_runs_under_another_configuration(host)
         store = context_store_path(root, ContextId(context_id))
         with closing(sqlite3.connect(store)) as connection, connection:
@@ -316,7 +315,7 @@ async def test_a_context_answers_after_the_configuration_of_its_latest_inference
             assert damaged.rowcount == 1
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Second")
-            later = _latest_admission(host, context_id)
+            later = await _latest_admission(host, context_id)
             assert later.origin.operation_id != lost.origin.operation_id
             assert later.lifecycle is not None
             assert later.lifecycle.phase is InferencePhase.SUCCEEDED

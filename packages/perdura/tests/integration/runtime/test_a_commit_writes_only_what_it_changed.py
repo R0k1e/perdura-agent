@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_view import view_context
+from helpers.context_view import ContextView, view_context
 from helpers.native_external_runs import NativeExternalRuns
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
@@ -300,7 +300,7 @@ async def test_live_code_state_equals_the_state_recovered_from_the_store(
         recovered = assemble_context_state(await log.read_complete_state())
     finally:
         await log.close()
-    assert recovered == live
+    assert ContextView(recovered) == live
 
 
 @pytest.mark.anyio

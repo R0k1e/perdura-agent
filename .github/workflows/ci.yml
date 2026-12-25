@@ -204,6 +204,8 @@ jobs:
           --metrics /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
         env:
           HYPOTHESIS_PROFILE: ci
+          # Names each skipped test and why, beside failures and errors.
+          PYTEST_ADDOPTS: -rfEs
           COLUMNS: "120"
           TERM: dumb
 
@@ -294,6 +296,7 @@ jobs:
           --metrics /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
         env:
           HYPOTHESIS_PROFILE: ci
+          PYTEST_ADDOPTS: -rfEs
 
       - name: Check integration shard budget
         run: uv run python .github/ci/checks/check_budgets.py /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
@@ -384,6 +387,8 @@ jobs:
   test-environment-install-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      PYTEST_ADDOPTS: -rfEs
     steps:
       - name: Checkout exact tree
         uses: actions/checkout@v4
@@ -563,7 +568,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      PYTEST_ADDOPTS: --capture=tee-sys
+      PYTEST_ADDOPTS: --capture=tee-sys -rfEs
       # What the channel between the Host and a sandbox needs from Linux: the
       # launcher's descriptors, kernel credentials, end of stream and stops.
       SANDBOX_CHANNEL_TESTS: >-
@@ -740,6 +745,7 @@ jobs:
             "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted \
             packages/perdura/tests/integration/runtime/test_task_network_gateway.py::test_udp_preserves_exact_tuples_without_gateway_capabilities \
             packages/perdura/tests/integration/runtime/test_linux_native_source_leases.py \
+            packages/perdura/tests/integration/runtime/test_linux_code_run_source_leases.py \
             packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py
           sudo --preserve-env=GITHUB_ACTIONS,PATH,PERDURA_TEST_RAMDISK,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PYTEST_ADDOPTS,TEST_NODE_EXECUTABLE \
             "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker platform_package_manager \

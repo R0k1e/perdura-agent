@@ -129,7 +129,7 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     shared_dir: Path | None
     settings: ExecutionSettings
     effective_sandbox_profile: SandboxProfile
-    process_boundary: ResolvedProcessBoundary
+    process_boundary_resolver: Callable[[], ResolvedProcessBoundary]
     pending_signals: frozenset[AgentSignal]
     runtime_config_resolver: RuntimeConfigResolver
     memory_runtime_resolver: MemoryRuntimeResolver
@@ -152,6 +152,11 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     publication_profile_resolver: (
         Callable[[CurrentFilePolicy], SandboxProfile] | None
     ) = None
+
+    @property
+    def process_boundary(self) -> ResolvedProcessBoundary:
+        """The boundary of a process this call starts now."""
+        return self.process_boundary_resolver()
 
     @property
     def filesystem_ownership(self) -> tuple[PermissionRequirement, ...]:

@@ -6,14 +6,16 @@ any code is left, or when the Context is paused. An inference returns nothing,
 so the value is that of the last expression its last succeeded CodeRun
 evaluated, read back from the recorded excerpt. An inference whose last program
 raised, was interrupted or was cancelled did not do its work, whatever the
-model answered: it reads as failed, with what the program's settlement says.
+model answered: it reads as failed, with what the program's settlement says. A
+test whose last program fails on purpose reads
+`RunOutcome.after_failed_program`.
 """
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum, unique
 from pathlib import Path
 
@@ -61,6 +63,17 @@ class RunOutcome:
     output: JsonValue | None
     error: str | None
     state: ContextView
+    # How the inference itself ended, when its last program did not finish.
+    _answered: RunOutcome | None = field(default=None, repr=False)
+
+    def after_failed_program(self) -> RunOutcome:
+        """How the inference ended after a last program that fails on purpose.
+
+        Refused when that program finished, so the expectation stays true.
+        """
+
+        assert self._answered is not None, "The last program did not fail."
+        return self._answered
 
     @property
     def step_count(self) -> int:
@@ -140,6 +153,7 @@ def run_outcome(view: ContextView) -> RunOutcome:
         else _ENDED.get(latest.phase, RunOutcomeStatus.PENDING)
     )
     output = None
+    failure = None
     error = (
         None
         if latest is None or latest.error is None
@@ -147,16 +161,22 @@ def run_outcome(view: ContextView) -> RunOutcome:
     )
     if latest is not None and status is RunOutcomeStatus.RETURNED:
         failure = _last_program_failure(view, latest.inference_id)
-        if failure is not None:
-            status, error = RunOutcomeStatus.FAILED, failure
-        else:
-            output = _last_code_run_value(view, latest.inference_id)
-    return RunOutcome(
+        output = _last_code_run_value(view, latest.inference_id)
+    outcome = RunOutcome(
         context_id=view.record.context_id,
         status=status,
         output=output,
         error=error,
         state=view,
+    )
+    if failure is None:
+        return outcome
+    return replace(
+        outcome,
+        status=RunOutcomeStatus.FAILED,
+        output=None,
+        error=failure,
+        _answered=outcome,
     )
 
 

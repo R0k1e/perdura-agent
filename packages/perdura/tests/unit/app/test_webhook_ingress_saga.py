@@ -413,32 +413,6 @@ async def test_one_target_failure_does_not_block_sibling_and_is_terminal() -> No
     assert runtime.commands[-1][0] == _CONTEXT_ID
 
 
-class _ControlCommandReplyPlanner:
-    def plan(
-        self,
-        endpoint: WebhookEndpointConfig,
-        committed,
-        *,
-        connection_name: str,
-        agent_identity: str = "",
-    ) -> tuple[CommittedIMIngressIntent, ...]:
-        del agent_identity
-        return (
-            CommittedIMIngressIntent(
-                connection_name="main",
-                event=IMEvent(
-                    chat_id="100",
-                    sender_id="9",
-                    sender_name="Bob",
-                    text="/ignore",
-                    message_id="5",
-                    reply_to_message_id="provider-parent-99",
-                    raw={},
-                ),
-            ),
-        )
-
-
 async def test_deliver_only_endpoint_skips_im_planning() -> None:
     runtime = _Runtime(bound=True, deliver_only=True)
 

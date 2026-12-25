@@ -470,6 +470,53 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
     await store.log.close()
 
 
+@pytest.mark.parametrize(
+    ("category", "traceback", "detail"),
+    [
+        (SyscallErrorCategory.POLICY, None, "Permissions changed. Not permitted."),
+        (SyscallErrorCategory.EXTERNAL, None, "Permissions changed"),
+        (SyscallErrorCategory.POLICY, "It was refused.", "Permissions changed"),
+    ],
+    ids=["refused", "failed", "told-by-the-traceback"],
+)
+async def test_cancelled_code_tells_why_its_call_was_refused(
+    tmp_path, category: SyscallErrorCategory, traceback: str | None, detail: str
+) -> None:
+    refused = {
+        "origin": CodeRunOperationOrigin(claim_message_id=MessageId("one-claim")),
+        "phase": OperationPhase.SETTLED,
+        "outcome": OperationOutcome.FAILED,
+        "terminal_message_id": MessageId("sending:ended"),
+        "terminal_at": OccurredAt(2.5),
+        "error": SyscallError(
+            category=category,
+            code=SyscallErrorCode("refused"),
+            developer=DeveloperDiagnostic(summary="refused"),
+            agent_sentence="Not permitted.",
+            details={},
+        ),
+    }
+    sending = code_call("sending", "im.send", {})
+    store = await _running(
+        tmp_path, NativeOperationRecord.model_validate({**dict(sending), **refused})
+    )
+
+    await _settle(
+        store,
+        _settles(
+            "one",
+            outcome=CodeRunOutcome.CANCELLED,
+            detail="Permissions changed",
+            traceback=traceback,
+        ),
+    )
+
+    assert (await _settled(store)).detail == detail
+    told = (await store.read(read_sections)).tail[-1].text
+    assert ("Not permitted." in told) is detail.endswith("Not permitted.")
+    await store.log.close()
+
+
 async def test_repeated_code_without_effect_reaches_the_limit(tmp_path) -> None:
     store = await open_context_store(tmp_path / "domain.db", _inference())
     limited = []

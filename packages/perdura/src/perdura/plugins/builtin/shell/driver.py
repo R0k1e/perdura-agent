@@ -176,6 +176,7 @@ from perdura.abi.plugin.shell_runtime import (
     PersistentShellPort,
     ShellBoundaryViolationDetector,
     ShellCancelOutcome,
+    ShellCommandOutcomeUnknown,
     ShellExecutionEnvironmentPort,
     ShellInvocationPort,
     ShellLaunchContext,
@@ -1383,7 +1384,7 @@ class _OneShotShellTool(Tool):
 
 @builtin_tool(module="shell")
 class ShellSudoTool(_OneShotShellTool):
-    """Run one approved command in the Task sandbox with elevated credentials."""
+    """Run one approved command under the Task's current sandbox setting."""
 
     operation = "sudo"
     execution_kind = ShellInvocationExecutionKind.SUDO
@@ -1394,8 +1395,9 @@ class ShellSudoTool(_OneShotShellTool):
             kernel_ops=frozenset({"shell.sudo"}),
         ),
         description=(
-            "Run one exact argv in the sandbox with elevated credentials, "
-            "after Permission approval; justification is required. There is "
+            "Run one exact argv in the sandbox, after Permission approval; "
+            "justification is required. It runs as root only when the Host "
+            "does, and otherwise has no more rights than shell.spawn. There is "
             "no session and no interactive terminal. timeout is seconds, None "
             "for no deadline."
         ),
@@ -2499,6 +2501,9 @@ class ShellDriver(ResourceDriver):
                 ),
                 outcome=OperationOutcome.TIMED_OUT,
             ) from None
+        except ShellCommandOutcomeUnknown:
+            # The runtime records it, as it does for a start without an answer.
+            raise
         except Exception as error:
             raise HandleWorkFailed(_failed_command(running, error)) from None
         recorded = redacted_output(
