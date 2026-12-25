@@ -32,11 +32,15 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
+    CodeRunOutcome,
     NamespaceWriter,
     code_run_public_execution_id,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
+from perdura.kernel.execution.sandbox_errors import (
+    SANDBOX_DEATH_STEP_ERROR_LOCATION,
+)
 from perdura.kernel.execution.usage import (
     turn_calls,
     turn_duration_ms,
@@ -134,6 +138,12 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     return DashboardCodeRunErrorView(
         summary=fact.error or fact.status.value,
         exception_type=settlement.exception_type,
+        # Only an interrupted CodeRun whose sandbox died records a type.
+        location=SANDBOX_DEATH_STEP_ERROR_LOCATION
+        if settlement.outcome is CodeRunOutcome.INTERRUPTED
+        and settlement.exception_type is not None
+        and not settlement.stopped_by_host
+        else None,
         traceback=settlement.traceback,
     )
 

@@ -50,7 +50,10 @@ from perdura.kernel.context.operation_source import (
     operation_source,
     validate_live_operation_permission_origin,
 )
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -172,8 +175,8 @@ class LocalContextExecutionAccess:
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )
-        await self._configurations.prepare_configuration(configuration)
-        registry = self._configurations.runtime_for(configuration).registry
+        built = await self._configurations.prepare_configuration(configuration)
+        registry = self._configurations.runtime_for(built).registry
         require_recorded_call(
             recorded.request,
             SyscallName(operation.value),
@@ -453,7 +456,7 @@ class LocalContextExecutionAccess:
         lifecycle_operation_id: OperationId,
         session_id: str,
         command_id: CommandId,
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Read the original admitted configuration only for a proven replay."""
         self._coordinator.require_held()
         receipt = await self.read_im_setup_continuation_receipt(
@@ -467,13 +470,13 @@ class LocalContextExecutionAccess:
         lifecycle = state.operations.require(lifecycle_operation_id)
         if lifecycle.run_id is None:
             # Code reads the Context's configuration as it is now.
-            return self._configurations.resident_configuration(context_id)
+            return await self._configurations.prepared_resident(context_id)
         original = run_by_id(state, lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
-        return (
-            await self._configurations.run_with_configuration(original)
-        ).configuration
+        return await self._configurations.prepare_configuration(
+            (await self._configurations.run_with_configuration(original)).configuration
+        )
 
     async def im_setup_continuation_replay_profile_name(
         self,

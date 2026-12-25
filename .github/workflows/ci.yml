@@ -576,7 +576,6 @@ jobs:
         packages/perdura/tests/unit/infra/process/test_process_liveness.py
         packages/perdura/tests/unit/infra/runtime/sandbox/test_sandbox_channel.py
         packages/perdura/tests/unit/host/sandbox/test_sandbox_process_lifecycle.py
-        packages/perdura/tests/integration/runtime/test_task_ipc_ownership.py
         packages/perdura/tests/integration/runtime/test_sandbox_process_boundary.py
         packages/perdura/tests/integration/runtime/test_sandbox_silence_is_not_death.py
     steps:

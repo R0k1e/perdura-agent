@@ -18,7 +18,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     disclose_config_value,
     effective_context_plugin_configuration,
 )
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.plugin_configuration import (
     addressable_entries,
@@ -114,7 +114,7 @@ class ContextCapabilitiesQuery:
 
     def project(
         self,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         *,
         context_id: ContextId,
     ) -> ContextCapabilitiesView:

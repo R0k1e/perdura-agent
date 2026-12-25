@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "every-shard-collects-its-tests"
+
+[change.source]
+kind = "agent_direction"
+summary = "Every integration and unit shard stops before any test because one file declares a contract family that is not registered, and the sandbox channel steps run nothing because they name a test file that no longer exists. The static gate reports neither."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of both and static checks for them where an existing check can take them. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "71ca0686902862a419842549a007a2dcce210814" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every integration file declares one registered contract family, and the static gate refuses one that does not."
+acceptance = ["The static command runs the ownership validation that final runs."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every test file that the CI workflow names exists, and the static gate refuses one that does not."
+acceptance = ["The authority check reports a missing file named through a variable."]
+
+[change.contract.autonomy]
+allowed = ["Change tests, the CI workflow and validation tools"]
+requires_confirmation = ["Any change to the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct the family and the variable, then extend the existing checks."

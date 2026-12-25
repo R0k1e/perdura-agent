@@ -52,7 +52,7 @@ from perdura.infra.setup.playwright_runtime_probe import (
     SubprocessPlaywrightRuntimeProbe,
 )
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.kernel.instance.run_manifest import RunContextBounds
 from perdura.primitive.identities import ContextId, PluginName
 
@@ -176,7 +176,7 @@ async def compose_instance_plugin_services(
     await plugins.reconcile_builtin_bindings(runtime)
 
     def sandbox_plugin_packages(
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
     ) -> tuple[PluginModulePackage, ...]:
         view = context_configurations().runtime_for(configuration)
         return tuple(
