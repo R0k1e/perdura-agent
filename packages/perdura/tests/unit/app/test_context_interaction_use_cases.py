@@ -11,6 +11,7 @@ from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
 from helpers.conversation_state import validated_conversation_state
 from helpers.historical_step_commands import RECORD_STEP_EXIT
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
@@ -20,6 +21,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -58,6 +60,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.interactions import router as interactions_router
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.interaction_use_cases import (
@@ -137,7 +140,9 @@ def _http_boundary(runtime):
 
     class Services:
         interactions = InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         )
 
     app.dependency_overrides[get_application_services] = Services
@@ -263,7 +268,11 @@ def _secrets(tmp_path):
 
 async def test_interaction_reply_uses_exact_request_message_identity(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
-        service = InteractionUseCases(runtime, approval_grants=HostApprovalGrants())
+        service = InteractionUseCases(
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
+        )
         reply = _confirmation(context, request_id)
         result = await service.respond(
             context.context_id, reply, call_context=_call("answer")
@@ -317,8 +326,11 @@ async def test_typed_permission_reply_commits_the_response_without_a_stored_rule
         context,
         request_id,
     ):
+        instance = InstanceWithEntries()
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(instance),
         ).respond(
             context.context_id,
             InteractionReply(
@@ -344,6 +356,9 @@ async def test_typed_permission_reply_commits_the_response_without_a_stored_rule
         assert response.meta.reply_to == request_id
         assert all(message.meta.name != PERMISSIONS_CHANGED for message in facts)
         assert context.state.record.declarations.permissions.rules == ()
+        assert [(entry.kind, entry.target) for entry in instance.entries] == [
+            (EscalationKind.WRITE_OUTSIDE, "/srv/requested-reports")
+        ]
 
 
 async def test_secret_reply_persists_context_bindings_and_only_opaque_references(
@@ -542,7 +557,9 @@ async def test_interaction_reply_survives_settlement_of_requesting_run(tmp_path,
         context.commands.clear()
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -557,7 +574,11 @@ async def test_interaction_reply_survives_settlement_of_requesting_run(tmp_path,
 
 async def test_interaction_reply_refuses_a_second_resolution(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
-        service = InteractionUseCases(runtime, approval_grants=HostApprovalGrants())
+        service = InteractionUseCases(
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
+        )
         reply = _confirmation(context, request_id)
         first = await service.respond(
             context.context_id, reply, call_context=_call("first")
@@ -592,7 +613,9 @@ async def test_interaction_reply_refuses_unregistered_operator_membership(tmp_pa
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -617,7 +640,9 @@ async def test_closed_context_interaction_reply_refuses_before_command_submissio
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -660,7 +685,9 @@ async def test_interaction_reply_refuses_an_unavailable_exact_request_owner(
         )
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -740,7 +767,9 @@ async def test_a_queued_owner_keeps_the_durable_reply_contract(tmp_path):
         _queued_owner(context)
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -807,7 +836,9 @@ async def test_an_already_recorded_answer_outranks_unanswerable_owner_phase(
 ):
     async with _requested(tmp_path) as (runtime, context, request_id):
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -1032,7 +1063,9 @@ async def test_reply_intent_mismatch_refuses_before_new_domain_facts(tmp_path):
     async with _requested(tmp_path) as (runtime, context, request_id):
         before = context.state
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             InteractionReply(
@@ -1084,7 +1117,9 @@ async def test_reply_consumes_a_validated_waiting_owner_snapshot(tmp_path):
         assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
         context.commands.clear()
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             _confirmation(context, request_id),
@@ -1161,7 +1196,9 @@ async def test_a_waiting_approval_no_answer_can_allow_leaves_every_pending_read(
             pending = await opened.reads.pending_requests(call_context(), context.state)
         assert (request_id in {item.message_id for item in pending}) is applies
         result = await InteractionUseCases(
-            runtime, approval_grants=HostApprovalGrants()
+            runtime,
+            approval_grants=HostApprovalGrants(),
+            always_allow=AlwaysAllowSettings(runtime),
         ).respond(
             context.context_id,
             InteractionReply(

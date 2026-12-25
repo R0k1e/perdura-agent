@@ -7,12 +7,15 @@ function mergeSection<T extends object>(previous: T | null | undefined, next: T 
 
 /** Both changes; where they set the same field, the next one. */
 export function mergePatches(previous: ScopedSettingsPatch, next: ScopedSettingsPatch): ScopedSettingsPatch {
+  const revoked = [...previous.revoke_always_allow ?? [], ...next.revoke_always_allow ?? []];
   return {
     diagnostics: mergeSection(previous.diagnostics, next.diagnostics),
     execution: mergeSection(previous.execution, next.execution),
     models: mergeSection(previous.models, next.models),
     notifications: mergeSection(previous.notifications, next.notifications),
     profile: mergeSection(previous.profile, next.profile),
+    // Each removal names one entry; a later one does not replace it.
+    ...(revoked.length > 0 ? { revoke_always_allow: revoked } : {}),
   };
 }
 

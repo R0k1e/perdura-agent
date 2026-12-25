@@ -269,6 +269,7 @@ class CommittedWebhookIngressSaga:
                 runtime,
                 workspaces=self._workspaces,
                 approval_grants=self._approval_grants,
+                always_allow=None,
             ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
             if ingress_result is None:
                 failures.append(

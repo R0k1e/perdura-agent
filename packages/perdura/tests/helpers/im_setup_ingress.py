@@ -183,6 +183,7 @@ async def waiting_setup(tmp_path: Path):
     ingress = CommunicationIngressService(
         SetupIngressRuntime(boundary),
         approval_grants=HostApprovalGrants(),
+        always_allow=None,
         sessions=sessions,
         owner_context_id=executor.context_id,
     )

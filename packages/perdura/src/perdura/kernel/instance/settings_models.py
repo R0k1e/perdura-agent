@@ -40,6 +40,7 @@ from pydantic import (
 )
 
 CHANGE_INSTANCE_SETTINGS_NAME = CommandName("instance.change_settings")
+CHANGE_ALWAYS_ALLOW_NAME = CommandName("instance.change_always_allow")
 SET_INSTANCE_SECRET_BINDING_NAME = CommandName("instance.set_secret_binding")
 REMOVE_INSTANCE_SECRET_BINDING_NAME = CommandName("instance.remove_secret_binding")
 
@@ -453,6 +454,28 @@ class ChangeInstanceSettings(BaseModel):
     caused_by: MessageId | None
 
 
+class ChangeAlwaysAllow(BaseModel):
+    """Add and remove single Always allow entries.
+
+    The Instance applies both to the entries it holds when it decides, so a
+    removal and an addition that start from the same page both stay.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    add: tuple[AlwaysAllowEntry, ...] = ()
+    remove: tuple[AlwaysAllowEntry, ...] = ()
+    message_id: MessageId
+    occurred_at: OccurredAt
+    caused_by: MessageId | None
+
+    @model_validator(mode="after")
+    def _require_change(self) -> Self:
+        if not self.add and not self.remove:
+            raise ValueError("ChangeAlwaysAllow: expected an entry to add or remove")
+        return self
+
+
 class SetInstanceSecretBinding(BaseModel):
     """Redacted result of an idempotent secret-backend set operation."""
 
@@ -498,6 +521,13 @@ class InstanceSettingsFingerprint(BaseModel):
     patch: InstanceSettingsPatch
 
 
+class AlwaysAllowFingerprint(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    add: tuple[AlwaysAllowEntry, ...]
+    remove: tuple[AlwaysAllowEntry, ...]
+
+
 class InstanceSecretBindingSetFingerprint(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -516,6 +546,12 @@ def project_instance_settings_fingerprint(
     change: ChangeInstanceSettings,
 ) -> InstanceSettingsFingerprint:
     return InstanceSettingsFingerprint(patch=change.patch)
+
+
+def project_always_allow_fingerprint(
+    change: ChangeAlwaysAllow,
+) -> AlwaysAllowFingerprint:
+    return AlwaysAllowFingerprint(add=change.add, remove=change.remove)
 
 
 def project_instance_secret_set_fingerprint(

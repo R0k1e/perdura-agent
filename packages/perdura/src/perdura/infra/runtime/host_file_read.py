@@ -69,7 +69,7 @@ def _declared_sources(
 def _host_resources(
     declared: FilesystemSourceRegistry, storage: SandboxProfile, *, purpose: str
 ) -> Iterator[HostFilesystemResources]:
-    with ExitStack() as stack:
+    with ExitStack() as failed:
         lease = NativeFilesystemLaunchLease.acquire(
             sources=FilesystemSourceRegistry(
                 instance_id=declared.instance_id,
@@ -84,20 +84,27 @@ def _host_resources(
             process_home_lease=None,
             constructor_private_tmp=False,
         )
-        stack.callback(lease.close)
+        failed.callback(lease.close)
         resources = HostFilesystemResources(
             None,
             instance_id=declared.instance_id,
             origin_intents=lease.intents,
             storage_profile=storage,
+            release_sources=lease.close,
         )
-        stack.callback(resources.close)
+        failed.pop_all()
+    try:
         yield resources
+    finally:
+        resources.close()
 
 
 @dataclass
 class HostCallFiles:
-    """The files of one call whose code ended: the Host opens them when asked."""
+    """The files of one call whose code ended: the Host opens them when asked.
+
+    A command that the call started keeps the files it was given until it ends.
+    """
 
     policy: CurrentFilePolicy
     projection: ContextFilesystemProjection

@@ -136,7 +136,7 @@ async def test_the_same_mail_stays_one_message_after_its_lease_rotates(
                         )
                     )
                     await CommunicationIngressService(
-                        runtime, approval_grants=HostApprovalGrants()
+                        runtime, approval_grants=HostApprovalGrants(), always_allow=None
                     ).ingest_bound(
                         normalize_email_event(
                             profile,

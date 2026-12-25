@@ -50,6 +50,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.authorization_review import (
     CHANGE_CONTEXT_PERMISSIONS,
     complete_recorded_ancestor_reviews,
@@ -463,10 +464,14 @@ def _retarget_dashboard_owner(world: _World, owner: ContextId) -> None:
 
 def _services(world: _World):
     dashboard = InteractionUseCases(
-        _DashboardRuntime(world.store), approval_grants=HostApprovalGrants()
+        _DashboardRuntime(world.store),
+        approval_grants=HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(_DashboardRuntime(world.store)),
     )
     gateway = CommunicationIngressService(
-        _GatewayRuntime(world.store), approval_grants=HostApprovalGrants()
+        _GatewayRuntime(world.store),
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
     )
     return dashboard, gateway
 

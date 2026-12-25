@@ -27,6 +27,7 @@ from perdura.kernel.context.app_shell import (
     binding_for_app_origin,
 )
 from perdura.kernel.context.code_run_state import CodeRunState
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import ResultBodyValue
 from perdura.kernel.context.work.operations import WORK_CHANGES, operation_work_item_id
@@ -246,24 +247,33 @@ def syscall_origin_is_active(
             )
         )
     if isinstance(origin, CodeRunOperationOrigin):
-        claim = context.code_runs.running_claim(origin.claim_message_id)
-        is_running = (
+        if not isinstance(command, RecordSyscallRequest):
+            return False
+        # A call approved after its code ended still executes, and so may start
+        # its Handle: the command or the helper that it stands for.
+        starter = (
+            None
+            if command.host_handle_source_operation_id is None
+            else context.operations.get(command.host_handle_source_operation_id)
+        )
+        claim = context.code_runs.running_claim(origin.claim_message_id) or (
+            None if starter is None else calling_code(context, starter)
+        )
+        is_current = (
             claim is not None
             and claim.context_id == command.context_id
             and claim.claim_id == origin.claim_message_id
             and claim.goal_revision == context.code_runs.goal_revision.value
         )
-        # A call approved after its code ended still executes. Its transfer
-        # rests on that executing call, which the check below requires.
+        # A transfer rests on its executing call alone, which the check below
+        # requires.
         starts_a_transfer = (
-            isinstance(command, RecordSyscallRequest)
-            and command.host_handle_source_operation_id is not None
+            command.host_handle_source_operation_id is not None
             and isinstance(command.host_admission, WebTransferAdmission)
         )
         return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
-            and (is_running or starts_a_transfer)
+            command.run_id is None
+            and (is_current or starts_a_transfer)
             and _code_run_handle_source_is_live(
                 context,
                 command.context_id,

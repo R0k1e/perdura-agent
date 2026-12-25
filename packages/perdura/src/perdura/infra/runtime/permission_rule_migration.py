@@ -28,11 +28,11 @@ from perdura.abi.plugin.permission import (
     ObjectPermissionRule,
     PermissionConfiguration,
 )
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.app.settings_use_cases import (
-    InstanceSettingsRuntime,
-    remember_always_allow,
+from perdura.app.always_allow_settings import (
+    AlwaysAllowRuntime,
+    AlwaysAllowSettings,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permissions import always_allow_from_rules
 from perdura.kernel.context.security_commands import ChangeContextPermissions
@@ -92,7 +92,7 @@ def _retained_messaging_rules(
 async def migrate_stored_permission_rules(
     *,
     contexts: _ContextRules,
-    instance: InstanceSettingsRuntime,
+    instance: AlwaysAllowRuntime,
     home: Path,
     instance_private_root: str | None,
     timeout_seconds: float,
@@ -128,7 +128,7 @@ async def migrate_stored_permission_rules(
 
 async def _migrate_context(
     contexts: _ContextRules,
-    instance: InstanceSettingsRuntime,
+    instance: AlwaysAllowRuntime,
     context_id: ContextId,
     *,
     home: PurePath,
@@ -155,9 +155,11 @@ async def _migrate_context(
     if not entries:
         return
     identity = ",".join(sorted(rule.id for rule in rules))
-    await remember_always_allow(
-        instance, entries, seed=f"permission-rules:{context_id}:{identity}"
-    )
+    # An archived Context keeps its rules, so this is read again at each start.
+    if not set(entries) <= set(instance.state.settings.always_allow):
+        await AlwaysAllowSettings(instance).save(
+            entries, seed=f"permission-rules:{context_id}:{identity}"
+        )
     if (
         record.lifecycle is not ContextLifecycle.OPEN
         or record.opened_message_id is None

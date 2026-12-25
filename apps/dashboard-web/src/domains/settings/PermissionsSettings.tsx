@@ -1,5 +1,5 @@
 import { Grid, Inline } from "@/primitives/StyleUtilities";
-import type { ApprovalPolicy, DashboardSettingsFieldKey, EscalationKind, SandboxMode, ScopedSettingsPatch } from "@/generated/ui/schemas";
+import { AlwaysAllowEntry, type ApprovalPolicy, type DashboardSettingsFieldKey, type SandboxMode, type ScopedSettingsPatch } from "@/generated/ui/schemas";
 import { t, type TranslationKey } from "@/infra/i18n/t";
 import { useBackendSectionQuery } from "@/infra/query/backendSectionQuery";
 import { Button } from "@/primitives/Button";
@@ -44,21 +44,11 @@ function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 
-const ESCALATION_KINDS = ["write-outside", "read-protected", "shell-external", "plugin-change", "network"] as const satisfies readonly EscalationKind[];
-
-type AllowEntry = { kind: EscalationKind; target: string };
-
-function isEscalationKind(value: string): value is EscalationKind {
-  return (ESCALATION_KINDS as readonly string[]).includes(value);
-}
-
-function allowEntries(value: unknown): AllowEntry[] {
+function allowEntries(value: unknown): AlwaysAllowEntry[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
-    if (item === null || typeof item !== "object") return [];
-    const kind = "kind" in item ? item.kind : undefined;
-    const target = "target" in item ? item.target : undefined;
-    return typeof kind === "string" && isEscalationKind(kind) && typeof target === "string" ? [{ kind, target }] : [];
+    const entry = AlwaysAllowEntry.safeParse(item);
+    return entry.success ? [entry.data] : [];
   });
 }
 
@@ -150,14 +140,13 @@ export function PermissionsSettings({
         {allows.length === 0 ? <p className="status-note">{t("settings.permissions.alwaysAllowEmpty")}</p> : (
           <Grid as="ul" columns="implicit" className="permission-allow-list">
             {allows.map((entry) => (
-              <li key={`${entry.kind}:${entry.target}`}>
+              <li key={JSON.stringify(entry)}>
                 <span>{t(`settings.permissions.escalationKind.${entry.kind}`)}</span>
                 <code>{entry.target}</code>
                 <Button
                   disabled={readOnly}
                   onClick={() => {
-                    const alwaysAllow = allows.filter((item) => item.kind !== entry.kind || item.target !== entry.target);
-                    save({ execution: { always_allow: alwaysAllow } });
+                    save({ revoke_always_allow: [entry] });
                   }}
                   variant="ghost"
                 >

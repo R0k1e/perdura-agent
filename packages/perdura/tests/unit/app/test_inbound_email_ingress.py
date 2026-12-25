@@ -271,7 +271,7 @@ async def _deliver(runtime: _Runtime, event: EmailEvent) -> None:
         occurred_at=OccurredAt(10.0),
     )
     await CommunicationIngressService(
-        runtime, approval_grants=HostApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_bound(envelope, context_id=_CONTEXT, channel_id=_CHANNEL)
 
 

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-always-answer-is-saved-before-it-counts"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: a Host that ends between an answer that allows for good and its entry in Settings leaves a call that was allowed and is then refused."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ec6f8508403c49d5982be2ed258cc609f42c323f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An answer that allows for good is in Settings before the answer is recorded, whichever way it arrives."
+acceptance = ["The call that waits for the answer runs once and asks once, also when saving the entry takes long.", "After the Host ends between the two writes and starts again, the call runs or asks again; it is neither refused nor lost.", "An answer that is not recorded leaves Settings as they were: an entry it added is removed, an entry that was there before stays.", "An answer that arrives through a webhook does what the same answer does over a live connection, and a refused one is not tried again.", "Repeating a recorded answer does not bring back an entry removed since."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the entry is saved and taken back", "Extend shared test doubles"]
+requires_confirmation = ["A change of what an approval card offers", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the answer without its entry, then save the entry under the same hold before the answer is recorded and require the saving of every way an answer arrives."

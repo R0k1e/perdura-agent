@@ -22,6 +22,7 @@ from perdura.kernel.instance.settings_models import (
     INSTANCE_SECRET_BINDING_REMOVED_NAME,
     INSTANCE_SECRET_BINDING_SET_NAME,
     INSTANCE_SETTINGS_CHANGED_NAME,
+    ChangeAlwaysAllow,
     ChangeInstanceSettings,
     InstanceModelRecord,
     InstanceModelSettings,
@@ -231,6 +232,20 @@ def decide_instance_settings_change(
     return InstanceSettingsChanged(patch=change.patch)
 
 
+def decide_always_allow_change(
+    change: ChangeAlwaysAllow,
+    state: InstanceSettingsState,
+) -> InstanceSettingsChanged:
+    """State the whole list that results from the entries held now."""
+
+    kept = tuple(entry for entry in state.always_allow if entry not in change.remove)
+    return InstanceSettingsChanged(
+        patch=InstanceSettingsPatch(
+            always_allow=tuple(dict.fromkeys((*kept, *change.add)))
+        )
+    )
+
+
 def decide_instance_secret_binding_set(
     change: SetInstanceSecretBinding,
     state: InstanceSettingsState,
@@ -328,7 +343,7 @@ def _message_meta(
 
 
 def build_instance_settings_changed_message(
-    change: ChangeInstanceSettings,
+    change: ChangeInstanceSettings | ChangeAlwaysAllow,
     payload: InstanceSettingsChanged,
 ) -> Message:
     return Message(

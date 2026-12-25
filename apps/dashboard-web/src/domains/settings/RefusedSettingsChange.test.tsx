@@ -138,7 +138,7 @@ it("retries a change queued behind the failed one together with it", async () =>
     await page.observe(() => expect(page.statement()).toBeDefined());
     await act(async () => [...page.container.querySelectorAll("button")].find((button) => button.textContent === t("settings.scopedSection.retrySave"))!.click());
     await page.observe(() => expect(page.statement()).toBeUndefined());
-    expect(page.writes).toEqual([{ execution: { network: false } }, { execution: { network: false, always_allow: [] } }]);
+    expect(page.writes).toEqual([{ execution: { network: false } }, { execution: { network: false }, revoke_always_allow: [{ kind: "network", target: "example.com", extent: "exact" }] }]);
   } finally { await page.close(); }
 });
 

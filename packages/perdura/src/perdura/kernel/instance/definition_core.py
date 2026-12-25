@@ -21,17 +21,21 @@ from perdura.kernel.instance.settings import (
     build_instance_secret_binding_removed_message,
     build_instance_secret_binding_set_message,
     build_instance_settings_changed_message,
+    decide_always_allow_change,
     decide_instance_secret_binding_removal,
     decide_instance_secret_binding_set,
     decide_instance_settings_change,
 )
 from perdura.kernel.instance.settings_models import (
+    CHANGE_ALWAYS_ALLOW_NAME,
     CHANGE_INSTANCE_SETTINGS_NAME,
     INSTANCE_SECRET_BINDING_REMOVED_NAME,
     INSTANCE_SECRET_BINDING_SET_NAME,
     INSTANCE_SETTINGS_CHANGED_NAME,
     REMOVE_INSTANCE_SECRET_BINDING_NAME,
     SET_INSTANCE_SECRET_BINDING_NAME,
+    AlwaysAllowFingerprint,
+    ChangeAlwaysAllow,
     ChangeInstanceSettings,
     InstanceSecretBindingRemoved,
     InstanceSecretBindingRemoveFingerprint,
@@ -41,6 +45,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingsFingerprint,
     RemoveInstanceSecretBinding,
     SetInstanceSecretBinding,
+    project_always_allow_fingerprint,
     project_instance_secret_remove_fingerprint,
     project_instance_secret_set_fingerprint,
     project_instance_settings_fingerprint,
@@ -84,6 +89,14 @@ def _change_settings(data: BaseModel) -> ChangeInstanceSettings:
     )
 
 
+def _change_always_allow(data: BaseModel) -> ChangeAlwaysAllow:
+    return require_closed_frozen_model_instance(
+        data,
+        model_type=ChangeAlwaysAllow,
+        location="instance definitions ChangeAlwaysAllow",
+    )
+
+
 def _set_secret_binding(data: BaseModel) -> SetInstanceSecretBinding:
     return require_closed_frozen_model_instance(
         data,
@@ -109,6 +122,12 @@ def _authorize_setup(data: BaseModel, state: BaseModel) -> bool:
 def _authorize_settings(data: BaseModel, state: BaseModel) -> bool:
     _change_settings(data)
     instance_state(state, location="settings authorizer state")
+    return True
+
+
+def _authorize_always_allow(data: BaseModel, state: BaseModel) -> bool:
+    _change_always_allow(data)
+    instance_state(state, location="always allow authorizer state")
     return True
 
 
@@ -152,6 +171,17 @@ def _decide_settings(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         build_instance_settings_changed_message(
             command,
             decide_instance_settings_change(command, settings),
+        ),
+    )
+
+
+def _decide_always_allow(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    command = _change_always_allow(data)
+    settings = instance_state(state, location="always allow decision state").settings
+    return (
+        build_instance_settings_changed_message(
+            command,
+            decide_always_allow_change(command, settings),
         ),
     )
 
@@ -209,6 +239,21 @@ def _settings_command_definitions() -> tuple[CommandDefinition, ...]:
             ),
             authorizer=_authorize_settings,
             decision=_decide_settings,
+            emitted_message_names=(INSTANCE_SETTINGS_CHANGED_NAME,),
+        ),
+        CommandDefinition(
+            name=CHANGE_ALWAYS_ALLOW_NAME,
+            actor_scope=ActorScope.INSTANCE,
+            input_model=ChangeAlwaysAllow,
+            fingerprint_projector=FingerprintProjector(
+                projection_model=AlwaysAllowFingerprint,
+                covered_input_fields=tuple(ChangeAlwaysAllow.model_fields),
+                project=lambda data: project_always_allow_fingerprint(
+                    _change_always_allow(data)
+                ),
+            ),
+            authorizer=_authorize_always_allow,
+            decision=_decide_always_allow,
             emitted_message_names=(INSTANCE_SETTINGS_CHANGED_NAME,),
         ),
         CommandDefinition(

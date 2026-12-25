@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -19,8 +20,12 @@ from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
+from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -53,6 +58,13 @@ for word in ("one", "two"):
         await message.reply(f"It said {ran['stdout'].strip()}.")
     except (OperationFailed, PermissionError):
         await message.reply(f"I did not say {word}.")"""
+
+_SAY_IT_TWICE = """message = me.get(message_id)
+said = []
+for _ in range(2):
+    ran = await shell.external(["/bin/echo", "word"], justification="Say it.")
+    said.append(ran["stdout"].strip())
+await message.reply(f"It said {' '.join(said)}.")"""
 
 _SAY_ONE = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")"""
@@ -288,6 +300,34 @@ async def test_every_approval_of_one_request_reaches_the_chat(
         phone.presses(card, "Allow once")
         phone.presses(await phone.reads_text("Say two."), "Allow once")
         await phone.reads_text("It said two.")
+
+
+async def test_an_answer_for_good_in_the_chat_is_asked_for_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the entry takes long to reach Settings."""
+
+    save = InstanceLifecycle.submit_instance
+
+    async def save_late(self: InstanceLifecycle, command: Command) -> AppendReceipt:
+        if isinstance(command.data, ChangeAlwaysAllow):
+            await anyio.sleep(1)
+        return await save(self, command)
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        monkeypatch.setattr(InstanceLifecycle, "submit_instance", save_late)
+        chat.script.when("Say it twice", _SAY_IT_TWICE)
+        phone.writes("Say it twice")
+        phone.presses(await phone.reads_text("Say it."), "Always allow")
+        await phone.reads_text("It said word word.")
+        asked = [row for row in phone.received if "reply_markup" in row]
+        assert len(asked) == 1, asked
+        assert not chat.vendors.refused
 
 
 async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
