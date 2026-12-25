@@ -110,6 +110,36 @@ class _Conversation:
                 self.asked.append(_asking(state)[card])
                 await self.answer(card, decision)
 
+    async def open_shell(self, instance: Path, name: str) -> frozenset[psutil.Process]:
+        """Bind a new shell session to `name`; the bash that serves it.
+
+        The session answers before its bash runs, which waits for what it is
+        sent. Its first command therefore lasts until that bash was seen.
+        """
+
+        before = _session_shells()
+        seen = f"{name}-shell-seen"
+        started: frozenset[psutil.Process] = frozenset()
+
+        async def see() -> None:
+            nonlocal started
+            while not (started := _session_shells() - before):
+                await anyio.sleep(0.05)
+            (context_shared_root(instance, ContextId(self.context_id)) / seen).touch()
+
+        async with anyio.create_task_group() as watching:
+            watching.start_soon(see)
+            opened = await self.run(
+                f"open-{name}",
+                f"{name} = await shell.new_session()\n"
+                f"await {name}.spawn(['bash', '-c', "
+                "'until [ -e \"$0\" ]; do sleep 0.05; done', "
+                f"str(me.agentdir) + '/{seen}'], timeout=None)\nTrue",
+            )
+            watching.cancel_scope.cancel()
+        assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
+        return started
+
     async def answer(self, card: MessageId, decision: str) -> None:
         answered = await self.host.http.post(
             f"/ui-api/v1/contexts/{self.context_id}/channels/messages/respond",
@@ -183,10 +213,11 @@ def _page_actions(state: ContextView) -> list[PageAction]:
 def _session_shells() -> frozenset[psutil.Process]:
     """The persistent bash of every shell session this test's Host started."""
 
-    found: set[psutil.Process] = set()
+    found: dict[psutil.Process, int] = {}
     for process in psutil.Process().children(recursive=True):
         try:
             command = process.cmdline()
+            parent = process.ppid()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
         # Under bubblewrap each of its own processes also names the shell it starts.
@@ -196,8 +227,12 @@ def _session_shells() -> frozenset[psutil.Process]:
             and "--norc" in command
             and "--noprofile" in command
         ):
-            found.add(process)
-    return frozenset(found)
+            found[process] = parent
+    # A bash that starts a command is two of itself until the command runs.
+    shells = {process.pid for process in found}
+    return frozenset(
+        process for process, parent in found.items() if parent not in shells
+    )
 
 
 async def _still_running(
@@ -269,18 +304,9 @@ async def test_a_dropped_session_closes_while_a_referenced_session_stays_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _conversation(tmp_path, monkeypatch) as conversation:
-        before = _session_shells()
-        kept = await conversation.run(
-            "keep-a-shell", "kept = await shell.new_session()\nTrue"
-        )
-        assert kept.outcome is CodeRunOutcome.SUCCEEDED, kept.traceback
-        kept_processes = _session_shells() - before
+        kept_processes = await conversation.open_shell(tmp_path, "kept")
         assert len(kept_processes) == 1
-        dropped = await conversation.run(
-            "open-another-shell", "dropped = await shell.new_session()\nTrue"
-        )
-        assert dropped.outcome is CodeRunOutcome.SUCCEEDED, dropped.traceback
-        dropped_processes = _session_shells() - before - kept_processes
+        dropped_processes = await conversation.open_shell(tmp_path, "dropped")
         assert len(dropped_processes) == 1
 
         released = await conversation.run("drop-the-shell", "del dropped\nTrue")
@@ -292,6 +318,7 @@ async def test_a_dropped_session_closes_while_a_referenced_session_stays_open(
         assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
         assert used.value_excerpt is not None
         assert "still-open" in used.value_excerpt
+        assert all(process.is_running() for process in kept_processes)
 
 
 async def test_a_session_in_running_code_survives_a_sibling_settlement(
@@ -307,6 +334,8 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
                 "from pathlib import Path\n"
                 "async def hold():\n"
                 "    session = await shell.new_session()\n"
+                # Its bash runs once a command ended; the start alone does not say so.
+                "    await session.spawn(['true'])\n"
                 "    while not Path(me.agentdir, 'release').exists():\n"
                 "        await asyncio.sleep(0.1)\n"
                 "    return str(await session.spawn(['echo', 'alive']))\n"
@@ -352,12 +381,7 @@ async def test_an_idle_shell_session_is_closed(
 ) -> None:
     # The session's own bash ending is the observation that the limit passed.
     async with _conversation(tmp_path, monkeypatch, _idle_after(1)) as conversation:
-        before = _session_shells()
-        opened = await conversation.run(
-            "open-a-shell", "session = await shell.new_session()\nTrue"
-        )
-        assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
-        started = _session_shells() - before
+        started = await conversation.open_shell(tmp_path, "session")
         assert started
         assert await _still_running(started) == []
         used = await conversation.run(
@@ -377,12 +401,7 @@ async def test_a_shell_session_ends_with_its_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _conversation(tmp_path, monkeypatch) as conversation:
-        before = _session_shells()
-        opened = await conversation.run(
-            "open-a-shell", "session = await shell.new_session()\nTrue"
-        )
-        assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
-        started = _session_shells() - before
+        started = await conversation.open_shell(tmp_path, "session")
         assert started
         await conversation.archive()
         assert await _still_running(started) == []
