@@ -9,6 +9,7 @@ the Context posted no approval card.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, LogPosition
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
 
@@ -167,7 +169,7 @@ async def _converse(
     received: list[str | None],
     *,
     refuse_secret: bool,
-) -> tuple[list[RecordedStep], int]:
+) -> tuple[list[RecordedStep], int, str]:
     store_root = tmp_path / "instance"
     async with running_mcp_fixture(_server(), received) as url:
         async with scripted_inference(store_root, monkeypatch, (turn, _FINISH)):
@@ -195,14 +197,22 @@ async def _converse(
                 )
                 run_id = await converse(host, workspace, "Use the owned server.")
                 steps = await run_steps(host, workspace, run_id)
-                return steps, await _approval_cards(host, workspace)
+                runtime = host_server_state(host.app).services.runtime
+                page = await runtime.read_after(
+                    ContextId(workspace), LogPosition(0), limit=500
+                )
+                serialized = json.dumps(
+                    [message.model_dump(mode="json") for _, _, message in page],
+                    sort_keys=True,
+                )
+                return steps, await _approval_cards(host, workspace), serialized
 
 
 async def test_the_contexts_own_secret_connects_and_calls_without_an_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     received: list[str | None] = []
-    steps, cards = await _converse(
+    steps, cards, committed_log = await _converse(
         tmp_path, monkeypatch, _CONNECT_AND_CALL, received, refuse_secret=False
     )
 
@@ -211,6 +221,10 @@ async def test_the_contexts_own_secret_connects_and_calls_without_an_approval(
     assert received
     assert set(received) == {_BOUND_HEADER}
     assert cards == 0
+    # The committed Context log records the opaque session without the secret.
+    assert "mcp.connect" in committed_log
+    assert "session_id" in committed_log
+    assert _BOUND_HEADER not in committed_log
 
 
 async def test_a_stored_none_on_the_contexts_own_secret_does_not_refuse(
@@ -219,10 +233,11 @@ async def test_a_stored_none_on_the_contexts_own_secret_does_not_refuse(
     """A stored denial is not an authority. The owned secret still connects."""
 
     received: list[str | None] = []
-    steps, cards = await _converse(
+    steps, cards, committed_log = await _converse(
         tmp_path, monkeypatch, _CONNECT_AND_CALL, received, refuse_secret=True
     )
 
     assert steps[0].error is None, steps[0]
     assert set(received) == {_BOUND_HEADER}
     assert cards == 0
+    assert _BOUND_HEADER not in committed_log
