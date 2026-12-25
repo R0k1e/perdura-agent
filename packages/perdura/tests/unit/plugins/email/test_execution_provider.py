@@ -41,6 +41,7 @@ from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.kernel.instance.gateways import (
     EmailConnection,
+    InstanceGatewayState,
     SetEmailBinding,
 )
 from perdura.kernel.instance.rows import InstanceRows
@@ -301,10 +302,9 @@ def _runtime_with_connection(*, bindings: tuple[EmailBinding, ...] = ()) -> _Run
     return _Runtime(
         state=instance_rows(
             settings=build_empty_instance_state().settings,
-            gateways={
-                "email_connections": (_connection(),),
-                "email_bindings": bindings,
-            },
+            gateways=InstanceGatewayState(
+                email_connections=(_connection(),), email_bindings=bindings
+            ),
         )
     )
 

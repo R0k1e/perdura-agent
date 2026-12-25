@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,25 +18,28 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_partitions,
-)
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.record_payload import pack_record_payload
 from perdura.infra.persistence.message_log.released_upgrade.retired import (
     captured_payload,
 )
-from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.state import ContextState
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    record_key,
+)
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import INPUT, OPERATION, SCHEDULE
 from perdura.kernel.delivery.send_rows import ended_send, open_sends
-from perdura.kernel.delivery.sends import Send, sends
-from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
-from perdura.kernel.messaging.log_owner import actor_state_record_key
-from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId
+from perdura.kernel.delivery.sends import Send, send_of
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RuntimeComponentId,
+)
 from pydantic import RootModel
 
 pytestmark = [
@@ -169,7 +174,7 @@ def _store(
             "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?, 1)",
             (
                 partition,
-                str(actor_state_record_key(name)),
+                record_key(name),
                 held,
                 pack_record_payload(text),
                 digest,
@@ -181,7 +186,18 @@ def _store(
         )
 
 
-async def _upgraded(tmp_path: Path) -> ContextState:
+@dataclass(frozen=True)
+class _Upgraded:
+    """The rows of the upgraded Context store."""
+
+    store: Path
+    context_id: ContextId
+
+    def read[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
+        return read_context_rows(self.store, self.context_id, question)
+
+
+async def _upgraded(tmp_path: Path) -> _Upgraded:
     root = tmp_path / "instance"
     shutil.copytree(_RELEASED / "instance", root)
     (store,) = (root / "contexts").glob("*/domain.db")
@@ -250,27 +266,24 @@ async def _upgraded(tmp_path: Path) -> ContextState:
     await run_message_log_generation_upgrades(
         root, (root / "_instance/db/domain.db", store)
     )
-    return assemble_context_state(
-        read_current_state_partitions(
-            store, scope=MessageScope.CONTEXT, partitions=CONTEXT_STATE_PARTITIONS
-        )
-    )
+    return _Upgraded(store, ContextId(owner))
 
 
-def _named(state: ContextState) -> dict[str, Send]:
+def _named(rows: ContextRows) -> dict[str, Send]:
     return {
-        str(key).removeprefix("delivery-"): send
-        for key, send in sends(state.operations).items()
+        str(send.operation.operation_id).removeprefix("delivery-"): send
+        for operation in rows.all(OPERATION)
+        if (send := send_of(operation)) is not None
     }
 
 
 async def test_only_what_certainly_was_not_sent_is_still_to_send(
     tmp_path: Path,
 ) -> None:
-    state = await _upgraded(tmp_path)
+    upgraded = await _upgraded(tmp_path)
 
     waiting = {
-        str(send.operation.operation_id): send for send in open_sends(state.operations)
+        str(send.operation.operation_id): send for send in upgraded.read(open_sends)
     }
     assert set(waiting) == {"delivery-pending", "delivery-waiting"}
     assert {send.operation.phase for send in waiting.values()} == {
@@ -279,16 +292,15 @@ async def test_only_what_certainly_was_not_sent_is_still_to_send(
     again = waiting["delivery-waiting"].delivery
     assert (again.attempts, again.next_attempt_at) == (2, 4_000_000_000.0)
     assert waiting["delivery-pending"].delivery.next_attempt_at is None
-    assert state.current_operations.get(
-        waiting["delivery-pending"].operation.operation_id
-    )
-    assert not state.schedules.schedules
+    pending = str(waiting["delivery-pending"].operation.operation_id)
+    assert upgraded.read(lambda rows: rows.get(OPERATION, pending))
+    assert not upgraded.read(lambda rows: rows.all(SCHEDULE))
 
 
 async def test_the_requests_and_ends_name_the_messages_of_the_log(
     tmp_path: Path,
 ) -> None:
-    named = _named(await _upgraded(tmp_path))
+    named = (await _upgraded(tmp_path)).read(_named)
 
     assert named["pending"].operation.request_message_id == "requested-delivery-pending"
     assert named["refused"].operation.terminal_message_id == "notice-refused"
@@ -296,7 +308,7 @@ async def test_the_requests_and_ends_name_the_messages_of_the_log(
 
 
 async def test_each_ended_delivery_keeps_its_end(tmp_path: Path) -> None:
-    named = _named(await _upgraded(tmp_path))
+    named = (await _upgraded(tmp_path)).read(_named)
 
     assert {name: send.operation.outcome for name, send in named.items()} == {
         "pending": None,
@@ -320,13 +332,18 @@ async def test_each_ended_delivery_keeps_its_end(tmp_path: Path) -> None:
 async def test_the_sender_has_one_unread_notice_for_each_unknown_send(
     tmp_path: Path,
 ) -> None:
-    state = await _upgraded(tmp_path)
+    upgraded = await _upgraded(tmp_path)
 
-    told = [
-        (str(send.operation.operation_id).removeprefix("delivery-"), entry.claimed)
-        for entry in (*state.inbox.entries, *state.inbox.settled)
-        if (send := ended_send(state, entry)) is not None
-    ]
+    told = upgraded.read(
+        lambda rows: [
+            (
+                str(send.operation.operation_id).removeprefix("delivery-"),
+                entry.claimed_by is not None,
+            )
+            for entry in rows.all(INPUT)
+            if (send := ended_send(rows, entry.name, entry.body)) is not None
+        ]
+    )
     assert sorted(told) == [
         ("attempting", False),
         ("attempting-again", False),

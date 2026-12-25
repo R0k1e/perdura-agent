@@ -91,11 +91,11 @@ from perdura.infra.runtime.gateway.email_operation_port import (
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.lifecycle_commands import (
-    ContextCloseRequested,
-    apply_context_lifecycle,
+from perdura.kernel.context.models import (
+    ContextDeclarations,
+    ContextLifecycle,
+    ContextRecord,
 )
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -563,13 +563,10 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
         )
         assert isinstance(result, Success), result
     elif revocation == "closing":
-        state = runtime.states[context_id]
-        runtime.states[context_id] = apply_context_lifecycle(
-            state,
-            ContextCloseRequested(
-                context_id=context_id,
-                expected_revision=state.record.revision,
-            ),
+        runtime.rewrite(
+            context_id,
+            lifecycle=ContextLifecycle.CLOSING,
+            revision=runtime.states[context_id].record.revision + 1,
         )
     else:
         original = admission.credentials[0].binding

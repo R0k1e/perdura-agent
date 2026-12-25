@@ -1,22 +1,15 @@
+"""What a person and a gateway read of one conversation of a stored Context."""
+
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from helpers.context_execution import responsible_descriptor
+from helpers.conversation_rows import post
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
-    dashboard_endpoint_id,
-)
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -29,137 +22,47 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    CommunicationTransitionError,
-    reduce_communication,
-)
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    EndpointRegistered,
-    MemberAdded,
-    MessagePosted,
-)
+from perdura.kernel.communication.channel_reads import ChannelSlice, channel_messages
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
+from perdura.kernel.communication.channel_rows import operator_channel_id
+from perdura.kernel.communication.message_rows import POST_MESSAGE, response_to
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    CommunicationEndpoint,
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
-    TextMessageContent,
-)
-from perdura.kernel.communication.queries import (
-    interaction_response_for,
-    messages_for_channel,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import (
-    ChannelId,
-    ContextId,
-    EndpointId,
-    MessageId,
-    OccurredAt,
-    RunId,
-    RuntimeComponentId,
-)
-from pydantic import BaseModel
+from perdura.primitive.identities import MessageId
+
+pytestmark = pytest.mark.anyio
 
 
-def _message(
-    message_id: str,
-    name: MessageName,
-    payload: BaseModel,
-    at: float,
-    *,
-    reply_to: str | None = None,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("recovered-gateway"),
-            ),
-            at=OccurredAt(at),
-            reply_to=None if reply_to is None else MessageId(reply_to),
-        ),
-        data=payload,
+@pytest.fixture
+async def held(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    context = await open_lived_context(tmp_path / "domain.db")
+    try:
+        yield context
+    finally:
+        await context.close()
+
+
+async def _page(
+    held: LivedContext, *, limit: int, cursor: MessageId | None = None
+) -> ChannelSlice:
+    channel_id = operator_channel_id(held.store.context_id)
+    return await held.store.read(
+        lambda rows: channel_messages(rows, channel_id, limit=limit, cursor=cursor)
     )
 
 
-def _topology() -> tuple[CommunicationState, EndpointId, ChannelId]:
-    context_id = ContextId("context-1")
-    endpoint_id = context_endpoint_id(str(context_id))
-    channel_id = ChannelId("context-1:ui")
-    endpoint = CommunicationEndpoint(
-        endpoint_id=endpoint_id,
-        descriptor=responsible_descriptor(context_id),
-    )
-    channel = ChannelDefinition(
-        channel_id=channel_id,
-        name="default",
-    )
-    state = CommunicationState()
-    for message in (
-        _message(
-            "endpoint-1", ENDPOINT_REGISTERED, EndpointRegistered(endpoint=endpoint), 1
-        ),
-        _message("channel-1", CHANNEL_CREATED, ChannelCreated(channel=channel), 2),
-        _message(
-            "member-1",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=endpoint_id),
-            3,
-        ),
-    ):
-        state = reduce_communication(state, message)
-    return state, endpoint_id, channel_id
+async def test_im_history_is_queryable_newest_first_with_message_cursor(
+    held: LivedContext,
+) -> None:
+    for text in ("message-1", "message-2", "message-3"):
+        await held.hears(text)
 
-
-def _post_text(
-    state: CommunicationState,
-    endpoint_id: EndpointId,
-    channel_id: ChannelId,
-    message_id: str,
-    text: str,
-    at: float,
-) -> CommunicationState:
-    return reduce_communication(
-        state,
-        _message(
-            message_id,
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=endpoint_id,
-                content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                attachments=(),
-                origin=None,
-            ),
-            at,
-        ),
-    )
-
-
-def test_im_history_is_queryable_newest_first_with_message_cursor() -> None:
-    state, endpoint_id, channel_id = _topology()
-    state = _post_text(state, endpoint_id, channel_id, "message-1", "one", 4)
-    state = _post_text(state, endpoint_id, channel_id, "message-2", "two", 5)
-    state = _post_text(state, endpoint_id, channel_id, "message-3", "three", 6)
-
-    first = messages_for_channel(state, channel_id, limit=2)
-    second = messages_for_channel(
-        state,
-        channel_id,
-        limit=2,
-        before_message_id=first.next_before_message_id,
-    )
+    first = await _page(held, limit=2)
+    second = await _page(held, limit=2, cursor=first.next_cursor)
 
     assert tuple(item.message_id for item in first.messages) == (
         MessageId("message-3"),
@@ -172,12 +75,14 @@ def test_im_history_is_queryable_newest_first_with_message_cursor() -> None:
     assert second.has_more is False
 
 
-def test_im_reconnect_reduces_history_without_duplicate_message_identity() -> None:
-    state, endpoint_id, channel_id = _topology()
-    state = _post_text(state, endpoint_id, channel_id, "message-1", "one", 4)
-    state = _post_text(state, endpoint_id, channel_id, "message-2", "two", 5)
+async def test_im_reconnect_reads_history_without_duplicate_message_identity(
+    held: LivedContext,
+) -> None:
+    await held.hears("message-1")
+    await held.hears("message-2")
 
-    page = messages_for_channel(state, channel_id, limit=20)
+    page = await _page(held, limit=20)
+
     assert tuple(item.message_id for item in page.messages) == (
         MessageId("message-2"),
         MessageId("message-1"),
@@ -185,131 +90,87 @@ def test_im_reconnect_reduces_history_without_duplicate_message_identity() -> No
     assert len({item.message_id for item in page.messages}) == len(page.messages)
 
 
-def test_im_message_keeps_its_sender() -> None:
-    state, endpoint_id, channel_id = _topology()
-    state = _post_text(state, endpoint_id, channel_id, "message-1", "one", 4)
+async def test_im_message_keeps_its_sender(held: LivedContext) -> None:
+    await held.hears("message-1")
 
-    assert state.all_messages()[0].sender_endpoint_id == endpoint_id
+    (message,) = (await _page(held, limit=20)).messages
+
+    assert message.sender_endpoint_id == dashboard_endpoint_id(held.store.context_id)
 
 
-def test_im_interaction_response_correlates_only_to_request_message() -> None:
-    state, endpoint_id, channel_id = _topology()
-    context_id = ContextId("context-1")
-    run_id = RunId("run-1")
-    dashboard_id = dashboard_endpoint_id(str(context_id))
-    state = reduce_communication(
-        state,
-        _message(
-            "dashboard-endpoint",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=dashboard_id,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform="dashboard",
-                        connection="default",
-                        session=str(context_id),
-                        name="Dashboard",
-                        owner_context_id=context_id,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                ),
-            ),
-            3.5,
-        ),
-    )
-    state = reduce_communication(
-        state,
-        _message(
-            "dashboard-member",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=dashboard_id),
-            3.6,
-        ),
-    )
-    request = reduce_communication(
-        state,
-        _message(
+async def test_im_interaction_response_correlates_only_to_request_message(
+    held: LivedContext,
+) -> None:
+    context_id = held.store.context_id
+    channel_id = operator_channel_id(context_id)
+    await held.happens(
+        POST_MESSAGE,
+        post(
             "request-1",
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=endpoint_id,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=run_id,
-                    request=ApprovalRequest(
-                        goal_epoch=0,
-                        intent=InteractionIntent.APPROVAL,
-                        title="Confirm",
-                        permissions=(
-                            PermissionRequest(
-                                requirements=(
-                                    PermissionRequirement(
-                                        object=FilesystemPermissionObject(
-                                            instance_id=LOCAL_INSTANCE_ID,
-                                            namespace=FilesystemNamespace.HOST,
-                                            owner_context_id=None,
-                                            path="/fixture/report",
-                                        ),
-                                        level=PermissionLevel.READ,
+            sender=context_endpoint_id(context_id),
+            channel_id=channel_id,
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=held.store.context_id,
+                run_id=None,
+                request=ApprovalRequest(
+                    goal_epoch=0,
+                    intent=InteractionIntent.APPROVAL,
+                    title="Confirm",
+                    permissions=(
+                        PermissionRequest(
+                            requirements=(
+                                PermissionRequirement(
+                                    object=FilesystemPermissionObject(
+                                        instance_id=LOCAL_INSTANCE_ID,
+                                        namespace=FilesystemNamespace.HOST,
+                                        owner_context_id=None,
+                                        path="/fixture/report",
                                     ),
+                                    level=PermissionLevel.READ,
                                 ),
-                                reason="test approval",
                             ),
+                            reason="test approval",
                         ),
                     ),
                 ),
-                attachments=(),
-                origin=None,
             ),
-            4,
         ),
     )
-    response = reduce_communication(
-        request,
-        _message(
+    await held.happens(
+        POST_MESSAGE,
+        post(
             "response-1",
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=dashboard_id,
-                content=InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=ApprovalResponse(
-                        intent=InteractionIntent.APPROVAL,
-                        decision=ApprovalDecision.APPROVE,
-                    ),
-                ),
-                attachments=(),
-                origin=None,
-            ),
-            5,
-            reply_to="request-1",
-        ),
-    )
-    assert interaction_response_for(response, MessageId("request-1")) is not None
-
-
-def test_im_duplicate_message_identity_is_rejected_during_reconnect() -> None:
-    state, endpoint_id, channel_id = _topology()
-    message = _message(
-        "message-1",
-        MESSAGE_POSTED,
-        MessagePosted(
+            sender=dashboard_endpoint_id(context_id),
             channel_id=channel_id,
-            sender_endpoint_id=endpoint_id,
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text="one"),
-            attachments=(),
-            origin=None,
+            reply_to="request-1",
+            content=InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ApprovalResponse(
+                    intent=InteractionIntent.APPROVAL,
+                    decision=ApprovalDecision.APPROVE,
+                ),
+            ),
         ),
-        4,
     )
-    state = reduce_communication(state, message)
+
+    answered = await held.store.read(
+        lambda rows: response_to(rows, MessageId("request-1"))
+    )
+    assert answered is not None
+    assert answered.message_id == MessageId("response-1")
+    assert (
+        await held.store.read(lambda rows: response_to(rows, MessageId("response-1")))
+        is None
+    )
+
+
+async def test_im_duplicate_message_identity_is_rejected_during_reconnect(
+    held: LivedContext,
+) -> None:
+    await held.hears("message-1")
+
     with pytest.raises(
         CommunicationTransitionError, match="duplicate Message identity"
     ):
-        reduce_communication(state, message)
+        await held.hears("message-1")

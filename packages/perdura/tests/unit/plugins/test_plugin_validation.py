@@ -191,7 +191,9 @@ def test_ui_bridge_must_explicitly_reference_every_host_bridge_port(
         module=_bridge_port_module(),
     )
 
-    violation = _by_rule(validate_plugin(target), RuleId.CONTRACT_UI_PORTS)
+    violation = _by_rule(
+        admit_declarations(target).violations, RuleId.CONTRACT_UI_PORTS
+    )
 
     assert violation.severity is RuleSeverity.ERROR
     assert "calculator.compute" in violation.remediation.problem
@@ -214,7 +216,9 @@ def test_ui_bridge_rejects_unknown_port_reference(tmp_path: Path) -> None:
         module=_bridge_port_module(),
     )
 
-    violation = _by_rule(validate_plugin(target), RuleId.CONTRACT_UI_PORTS)
+    violation = _by_rule(
+        admit_declarations(target).violations, RuleId.CONTRACT_UI_PORTS
+    )
 
     assert "calculator.unknown" in violation.remediation.problem
     assert "calculator.compute" in violation.remediation.problem

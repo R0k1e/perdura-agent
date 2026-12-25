@@ -19,7 +19,7 @@ from perdura.infra.persistence.message_log.released_upgrade.value_index import (
 from perdura.kernel.context.value_index import (
     ContextValue,
     ResultBodyValue,
-    value_record_key,
+    value_identity,
 )
 from perdura.primitive.json import canonical_json
 from pydantic import TypeAdapter
@@ -65,7 +65,7 @@ def test_a_stored_result_body_becomes_a_result_body_entry(tmp_path: Path) -> Non
         "FROM actor_state_record"
     ).fetchall()
     entry = ResultBodyValue(digest=_DIGEST, size=4096)
-    assert key == str(value_record_key(entry))
+    assert key == record_key(*value_identity(entry))
     assert ordinal == 3
     text = unpack_record_payload(payload)
     assert TypeAdapter(ContextValue).validate_json(text) == entry

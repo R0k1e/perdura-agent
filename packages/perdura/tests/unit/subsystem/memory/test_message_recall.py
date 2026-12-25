@@ -1,24 +1,10 @@
-"""Behavior tests for automatic per-message memory recall.
-
-Covers the current design: recall runs per `AgentVisibleMessage`, and a hit
-attaches only to the exact message whose own query produced it.
-"""
+"""Behavior tests for automatic memory recall of one input's text."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
 import pytest
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
 from perdura.abi.plugin.memory_records import (
     MemoryRecord,
     MemorySearchFilters,
@@ -27,11 +13,9 @@ from perdura.abi.plugin.memory_records import (
 )
 from perdura.kernel.memory.message_recall import (
     MemoryRecallPolicy,
-    recall_agent_visible_message_memory,
-    recall_message_memory,
-    recall_visible_messages_memory,
+    recall_text_memory,
 )
-from perdura.primitive.identities import ContextId, MessageId, RuntimeComponentId
+from perdura.primitive.identities import ContextId
 
 _OWNER = ContextId("recall-owner")
 _SHARED = ContextId("recall-shared")
@@ -74,92 +58,13 @@ def _record(
     )
 
 
-def _message(message_id: str, text: str) -> AgentVisibleMessage:
-    return AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=MessageId(message_id),
-            name=parse_message_name("communication.message_posted"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:recall"),
-            ),
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data={"text": text},
-    )
-
-
-@pytest.mark.anyio
-async def test_recall_attaches_hits_to_their_own_message_only() -> None:
-    runtime = _StaticMemoryRuntime(
-        (MemorySearchHit(record=_record("seed"), score=0.9),)
-    )
-    one = _message("inbox-1", "first message text")
-    two = _message("inbox-2", "second message text")
-
-    recalled = await recall_visible_messages_memory(
-        (one, two), runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
-    )
-
-    assert len(recalled) == 2
-    for message in recalled:
-        assert tuple(hit.path for hit in message.memory) == ("seed",)
-    assert tuple(message.meta.message_id for message in recalled) == (
-        one.meta.message_id,
-        two.meta.message_id,
-    )
-    # Each message queries independently on its own content.
-    assert len(runtime.queries) == 2
-    assert runtime.queries[0] != runtime.queries[1]
-
-
-@pytest.mark.anyio
-async def test_a_message_with_no_matching_hits_gets_no_other_messages_hits() -> None:
-    seed = _record("seed")
-
-    async def _search_only_for_second(
-        query: str,
-        *,
-        filters: MemorySearchFilters | None = None,
-        limit: int = 10,
-        offset: int = 0,
-    ) -> list[MemorySearchHit]:
-        del filters, offset
-        if "second" not in query:
-            return []
-        return [MemorySearchHit(record=seed, score=0.9)][:limit]
-
-    class _SelectiveRuntime:
-        search = staticmethod(_search_only_for_second)
-
-    one = _message("inbox-1", "first message text")
-    two = _message("inbox-2", "second message text")
-
-    recalled = await recall_visible_messages_memory(
-        (one, two),
-        runtimes={_OWNER: _SelectiveRuntime()},
-        policy=_POLICY,
-        now=_NOW,
-    )
-
-    first, second = recalled
-    assert first.meta.message_id == MessageId("inbox-1")
-    assert first.memory == ()
-    assert second.meta.message_id == MessageId("inbox-2")
-    assert tuple(hit.path for hit in second.memory) == ("seed",)
-
-
 @pytest.mark.anyio
 async def test_hits_below_the_score_threshold_are_dropped() -> None:
     runtime = _StaticMemoryRuntime(
         (MemorySearchHit(record=_record("weak"), score=_POLICY.score_threshold - 0.01),)
     )
-    message = _message("inbox-1", "text")
-
-    hits = await recall_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+    hits = await recall_text_memory(
+        "text", runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
     )
 
     assert hits == ()
@@ -170,10 +75,8 @@ async def test_hits_at_or_above_the_score_threshold_are_kept() -> None:
     runtime = _StaticMemoryRuntime(
         (MemorySearchHit(record=_record("strong"), score=_POLICY.score_threshold),)
     )
-    message = _message("inbox-1", "text")
-
-    hits = await recall_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+    hits = await recall_text_memory(
+        "text", runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
     )
 
     assert tuple(hit.path for hit in hits) == ("strong",)
@@ -189,10 +92,8 @@ async def test_only_the_top_three_eligible_hits_survive_ranked_by_score() -> Non
         for index in range(5)
     )
     runtime = _StaticMemoryRuntime(hits)
-    message = _message("inbox-1", "text")
-
-    recalled = await recall_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+    recalled = await recall_text_memory(
+        "text", runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
     )
 
     assert len(recalled) == _POLICY.hit_limit
@@ -222,10 +123,8 @@ async def test_a_hit_carries_the_concepts_own_path_title_excerpt_score_and_tags(
             ),
         )
     )
-    message = _message("inbox-1", "okf memory format")
-
-    hits = await recall_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+    hits = await recall_text_memory(
+        "text", runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
     )
 
     assert len(hits) == 1
@@ -242,41 +141,18 @@ async def test_an_untagged_concept_recalls_with_no_tags() -> None:
     runtime = _StaticMemoryRuntime(
         (MemorySearchHit(record=_record("notes/research/okf"), score=0.5),)
     )
-    message = _message("inbox-1", "okf")
-
-    hits = await recall_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+    hits = await recall_text_memory(
+        "text", runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
     )
 
     assert tuple(hit.tags for hit in hits) == ((),)
 
 
 @pytest.mark.anyio
-async def test_no_configured_runtime_leaves_messages_unchanged() -> None:
-    one = _message("inbox-1", "first")
+async def test_no_configured_runtime_recalls_nothing() -> None:
+    recalled = await recall_text_memory("first", runtimes={}, policy=_POLICY, now=_NOW)
 
-    recalled = await recall_visible_messages_memory(
-        (one,), runtimes={}, policy=_POLICY, now=_NOW
-    )
-
-    assert recalled == (one,)
-
-
-@pytest.mark.anyio
-async def test_attaching_memory_to_one_message_preserves_its_data_and_guide() -> None:
-    runtime = _StaticMemoryRuntime(
-        (MemorySearchHit(record=_record("seed"), score=0.9),)
-    )
-    message = _message("inbox-1", "first").model_copy(update={"guide": ("read",)})
-
-    recalled = await recall_agent_visible_message_memory(
-        message, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
-    )
-
-    assert recalled.data == message.data
-    assert recalled.guide == message.guide
-    assert recalled.meta == message.meta
-    assert tuple(hit.path for hit in recalled.memory) == ("seed",)
+    assert recalled == ()
 
 
 class _ReadOnlyMemoryRuntime(_StaticMemoryRuntime):
@@ -302,14 +178,12 @@ async def test_recall_reads_memory_without_mutating_it() -> None:
     runtime = _ReadOnlyMemoryRuntime(
         (MemorySearchHit(record=_record("seed"), score=0.9),)
     )
-    messages = (_message("inbox-1", "first"), _message("inbox-2", "second"))
+    for text in ("first", "second"):
+        hits = await recall_text_memory(
+            text, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
+        )
+        assert tuple(hit.path for hit in hits) == ("seed",)
 
-    recalled = await recall_visible_messages_memory(
-        messages, runtimes={_OWNER: runtime}, policy=_POLICY, now=_NOW
-    )
-
-    assert tuple(hit.path for hit in recalled[0].memory) == ("seed",)
-    assert tuple(hit.path for hit in recalled[1].memory) == ("seed",)
     assert len(runtime.queries) == 2
 
 
@@ -326,8 +200,8 @@ async def test_a_hit_carries_the_markers_its_concept_carries() -> None:
     )
     runtime = _StaticMemoryRuntime((MemorySearchHit(record=concept, score=0.9),))
 
-    hits = await recall_message_memory(
-        _message("inbox-1", "window"),
+    hits = await recall_text_memory(
+        "window",
         runtimes={_OWNER: runtime},
         policy=_POLICY,
         now=_NOW,
@@ -344,8 +218,8 @@ async def test_a_concept_without_status_recalls_with_no_marker() -> None:
         (MemorySearchHit(record=_record("notes/plain"), score=0.9),)
     )
 
-    hits = await recall_message_memory(
-        _message("inbox-1", "plain"),
+    hits = await recall_text_memory(
+        "plain",
         runtimes={_OWNER: runtime},
         policy=_POLICY,
         now=_NOW,
@@ -360,16 +234,15 @@ async def test_staleness_is_judged_against_the_instant_the_caller_states() -> No
         "notes/window", stale_after=datetime(2026, 9, 21, 10, 30, tzinfo=UTC)
     )
     runtime = _StaticMemoryRuntime((MemorySearchHit(record=concept, score=0.9),))
-    message = _message("inbox-1", "window")
 
-    before = await recall_message_memory(
-        message,
+    before = await recall_text_memory(
+        "window",
         runtimes={_OWNER: runtime},
         policy=_POLICY,
         now=datetime(2026, 9, 21, 10, 29, tzinfo=UTC),
     )
-    after = await recall_message_memory(
-        message,
+    after = await recall_text_memory(
+        "window",
         runtimes={_OWNER: runtime},
         policy=_POLICY,
         now=datetime(2026, 9, 21, 10, 30, tzinfo=UTC),
@@ -392,8 +265,8 @@ async def test_status_neither_drops_nor_reorders_a_recalled_concept() -> None:
         )
     )
 
-    hits = await recall_message_memory(
-        _message("inbox-1", "notes"),
+    hits = await recall_text_memory(
+        "notes",
         runtimes={_OWNER: runtime},
         policy=_POLICY,
         now=_NOW,
@@ -423,8 +296,8 @@ async def test_hits_from_two_contexts_rank_together_within_one_total_limit() -> 
         )
     )
 
-    hits = await recall_message_memory(
-        _message("m1", "report format"),
+    hits = await recall_text_memory(
+        "report format",
         runtimes={_OWNER: owned, _SHARED: shared},
         policy=_POLICY,
         now=_NOW,

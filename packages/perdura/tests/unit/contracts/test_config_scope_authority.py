@@ -21,7 +21,6 @@ from perdura.contracts.dashboard.scopes import (
     DashboardSettingsSurfaceId,
     DashboardSettingsSurfaceView,
 )
-from perdura.kernel.messaging.command import ActorScope
 from perdura.primitive.identities import ContextId
 from pydantic import ValidationError
 
@@ -50,10 +49,6 @@ def _wire_scope_enums() -> dict[str, frozenset[str]]:
 
 def test_no_wire_scope_enum_exposes_a_removed_job_or_task_scope() -> None:
     assert _wire_scope_enums() == {}
-
-
-def test_actor_scope_names_the_instance_and_context() -> None:
-    assert {scope.value for scope in ActorScope} == {"instance", "context"}
 
 
 def test_settings_scope_and_source_enums_have_stable_wire_values() -> None:

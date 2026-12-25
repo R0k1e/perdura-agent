@@ -9,7 +9,6 @@ from pathlib import Path
 
 import anyio
 import pytest
-from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.json_migration import JsonMigrationChain, JsonMigrationStep
 from perdura.abi.notice.message import (
@@ -22,7 +21,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -32,12 +31,13 @@ from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
-    MessageLog,
     MessageLogValidationFailed,
     MessageTimeKey,
 )
+from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -84,8 +84,41 @@ def _message(message_id: str, value: int) -> Message:
     )
 
 
+class _NoInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+async def commit_messages(
+    log: SQLiteMessageLog,
+    *,
+    command_id: CommandId,
+    command_fingerprint: CommandFingerprint,
+    expected_position: LogPosition,
+    messages: tuple[Message, ...],
+) -> AppendReceipt:
+    """Commit Messages through one Command which changes no row."""
+
+    def append(store: RowStore, position: LogPosition) -> Transaction:
+        if position != expected_position:
+            raise ConcurrentWriterDetected(
+                expected_position=expected_position, actual_position=position
+            )
+        tx = Transaction(store, position)
+        for message in messages:
+            tx.append(message)
+        return tx
+
+    command = Command(
+        command_id=command_id,
+        name=CommandName("tests.commit_messages"),
+        data=_NoInput(),
+    )
+    committed = await log.execute(command, command_fingerprint, append)
+    return committed.receipt
+
+
 @asynccontextmanager
-async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
+async def _sqlite_log(root: Path) -> AsyncIterator[SQLiteMessageLog]:
     registry = MessageDefinitionRegistry()
     registry.register(
         MessageDefinition(
@@ -110,7 +143,7 @@ async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
         await log.close()
 
 
-OpenLog = Callable[[Path], AbstractAsyncContextManager[MessageLog]]
+OpenLog = Callable[[Path], AbstractAsyncContextManager[SQLiteMessageLog]]
 
 
 @pytest.fixture
@@ -121,7 +154,7 @@ def open_log() -> OpenLog:
 
 
 async def _append(
-    log: MessageLog,
+    log: SQLiteMessageLog,
     *,
     command: str,
     fingerprint: CommandFingerprint,

@@ -22,7 +22,7 @@ from helpers.published_model import published_model
 from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
-from helpers.web_request_execution import WebRequestExecution, web_request_execution
+from helpers.web_calls import WebRequestExecution, web_request_execution
 from helpers.web_search import (
     PreparedProviderSearchFixture,
     PreparedSearchFixture,
@@ -534,10 +534,7 @@ async def test_web_download_cancel_cleans_partial_state_and_is_idempotent(
         assert first["cancelled"] is True
         assert second["cancelled"] is False
         assert peer.operation_id is not None
-        assert (
-            peer.boundary.state.operations.require(peer.operation_id).outcome.value
-            == "cancelled"
-        )
+        assert (await peer.record_of(peer.operation_id)).outcome.value == "cancelled"
         assert not peer.driver.holds(
             {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
         )
@@ -590,7 +587,7 @@ async def test_web_download_past_its_deadline_commits_timed_out_and_leaves_no_pa
         with pytest.raises(OperationTimedOut):
             await peer.result()
         assert peer.operation_id is not None
-        record = peer.boundary.state.operations.require(peer.operation_id)
+        record = await peer.record_of(peer.operation_id)
         assert record.outcome.value == "timed_out"
         assert record.error is not None
         assert record.error.category.value == "timeout"
@@ -637,11 +634,8 @@ async def test_web_download_reconnect_reuses_its_context_across_executions(
         )
         assert reopened is resource
         assert (
-            peer.boundary.state.operations.require(
-                OperationId(receipt["operation_id"])
-            ).host_source_operation_id
-            == source
-        )
+            await peer.record_of(OperationId(receipt["operation_id"]))
+        ).host_source_operation_id == source
 
 
 @pytest.mark.asyncio
@@ -1124,10 +1118,7 @@ async def test_a_mid_body_download_has_ended_when_its_owner_lets_go(
             )
             origin.release.set()
             assert peer.operation_id is not None
-            assert (
-                peer.boundary.state.operations.require(peer.operation_id).outcome
-                is None
-            )
+            assert (await peer.record_of(peer.operation_id)).outcome is None
     assert sorted(path.name for path in downloads.iterdir()) == []
 
 
@@ -1538,7 +1529,7 @@ async def _request_materialization_echo(
         assert request.url.params["token"] == value
         assert set(metadata) == {"operation_id", "request_id"}
         assert peer.operation_id is not None
-        completion = peer.boundary.state.operations.require(peer.operation_id)
+        completion = await peer.record_of(peer.operation_id)
         assert str(completion.operation_id) == metadata["operation_id"]
         serialized = completion.model_dump_json()
         for hidden in (value, encoded, basic):

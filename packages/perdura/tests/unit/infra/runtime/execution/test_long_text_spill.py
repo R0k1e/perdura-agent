@@ -13,7 +13,6 @@ from perdura.infra.runtime.execution.long_text_spill import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.execution.long_text import collect_long_text_refs
 from perdura.primitive.identities import OccurredAt
 from perdura.primitive.text import (
     MAILBOX_ITEM_TEXT_CHAR_LIMIT,
@@ -55,7 +54,6 @@ def test_spill_leaves_a_string_at_the_bound_inline(tmp_path: Path) -> None:
     )
 
     assert spilled == text
-    assert collect_long_text_refs(spilled) == ()
 
 
 def test_the_same_string_is_one_object(tmp_path: Path) -> None:
@@ -73,9 +71,6 @@ def test_the_same_string_is_one_object(tmp_path: Path) -> None:
     assert first_marker is not None
     assert second_marker is not None
     assert first_marker.long_text.ref == second_marker.long_text.ref
-    assert collect_long_text_refs({"a": first, "b": second}) == (
-        first_marker.long_text.ref,
-    )
 
 
 def test_spill_refuses_an_object_that_already_holds_the_reserved_key(

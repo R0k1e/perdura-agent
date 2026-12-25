@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 from helpers.handle_classes import hold_handle_class
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
-from helpers.run_canonical_code import CanonicalStateReader
+from helpers.stored_context import StoredContext
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
@@ -17,8 +17,9 @@ from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import ReferenceState, SessionState
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
+from perdura.kernel.context.work.item_rows import CREATE_WORK
+from perdura.kernel.context.work.models import CreateWorkItem, WorkItemOrigin
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
     plan_handle_recovery,
@@ -44,9 +45,15 @@ from perdura.plugins.builtin.browser.input_devices import (
 )
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
-from perdura.primitive.identities import RunId, StepId, WorkItemId
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RunId,
+    WorkItemId,
+)
 
-_CONTEXT_ID = LONG_CONTEXT_ID
+_CONTEXT_ID = ContextId("handle-recovery")
 _RUN_ID = RunId("run-0")
 _WORK_ITEM_ID = WorkItemId("work-confirmation")
 _SHELL_PATH = "shell_session"
@@ -86,10 +93,9 @@ class _Sandbox:
 
 
 async def _restore_recorded_generation(
-    state: ContextState, sandbox: _Sandbox, payload: bytes
+    reader: StoredContext, sandbox: _Sandbox, payload: bytes
 ) -> None:
     generation = decode_generation(payload)
-    reader = CanonicalStateReader(state)
     recovery = await plan_handle_recovery(
         generation.handle_bindings,
         handle_classes=HANDLE_CLASS_REGISTRY,
@@ -105,24 +111,24 @@ async def _restore_recorded_generation(
     )
 
 
-def _state() -> ContextState:
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    return state.model_copy(
-        update={
-            "work": WorkState(
-                items=(
-                    WorkItemRecord(
-                        work_item_id=_WORK_ITEM_ID,
-                        context_id=_CONTEXT_ID,
-                        created_by_run_id=_RUN_ID,
-                        created_from_step_id=StepId("run-0:step-0"),
-                        goal="Confirm the saved proposal.",
-                        phase=WorkPhase.ACTIVE,
-                    ),
-                )
-            )
-        }
+async def _context_with_work(database: Path) -> LivedContext:
+    """A Context whose Agent opened one WorkItem while it answered."""
+
+    held = await open_lived_context(database, context_id=_CONTEXT_ID)
+    await held.answers(await held.hears("Do it"))
+    await held.happens(
+        CREATE_WORK,
+        CreateWorkItem(
+            work_item_id=_WORK_ITEM_ID,
+            context_id=_CONTEXT_ID,
+            goal="Confirm the saved proposal.",
+            initial_refs=(),
+            origin=WorkItemOrigin.AGENT,
+            message_id=MessageId("work-created"),
+            occurred_at=OccurredAt(held.time),
+        ),
     )
+    return held
 
 
 @pytest.fixture(autouse=True)
@@ -173,9 +179,12 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
         ),
     )
 
-    state = _state()
+    held = await _context_with_work(tmp_path / "domain.db")
     sandbox = _Sandbox(tmp_path / "runtime-b")
-    await _restore_recorded_generation(state, sandbox, encode_generation(generation))
+    try:
+        await _restore_recorded_generation(held, sandbox, encode_generation(generation))
+    finally:
+        await held.close()
 
     assert sandbox.restored is not None
     assert sandbox.restored.value_graph is not None

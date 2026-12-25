@@ -47,10 +47,11 @@ class _IdleRuntime:
 
     state = SimpleNamespace(contexts=SimpleNamespace(personal_context_id=None))
 
-    async def now(self, context_id: ContextId) -> SimpleNamespace:
-        return SimpleNamespace(
-            code_runs=SimpleNamespace(active_inference=lambda: None, pending=())
-        )
+    async def read(self, context_id: ContextId, question: object) -> SimpleNamespace:
+        """The view of an idle Context, for whichever view is asked."""
+
+        del context_id, question
+        return SimpleNamespace(active_inference=None, open_code_runs=())
 
 
 @pytest.fixture(autouse=True)

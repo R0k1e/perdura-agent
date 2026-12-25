@@ -20,7 +20,7 @@ import httpx
 import pytest
 from helpers.scripted_mail_servers import create_tls_material
 from helpers.streaming_origin import EchoOrigin, StreamingOrigin, block_payload
-from helpers.web_request_execution import web_request_execution
+from helpers.web_calls import web_request_execution
 from perdura.abi.execution.network import (
     DEFAULT_NETWORK_STREAM_POLICY,
     NetworkDestinationRequirement,

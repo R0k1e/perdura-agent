@@ -679,7 +679,7 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
 class _RecordedCalls(HandleWorkHost):
     committed_message_ids = ()
 
-    def secret_replacements(self, arguments: object) -> tuple[()]:
+    async def secret_replacements(self, arguments: object) -> tuple[()]:
         del arguments
         return ()
 

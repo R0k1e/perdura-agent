@@ -21,6 +21,10 @@ explicitly. Config and tool examples route secret-dependent status reads through
 declared kernel operations whose driver factories receive runtime capabilities.
 Registration never reads secrets or publishes owner state through class globals.
 
+`example_ui` shows a static UI declared in the manifest: assets lie under
+`dashboard/` and the Host serves them. A package with only a UI holds its
+manifest and those assets and nothing else, so it carries no README of its own.
+
 Filesystem examples use package-relative source paths and confined owner-relative
 targets. Example code must not accept arbitrary host Paths, a Kernel object, an
 instance root, or a MessageLog writer.

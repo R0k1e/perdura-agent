@@ -34,7 +34,8 @@ from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
-    render_agent_data_plane_namespace_sections,
+    handle_container_tallies,
+    render_handles_section,
 )
 from pydantic import Field, ValidationError
 
@@ -233,7 +234,7 @@ def test_the_prompt_renders_an_unusable_handle_state_for_every_lifecycle_kind() 
         ),
     )
 
-    rendered = render_agent_data_plane_namespace_sections(
+    rendered = _handles_section(
         AgentDataPlaneNamespaceObservation(
             functions=(),
             handles=(observation,),
@@ -242,11 +243,22 @@ def test_the_prompt_renders_an_unusable_handle_state_for_every_lifecycle_kind() 
         )
     )
 
-    declaration, _, comment = rendered.handles.partition("  # ")
+    declaration, _, comment = rendered.partition("  # ")
     assert declaration == "durable_thing: _FrozenIdentityHandle"
     assert dict(pair.split("=", 1) for pair in comment.split()) == {
         "reference": ReferenceState.GONE.value
     }
+
+
+def _handles_section(namespace: AgentDataPlaneNamespaceObservation) -> str:
+    """The Handles section as the Current State renders it."""
+
+    flat = namespace.flat_handle_container_public_paths
+    return render_handles_section(
+        namespace.handles,
+        flat_handle_container_public_paths=flat,
+        container_tallies=handle_container_tallies(namespace.handles, flat),
+    )
 
 
 def _handle_observation(public_path: str) -> AgentDataPlaneHandleObservation:
@@ -276,7 +288,7 @@ def test_a_flat_handle_container_entry_is_not_rendered_in_the_handles_section() 
         flat_handle_container_public_paths=frozenset({"profiles"}),
     )
 
-    render_agent_data_plane_namespace_sections(observation)
+    _handles_section(observation)
 
     assert observation.handles[0].public_path == "profiles[0]"
 
@@ -296,9 +308,9 @@ def test_a_mixed_handle_container_entry_still_renders_in_the_handles_section() -
         flat_handle_container_public_paths=frozenset(),
     )
 
-    rendered = render_agent_data_plane_namespace_sections(observation)
+    rendered = _handles_section(observation)
 
-    assert "profiles[0]: _FrozenIdentityHandle" in rendered.handles
+    assert "profiles[0]: _FrozenIdentityHandle" in rendered
 
 
 def test_a_bare_handle_binding_is_unaffected_by_flat_container_paths() -> None:
@@ -315,6 +327,6 @@ def test_a_bare_handle_binding_is_unaffected_by_flat_container_paths() -> None:
         flat_handle_container_public_paths=frozenset({"durable_thing"}),
     )
 
-    rendered = render_agent_data_plane_namespace_sections(observation)
+    rendered = _handles_section(observation)
 
-    assert "durable_thing: _FrozenIdentityHandle" in rendered.handles
+    assert "durable_thing: _FrozenIdentityHandle" in rendered

@@ -1,10 +1,16 @@
 """Behavior contracts for Context-owned Event subscriptions and scheduling."""
 
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
+from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.conversation_rows import CONVERSATION_ROWS
+from helpers.event_rows import EVENT_COMMANDS
 from helpers.held_contexts import HeldContext
+from helpers.row_commands import commit
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
     Message,
@@ -13,7 +19,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -21,6 +26,9 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
 )
 from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    RECORD_EXTERNAL_EVENT_FIRE,
+    REGISTER_EVENT_SUBSCRIPTION,
     EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
@@ -30,6 +38,7 @@ from perdura.abi.plugin.events import (
     RegisterEventSubscription,
     RuntimeEventSourceSpec,
     SubscriptionId,
+    TimerEventSource,
     TimerEverySource,
     WebhookEventSource,
     WebhookEventValue,
@@ -49,18 +58,13 @@ from perdura.contracts.messaging.cursor import (
     encode_message_log_cursor,
 )
 from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    reduce_communication,
+    ChannelMembership,
+    ChannelProjection,
+    EndpointProjection,
 )
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    EndpointRegistered,
-    MemberAdded,
-    MessagePosted,
-)
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.message_rows import post_message
+from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -70,28 +74,16 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.context.events.commands import (
-    decide_fire_event_timer,
-    decide_record_external_event_fire,
-    decide_register_event_subscription,
-    derive_event_schedule_id,
-)
+from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SUBSCRIPTION_REGISTERED,
-    reduce_event_message,
 )
-from perdura.kernel.context.events.models import EventFired, EventState
-from perdura.kernel.context.events.timer_reduction import reduce_event_timer
+from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePhase,
-    ScheduleState,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import INPUT, SCHEDULE, SUBSCRIPTION
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -122,7 +114,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import ValidationError
 
-_OWNER_CONTEXT = ContextId("owner-context")
+_OWNER_CONTEXT = CONTEXT
 _SUBSCRIPTION = SubscriptionId("subscription-events-1")
 _REGISTERED_AT = OccurredAt(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
 
@@ -150,10 +142,6 @@ def _subscription(
     )
 
 
-def _one_shot_subscription() -> EventSubscription:
-    return _subscription(TimerEverySource(seconds=60.0, max_fires=1))
-
-
 def _context_record() -> ContextRecord:
     return ContextRecord(
         context_id=_OWNER_CONTEXT,
@@ -161,117 +149,60 @@ def _context_record() -> ContextRecord:
         layer=AgentRole.PERSONAL,
         title="Event owner",
         instructions="Own the Event subscription",
+        opened_message_id=MessageId("opened"),
     )
 
 
-def _context_state(
-    *,
-    log_position: int,
-    events: EventState,
-    schedules: ScheduleState | None = None,
-) -> ContextState:
-    return ContextState(
-        log_position=LogPosition(log_position),
-        record=_context_record(),
-        events=events,
-        schedules=ScheduleState() if schedules is None else schedules,
-    )
+def _conversation_rows(
+    channels: tuple[tuple[str, ChannelId], ...],
+) -> tuple[EndpointProjection | ChannelProjection | ChannelMembership, ...]:
+    """The owner and its operator, both members of every named Channel."""
 
-
-def _communication_fact(
-    message_id: str, name: MessageName, data: object, *, at: float
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test.context-channel"),
-            ),
-            at=OccurredAt(at),
-        ),
-        data=data,
-    )
-
-
-def _channel_communication(
-    channels: tuple[tuple[str, ChannelId], ...], posted: tuple[Message, ...]
-) -> CommunicationState:
     context_endpoint = context_endpoint_id(_OWNER_CONTEXT)
     dashboard_endpoint = dashboard_endpoint_id(_OWNER_CONTEXT)
-    facts = [
-        _communication_fact(
-            "context-endpoint",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=context_endpoint,
-                    descriptor=ContextEndpointDescriptor(
-                        kind=EndpointKind.CONTEXT,
-                        context_id=_OWNER_CONTEXT,
-                        display_name="Owner",
-                        role="Research",
-                        driver=LlmDriverSpec(description="Owns this Context."),
-                    ),
-                )
+    endpoints = (
+        CommunicationEndpoint(
+            endpoint_id=context_endpoint,
+            descriptor=ContextEndpointDescriptor(
+                kind=EndpointKind.CONTEXT,
+                context_id=_OWNER_CONTEXT,
+                display_name="Owner",
+                role="Research",
+                driver=LlmDriverSpec(description="Owns this Context."),
             ),
-            at=1.0,
         ),
-        _communication_fact(
-            "dashboard-endpoint",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=dashboard_endpoint,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform="dashboard",
-                        connection="default",
-                        session=str(_OWNER_CONTEXT),
-                        name="Operator",
-                        owner_context_id=_OWNER_CONTEXT,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                )
+        CommunicationEndpoint(
+            endpoint_id=dashboard_endpoint,
+            descriptor=ImEndpointDescriptor(
+                kind=EndpointKind.IM,
+                platform="dashboard",
+                connection="default",
+                session=str(_OWNER_CONTEXT),
+                name="Operator",
+                owner_context_id=_OWNER_CONTEXT,
+                profile_id=None,
+                profile_owner=None,
             ),
-            at=2.0,
         ),
+    )
+    rows: list[EndpointProjection | ChannelProjection | ChannelMembership] = [
+        EndpointProjection(endpoint=endpoint, registered_at=OccurredAt(1.0))
+        for endpoint in endpoints
     ]
     for index, (label, channel_id) in enumerate(channels):
-        facts.extend(
-            (
-                _communication_fact(
-                    f"channel-{index}",
-                    CHANNEL_CREATED,
-                    ChannelCreated(
-                        channel=ChannelDefinition(
-                            channel_id=channel_id, name=ChannelName(label)
-                        )
-                    ),
-                    at=float(index + 3),
+        rows.append(
+            ChannelProjection(
+                definition=ChannelDefinition(
+                    channel_id=channel_id, name=ChannelName(label)
                 ),
-                _communication_fact(
-                    f"member-context-{index}",
-                    MEMBER_ADDED,
-                    MemberAdded(channel_id=channel_id, endpoint_id=context_endpoint),
-                    at=float(index + 4),
-                ),
-                _communication_fact(
-                    f"member-dashboard-{index}",
-                    MEMBER_ADDED,
-                    MemberAdded(channel_id=channel_id, endpoint_id=dashboard_endpoint),
-                    at=float(index + 5),
-                ),
+                created_at=OccurredAt(float(index + 3)),
             )
         )
-    facts.extend(posted)
-    communication = CommunicationState()
-    for fact in facts:
-        communication = reduce_communication(communication, fact)
-    return communication
+        rows.extend(
+            ChannelMembership(channel_id=channel_id, endpoint_id=member)
+            for member in (context_endpoint, dashboard_endpoint)
+        )
+    return tuple(rows)
 
 
 def _posted(
@@ -282,17 +213,24 @@ def _posted(
     at: float,
     attachments: tuple[ResourceAttachment, ...] = (),
 ) -> Message:
-    return _communication_fact(
-        message_id,
-        MESSAGE_POSTED,
-        MessagePosted(
+    return Message(
+        meta=MessageMeta(
+            id=MessageId(message_id),
+            name=MESSAGE_POSTED,
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                content_authority=MessageAuthority.RUNTIME,
+                component_id=RuntimeComponentId("test.context-channel"),
+            ),
+            at=OccurredAt(at),
+        ),
+        data=MessagePosted(
             channel_id=channel,
             sender_endpoint_id=context_endpoint_id(_OWNER_CONTEXT),
             content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
             attachments=attachments,
             origin=None,
         ),
-        at=at,
     )
 
 
@@ -326,17 +264,19 @@ class _ChannelAccess:
             (LogPosition(index), SchemaVersion(1), message)
             for index, message in enumerate(posted, start=1)
         )
-        communication = _channel_communication(channels, posted)
         self.context = HeldContext(_context_record())
-        self.context.write(
-            lambda tx: tx.put(
-                *communication.endpoints,
-                *communication.channels,
-                *communication.memberships,
-                *communication.all_messages(),
-                *resources,
+        self.context.write(lambda tx: tx.put(*_conversation_rows(channels), *resources))
+        for message in posted:
+            data = MessagePosted.model_validate(message.data)
+            command = PostCommunicationMessage.model_validate(
+                {
+                    **dict(data),
+                    "message_id": message.meta.id,
+                    "occurred_at": message.meta.at,
+                    "reply_to": None,
+                }
             )
-        )
+            self.context.write(lambda tx, command=command: post_message(tx, command))
         self.subscription = _WakeSubscription(wake_positions)
         self.read_limits: list[int] = []
         self.trace: list[str] = []
@@ -423,20 +363,59 @@ def _two_channel_access(
     return access, channel_one, channel_two
 
 
-def _register_messages(
-    subscription: EventSubscription,
-) -> tuple[Message, ...]:
-    return decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            event_message_id=MessageId("event-registered"),
-            schedule_message_id=MessageId("schedule-registered"),
-            occurred_at=_REGISTERED_AT,
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
+async def _do(
+    store: ContextStore, name: str, data: object, label: str
+) -> tuple[str, ...]:
+    return await commit(store, EVENT_COMMANDS, name, data, command_id=label)
+
+
+@asynccontextmanager
+async def _registered(
+    database: Path, source: RuntimeEventSourceSpec
+) -> AsyncIterator[ContextStore]:
+    """A stored Context whose Agent subscribed to `source` at the start."""
+
+    store = await open_context_store(database / "domain.db", *CONVERSATION_ROWS)
+    try:
+        assert await _do(
+            store,
+            REGISTER_EVENT_SUBSCRIPTION,
+            RegisterEventSubscription(
+                subscription=_subscription(source),
+                event_message_id=MessageId("event-registered"),
+                schedule_message_id=MessageId("schedule-registered")
+                if isinstance(source, TimerEventSource)
+                else None,
+                occurred_at=_REGISTERED_AT,
+            ),
+            "register",
+        ) == (str(EVENT_SUBSCRIPTION_REGISTERED),)
+        yield store
+    finally:
+        await store.log.close()
+
+
+async def _record(store: ContextStore) -> EventSubscriptionRecord:
+    held = await store.read(lambda rows: rows.get(SUBSCRIPTION, str(_SUBSCRIPTION)))
+    assert held is not None
+    return held
+
+
+async def _times(store: ContextStore) -> dict[str, float]:
+    """The times that are still waited for."""
+
+    return {
+        str(row.schedule_id): float(row.due_at)
+        for row in await store.read(lambda rows: rows.where(SCHEDULE, "live", "1"))
+    }
+
+
+async def _told(store: ContextStore) -> EventFired:
+    """The one firing the Agent was given to read."""
+
+    (told,) = await store.read(lambda rows: rows.all(INPUT))
+    assert told.name == EVENT_FIRED
+    return EventFired.model_validate(told.body)
 
 
 def _fire_command(
@@ -534,7 +513,9 @@ async def test_an_action_is_registered_by_its_name_and_definition() -> None:
     assert handle.action == EventFunctionAction.model_validate(arguments["action"])
 
 
-async def test_valid_source_commits_a_context_owned_subscription() -> None:
+async def test_valid_source_commits_a_context_owned_subscription(
+    tmp_path: Path,
+) -> None:
     ctx = _RecordingSandboxCtx(str(_SUBSCRIPTION))
     tool = SubscribeTool()
     tool.setup(ctx)
@@ -543,20 +524,20 @@ async def test_valid_source_commits_a_context_owned_subscription() -> None:
         source=TimerEverySourceTool()(60.0, max_fires=3),
     )
 
-    (registered,) = _register_messages(
-        _subscription(TimerEverySource(seconds=60.0, max_fires=3))
-    )
-    state = reduce_event_message(EventState(), registered)
-    record = state.require(_SUBSCRIPTION)
+    async with _registered(
+        tmp_path, TimerEverySource(seconds=60.0, max_fires=3)
+    ) as store:
+        record = await _record(store)
 
     assert isinstance(handle, EventSubscriptionHandle)
     assert handle.subscription_id == str(_SUBSCRIPTION)
     assert ctx.calls[0][0] == "event.register_subscription"
-    assert registered.meta.name == EVENT_SUBSCRIPTION_REGISTERED
     assert record.subscription.owner_context_id == _OWNER_CONTEXT
 
 
-async def test_webhook_fire_retains_its_payload_without_a_follow_up_action() -> None:
+async def test_webhook_fire_retains_its_payload_without_a_follow_up_action(
+    tmp_path: Path,
+) -> None:
     ctx = _RecordingSandboxCtx(str(_SUBSCRIPTION))
     tool = SubscribeTool()
     tool.setup(ctx)
@@ -564,140 +545,113 @@ async def test_webhook_fire_retains_its_payload_without_a_follow_up_action() -> 
         source=WebhookSourceTool()("deploy-hook"),
     )
     runtime_source = WebhookEventSource.model_validate(ctx.calls[0][1]["source"])
-    subscription = _subscription(runtime_source)
-    registered = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            event_message_id=MessageId("event-registered"),
-            schedule_message_id=None,
-            occurred_at=_REGISTERED_AT,
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )[0]
-    state = reduce_event_message(EventState(), registered)
     payload = {"pull_request": {"number": 7, "title": "Ship it"}}
-    fired = decide_record_external_event_fire(
-        RecordExternalEventFire(
-            subscription_id=_SUBSCRIPTION,
-            source=WebhookEventValue(
-                endpoint_id="deploy-hook",
-                event_name="pull_request",
-                headers=(),
-                payload=payload,
+    async with _registered(tmp_path, runtime_source) as store:
+        assert await _do(
+            store,
+            RECORD_EXTERNAL_EVENT_FIRE,
+            RecordExternalEventFire(
+                subscription_id=_SUBSCRIPTION,
+                source=WebhookEventValue(
+                    endpoint_id="deploy-hook",
+                    event_name="pull_request",
+                    headers=(),
+                    payload=payload,
+                    occurred_at=OccurredAt(float(_REGISTERED_AT) + 5.0),
+                ),
+                instance_delivery_message_id=MessageId("ingress-delivery"),
+                event_message_id=MessageId("event-fired"),
                 occurred_at=OccurredAt(float(_REGISTERED_AT) + 5.0),
             ),
-            instance_delivery_message_id=MessageId("ingress-delivery"),
-            event_message_id=MessageId("event-fired"),
-            occurred_at=OccurredAt(float(_REGISTERED_AT) + 5.0),
-        ),
-        state,
-    )[0]
-    assert reduce_event_message(state, fired).require(_SUBSCRIPTION).fire_count == 1
-
-    assert fired.meta.name == EVENT_FIRED
-    assert EventFired.model_validate(fired.data).source.payload == payload
+            "fire",
+        ) == (str(EVENT_FIRED),)
+        assert (await _record(store)).fire_count == 1
+        assert (await _told(store)).source.payload == payload
 
 
-async def test_a_firing_without_an_action_carries_none() -> None:
-    (registered,) = _register_messages(_one_shot_subscription())
-    events = reduce_event_message(EventState(), registered)
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
+async def test_a_firing_without_an_action_carries_none(tmp_path: Path) -> None:
+    async with _registered(tmp_path, TimerEverySource(seconds=60.0, max_fires=1)) as (
+        store
+    ):
+        await _do(
+            store,
+            FIRE_EVENT_TIMER,
+            _fire_command(
+                derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)),
+                next_schedule=None,
+            ),
+            "fire",
+        )
+
+        assert (await _record(store)).fire_count == 1
+        assert (await _told(store)).action is None
+
+
+async def test_exhausted_one_shot_source_releases_its_pending_schedule(
+    tmp_path: Path,
+) -> None:
+    async with _registered(tmp_path, TimerEverySource(seconds=60.0, max_fires=1)) as (
+        store
+    ):
+        messages = await _do(
+            store,
+            FIRE_EVENT_TIMER,
+            _fire_command(
+                derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)),
+                next_schedule=None,
+            ),
+            "fire",
+        )
+
+        assert messages == (str(EVENT_FIRED),)
+        assert await _times(store) == {}
+
+
+async def test_repeating_source_uses_its_documented_interval_schedule(
+    tmp_path: Path,
+) -> None:
     schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
-    (fired,) = decide_fire_event_timer(
-        _fire_command(schedule_id, next_schedule=None), events, schedules
-    )
-    assert reduce_event_message(events, fired).require(_SUBSCRIPTION).fire_count == 1
+    async with _registered(
+        tmp_path, TimerEverySourceTool()(90.0, max_fires=3)
+    ) as store:
+        first_due = (await _times(store))[schedule_id]
 
-    assert EventFired.model_validate(fired.data).action is None
-
-
-def test_exhausted_one_shot_source_releases_its_pending_schedule() -> None:
-    (registered,) = _register_messages(_one_shot_subscription())
-    events = reduce_event_message(EventState(), registered)
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
-    schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
-
-    messages = decide_fire_event_timer(
-        _fire_command(schedule_id, next_schedule=None), events, schedules
-    )
-    released = reduce_event_timer(schedules, events, messages[0])
-
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    assert released.require(schedule_id).phase is not SchedulePhase.PENDING
-    assert not [
-        record
-        for record in released.schedules
-        if record.phase is SchedulePhase.PENDING
-        and isinstance(record.target, EventTimerTarget)
-    ]
-
-
-async def test_repeating_source_uses_its_documented_interval_schedule() -> None:
-    (registered,) = _register_messages(
-        _subscription(TimerEverySourceTool()(90.0, max_fires=3))
-    )
-    events = reduce_event_message(EventState(), registered)
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
-    schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
-    first_due = schedules.require(schedule_id).due_at
-
-    messages = decide_fire_event_timer(
-        _fire_command(
-            schedule_id,
-            next_schedule=MessageId("schedule-registered-2"),
-            fired_at=OccurredAt(float(first_due)),
-        ),
-        events,
-        schedules,
-    )
-    rearmed = reduce_event_timer(schedules, events, messages[0])
+        messages = await _do(
+            store,
+            FIRE_EVENT_TIMER,
+            _fire_command(
+                schedule_id,
+                next_schedule=MessageId("schedule-registered-2"),
+                fired_at=OccurredAt(first_due),
+            ),
+            "fire",
+        )
+        following = await _times(store)
     next_schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(2))
 
-    assert float(first_due) == float(_REGISTERED_AT) + 90.0
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    assert float(rearmed.require(next_schedule_id).due_at) == float(first_due) + 90.0
+    assert first_due == float(_REGISTERED_AT) + 90.0
+    assert messages == (str(EVENT_FIRED),)
+    assert following == {next_schedule_id: first_due + 90.0}
 
 
-async def test_cron_source_uses_its_documented_schedule() -> None:
-    (registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=_subscription(TimerCronSourceTool()("0 9 * * *", max_fires=3)),
-            event_message_id=MessageId("event-registered"),
-            schedule_message_id=MessageId("schedule-registered"),
-            occurred_at=_REGISTERED_AT,
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
-    schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
+async def test_cron_source_uses_its_documented_schedule(tmp_path: Path) -> None:
+    async with _registered(
+        tmp_path, TimerCronSourceTool()("0 9 * * *", max_fires=3)
+    ) as store:
+        times = await _times(store)
 
     expected = datetime(2026, 1, 1, 9, 0, tzinfo=UTC).timestamp()
-    assert float(schedules.require(schedule_id).due_at) == expected
-    assert registered.meta.name == EVENT_SUBSCRIPTION_REGISTERED
+    assert times == {derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)): expected}
 
 
-async def test_at_source_uses_its_documented_absolute_schedule() -> None:
+async def test_at_source_uses_its_documented_absolute_schedule(
+    tmp_path: Path,
+) -> None:
     fire_at = datetime(2026, 3, 4, 12, 30, tzinfo=UTC).timestamp()
-    (registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=_subscription(TimerAtSourceTool()(fire_at)),
-            event_message_id=MessageId("event-registered"),
-            schedule_message_id=MessageId("schedule-registered"),
-            occurred_at=_REGISTERED_AT,
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    schedules = reduce_event_timer(ScheduleState(), EventState(), registered)
-    schedule_id = derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1))
+    async with _registered(tmp_path, TimerAtSourceTool()(fire_at)) as store:
+        times = await _times(store)
 
-    assert registered.meta.name == EVENT_SUBSCRIPTION_REGISTERED
-    assert float(schedules.require(schedule_id).due_at) == fire_at
+    assert times == {derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)): fire_at}
 
 
 async def test_channel_stream_is_scoped_to_the_requested_context_channel() -> None:

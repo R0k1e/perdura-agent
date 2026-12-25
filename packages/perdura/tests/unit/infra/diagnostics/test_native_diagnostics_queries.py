@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
 import pytest
-from helpers.long_context_history import LongContext, long_context
-from helpers.long_context_reads import LongContextObservabilityReads
+from helpers.lived_context import open_lived_context
+from helpers.stored_context import StoredContext
 from perdura.abi.observability import (
     AttentionGroupView,
     SpanRecord,
+    StoreBytesView,
     TraceSummary,
     UsageSummaryView,
     UsageView,
@@ -21,7 +23,7 @@ from perdura.app.application_boundary import (
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -60,20 +62,25 @@ async def test_native_diagnostics_refuses_nonoperator_planes_before_read(
     assert isinstance(result, Failure)
 
 
-class _Reads(LongContextObservabilityReads):
-    def __init__(self) -> None:
-        fixture = long_context(runs=1, steps_per_run=2, messages_per_run=0)
-        super().__init__(
-            LongContext(
-                state=ContextState(
-                    record=fixture.state.record,
-                    communication=fixture.state.communication,
-                ),
-                log=fixture.log,
-            )
-        )
+class _Reads:
+    """Diagnostic ports over a stored Context, noting what is asked of them."""
+
+    def __init__(self, held: StoredContext | None = None) -> None:
+        self._held = held
         self.calls: list[tuple[str, object]] = []
         self.spans: tuple[SpanRecord, ...] = ()
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        assert self._held is not None, "A refused or filtered read asks no Context"
+        return await self._held.read(context_id, question)
+
+    async def context_storage(
+        self, context_id: ContextId
+    ) -> tuple[StoreBytesView, StoreBytesView, int]:
+        measured = StoreBytesView(bytes=0, sampled_at="2026-10-23T00:00:00Z")
+        return measured, measured, 1
 
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
@@ -123,12 +130,16 @@ class _Reads(LongContextObservabilityReads):
 
 
 @pytest.mark.asyncio
-async def test_context_summary_exposes_run_comparison_without_telemetry() -> None:
+async def test_context_summary_exposes_run_comparison_without_telemetry(
+    tmp_path: Path,
+) -> None:
     """Context summary is a direct host read outside the plugin Bridge union."""
-    reads = _Reads()
-    provider = ObservabilityQueryProvider(reads)
-
-    result = await provider.context_summary(ContextId("long-context"))
+    held = await open_lived_context(tmp_path / "domain.db")
+    try:
+        provider = ObservabilityQueryProvider(_Reads(held))
+        result = await provider.context_summary(held.store.context_id)
+    finally:
+        await held.close()
 
     payload = result.model_dump(mode="json")
     assert payload["inferences"] == []

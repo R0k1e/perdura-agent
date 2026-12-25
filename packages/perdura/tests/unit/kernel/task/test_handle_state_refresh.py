@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
+from helpers.recorded_calls import RecordedCalls
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import (
@@ -52,9 +53,6 @@ from perdura.kernel.execution.handle_state_refresh import (
 )
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -192,7 +190,7 @@ def _namespace(
 
 
 def _ledger(*records: OperationRecord) -> HandleStateSource:
-    return OperationRecordStateSource(operations=OperationState(operations=records))
+    return OperationRecordStateSource(RecordedCalls(*records), _CONTEXT_ID)
 
 
 async def _refreshed(

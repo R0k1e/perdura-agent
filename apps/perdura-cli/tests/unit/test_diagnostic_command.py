@@ -157,6 +157,21 @@ def test_diagnose_exports_recorded_installation_and_health_evidence(
     }
 
 
+def _without_endpoint_sessions(value: object) -> object:
+    """A Message as the export writes it: an endpoint's session is a credential."""
+
+    if isinstance(value, dict):
+        return {
+            key: "<redacted:credential>"
+            if key == "session" and isinstance(item, str)
+            else _without_endpoint_sessions(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_endpoint_sessions(item) for item in value]
+    return value
+
+
 def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     tmp_path, monkeypatch, capsys
 ):
@@ -180,7 +195,7 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     expected = [
         {
             "context_id": reader.read(context_of).context_id,
-            "message": record.model_dump(mode="json"),
+            "message": _without_endpoint_sessions(record.model_dump(mode="json")),
         }
         for context_root in iter_context_roots(root)
         for reader in (SqliteDiagnosticsMessageLogReader(context_root / "domain.db"),)
@@ -201,6 +216,7 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
         log = archive.read("host.log")
         manifest = json.loads(archive.read("manifest.json"))
     assert messages == expected
+    assert any("<redacted:credential>" in json.dumps(item) for item in messages)
     assert log.decode().endswith(newest)
     assert len(log) <= log_limit
     log_entry = next(

@@ -215,7 +215,9 @@ def test_a_stale_shipped_set_is_named_once_by_what_it_cost(tmp_path: Path) -> No
         ) as cache:
             store = _store(
                 cache,
-                lambda target, *, content_digest: _document(content_digest),
+                lambda plugin_dir, manifest, *, content_digest: _document(
+                    content_digest
+                ),
                 shipped=shipped,
             )
             outcomes.append(_start_log_levels(packages, store))
@@ -234,7 +236,9 @@ def test_a_matching_or_absent_shipped_set_logs_nothing(tmp_path: Path) -> None:
         with InstanceCache.open(tmp_path / f"cache-{name}") as cache:
             store = _store(
                 cache,
-                lambda target, *, content_digest: _document(content_digest),
+                lambda plugin_dir, manifest, *, content_digest: _document(
+                    content_digest
+                ),
                 shipped=root,
             )
             outcomes.append(_start_log_levels(packages, store))

@@ -1,5 +1,7 @@
 """Host residency starts from canonical directory state and releases every owner."""
 
+from dataclasses import replace
+
 import pytest
 from anyio import (
     Event,
@@ -12,6 +14,7 @@ from anyio.lowlevel import checkpoint
 from helpers.context_execution import (
     responsible_descriptor,
 )
+from helpers.held_contexts import HeldContext
 from helpers.instance_rows import instance_rows, with_views
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
@@ -42,17 +45,16 @@ from perdura.kernel.context.lifecycle_commands import (
     FinalizeContextClose,
     ReopenContext,
     RequestContextClose,
-    lifecycle_command_definitions,
-    lifecycle_message_definitions,
 )
+from perdura.kernel.context.lifecycle_rows import finalize_close, reopen, request_close
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.resolution import (
     BuiltContext,
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -112,7 +114,7 @@ class Ports:
         self.stale_configuration = stale_configuration
         self.events: list[tuple[str, ContextId | None]] = []
         self.diagnostics: list[RuntimeDiagnosticDraft] = []
-        self.states: dict[ContextId, ContextState] = {}
+        self.states: dict[ContextId, ContextNow] = {}
         entries = []
         for raw in ("root", "broken", "healthy"):
             owner = ContextId(raw)
@@ -125,9 +127,7 @@ class Ports:
                 instructions="",
                 opened_message_id=MessageId(f"open-{raw}"),
             )
-            self.states[owner] = ContextState(
-                record=record,
-            )
+            self.states[owner] = ContextNow(position=LogPosition(0), record=record)
             entries.append(
                 ContextDirectoryEntry(
                     intent=ContextProvisioningIntent(
@@ -190,7 +190,7 @@ class Ports:
         if self.fail_close:
             raise OSError("Subscription close failed")
 
-    async def now(self, owner: ContextId) -> ContextState:
+    async def now(self, owner: ContextId) -> ContextNow:
         self.events.append(("now", owner))
         return self.states[owner]
 
@@ -221,12 +221,12 @@ class Ports:
         self.events.append(("owner-release", context_id))
         return context_id not in self.with_command
 
-    async def read_configuration(self, state: ContextState) -> ResolvedContext:
+    async def read_configuration(self, state: ContextNow) -> ResolvedContext:
         if state.record.context_id == self.stale_configuration:
             self.stale_configuration = None
-            self.states[state.record.context_id] = self.states[
-                state.record.context_id
-            ].model_copy(update={"log_position": LogPosition(1)})
+            self.states[state.record.context_id] = replace(
+                self.states[state.record.context_id], position=LogPosition(1)
+            )
             raise ContextCommandRefused("Context changed while reading configuration")
         nodes = (
             (state.record,)
@@ -363,8 +363,10 @@ class MemoryPorts:
 
 
 def lifecycle_edit(
-    state: ContextState, model, *, ancestors: tuple[ContextRecord, ...] = ()
-) -> ContextState:
+    state: ContextNow, model, *, ancestors: tuple[ContextRecord, ...] = ()
+) -> ContextNow:
+    """Who the Context is once the product's lifecycle Command decided on it."""
+
     lineage = (
         {"lineage": ContextLineage(nodes=(*ancestors, state.record))}
         if model is ReopenContext
@@ -382,16 +384,14 @@ def lifecycle_edit(
         ),
         **lineage,
     )
-    definition = next(
-        item for item in lifecycle_command_definitions() if item.input_model is model
-    )
-    (fact,) = definition.decision(request, state)
-    message = next(
-        item for item in lifecycle_message_definitions() if item.name == fact.meta.name
-    )
-    updated = message.reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    return updated
+    held = HeldContext(state.record)
+    decide = {
+        RequestContextClose: request_close,
+        FinalizeContextClose: finalize_close,
+        ReopenContext: reopen,
+    }[model]
+    held.write(lambda tx: decide(tx, request))
+    return replace(state, record=held.ask(context_now).record)
 
 
 async def test_subscribe_precedes_catchup_and_each_driver_is_opened_once() -> None:
@@ -569,7 +569,7 @@ async def test_a_wake_while_an_open_context_owner_is_unavailable_keeps_residency
     class UnavailableOwnerPorts(Ports):
         unavailable: ContextId | None = None
 
-        async def now(self, owner: ContextId) -> ContextState:
+        async def now(self, owner: ContextId) -> ContextNow:
             if owner == self.unavailable:
                 raise ContextRuntimeUnavailableError(owner)
             return await super().now(owner)
@@ -604,12 +604,9 @@ async def test_closed_parent_releases_open_child_transport_driver_and_observer()
     await coordinator.reconcile()
     root = ContextId("root")
     state = ports.states[root]
-    ports.states[root] = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
+    ports.states[root] = replace(
+        state,
+        record=state.record.model_copy(update={"lifecycle": ContextLifecycle.CLOSED}),
     )
     ports.events.clear()
     await coordinator.reconcile()
@@ -766,8 +763,9 @@ async def test_a_changed_record_visits_the_descendants_that_read_it() -> None:
     await coordinator.reconcile()
     root = ContextId("root")
     record = ports.states[root].record
-    ports.states[root] = ports.states[root].model_copy(
-        update={"record": record.model_copy(update={"revision": record.revision + 1})}
+    ports.states[root] = replace(
+        ports.states[root],
+        record=record.model_copy(update={"revision": record.revision + 1}),
     )
     ports.events.clear()
     await coordinator.reconcile(frozenset({root}))
