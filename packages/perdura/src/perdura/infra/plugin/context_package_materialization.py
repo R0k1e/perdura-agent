@@ -334,12 +334,8 @@ class ContextPluginRuntime:
     ) -> PluginPackage:
         """The package of one binding; the Host holds its Builtins itself."""
 
-        shipped = self._registry.plugin_package(str(binding.name), str(binding.version))
-        if (
-            shipped is not None
-            and shipped.content_digest == binding.content_digest
-            and self._registry.has_owner(str(binding.name))
-        ):
+        shipped = self._shipped(binding)
+        if shipped is not None:
             return shipped
         if binding.name in CORE_PLUGINS:
             raise ValueError("Core plugin binding is not the one this Host ships")
@@ -348,6 +344,18 @@ class ContextPluginRuntime:
             holds=resources,
             workspace_authored=self._workspace_authored is not None
             and self._workspace_authored(binding),
+        )
+
+    def _shipped(self, binding: PluginBinding) -> PluginPackage | None:
+        """The Host's own Builtin, when the pin is exactly it."""
+
+        package = self._registry.plugin_package(str(binding.name), str(binding.version))
+        return (
+            package
+            if package is not None
+            and package.content_digest == binding.content_digest
+            and self._registry.has_owner(str(binding.name))
+            else None
         )
 
     def _load(
@@ -372,6 +380,8 @@ class ContextPluginRuntime:
             if registry.has_owner(key.registry_key):
                 continue
             plugin = self._open_package(binding, resources)
+            if self._shipped(binding) is None:
+                drivers.expect_foreign(key.registry_key)
             context = self._context_factory(
                 key,
                 registry=registry,

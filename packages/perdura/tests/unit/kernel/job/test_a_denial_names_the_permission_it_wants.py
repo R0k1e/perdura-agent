@@ -43,7 +43,6 @@ from perdura.infra.runtime.effects.outcomes import (
 from perdura.kernel.communication.attention_queries import (
     attention_summary,
     pending_attention,
-    pending_owned_interaction,
     pending_requests_for_reader,
 )
 from perdura.kernel.communication.queries import channel_dashboard_reader_endpoint
@@ -253,12 +252,6 @@ async def test_approval_never_is_not_pending_attention_or_a_waiting_operation(
     assert summary.pending_request_count == 1
     assert summary.first_pending_request_message_id == pending[0].message_id
     assert pending_attention(communication, reader) == pending[0]
-    owned = pending_owned_interaction(
-        communication,
-        boundary.state.record.context_id,
-        boundary.state.runs[-1].invocation.run_id,
-    )
-    assert owned == pending[0]
     assert boundary.state.runs[-1].phase is RunPhase.RUNNING
     lifecycle = interaction_request_lifecycle(
         communication=communication,

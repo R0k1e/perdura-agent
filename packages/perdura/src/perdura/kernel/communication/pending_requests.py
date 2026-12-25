@@ -49,10 +49,9 @@ def dashboard_endpoints(rows: RowReader) -> frozenset[EndpointId]:
     )
 
 
-def open_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
-    """The cards the person sees here and has not answered, oldest first."""
+def unanswered_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
+    """The cards here that wait for the person, whoever sees them, oldest first."""
 
-    readers = dashboard_endpoints(rows)
     return tuple(
         posted
         for posted in rows.where(MESSAGE, "request", "1")
@@ -63,7 +62,17 @@ def open_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
             and not content.request.waits_for_decision
         )
         and response_to(rows, posted.message_id) is None
-        and any(is_member(rows, posted.channel_id, reader) for reader in readers)
+    )
+
+
+def open_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
+    """The cards the person sees here and has not answered, oldest first."""
+
+    readers = dashboard_endpoints(rows)
+    return tuple(
+        posted
+        for posted in unanswered_requests(rows)
+        if any(is_member(rows, posted.channel_id, reader) for reader in readers)
     )
 
 
@@ -84,4 +93,10 @@ def answerable(
     )
 
 
-__all__ = ["answerable", "dashboard_endpoints", "open_requests", "responsible_endpoint"]
+__all__ = [
+    "answerable",
+    "dashboard_endpoints",
+    "open_requests",
+    "responsible_endpoint",
+    "unanswered_requests",
+]

@@ -40,6 +40,11 @@ class CodeResidencyPool:
             self.busy(owner)
             self._limiter.release_on_behalf_of(owner)
 
+    def holds(self, owner: ContextId) -> bool:
+        """Whether `owner` has a resident process now, idle or not."""
+
+        return owner in self._limiter.statistics().borrowers
+
     def idle(self, owner: ContextId) -> anyio.Event:
         """Mark `owner`'s process idle; the event is set when it should close."""
 

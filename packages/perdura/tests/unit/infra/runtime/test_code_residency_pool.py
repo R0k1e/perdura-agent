@@ -51,3 +51,16 @@ async def test_a_busy_process_is_asked_to_close_only_once_idle() -> None:
             assert reclaim.is_set()
             pool.busy(busy)
             group.cancel_scope.cancel()
+
+
+async def test_a_context_has_a_process_from_its_place_to_its_end() -> None:
+    pool = CodeResidencyPool(1)
+    owner = ContextId("owner")
+    assert not pool.holds(owner)
+    async with pool.hold(owner):
+        assert pool.holds(owner)
+        pool.idle(owner)
+        # Idle, it still keeps its names and its shell.
+        assert pool.holds(owner)
+        assert not pool.holds(ContextId("other"))
+    assert not pool.holds(owner)

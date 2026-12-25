@@ -165,24 +165,6 @@ class CommunicationState(BaseModel):
             _carry_message_index(self, copied)
         return copied
 
-    def held_channel_messages_after(
-        self, channel_id: ChannelId, order: int
-    ) -> tuple[tuple[int, PostedCommunicationMessage], ...]:
-        """The held Messages of one Channel after an order, with their orders.
-
-        A complete state holds them all. A current view holds those a reader
-        with a cursor at `order` has not read (`held_messages`), and every
-        Message posted since; a caller that needs any other one reads the
-        complete state.
-        """
-
-        positions = message_index(self).channel_positions_after(
-            channel_id, order, None if self.held is None else self.held.orders
-        )
-        return tuple(
-            (self.order_at(position), self.messages[position]) for position in positions
-        )
-
     def reply_count(self, message_id: MessageId) -> int:
         """How many Messages reply to one Message, read from the index.
 

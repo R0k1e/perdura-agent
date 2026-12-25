@@ -178,9 +178,14 @@ class PluginContext:
         def runtime[Runtime](
             reference: PluginCallableReference, expected: type[Runtime]
         ) -> DeferredRuntime[Runtime]:
-            return DeferredRuntime(
+            deferred = DeferredRuntime(
                 package, reference, runtime_context, expected, resolve_reference
             )
+            if self._driver_registry is not None:
+                self._driver_registry.track_runtime(
+                    deferred, owner=self._registration_owner
+                )
+            return deferred
 
         for declaration in document.tools:
             if not self._allows("tool") or self._module_is_withdrawn(

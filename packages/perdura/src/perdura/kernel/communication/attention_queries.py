@@ -9,7 +9,7 @@ whole-Job total can never disagree about the same Message.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from enum import StrEnum, unique
 from typing import NamedTuple
 
@@ -74,8 +74,7 @@ def pending_attention(
     """Return the oldest unresolved request visible to one reader.
 
     ``owner`` narrows the same canonical Message scan for callers whose
-    completion boundary belongs to one exact Context/Run pair. Run auto-confirm uses
-    ``pending_owned_interaction`` instead of this reader scan.
+    completion boundary belongs to one exact Context/Run pair.
     """
 
     current = _state(state)
@@ -93,40 +92,6 @@ def pending_attention(
         if index.response_for(message.message_id) is not None:
             continue
         if not _awaits_operator_decision(message.content):
-            continue
-        return message
-    return None
-
-
-def pending_owned_interaction(
-    state: CommunicationState,
-    context_id: ContextId,
-    run_id: RunId | None,
-    *,
-    eligible: Callable[[InteractionRequestContent], bool] | None = None,
-) -> PostedCommunicationMessage | None:
-    """Return the oldest unresolved interaction request this Task owns.
-
-    Membership of any particular reader is irrelevant: a mailbox or other
-    user-session Channel is still this Task's request. Reader attention stays
-    on ``pending_attention``. The Run auto-confirm predicate then decides
-    whether the request is a ConfirmationRequest it can answer. Passing no Run
-    restricts ownership to the Context; ``eligible`` filters within this same
-    ordered scan without changing existing exact-Run callers. It reads only
-    the unanswered requests, which a current view holds in full.
-    """
-
-    for message in _state(state).open_requests():
-        content = message.content
-        if not isinstance(content, InteractionRequestContent):
-            continue
-        if content.context_id != context_id:
-            continue
-        if run_id is not None and content.run_id != run_id:
-            continue
-        if not _awaits_operator_decision(content):
-            continue
-        if eligible is not None and not eligible(content):
             continue
         return message
     return None
@@ -642,7 +607,6 @@ __all__ = [
     "attention_summary",
     "delivered_messages_for_reader",
     "pending_attention",
-    "pending_owned_interaction",
     "pending_requests_for_reader",
     "stored_attention_by_channel",
     "stored_delivered_messages",

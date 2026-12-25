@@ -8,8 +8,17 @@ from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
 from perdura.abi.plugin.ownership import PluginContributionOwner
 
 
+class StartedRuntime(Protocol):
+    @property
+    def acquired(self) -> object | None:
+        """The object the package's factory made, or None before its first use."""
+        ...
+
+
 @runtime_checkable
 class PluginDriverRegistry(Protocol):
+    def track_runtime(self, runtime: StartedRuntime, *, owner: str) -> None: ...
+
     def install_execution_registrar(
         self,
         registrar: PluginKernelOpRegistrar,
@@ -22,4 +31,4 @@ class PluginDriverRegistry(Protocol):
     def release_owner(self, owner: str) -> None: ...
 
 
-__all__ = ["PluginDriverRegistry"]
+__all__ = ["PluginDriverRegistry", "StartedRuntime"]

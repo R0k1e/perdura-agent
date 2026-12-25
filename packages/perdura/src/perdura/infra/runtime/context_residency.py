@@ -6,7 +6,13 @@ from time import time
 from types import FunctionType, MethodType
 from typing import Protocol
 
-from anyio import CancelScope, Event, create_task_group, move_on_after
+from anyio import (
+    CancelScope,
+    Event,
+    create_task_group,
+    current_time,
+    move_on_after,
+)
 from anyio.abc import TaskGroup
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.host_ports import (
@@ -25,25 +31,30 @@ from perdura.app.context_actor_access import (
     ContextLineageNotOpen,
     ContextRuntimeUnavailableError,
 )
+from perdura.app.resting_contexts import ContextRest
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import CODE_RUN
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import InstanceRows
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.identities import ContextId
 
 
-class ResidentContexts(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState: ...
-    async def read_startup_lifecycle(
-        self, context_id: ContextId
-    ) -> ContextLifecycle: ...
+def _runs_code(rows: ContextRows) -> bool:
+    return bool(rows.page(CODE_RUN, RowPage(limit=1)))
+
+
+class ResidentContexts(ContextReads, Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
 
 class ContextChangeReceiver(Protocol):
@@ -72,11 +83,23 @@ class ContextResidencyView(Protocol):
     def driver_registry(self) -> PluginKernelOpContextScope: ...
 
 
+class SessionHoldingDrivers(Protocol):
+    def holds_sessions(self, context_id: ContextId) -> bool: ...
+
+
+class MaterializedView(Protocol):
+    @property
+    def driver_registry(self) -> SessionHoldingDrivers: ...
+
+
 class ContextResidencyConfigurations(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
-    async def configuration_for(self, state: ContextState) -> ResolvedContext: ...
+    async def configuration_for(self, state: ContextNow) -> ResolvedContext: ...
     async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
     def runtime_for(self, configuration: ResolvedContext) -> ContextResidencyView: ...
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[MaterializedView, ...]: ...
     async def release_views(self, context_id: ContextId) -> None: ...
 
 
@@ -86,7 +109,12 @@ class ContextResidencyObservers(Protocol):
 
 
 class ContextResidencyCoordinator:
-    """Own volatile driver, transport and observer scopes, without a domain mirror."""
+    """Own volatile driver, transport and observer scopes, without a domain mirror.
+
+    A Context that rests has none of them and no owner. It opens at the commit
+    that gives it something to do, and closes again once it has rested for
+    ``rest_seconds``.
+    """
 
     def __init__(
         self,
@@ -98,7 +126,10 @@ class ContextResidencyCoordinator:
         transports: ContextTransportResidency,
         observers: ContextResidencyObservers,
         closing: ContextClosingOperations,
-        reclaim_workspace: Callable[[ContextId], Awaitable[bool]],
+        rests: Callable[[ContextId], Awaitable[ContextRest]],
+        release_owner: Callable[[ContextId], Awaitable[bool]],
+        holds_process: Callable[[ContextId], bool],
+        rest_seconds: float,
         reclaim_cache: Callable[[], Awaitable[None]],
         evict_environment: Callable[
             [ContextId, Callable[[], Awaitable[bool]]], Awaitable[bool]
@@ -117,7 +148,13 @@ class ContextResidencyCoordinator:
         self._transports = transports
         self._observers = observers
         self._closing = closing
-        self._reclaim_workspace = reclaim_workspace
+        self._rests = rests
+        # Closes the owner unless a Command is with it; True when none is left.
+        self._release_owner = release_owner
+        self._holds_process = holds_process
+        self._rest_seconds = rest_seconds
+        # Since when each Context that may have an owner has committed nothing.
+        self._quiet_since: dict[ContextId, float] = {}
         self._reclaim_cache = reclaim_cache
         self._evict_environment = evict_environment
         # CLOSED Contexts whose environment this coordinator already evicted.
@@ -148,7 +185,9 @@ class ContextResidencyCoordinator:
                 # open is waiting, is due next. Wait only when the pass
                 # observed nothing, so an idle Host does not reconcile forever.
                 changes = await self._reconcile_watching(subscription, due)
-                due = self._concerned(changes or (await subscription.receive(),))
+                due = self._concerned(
+                    changes or (await self._next_changes(subscription),)
+                )
         finally:
             with CancelScope(shield=True):
                 await self._release(None, subscription.aclose)
@@ -160,6 +199,52 @@ class ContextResidencyCoordinator:
                 with bind_context_release_intent(ContextReleaseIntent.HOST_EXIT):
                     for context_id in tuple(self._opened):
                         await self._close(context_id)
+
+    async def _next_changes(
+        self, subscription: ContextChangeReceiver
+    ) -> ContextChanges:
+        """Wait for the next advance, closing what stays quiet meanwhile."""
+
+        while True:
+            quiet = min(self._quiet_since.values(), default=float("inf"))
+            with CancelScope(deadline=quiet + self._rest_seconds):
+                return await subscription.receive()
+            await self._close_resting()
+
+    async def _close_resting(self) -> None:
+        """Close every owner that was quiet long enough and has nothing to do.
+
+        What only a process keeps is not lost: a Context stays open while its
+        code still has one, a driver holds a session for it or a Plugin that
+        Perdura does not ship has started for it. A commit that arrives while
+        one closes is received next, and opens it again.
+        """
+
+        now = current_time()
+        for context_id, since in tuple(self._quiet_since.items()):
+            if now - since < self._rest_seconds:
+                continue
+            # Asked again after another rest, unless it closes here.
+            self._quiet_since[context_id] = now
+            try:
+                if (
+                    self._holds_process(context_id)
+                    or any(
+                        view.driver_registry.holds_sessions(context_id)
+                        for view in self._configurations.materialized_runtimes(
+                            context_id
+                        )
+                    )
+                    or await self._rests(context_id) is not ContextRest.RESTS
+                ):
+                    continue
+                # Its durable leases stay, as when the Host exits.
+                with bind_context_release_intent(ContextReleaseIntent.HOST_EXIT):
+                    closed = await self._close(context_id)
+                if closed and await self._release_owner(context_id):
+                    del self._quiet_since[context_id]
+            except Exception as error:
+                self._report_unreconciled(context_id, error)
 
     @staticmethod
     def _concerned(changes: Iterable[ContextChanges]) -> frozenset[ContextId] | None:
@@ -205,35 +290,47 @@ class ContextResidencyCoordinator:
             if entry.phase is not ContextProvisioningPhase.READY:
                 self._revisit.discard(context_id)
                 self._records.pop(context_id, None)
+                self._quiet_since.pop(context_id, None)
                 continue
             if not (due is None or context_id in due or context_id in self._revisit):
                 continue
+            if due is not None and context_id in due:
+                self._quiet_since[context_id] = current_time()
+            else:
+                self._quiet_since.setdefault(context_id, current_time())
             # Kept until the visit finishes with nothing left to do.
             self._revisit.add(context_id)
             try:
-                lifecycle = await self._contexts.read_startup_lifecycle(context_id)
-                if lifecycle is ContextLifecycle.CLOSED:
+                state = await self._contexts.now(context_id)
+                if state.record.lifecycle is ContextLifecycle.CLOSED:
                     # Nothing runs in a CLOSED Context, so its owner stays
                     # closed until something reads or reopens it.
                     self._record_read(context_id, None)
+                    self._quiet_since.pop(context_id, None)
                     evicted = await self._evict_closed_environment(context_id)
                     if await self._close(context_id) and evicted:
                         self._revisit.discard(context_id)
                     continue
                 self._environments_evicted.discard(context_id)
-                state = await self._contexts.current(context_id)
                 self._record_read(context_id, state.record)
-                # A settled workspace nothing uses is reclaimed before its
-                # views open, so a Host start does not reopen them.
-                if (
-                    state.record.lifecycle is ContextLifecycle.OPEN
-                    and await self._reclaim_workspace(context_id)
-                ):
-                    await self._settle_closing(context_id)
-                    continue
                 if state.record.lifecycle is ContextLifecycle.CLOSING:
                     await self._settle_closing(context_id)
                     continue
+                child = entry.intent.layer is AgentRole.CHILD
+                if child or context_id not in self._observers_started:
+                    # Asked before its views open, so a Host start opens
+                    # neither one at rest nor a child that is over.
+                    rest = await self._rests(context_id)
+                    if rest is ContextRest.CLOSES:
+                        await self._settle_closing(context_id)
+                        continue
+                    if (
+                        rest is ContextRest.RESTS
+                        and context_id not in self._observers_started
+                    ):
+                        if not child:
+                            self._revisit.discard(context_id)
+                        continue
                 state, configuration = await self._configuration_for_current_state(
                     context_id, state
                 )
@@ -263,15 +360,18 @@ class ContextResidencyCoordinator:
                 elif await self._close(context_id):
                     self._revisit.discard(context_id)
             except Exception as error:
-                self._diagnostics.publish(
-                    RuntimeDiagnosticDraft(
-                        severity=RuntimeDiagnosticSeverity.ERROR,
-                        code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
-                        occurred_at=time(),
-                        context_id=context_id,
-                        summary=f"Context residency could not reconcile ({type(error).__name__})",
-                    )
-                )
+                self._report_unreconciled(context_id, error)
+
+    def _report_unreconciled(self, context_id: ContextId, error: Exception) -> None:
+        self._diagnostics.publish(
+            RuntimeDiagnosticDraft(
+                severity=RuntimeDiagnosticSeverity.ERROR,
+                code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
+                occurred_at=time(),
+                context_id=context_id,
+                summary=f"Context residency could not reconcile ({type(error).__name__})",
+            )
+        )
 
     async def _evict_closed_environment(self, context_id: ContextId) -> bool:
         """Evict a CLOSED Context's venv once; its install record stays as state.
@@ -284,10 +384,8 @@ class ContextResidencyCoordinator:
             return True
 
         async def still_closed() -> bool:
-            return (
-                await self._contexts.read_startup_lifecycle(context_id)
-                is ContextLifecycle.CLOSED
-            )
+            state = await self._contexts.now(context_id)
+            return state.record.lifecycle is ContextLifecycle.CLOSED
 
         try:
             await self._evict_environment(context_id, still_closed)
@@ -309,8 +407,8 @@ class ContextResidencyCoordinator:
         return True
 
     async def _configuration_for_current_state(
-        self, context_id: ContextId, state: ContextState
-    ) -> tuple[ContextState, ResolvedContext | None]:
+        self, context_id: ContextId, state: ContextNow
+    ) -> tuple[ContextNow, ResolvedContext | None]:
         for attempt in range(3):
             if state.record.lifecycle is ContextLifecycle.CLOSING:
                 return state, None
@@ -318,14 +416,14 @@ class ContextResidencyCoordinator:
                 await self._configurations.require_context_access(context_id)
                 return state, await self._configurations.configuration_for(state)
             except ContextAccessDenied:
-                current = await self._contexts.current(context_id)
+                current = await self._contexts.now(context_id)
                 if current.record.lifecycle is ContextLifecycle.CLOSING:
                     return current, None
                 raise
             except ContextCommandRefused:
                 if attempt == 2:
                     raise
-                state = await self._contexts.current(context_id)
+                state = await self._contexts.now(context_id)
         raise AssertionError("Context residency refresh loop did not return")
 
     async def _reconcile_watching(
@@ -386,7 +484,7 @@ class ContextResidencyCoordinator:
             if context_id not in self._transport_open_scopes:
                 continue
             try:
-                state = await self._contexts.current(context_id)
+                state = await self._contexts.now(context_id)
             except ContextRuntimeUnavailableError:
                 # A quarantined or excluded owner cannot be seen closing. Its
                 # open is not this wake's to cancel, and the reconcile pass
@@ -414,17 +512,17 @@ class ContextResidencyCoordinator:
             self._transport_open_scopes.pop(context_id, None)
         if not scope.cancel_called:
             return False
-        current = await self._contexts.current(context_id)
+        current = await self._contexts.now(context_id)
         if current.record.lifecycle is ContextLifecycle.CLOSING:
             return True
         raise RuntimeError("Context transport open was cancelled before it finished")
 
     async def _settle_closing(self, context_id: ContextId) -> None:
         await self._closing.begin_settlement(context_id)
-        current = await self._contexts.current(context_id)
+        current = await self._contexts.now(context_id)
         if current.record.lifecycle is not ContextLifecycle.CLOSING:
             raise ValueError("Context changed during close settlement")
-        if current.code_runs.pending:
+        if await self._contexts.read(context_id, _runs_code):
             return
         if not await self._closing.descendants_closed(context_id):
             return

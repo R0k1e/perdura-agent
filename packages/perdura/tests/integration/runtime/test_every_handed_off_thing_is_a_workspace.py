@@ -48,7 +48,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.app import reclaimed_workspace_reopening
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_creation import WORKSPACE_AGENT_ROLE
-from perdura.app.workspace_reclaim import WorkspaceReclaim
+from perdura.app.resting_contexts import ContextRest, RestingContexts
 from perdura.infra.process.process_liveness import (
     capture_process_identity,
     process_identity_still_alive,
@@ -635,12 +635,12 @@ async def test_an_idle_helper_is_reclaimed_at_host_start(
     ):
         with monkeypatch.context() as held:
 
-            async def keep(self: WorkspaceReclaim, context_id: ContextId) -> bool:
+            async def keep(self: RestingContexts, context_id: ContextId) -> ContextRest:
                 del self, context_id
-                return False
+                return ContextRest.BUSY
 
             # The first Host never reclaims, as a Host before this rule did.
-            held.setattr(WorkspaceReclaim, "__call__", keep)
+            held.setattr(RestingContexts, "__call__", keep)
             async with open_lane_host(root) as host:
                 await personal_context_id(host)
                 workspace_id = await _create(host, "restart")

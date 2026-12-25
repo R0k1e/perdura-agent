@@ -129,10 +129,6 @@ def test_each_value_reads_the_shared_index_through_its_own_length() -> None:
     assert older.find_message(MessageId("x")) is None
     assert newer.reply_count(MessageId("a1")) == 1
     assert older.reply_count(MessageId("a1")) == 0
-    assert [order for order, _ in older.held_channel_messages_after(_CHANNEL, 2)] == [
-        3,
-        4,
-    ]
 
 
 def test_a_value_built_from_an_older_one_indexes_its_own_list() -> None:
@@ -145,10 +141,6 @@ def test_a_value_built_from_an_older_one_indexes_its_own_list() -> None:
     assert first.find_message(MessageId("y")) is None
     assert second.find_message(MessageId("x")) is None
     assert second.find_message(MessageId("y")) is not None
-    assert [
-        message.message_id
-        for _, message in second.held_channel_messages_after(_CHANNEL, 4)
-    ] == [MessageId("y")]
 
 
 def test_a_validated_copy_around_the_same_list_finds_the_carried_index() -> None:

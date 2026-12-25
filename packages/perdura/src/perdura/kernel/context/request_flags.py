@@ -146,14 +146,6 @@ def posted_flags(
     return None if source is None else _source_flags(state, source)
 
 
-def posting_request(
-    state: ContextState, posted: PostedCommunicationMessage
-) -> RunId | None:
-    """The Run whose request one message of this Agent was posted for, if known."""
-
-    return _author(state, posted.message_id)
-
-
 def _sources(
     state: ContextState, input_message_id: MessageId | None, recovery_of: RunId | None
 ) -> _Sources:
@@ -537,5 +529,4 @@ __all__ = [
     "carried_flags",
     "configurations_read_for_flags",
     "posted_flags",
-    "posting_request",
 ]

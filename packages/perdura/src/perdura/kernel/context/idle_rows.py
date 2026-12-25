@@ -3,45 +3,134 @@
 An owner is what runs a Context: its code, its Inferences, its timers and its
 sends. A Context in which nothing runs, waits or is due needs none. Every row
 that asks for an owner is one an owner has not finished with, so the question
-reads what is open and never what the Context did before.
+reads what is open and never what the Context did before. It knows the kinds
+that only record something. A row of any other kind counts as work.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.models import (
+    ContextEndpointDescriptor,
+    InteractionRequestContent,
+    MessageContentKind,
+)
+from perdura.kernel.communication.pending_requests import (
+    dashboard_endpoints,
+    unanswered_requests,
+)
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import (
-    CODE_RUN,
+    CHANNEL,
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    CONFIGURATION,
+    CONFIGURATION_PART,
+    CONTEXT,
+    CONTEXT_KINDS,
     DELEGATION,
+    ENDPOINT,
+    GOAL_REVISION,
+    GROUNDED_WRITE_VERSION,
     INFERENCE,
     INPUT,
+    MEMBERSHIP,
+    MESSAGE,
+    NAMESPACE,
+    NAMESPACE_VIEW,
+    NOTE,
     OPERATION,
-    PENDING_FIRING,
+    PERMISSION_RULE,
+    PLUGIN_BINDING,
+    PLUGIN_CONFIGURATION,
+    PLUGIN_DISABLED,
+    READ_CURSOR,
+    RECLAIM_ARCHIVE,
+    REFERENCE,
+    RESOURCE,
+    RESOURCE_EXPORT,
+    RESOURCE_GRANT,
+    RESULT_PUBLICATION,
+    RESULT_VERSION,
     SCHEDULE,
+    SECRET_BINDING,
+    SECRET_DISABLED,
+    SECTION_ENTRY,
+    SECTIONS,
+    SETTINGS,
+    SOURCE_READERS,
     SUBSCRIPTION,
+    TURN,
     WORK_ITEM,
+    WORKSPACE_GRANTS,
     context_of,
     latest,
 )
+from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 
-# What an owner has begun and not ended, or listens for.
-_UNFINISHED: tuple[tuple[RowKind[Any], tuple[str, str] | None], ...] = (
-    (INFERENCE, ("live", "1")),
-    (CODE_RUN, None),
-    (OPERATION, ("open", "1")),
-    (PENDING_FIRING, None),
-    (SCHEDULE, ("live", "1")),
-    (SUBSCRIPTION, ("live", "1")),
-    (WORK_ITEM, ("live", "1")),
-    (DELEGATION, ("live", "1")),
+# Kinds with an end, and which rows of them have not reached it. A paused
+# subscription fires nothing until a commit resumes it.
+_UNFINISHED: dict[str, tuple[str, str]] = {
+    INFERENCE.name: ("live", "1"),
+    OPERATION.name: ("open", "1"),
+    SCHEDULE.name: ("live", "1"),
+    SUBSCRIPTION.name: ("live", "1"),
+    WORK_ITEM.name: ("live", "1"),
+    DELEGATION.name: ("live", "1"),
+}
+
+# Kinds that state what is, or what was: none of their rows waits for anything.
+# An input is judged by whether it wakes the Agent.
+_RECORDS = frozenset(
+    kind.name
+    for kind in (
+        CONTEXT,
+        RECLAIM_ARCHIVE,
+        GOAL_REVISION,
+        SETTINGS,
+        PLUGIN_BINDING,
+        PLUGIN_CONFIGURATION,
+        PLUGIN_DISABLED,
+        SECRET_BINDING,
+        SECRET_DISABLED,
+        PERMISSION_RULE,
+        RESOURCE_GRANT,
+        WORKSPACE_GRANTS,
+        SECTIONS,
+        SECTION_ENTRY,
+        NAMESPACE,
+        NAMESPACE_VIEW,
+        ENDPOINT,
+        CHANNEL,
+        MEMBERSHIP,
+        READ_CURSOR,
+        MESSAGE,
+        INPUT,
+        CONFIGURATION,
+        CONFIGURATION_PART,
+        NOTE,
+        TURN,
+        CODE_RUN_SETTLEMENT,
+        CODE_RUN_RECORD,
+        CODE_RUN_ARCHIVE,
+        RESULT_VERSION,
+        RESULT_PUBLICATION,
+        RESOURCE,
+        RESOURCE_EXPORT,
+        REFERENCE,
+        SOURCE_READERS,
+        GROUNDED_WRITE_VERSION,
+    )
 )
+
+_DELIVERED = frozenset({MessageContentKind.TEXT, MessageContentKind.MEDIA})
 
 # How the Inference ended that a control asks to go on.
 _GOES_ON = {
@@ -61,8 +150,10 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
         return None
     if context.lifecycle is not ContextLifecycle.OPEN:
         return "closing"
-    for kind, lookup in _UNFINISHED:
-        if rows.page(kind, RowPage(lookup=lookup, limit=1)):
+    for kind in CONTEXT_KINDS:
+        if kind.name not in _RECORDS and rows.page(
+            kind, RowPage(lookup=_UNFINISHED.get(kind.name), limit=1)
+        ):
             return kind.name
     if context.paused:
         # Nothing begins before a person resumes it.
@@ -74,6 +165,74 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if _control_waits(rows, context):
         return "control"
     return None
+
+
+def person_waits(rows: RowReader) -> bool:
+    """Whether an idle Context still has something for the person.
+
+    It is paused, watches for them while paused, failed and can be tried again,
+    asked them something, could not send or was not read.
+    """
+
+    context = context_of(rows)
+    last = latest(rows, INFERENCE)
+    return bool(
+        context.paused
+        or rows.page(SUBSCRIPTION, RowPage(lookup=("paused", "1"), limit=1))
+        or (
+            context.lifecycle is not ContextLifecycle.CLOSED
+            and last is not None
+            and last.lifecycle is not None
+            and last.lifecycle.phase is InferencePhase.FAILED
+        )
+        or any(
+            isinstance(card.content, InteractionRequestContent)
+            and card.content.context_id == context.context_id
+            for card in unanswered_requests(rows)
+        )
+        # A failed send no Inference has read is the person's to see.
+        or any(
+            entry.name == DELIVERY_ABANDONED
+            for entry in rows.where(INPUT, "unclaimed", "1")
+        )
+        or _holds_unseen(rows)
+    )
+
+
+def _holds_unseen(rows: RowReader) -> bool:
+    """Whether the Agent sent the person a Message they have not seen yet."""
+
+    own = context_of(rows).context_id
+    agents = {
+        held.endpoint.endpoint_id
+        for held in rows.all(ENDPOINT)
+        if isinstance(held.endpoint.descriptor, ContextEndpointDescriptor)
+        and held.endpoint.descriptor.context_id == own
+    }
+    readers = dashboard_endpoints(rows)
+    channels = {
+        member.channel_id
+        for member in rows.all(MEMBERSHIP)
+        if member.endpoint_id in readers
+    }
+    for channel_id in channels:
+        seen = [
+            cursor.through_index
+            for reader in readers
+            if (cursor := rows.get(READ_CURSOR, str(channel_id), str(reader)))
+            is not None
+        ]
+        if any(
+            posted.sender_endpoint_id in agents and posted.content.kind in _DELIVERED
+            for _, posted in rows.page(
+                MESSAGE,
+                RowPage(
+                    lookup=("channel", str(channel_id)), after=max(seen, default=None)
+                ),
+            )
+        ):
+            return True
+    return False
 
 
 def _has_not_begun(rows: RowReader, context: ContextMetadata) -> bool:
@@ -107,4 +266,4 @@ def _control_waits(rows: RowReader, context: ContextMetadata) -> bool:
     )
 
 
-__all__ = ["work_at_hand"]
+__all__ = ["person_waits", "work_at_hand"]

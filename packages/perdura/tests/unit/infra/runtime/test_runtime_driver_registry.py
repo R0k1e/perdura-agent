@@ -17,6 +17,7 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginContributionOwner,
 )
+from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import ContextId
@@ -509,3 +510,45 @@ async def test_one_stuck_driver_does_not_skip_the_drivers_after_it() -> None:
 
     assert stuck.released
     assert healthy.released
+
+
+class _SessionRegistrar(_Registrar):
+    """A driver that holds one session of one Context."""
+
+    held_handle_types = frozenset({"named_session"})
+
+    def __init__(self, owner: ContextId) -> None:
+        super().__init__((_below_instance_op("named"),))
+        self._owner = owner
+
+    def holds(self, _identity: object, *, context_id: ContextId) -> bool:
+        return context_id == self._owner
+
+    def recorded_end(self, _identity: object, *, context_id: ContextId) -> None:
+        return None
+
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
+        if context_id != self._owner:
+            return ()
+        return (HeldResource(handle_type="named_session", identity=(("id", "one"),)),)
+
+    async def release_held(
+        self, _resource: HeldResource, *, context_id: ContextId
+    ) -> None:
+        raise AssertionError("not used")
+
+
+def test_a_registry_says_whose_sessions_its_drivers_hold() -> None:
+    owner = ContextId("context-1")
+    registry = RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None)
+    registry.install_execution_registrar(
+        _Registrar((kernel_op("plain", _first_provider),)),
+        owner=_INSTANCE_OWNER,
+        scope=INSTANCE_CONTRIBUTION_OWNER,
+    )
+    assert not registry.holds_sessions(owner)
+    registry.install_execution_registrar(
+        _SessionRegistrar(owner), owner=_CONTEXT_OWNER, scope=_CONTEXT_SCOPE
+    )
+    assert registry.holds_sessions(owner)
+    assert not registry.holds_sessions(ContextId("context-2"))

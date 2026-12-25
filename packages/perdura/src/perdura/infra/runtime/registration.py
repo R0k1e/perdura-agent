@@ -28,6 +28,7 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.resource_driver import ResourceDriver
 from perdura.abi.plugin.ui import PluginUiResolver
+from perdura.kernel.agent.plugin_driver_registry import StartedRuntime
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
     HeldSessionAuthority,
@@ -130,6 +131,7 @@ class RuntimeDriverRegistry:
         self._plugin_ui_bound_drivers: dict[int, BrowserDashboardDriver] = {}
         self._pending: list[_RegistrarInstallation] = []
         self._installed: dict[int, _RegistrarInstallation] = {}
+        self._foreign_runtimes: dict[str, list[StartedRuntime]] = {}
 
     def install_execution_registrar(
         self,
@@ -301,6 +303,7 @@ class RuntimeDriverRegistry:
     def release_owner(self, owner: str) -> None:
         """Release every kernel operation this registration owner contributed."""
 
+        self._foreign_runtimes.pop(owner, None)
         self._pending = [entry for entry in self._pending if entry.owner != owner]
         released = tuple(
             registrar_id
@@ -345,6 +348,37 @@ class RuntimeDriverRegistry:
             )
             return holders[0]
         return None
+
+    def holds_sessions(self, context_id: ContextId) -> bool:
+        """Whether releasing this Context could end something still open.
+
+        A driver Perdura ships lists its sessions, and its other work is a
+        recorded operation. Any other runtime may keep a connection, a task or
+        plain memory without a record, so once it has started it counts as a
+        session unless it lists its own.
+        """
+
+        return any(
+            entry.registrar.held_by(context_id=context_id)
+            for entry in self._entries()
+            if isinstance(entry.registrar, HeldSessionAuthority)
+        ) or any(
+            (started := runtime.acquired) is not None
+            and not isinstance(started, HeldSessionAuthority)
+            for runtimes in self._foreign_runtimes.values()
+            for runtime in runtimes
+        )
+
+    def expect_foreign(self, owner: str) -> None:
+        """`owner` is about to install a package Perdura does not ship."""
+
+        self._foreign_runtimes[owner] = []
+
+    def track_runtime(self, runtime: StartedRuntime, *, owner: str) -> None:
+        """Remember a runtime `owner` may start, if its package is a foreign one."""
+
+        if owner in self._foreign_runtimes:
+            self._foreign_runtimes[owner].append(runtime)
 
     def session_authorities(
         self,

@@ -8,7 +8,6 @@ from functools import partial
 from anyio import to_thread
 from loguru import logger
 from perdura.abi.plugin.module_reference import package_module_reference
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_applications import ContextOwnedApplications
@@ -19,12 +18,12 @@ from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_setup_restart import ConfiguredSetupAccounts
 from perdura.app.recorded_operation import RecordedOperationRecovery
+from perdura.app.resting_contexts import RestingContexts
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.app.webhook_ingress_saga import (
     CommittedIMIngressEnricher,
     CommittedWebhookIngressPlanner,
 )
-from perdura.app.workspace_reclaim import WorkspaceReclaim
 from perdura.bootstrap.context_execution_observers import ContextExecutionObservers
 from perdura.bootstrap.context_services import ContextServices
 from perdura.bootstrap.host_services import HostServices
@@ -48,6 +47,7 @@ from perdura.infra.runtime.webhook_delivery_supervisor import (
     WebhookDeliverySupervisor,
     load_committed_webhook_planner,
 )
+from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -168,19 +168,22 @@ def compose_context_lifecycle_services(
             admission=context.runtime.conversations,
         ),
         closing=closing,
-        reclaim_workspace=WorkspaceReclaim(
-            forwarding=context.runtime.conversations,
-            definitions=lambda _context_id: context.actors.message_definitions,
+        rests=RestingContexts(
             contexts=context.actors,
-            directory=lambda: runtime.state.contexts,
-            gateways=lambda: runtime.state.gateways,
+            instance=lambda: runtime.state,
+            wakes=lambda rows, entry: entry_wakes(
+                rows, entry, context.actors.message_definitions
+            ),
+            execution=host.bootstrap.runtime.execution,
             applications=ContextOwnedApplications(context.configurations),
             commands=context.execution_authorities.commands,
             coordinator=context.admission,
             deadline=runtime.new_deadline,
             clock=runtime.command_time,
-            layer=AgentRole.CHILD,
         ),
+        release_owner=context.actors.release,
+        holds_process=execution.holds_process,
+        rest_seconds=host.bootstrap.runtime.residency.code_idle_reclaim_seconds,
         reclaim_cache=reclaim_package_roots,
         evict_environment=lambda context_id, still_closed: (
             host.task_environments.evict(

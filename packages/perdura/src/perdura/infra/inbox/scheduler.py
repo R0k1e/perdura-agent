@@ -2071,6 +2071,11 @@ class ContextScheduler:
             )
         )
 
+    def holds_process(self, context_id: ContextId) -> bool:
+        """Whether the Context's code still has a process, with what it keeps."""
+
+        return self._code_capacity.holds(context_id)
+
     async def stop(self, context_id: ContextId) -> None:
         lock = self._locks.setdefault(context_id, anyio.Lock())
         async with lock:

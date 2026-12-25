@@ -64,14 +64,19 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
-    CommunicationEndpoint,
     ContextEndpointDescriptor,
-    MessageAddressing,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import ChannelProjection, CommunicationState
+from perdura.kernel.communication.shared_channels import (
+    SharedChannel,
+    answered_request,
+    delegated_reply_command_id,
+    owed_messages,
+    shared_channels,
+    shown_under,
+)
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import (
@@ -97,15 +102,16 @@ from perdura.kernel.context.execution_input import (
     holds_input_to_judge,
     pending_context_event_origins,
 )
-from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
+from perdura.kernel.context.flag_rows import posted_flags
 from perdura.kernel.context.inference_reading import controlled_inference
+from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.operation_source import calling_code
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.request_flags import posted_flags
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -143,10 +149,8 @@ from perdura.kernel.run.runtime_projection import (
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    ChannelId,
     CommandId,
     ContextId,
-    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -270,7 +274,7 @@ def sent_message_id(
     return derive_message_id(_send_command_id(sender_id, receiver_id, operation_id), 0)
 
 
-class ContextWakeActorPort(ContextDelegationActorPort, Protocol):
+class ContextWakeActorPort(ContextDelegationActorPort, ContextReads, Protocol):
     async def read_by_name(
         self,
         context_id: ContextId,
@@ -290,31 +294,6 @@ class PersonalRequestDelegation:
     # None while the Workspace cannot be read.
     item: WorkItemRecord | None
     unavailable: ContextRuntimeUnavailableError | None
-
-
-def _handed_through(
-    communication: CommunicationState,
-    channel_id: ChannelId,
-    last_received: MessageId | None,
-) -> int | None:
-    """The order through which a receiver was handed a Channel's Messages.
-
-    `last_received` is the newest Message of the Channel the receiver holds,
-    -1 when it holds none. None when this value cannot tell that every
-    Message after it is held: a current view that does not hold it, or holds
-    a full window of the Channel's newest Messages after it.
-    """
-
-    through = -1
-    if last_received is not None:
-        if communication.holds_message(last_received):
-            through = communication.message_order(last_received)
-        elif not communication.is_complete:
-            return None
-    if communication.is_complete:
-        return through
-    held_after = communication.held_channel_messages_after(channel_id, through)
-    return None if len(held_after) >= RECENT_MESSAGES_PER_CHANNEL else through
 
 
 class ContextConversationDispatcher:
@@ -365,22 +344,12 @@ class ContextConversationDispatcher:
 
         self._held.discard(context_id)
 
-    async def forward_held(self, context_id: ContextId) -> None:
-        """Hand the other Contexts every Message of this one they are owed.
-
-        A Context closed while it still owes Messages would never hand them
-        over, so whatever closes a settled Context forwards first.
-        """
-
-        self._coordinator.require_held()
-        await self._forward_context_messages(await self._contexts.current(context_id))
-
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
     ) -> None:
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
-            await self._forward_context_messages(state)
+            await self._forward_context_messages(context_id)
             await self._delegations.reconcile_held(state)
             await self._delegations.route_inputs_held(state)
             await self._delegations.claim_for_subscriptions_held(state)
@@ -902,75 +871,36 @@ class ContextConversationDispatcher:
 
     async def _project_delegated_reply(
         self,
-        receiver: ContextState,
-        personal: ContextState,
+        receiver_id: ContextId,
+        parent_id: ContextId,
         posted: PostedCommunicationMessage,
     ) -> bool:
-        """Show an Agent's reply on a delegated request in Personal's conversation.
+        """Show an Agent's reply on a delegated request in Personal's conversation."""
 
-        The reply's chain reaches either a message the person routed to this
-        Agent, which Personal holds under the same id, or the delegated request
-        itself, which hangs under the person's original message.
-        """
-
-        parent_id = personal.record.context_id
-        receiver_id = receiver.record.context_id
-        if (
-            personal.record.layer is not AgentRole.PERSONAL
-            or receiver.record.parent_context_id != parent_id
-            or posted.channel_id != parent_context_channel_id(receiver_id, parent_id)
-            or posted.sender_endpoint_id != context_endpoint_id(receiver_id)
-            or not isinstance(posted.content, TextMessageContent)
-        ):
-            return False
-        delegated = {
-            item.delegation.request_message_id: item.delegation
-            for item in receiver.work.items
-            if item.delegation is not None
-            and item.delegation.delegator_context_id == parent_id
-        }
-        operator = operator_channel_id(parent_id)
-        reply_to: MessageId | None = None
-        seen: set[MessageId] = set()
-        cursor = posted.reply_to
-        while cursor is not None and cursor not in seen:
-            seen.add(cursor)
-            routed = await self._contexts.read_message(parent_id, cursor)
-            if routed is not None and routed.channel_id == operator:
-                reply_to = routed.message_id
-                break
-            delegation = delegated.get(cursor)
-            if delegation is not None:
-                reply_to = delegation.anchor_message_id
-                break
-            parent = await self._contexts.read_message(receiver_id, cursor)
-            cursor = None if parent is None else parent.reply_to
-        if reply_to is None or not personal.communication.stores_message(reply_to):
-            return False
-        command_id = CommandId(
-            derive_intent_digest(
-                "context.delegated_reply",
-                str(receiver_id),
-                str(posted.message_id),
-                str(parent_id),
-            )
+        answered = await self._contexts.read(
+            receiver_id, lambda rows: answered_request(rows, posted, parent_id)
         )
-        personal_message_id = derive_message_id(command_id, 0)
-        if personal.communication.stores_message(personal_message_id):
-            return True
+        reply_to = answered and await self._contexts.read(
+            parent_id, lambda rows: shown_under(rows, answered)
+        )
+        if not reply_to:
+            return False
+        command_id = delegated_reply_command_id(
+            receiver_id, posted.message_id, parent_id
+        )
         await self._commands.submit_held(
             parent_id,
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
-                    channel_id=operator,
+                    channel_id=operator_channel_id(parent_id),
                     sender_endpoint_id=context_endpoint_id(parent_id),
                     content=posted.content,
                     attachments=await self._copy_message_attachments(
                         posted, receiver_id, parent_id, command_id, posted.occurred_at
                     ),
-                    message_id=personal_message_id,
+                    message_id=derive_message_id(command_id, 0),
                     occurred_at=posted.occurred_at,
                     reply_to=reply_to,
                     origin=None,
@@ -1105,110 +1035,37 @@ class ContextConversationDispatcher:
                 deadline=self._deadline(),
             )
 
-    async def _forward_context_messages(self, state: ContextState) -> None:
-        source_context_id = state.record.context_id
-        targets_by_channel = {}
-        for channel in state.communication.channels:
-            channel_id = channel.definition.channel_id
-            member_ids = tuple(
-                member.endpoint_id
-                for member in state.communication.memberships
-                if member.channel_id == channel_id
-            )
-            endpoints = tuple(
-                state.communication.endpoint(member).endpoint for member in member_ids
-            )
-            targets = tuple(
-                endpoint.descriptor.context_id
-                for endpoint in endpoints
-                if isinstance(endpoint.descriptor, ContextEndpointDescriptor)
-                and endpoint.descriptor.context_id != source_context_id
-            )
-            if targets:
-                targets_by_channel[channel_id] = (
-                    channel,
-                    member_ids,
-                    endpoints,
-                    targets,
-                )
-        if not targets_by_channel:
-            return
-        # A receiver holds the Messages of a Channel it was handed, in the
-        # source's order, and its current view holds the newest of them: each
-        # Message of the source after that one is still owed. The source's
-        # current view holds a Channel's 20 newest Messages, so fewer held
-        # after that one are all there are; only a longer gap, as after a
-        # restart that lost forwards, reads the complete state.
-        for channel_id, (
-            channel,
-            member_ids,
-            endpoints,
-            targets,
-        ) in targets_by_channel.items():
-            for receiver_id in targets:
-                receiver = await self._contexts.current(receiver_id)
-                received = receiver.communication.held_channel_messages_after(
-                    channel_id, -1
-                )
-                last = None if not received else received[-1][1].message_id
-                through = _handed_through(state.communication, channel_id, last)
-                if through is None:
-                    state = await self._contexts.snapshot(source_context_id)
-                    through = _handed_through(state.communication, channel_id, last)
-                    if through is None:
-                        raise RuntimeError(
-                            "A complete communication state knows every order"
-                        )
-                owed = tuple(
-                    posted
-                    for _, posted in state.communication.held_channel_messages_after(
-                        channel_id, through
-                    )
-                )
-                await self._forward_owed(
-                    state,
+    async def _forward_context_messages(self, source_id: ContextId) -> None:
+        for shared in await self._contexts.read(source_id, shared_channels):
+            for receiver_id in shared.receivers:
+                owed = await owed_messages(
+                    self._contexts,
+                    source_id,
+                    shared.channel.definition.channel_id,
                     receiver_id,
-                    owed,
-                    channel=channel,
-                    member_ids=member_ids,
-                    endpoints=endpoints,
                 )
+                await self._forward_owed(source_id, receiver_id, owed, shared)
 
     async def _forward_owed(
         self,
-        state: ContextState,
+        source_context_id: ContextId,
         receiver_id: ContextId,
         owed: tuple[PostedCommunicationMessage, ...],
-        *,
-        channel: ChannelProjection,
-        member_ids: tuple[EndpointId, ...],
-        endpoints: tuple[CommunicationEndpoint, ...],
+        shared: SharedChannel,
     ) -> None:
         """Hand one receiver the Messages it is owed, while it is open."""
 
-        source_context_id = state.record.context_id
         for posted in owed:
-            if posted.addressing is not MessageAddressing.DIRECTED:
-                continue
             positioned = await self._contexts.get_message(
                 source_context_id, posted.message_id
             )
             if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
                 continue
             _, version, source_message = positioned
-            receiver = await self._contexts.current(receiver_id)
-            if any(
-                delegation.request_message_id == posted.message_id
-                for delegation in receiver.delegations
-            ):
-                # Its delegator already holds this task on its own record.
-                continue
-            if receiver.record.lifecycle is not ContextLifecycle.OPEN:
-                return
-            if receiver.inbox.received_from(source_context_id, posted.message_id):
-                continue
             await self._configurations.require_context_access_held(receiver_id)
-            if await self._project_delegated_reply(state, receiver, posted):
+            if await self._project_delegated_reply(
+                source_context_id, receiver_id, posted
+            ):
                 continue
             identity = derive_intent_digest(
                 "context.message_received",
@@ -1240,11 +1097,16 @@ class ContextConversationDispatcher:
                                 meta=source_message.meta,
                                 payload=source_message.data.model_dump(mode="json"),
                             ),
-                            channel=channel.definition,
-                            endpoints=endpoints,
-                            members=member_ids,
+                            channel=shared.channel.definition,
+                            endpoints=shared.members,
+                            members=tuple(
+                                member.endpoint_id for member in shared.members
+                            ),
                             attachments=attachments,
-                            request_flags=posted_flags(state, posted),
+                            request_flags=await self._contexts.read(
+                                source_context_id,
+                                lambda rows, sent=posted: posted_flags(rows, sent),
+                            ),
                             routing=DeliveryRouting(
                                 source_context_id=source_context_id,
                                 source_message_id=posted.message_id,
@@ -1269,76 +1131,30 @@ class ContextConversationDispatcher:
         context_id: ContextId,
         now: OccurredAt,
     ) -> OccurredAt | None:
-        """Start Maintenance when it is asked for or the Context is idle.
-
-        A recorded request starts Maintenance as soon as
-        no Inference is active, whatever the context's size: Maintenance
-        reads its tail page by page. A failed Maintenance is not retried for
-        the same request; a new request or a new idle period starts another.
-        An idle period without a request starts it only for a tail of at least
-        `maintenance_idle_min_tail_chars` characters.
-        Code still running delays it, unless work waits for this Maintenance.
-        """
+        """Start Maintenance when it is due; otherwise say when to ask again."""
 
         async with self._coordinator.hold():
-            state = await self._contexts.current(context_id)
-            if (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or state.record.paused
-                or not state.code_runs.admissions
-                or state.code_runs.active_inference() is not None
-                or (state.code_runs.pending and not _waits_for_maintenance(state))
-            ):
-                return None
-            return await self._native_maintenance(state, now)
-
-    async def _native_maintenance(
-        self, state: ContextState, now: OccurredAt
-    ) -> OccurredAt | None:
-        sections = state.context_sections
-        if sections.head.maintenance is not None:
+            due = await self._contexts.read(
+                context_id,
+                lambda rows: maintenance_to_start(
+                    rows,
+                    idle_seconds=self._execution.maintenance_idle_seconds,
+                    min_tail_chars=self._execution.maintenance_idle_min_tail_chars,
+                ),
+            )
+            if due is None or now < due.due_at:
+                return None if due is None else due.due_at
+            try:
+                await self._configurations.require_context_access_held(context_id)
+                await self._admit_wake(
+                    await self._contexts.current(context_id),
+                    due.wake,
+                    now,
+                    idle_maintenance=True,
+                )
+            except ContextAccessDenied:
+                pass
             return None
-        context_id = state.record.context_id
-        wake: MessageId | None = None
-        urgent = [request for request in sections.head.requests if request.urgent]
-        if urgent:
-            wake = urgent[-1].request_id
-        else:
-            last_admission = state.code_runs.admissions[-1]
-            lifecycle = last_admission.lifecycle
-            if (
-                lifecycle is None
-                or lifecycle.phase
-                in {
-                    InferencePhase.QUEUED,
-                    InferencePhase.CANCELLED,
-                    InferencePhase.PAUSED,
-                }
-                or last_admission.maintenance
-                or lifecycle.settled_at is None
-                or lifecycle.terminal_message_id is None
-            ):
-                return None
-            settled_at = lifecycle.settled_at
-            wake = lifecycle.terminal_message_id
-            if not sections.head.requests and (
-                sum(len(entry.text) for entry in sections.tail)
-                < self._execution.maintenance_idle_min_tail_chars
-                or not sections.tail
-            ):
-                return None
-            due_at = OccurredAt(settled_at + self._execution.maintenance_idle_seconds)
-            if now < due_at:
-                return due_at
-        identity = idle_maintenance_inference_id(context_id, wake)
-        if state.code_runs.inference_admission(identity) is not None:
-            return None
-        try:
-            await self._configurations.require_context_access_held(context_id)
-            await self._admit_wake(state, wake, now, idle_maintenance=True)
-        except ContextAccessDenied:
-            return None
-        return None
 
     @staticmethod
     def _directory_occurrence(state: ContextState) -> OccurredAt:

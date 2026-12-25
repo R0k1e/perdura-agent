@@ -4,11 +4,23 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.abi.context import ContextLifecycle
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    InferenceContextFull,
+    InferencePhase,
+)
 from perdura.kernel.context.context_sections import ContextSegment
-from perdura.kernel.context.rows import INFERENCE, SECTION_ENTRY, context_of, latest
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    INFERENCE,
+    INPUT,
+    SECTION_ENTRY,
+    context_of,
+    latest,
+)
 from perdura.kernel.context.section_rows import sections_head
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -56,9 +68,52 @@ def idle_maintenance(
     return None if rows.get(INFERENCE, str(ran)) is not None else due
 
 
+def maintenance_to_start(
+    rows: RowReader, *, idle_seconds: float, min_tail_chars: int
+) -> IdleMaintenance | None:
+    """The Maintenance to run now or later, None while something else runs.
+
+    Code still running delays it, unless the work of an Inference that ran
+    full waits for this Maintenance.
+    """
+
+    context = context_of(rows)
+    if (
+        context.lifecycle is not ContextLifecycle.OPEN
+        or context.paused
+        or rows.page(INFERENCE, RowPage(lookup=("live", "1"), limit=1))
+        or (rows.page(CODE_RUN, RowPage(limit=1)) and not work_waits(rows))
+    ):
+        return None
+    return idle_maintenance(
+        rows, idle_seconds=idle_seconds, min_tail_chars=min_tail_chars
+    )
+
+
+def work_waits(rows: RowReader) -> bool:
+    """Whether the work of a full Inference goes on only after its Maintenance.
+
+    Maintenance answers the request that Inference made or, failing, drops it;
+    the work goes on either way.
+    """
+
+    requested = {request.request_id for request in sections_head(rows).requests}
+    return any(
+        InferenceContextFull.model_validate(entry.body).maintenance_request_id
+        in requested
+        for entry in rows.where(INPUT, "unclaimed", "1")
+        if entry.name == INFERENCE_CONTEXT_FULL
+    )
+
+
 def _tail_holds(rows: RowReader, chars: int) -> bool:
     tail = rows.where(SECTION_ENTRY, "segment", ContextSegment.TAIL.value)
     return bool(tail) and sum(len(row.entry.text) for row in tail) >= chars
 
 
-__all__ = ["IdleMaintenance", "idle_maintenance"]
+__all__ = [
+    "IdleMaintenance",
+    "idle_maintenance",
+    "maintenance_to_start",
+    "work_waits",
+]

@@ -5,15 +5,12 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.conversation_rows import (
-    AGENT,
     CONVERSATION_ROWS,
-    agent_endpoint,
-    channel_rows,
     code_call,
-    endpoint_row,
     post,
     running_code,
 )
+from helpers.inbox_entries import inbox_entry
 from helpers.row_commands import commit
 from helpers.work_rows import queued_inference, subscribes, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
@@ -25,7 +22,6 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import FireOrdinal
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.message_commands import (
@@ -33,13 +29,9 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
-from perdura.kernel.communication.models import MessageAddressing
-from perdura.kernel.communication.shared_channels import (
-    delegated_reply_command_id,
-    newest_shared_messages,
-    was_handed,
-)
 from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    InferenceContextFull,
     InferenceLifecycle,
     InferencePhase,
 )
@@ -55,7 +47,10 @@ from perdura.kernel.context.delegation_records import (
     DelegationRecord,
 )
 from perdura.kernel.context.idle_rows import work_at_hand
-from perdura.kernel.context.maintenance_rows import idle_maintenance
+from perdura.kernel.context.maintenance_rows import (
+    idle_maintenance,
+    maintenance_to_start,
+)
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -65,12 +60,10 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -321,47 +314,49 @@ async def test_idle_maintenance_waits_for_its_rest_and_runs_once(
     await store.log.close()
 
 
-async def test_the_newest_shared_message_says_what_a_receiver_is_owed(
+async def test_maintenance_waits_for_code_unless_work_waits_for_it(
     tmp_path: Path,
 ) -> None:
-    shared = ChannelId("shared")
+    asked = MessageId("asked")
+    urgent = MaintenanceRequest(
+        request_id=asked, reason="Full", at=OccurredAt(6.0), urgent=True
+    )
     store = await _open(
         tmp_path,
-        *CONVERSATION_ROWS,
-        endpoint_row(agent_endpoint(_OTHER)),
-        *channel_rows(shared, AGENT, context_endpoint_id(_OTHER)),
+        _ended("first"),
+        ContextSectionsHead(seeded=True, requests=(urgent,)),
     )
-    assert await store.read(newest_shared_messages) == ()
-    await _posts(
-        store,
-        post("private", sender=AGENT),
-        post("first", sender=AGENT, channel_id=shared),
-        post("second", sender=AGENT, channel_id=shared, at=3.0),
-        post(
-            "noise",
-            sender=AGENT,
-            channel_id=shared,
-            at=4.0,
-            addressing=MessageAddressing.AMBIENT,
-        ),
-    )
-    newest = await store.read(newest_shared_messages)
-    assert newest == ((_OTHER, MessageId("second")),)
 
-    async def handed(message_id: str) -> bool:
+    async def due() -> object:
         return await store.read(
-            lambda rows: was_handed(rows, _OTHER, MessageId(message_id))
+            lambda rows: maintenance_to_start(rows, idle_seconds=60, min_tail_chars=1)
         )
 
-    # This Context as the receiver: a copy, its own task, a reply it shows.
-    assert await handed("second")
-    assert not await handed("asked")
-    await store.step(lambda tx: tx.put(_delegation()))
-    assert await handed("asked")
-    assert not await handed("reply")
-    shown = derive_message_id(
-        delegated_reply_command_id(_OTHER, MessageId("reply"), CONTEXT), 0
+    assert await due() == (asked, OccurredAt(6.0))
+    code = running_code("one")[0]
+    await store.step(lambda tx: tx.put(code))
+    assert await due() is None
+    full = InferenceContextFull(
+        context_id=CONTEXT,
+        inference_origin=_ended("first").origin,
+        input_message_id=MessageId("input"),
+        progress_chain="inference:first",
+        maintenance_request_id=asked,
+        reason="Full",
     )
-    await _posts(store, post(str(shown), sender=AGENT))
-    assert await handed("reply")
+    entry = inbox_entry(
+        MessageId("full"), source_context_id=CONTEXT, name=INFERENCE_CONTEXT_FULL
+    )
+    waits = entry.model_copy(
+        update={
+            "frame": entry.frame.model_copy(
+                update={"payload": full.model_dump(mode="json")}
+            )
+        }
+    )
+    await store.step(lambda tx: tx.put(waits))
+    assert await due() == (asked, OccurredAt(6.0))
+    # Neither a paused Context nor one with a live Inference starts any.
+    await store.step(lambda tx: tx.put(queued_inference("second")))
+    assert await due() is None
     await store.log.close()
