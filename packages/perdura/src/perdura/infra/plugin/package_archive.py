@@ -83,6 +83,7 @@ from perdura.infra.plugin.draft import (
     task_package_root,
 )
 from perdura.infra.plugin.validation_rules import (
+    check_layout,
     check_plugin_dependencies,
     check_python_dependencies,
 )
@@ -793,6 +794,7 @@ class CanonicalPluginArchiveAdapter:
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         workspace_authored: bool = False,
+        run_package_code: bool = True,
     ) -> tuple[Violation, ...]:
         validator = self._validate_declarations
         if validator is None:
@@ -805,6 +807,7 @@ class CanonicalPluginArchiveAdapter:
             scratch=self._scratch,
             validate_declarations=validator,
             workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
         )
 
     def read_dashboard_asset(
@@ -1174,6 +1177,7 @@ def validate_plugin_source(
     scratch: ProcessScratch,
     validate_declarations: PluginDeclarationValidator,
     workspace_authored: bool = False,
+    run_package_code: bool = True,
 ) -> tuple[Violation, ...]:
     """Combine digest-owned declaration shape with current dependency checks.
 
@@ -1182,7 +1186,8 @@ def validate_plugin_source(
     after any death) so the validator can locate its manifest and entrypoint
     module on disk. The declaration producer uses the admission child when a
     document is missing. Dependency availability is evaluated on every request,
-    including a request that reuses the stored declaration document.
+    including a request that reuses the stored declaration document. Without
+    `run_package_code` no child starts and the manifest and layout are checked.
     """
     canonical = _canonical_package(package)
     contents = read_plugin_package_contents(
@@ -1205,12 +1210,17 @@ def validate_plugin_source(
             target = plugin_dir.joinpath(*relative.split("/"))
             make_directories(target.parent)
             target.write_bytes(content)
+        validation = ValidationTarget(
+            plugin_dir=plugin_dir, available_plugins=available_plugins
+        )
+        if not run_package_code:
+            return (
+                *canonical.admission_warnings,
+                *check_layout(manifest, validation),
+                *dependency_violations,
+            )
         result = validate_declarations(
-            ValidationTarget(
-                plugin_dir=plugin_dir,
-                available_plugins=available_plugins,
-            ),
-            content_digest=canonical.content_digest,
+            validation, content_digest=canonical.content_digest
         )
         if result.declarations is not None and result.declarations.ui:
             return (

@@ -345,6 +345,9 @@ class TaskNetworkGateway:
             ),
             kind=ManagedProcessKind.NETWORK_GATEWAY,
             env=self._gateway_process_environment(),
+            # Never written: the gateway ends when this channel closes, and it
+            # closes with this Host however the Host ends.
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             registry=process_registry,

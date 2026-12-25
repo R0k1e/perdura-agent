@@ -25,6 +25,7 @@ from perdura.app.application_boundary import (
     UnavailableBoundaryError,
     ValidationBoundaryError,
 )
+from perdura.app.mcp_oauth_protocol import MCP_OAUTH_CALLBACK_PATH
 from perdura.contracts.public.problem import (
     PlaneSaturationDetail,
     RemoteProblemBudget,
@@ -148,8 +149,7 @@ def http_plane_for_path(path: str) -> HttpPlane | None:
     if _matches_path_prefix(path, "/bridge/v1"):
         return HttpPlane.BRIDGE
     if (
-        path == "/health"
-        or path == "/"
+        path in {"/health", "/", MCP_OAUTH_CALLBACK_PATH}
         or _matches_path_prefix(path, "/host")
         or _matches_path_prefix(path, "/dashboard")
     ):

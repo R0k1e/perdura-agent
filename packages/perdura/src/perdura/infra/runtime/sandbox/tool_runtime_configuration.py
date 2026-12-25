@@ -33,6 +33,7 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import AppPortOperationOrigin
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.plugin.network_permission import OngoingOperationEgressPort
 from perdura.abi.plugin.shell_runtime import (
     AgentShellLaunchOwner,
     ShellCommandOutcomeUnknown,
@@ -295,6 +296,12 @@ async def open_one_shot_shell_process(
     )
     try:
         namespaces.begin_network_invocation(operation_id)
+        # The command runs on after its call has returned: while the code that
+        # started it is live, its traffic asks through its own Operation.
+        if isinstance(network_egress, OngoingOperationEgressPort):
+            network_egress = network_egress.for_operation(operation_id)
+        if network_egress is not None:
+            namespaces.refresh_network_egress(network_egress)
     except BaseException:
         namespaces.close_network_invocation(operation_id)
         await namespaces.aclose()

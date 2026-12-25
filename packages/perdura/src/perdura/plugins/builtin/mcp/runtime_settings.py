@@ -464,11 +464,8 @@ def _fill_ownerless_server(
         description=server.description,
         url=server.url,
         headers={
-            key: _resolve_value(
-                value,
-                secret_resolver,
-                sink="mcp.connect.headers",
-                used_credentials=used_credentials,
+            key: _resolve_configured_header(
+                key, value, secret_resolver, used_credentials=used_credentials
             )
             for key, value in server.headers.items()
         },
@@ -605,6 +602,30 @@ def _resolve_value(
     if used_credentials is not None:
         used_credentials.extend(filled.credentials)
     return filled.value
+
+
+def _resolve_configured_header(
+    name: str,
+    value: MCPConfigValue,
+    secret_resolver: SecretResolverPort | None,
+    *,
+    used_credentials: list[str] | None = None,
+) -> str:
+    """A stored token without a scheme, as a sign-in leaves it, is a Bearer token."""
+
+    resolved = _resolve_value(
+        value,
+        secret_resolver,
+        sink="mcp.connect.headers",
+        used_credentials=used_credentials,
+    )
+    if (
+        isinstance(value, OpaqueSecretRef)
+        and name.casefold() == "authorization"
+        and len(resolved.split()) == 1
+    ):
+        return f"Bearer {resolved.strip()}"
+    return resolved
 
 
 def _resolve_package_header(

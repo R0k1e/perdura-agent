@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from perdura.abi.plugin.host_cli import HostCliExecutorPort
     from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
     from perdura.abi.plugin.implementation import PluginImplementationResolver
+    from perdura.abi.plugin.mcp_oauth import McpSignIn
     from perdura.abi.plugin.ownership import PluginInstanceKey
     from perdura.abi.plugin.package_runtime import PackageCommandPort
     from perdura.abi.plugin.security import ContextSecretResolverFactory
@@ -122,6 +123,11 @@ class PluginRuntimeContext(Protocol):
         this, so the reference means the same value in every module. None
         when the composition root bound no secret authority.
         """
+        ...
+
+    @property
+    def mcp_sign_in(self) -> McpSignIn | None:
+        """Renews the token of an MCP server that an operator signed in to."""
         ...
 
     @property

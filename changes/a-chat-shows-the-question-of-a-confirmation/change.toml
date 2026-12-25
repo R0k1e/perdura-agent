@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-chat-shows-the-question-of-a-confirmation"
+
+[change.source]
+kind = "human_direction"
+summary = "The feature proof of 2026-12-25 found that a confirmation asked in a chat shows its body and buttons but not its question."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The defects that the feature proof found are fixed before the core is replaced, each with the test that shows it."
+
+[change.contract]
+version = 1
+approved_base = "87cfda9deba430ed49aa0b0545ca33c55ca151a7" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A confirmation asked in a chat states its question, followed by its body when it has one."
+acceptance = ["Telegram and Feishu show the question of a confirmation beside its Yes and No."]
+
+[change.contract.autonomy]
+allowed = ["Change how a confirmation is rendered for a chat", "Change its tests"]
+requires_confirmation = ["A change of the public interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Put the question into the text that every chat app shows."

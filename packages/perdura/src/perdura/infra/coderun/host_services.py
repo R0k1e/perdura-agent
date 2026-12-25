@@ -151,6 +151,7 @@ class CodeHostServices:
                 configurations=self.configurations,
                 operations=im,
                 secret_backend=self.secret_backend,
+                dashboard_base_url=self.bootstrap.public_base_url,
             ),
             context_messages=self.authorities.operations,
             contexts=self.contexts,

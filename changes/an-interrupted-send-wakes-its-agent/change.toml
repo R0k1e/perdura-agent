@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-interrupted-send-wakes-its-agent"
+
+[change.source]
+kind = "agent_direction"
+summary = "After a Host is killed during an attachment send, the test of the restart waits for one inference more than the product runs. Interrupted code answers the open inference that submitted it since the repair of extra inferences after a restart, and the test still expects a second wake."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed to find whether the work that a kill interrupted reaches the Agent, and to repair the product or the test accordingly. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7b20e16cd6424c82ec817369f0330167fedf7d60" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The restart test proves that the Agent reads how its interrupted send ended."
+acceptance = ["The recovered inference reads that the Host stopped while its code ran.", "The delivery still succeeds exactly once and the code does not run again.", "No further inference is expected for the same fact."]
+
+[change.contract.autonomy]
+allowed = ["Change the script and the assertions of the restart test"]
+requires_confirmation = ["Any change of when a settlement wakes an Agent"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Remove the second wake from the script and assert the request that carries the interruption."

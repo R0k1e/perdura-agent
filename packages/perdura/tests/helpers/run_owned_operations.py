@@ -83,7 +83,7 @@ class UnexpectedRunOwnedOperations:
 
         return ()
 
-    def secret_replacements(
+    async def secret_replacements(
         self,
         arguments: JsonObject,
     ) -> tuple[tuple[str, str], ...]:

@@ -88,7 +88,7 @@ it("shows the empty state when the Agent has no rules", async () => {
 it("shows a paused function subscription with why it paused", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   rules.items = [
-    { ...rule("check", "paused"), name: "Vault check", action: { name: "check_vault", code: "async def check_vault(event):\n    pass" }, pause_reason: "no_progress" },
+    { ...rule("check", "paused"), name: "Vault check", action: { name: "check_vault", code: "async def check_vault(event):\n    pass" }, pause_reason: "consecutive_failures", pause_error: "ValueError: no vault" },
     { ...rule("digest", "active"), name: "Digest" },
   ];
   const container = document.createElement("div"); const root = createRoot(container);
@@ -97,8 +97,9 @@ it("shows a paused function subscription with why it paused", async () => {
   expect(rows.map(row => row.dataset.eventId)).toEqual(["digest", "check"]);
   const paused = rows[1]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
   expect(paused).toContain(t("events.subscriptionStatus.paused"));
-  expect(paused).toContain(t("events.pauseReason.no_progress"));
+  expect(paused).toContain(t("events.pauseReason.consecutive_failures"));
+  expect(paused).toContain("ValueError: no vault");
   const active = rows[0]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
-  expect(active).not.toContain(t("events.pauseReason.no_progress"));
+  expect(active).not.toContain(t("events.pauseReason.consecutive_failures"));
   await act(async () => root.unmount());
 });

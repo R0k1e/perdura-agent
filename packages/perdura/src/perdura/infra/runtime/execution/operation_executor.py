@@ -638,12 +638,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             return run.configuration
         return (await queries.run_with_configuration(run)).configuration
 
-    def _resident_configuration(
+    async def _prepared_configuration(
         self, configurations: ContextRuntimeQueries
     ) -> ResolvedContext:
-        if self.origin_run_id is not None:
-            return run_by_id(self.snapshot(), self.origin_run_id).configuration
-        return configurations.resident_configuration(self.context_id)
+        """What this call reads its registrations under, with its view built."""
+
+        if self.origin_run_id is None:
+            return await configurations.prepared_resident(self.context_id)
+        configuration = run_by_id(self.snapshot(), self.origin_run_id).configuration
+        await configurations.prepare_configuration(configuration)
+        return configuration
 
     @property
     def caller(self) -> ContextCaller:
@@ -752,7 +756,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             operation.request,
             SyscallName(name),
             arguments,
-            secret_parameters=self._secret_parameters(name),
+            secret_parameters=await self._secret_parameters(name),
             repository=FilesystemPythonValueRepository(
                 context_store_root(self.instance_root, self.context_id)
             ),
@@ -802,23 +806,23 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def command_id(self, operation: str) -> CommandId:
         return CommandId(f"syscall:{self.operation_id}:{operation}")
 
-    def _secret_parameters(self, name: str) -> tuple[str, ...]:
+    async def _secret_parameters(self, name: str) -> tuple[str, ...]:
         configurations = self.services.configurations
         if configurations is None:
             return ()
-        configuration = self._resident_configuration(configurations)
+        configuration = await self._prepared_configuration(configurations)
         return configurations.runtime_for(
             configuration
         ).registry.resolve_syscall_secret_parameters(name)
 
-    def secret_replacements(
+    async def secret_replacements(
         self,
         arguments: JsonObject,
     ) -> tuple[tuple[str, str], ...]:
         source = self._source(self.snapshot())
         return secret_argument_replacements(
             arguments,
-            self._secret_parameters(str(source.request.name)),
+            await self._secret_parameters(str(source.request.name)),
         )
 
     async def run(self, operation: RunOperation, arguments: JsonObject) -> JsonValue:
@@ -1364,7 +1368,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             source.request,
             SyscallName(ChannelOperation.SEND.value),
             arguments,
-            secret_parameters=self._secret_parameters(ChannelOperation.SEND.value),
+            secret_parameters=await self._secret_parameters(
+                ChannelOperation.SEND.value
+            ),
             repository=FilesystemPythonValueRepository(
                 context_store_root(self.instance_root, self.context_id)
             ),
@@ -2126,7 +2132,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise RuntimeError("Search requires current configuration")
         lineage = await queries.lineage_for_held(state)
         admission = self._search_admission_held(
-            queries.resolve_lineage(lineage), lineage
+            await queries.prepared_lineage(lineage), lineage
         )
         if (
             not isinstance(admission, ConfiguredSearchAdmission)
@@ -2159,7 +2165,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise RuntimeError("Search requires current configuration")
             lineage = await queries.lineage_for_held(state)
             actual = self._search_admission_held(
-                queries.resolve_lineage(lineage), lineage
+                await queries.prepared_lineage(lineage), lineage
             )
             if actual != admission:
                 raise ContextAccessDenied(
@@ -2258,7 +2264,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         lineage = await queries.lineage_for_held(state)
         try:
             actual = self._search_admission_held(
-                queries.resolve_lineage(lineage), lineage
+                await queries.prepared_lineage(lineage), lineage
             )
         except (PermissionError, SecretNotBoundError, WebSearchNotConfigured):
             raise PermissionUnavailableError(
@@ -2327,7 +2333,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             (read,), ownership=(read,), reason="Read the actual selected model service"
         )
         lineage = await queries.lineage_for_held(state)
-        configuration = queries.resolve_lineage(lineage)
+        configuration = await queries.prepared_lineage(lineage)
         if self._configured_search_service_held(configuration, lineage) is not None:
             raise PermissionError(
                 "An explicitly selected keyed service cannot fall back"
@@ -2361,7 +2367,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         if (
             self._provider_search_selection_held(
-                queries.resolve_lineage(lineage), lineage
+                await queries.prepared_lineage(lineage), lineage
             )
             != actual
         ):
@@ -2400,7 +2406,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     )
                 current_state = await self.contexts.snapshot(self.context_id)
                 current_lineage = await queries.lineage_for_held(current_state)
-                current = queries.resolve_lineage(current_lineage)
+                current = await queries.prepared_lineage(current_lineage)
                 if (
                     self._provider_search_selection_held(current, current_lineage)
                     != actual
@@ -2528,7 +2534,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise RuntimeError("Search preparation requires current configuration")
         lineage = await queries.lineage_for_held(state)
         selected = self._configured_search_service_held(
-            queries.resolve_lineage(lineage), lineage
+            await queries.prepared_lineage(lineage), lineage
         )
         if selected is None or selected.provider != provider:
             raise PermissionError(
@@ -2566,7 +2572,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 "Messaging preparation requires current configuration metadata"
             )
         lineage = await queries.lineage_for_held(state)
-        configuration = queries.resolve_lineage(lineage)
+        configuration = await queries.prepared_lineage(lineage)
         inheritance_units = queries.runtime_for(
             configuration
         ).registry.plugin_config_inheritance_units(account.platform)
@@ -2607,7 +2613,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         configurations = self.services.configurations
         if configurations is None:
             return None
-        configuration = self._resident_configuration(configurations)
+        configuration = await self._prepared_configuration(configurations)
         inputs = configurations.runtime_for(
             configuration
         ).registry.resolve_tool_secret_inputs(tool_name)
@@ -2682,7 +2688,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 "Host secret use requires its canonical configuration reader"
             )
         lineage = await queries.lineage_for_held(state)
-        configuration = queries.resolve_lineage(lineage)
+        configuration = await queries.prepared_lineage(lineage)
         inheritance_units = (
             ()
             if request.account is None

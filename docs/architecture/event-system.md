@@ -123,22 +123,29 @@ For those, an entry modified since the registration Message's time, with the
 registration clock slack declared in `infra/runtime/event_source_binding.py`,
 fires once: `created`, or `modified` when the subscription asks only for that,
 because the one reading cannot tell them apart. So a file written while the Host
-was down wakes a subscription that had not fired, an older file never fires it,
-and a subscription that already fired is not fired again by a restart.
+was down wakes a subscription that had not fired, and an older file never fires
+it.
 
 The API answers before each Context's observers have started, one Context after
-another, and no start waits for a watch. A first reading, compared or census,
-therefore also fires every active subscription the binding found for each entry
-that changed since the Host opened. The entry's change time (`st_ctime_ns`)
-decides that, because a file moved in keeps its modification time; a change of
-an entry's permissions or attributes alone in that interval fires it too. An
-interval begins when the Host composes its bindings, before it answers. When the
-Context's observers fail and the supervisor replaces their lifetime while the
-Host runs, it begins when the failed binding stopped, and for a Context reopened
-from the archive no earlier than the reopening. No interval is stored.
+another, no start waits for a watch, and a Host can be killed before it told an
+Agent of a file it had not read yet. So a binding stores, in
+`runtime-state/files-read` of the Context's store, up to when its files were read and told:
+the start of its last comparison and, for what only a census reads, up to five
+minutes before it, since a notification can still be on its way, or its own end
+when it stops in order. It stores them only while nothing is waiting: no file
+settles, no change is being told, and every wildcard's folders were read. A first
+reading, compared or census, then also fires every active subscription the
+binding found for each entry changed since that time, whether the last Host ran
+or none did. The entry's change time (`st_ctime_ns`) decides that, because a file
+moved in keeps its modification time; a change of an entry's permissions or
+attributes alone in that interval fires it too. A path the log shows as fired
+for the subscription is told again only as `modified`, for content written since
+that fire, so a stored time that is too old repeats nothing. Without the file, as
+after an update from a version that stored none, the interval begins when the
+Host composes its bindings. It begins no earlier than the subscription's
+registration, and for a Context reopened from the archive than the reopening.
 
-No reading survives a restart, so a change made while the Host was down is not
-seen by a subscription that had already fired, an entry deleted before the first
+No reading survives a restart, so an entry deleted before the first
 look fires nothing, and an entry an unfired subscription did not ask about when
 it was written can fire it once after a restart. The same module declares
 `COMPARED_DIRECTORY_ENTRY_LIMIT`; a directory exceeding it is not compared while
@@ -180,10 +187,15 @@ and the census both report fires once. Nothing is timed or polled. On Linux, the
 watcher's own inotify watches already come from the kernel and each directory is
 armed before it is listed, so no kqueue notification is held.
 
-The notification census shares the Host's event loop, and every entry it reads
-is decided by the full file policy, so it reads one directory per acquisition
-of the source, a large directory one page of entries per acquisition, and
-yields the loop between them; no authority is held across a yield. Each page is
+The comparison and the notification census acquire a directory once for one look:
+its route, lease, storage boundary and the current file policy are checked on the
+event loop, a worker thread reads the entries beneath the held directory, and the
+acquisition is checked again after the last. The directory's decision holds for
+its entries, because only a protected path or a storage boundary refuses a file
+read. An entry that is or leads to either, or to another source, and every link
+is acquired and decided on its own. The census reads for at most
+`_PAGE_SECONDS` under one acquisition, so admission waits no longer than that,
+and no authority is held between two pages. Each page is
 bracketed by its directory's acquisition, a failed closing check discards that
 directory's whole listing, and a directory replaced between its pages is listed
 again. A census reads only what its trigger names and keeps the last census's
@@ -342,10 +354,25 @@ outstanding occurrences.
 
 A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other
-CodeRun. The
-consecutive no-progress ceiling, counted per subscription, pauses a
-subscription whose action keeps settling without progress and tells the person
-the source, the count and the latest error. One occurrence can wait while an
+CodeRun.
+
+A subscription pauses after as many failed firings in a row as the no-progress
+ceiling allows (`runtime.execution.max_code_runs_without_progress`, five by
+default). A firing that could not start counts as failed. A successful firing
+resets the count, whatever it printed: a watch that finds nothing for days does
+its work. An orderly stop of the Host, an update included, ends a firing and its
+commands itself: the Agent reads that it was interrupted and what it had
+started, the count stays as it is, and the next firing runs at its time. A
+firing that a lost process or a killed Host interrupted is judged by the calls it
+recorded. If one that may change something was started and has no
+known end, the outcome is unknown and the subscription pauses at once, because
+the next firing could repeat an effect nobody has checked. Otherwise the firing
+counts as failed, and the next one runs at its time. A cancelled
+firing changes nothing. The settlement that pauses wakes the Agent whatever
+`notify` says and names the subscription and the count; the Dashboard shows the
+reason and the error beside the subscription. Resuming starts a new count.
+
+One occurrence can wait while an
 action CodeRun runs. The Context's CodeRun records keep each action
 settlement.
 

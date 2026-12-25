@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/mcp/oauth/callback"
+MCP_OAUTH_CALLBACK_PATH = "/mcp/oauth/callback"
 _AUTH_PARAM_PATTERN = re.compile(
     r"(?P<name>[A-Za-z][A-Za-z0-9_-]*)=(?:\"(?P<quoted>[^\"]*)\"|(?P<plain>[^,\s]+))"
 )
@@ -251,8 +251,12 @@ def parse_token_response(payload: Mapping[str, object]) -> OAuthTokenSet:
     refresh_token = payload.get("refresh_token")
     expires_in = payload.get("expires_in")
     scope = payload.get("scope", ())
-    if not isinstance(token_type, str):
-        raise ValueError("MCP OAuth token response token_type must be text")
+    # RFC 6749 compares the token type without regard to case.
+    if (
+        not isinstance(token_type, str)
+        or token_type.casefold() != OAuthTokenType.BEARER.value.casefold()
+    ):
+        raise ValueError("MCP OAuth token response token_type must be Bearer")
     if refresh_token is not None and not isinstance(refresh_token, str):
         raise ValueError("MCP OAuth token response refresh_token must be text")
     if expires_in is not None and not isinstance(expires_in, int):
@@ -268,7 +272,7 @@ def parse_token_response(payload: Mapping[str, object]) -> OAuthTokenSet:
     return OAuthTokenSet(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type=token_type,
+        token_type=OAuthTokenType.BEARER,
         expires_in=expires_in,
         scope=union_scopes(scopes),
     )
@@ -397,7 +401,7 @@ def build_authorization_request(
     state: str,
     code_challenge: str,
     scopes: tuple[str, ...],
-    redirect_uri: str = DEFAULT_REDIRECT_URI,
+    redirect_uri: str,
 ) -> AuthorizationRequest:
     normalized_scopes = union_scopes(scopes)
     _require_nonempty("resource", resource)
@@ -434,7 +438,7 @@ def build_token_request(
     resource: str,
     code: str,
     code_verifier: str,
-    redirect_uri: str = DEFAULT_REDIRECT_URI,
+    redirect_uri: str,
 ) -> TokenRequest:
     for name, value in (
         ("resource", resource),
@@ -506,7 +510,7 @@ def _require_nonempty(name: str, value: str) -> str:
 
 
 __all__ = [
-    "DEFAULT_REDIRECT_URI",
+    "MCP_OAUTH_CALLBACK_PATH",
     "AuthorizationRequest",
     "AuthorizationServerMetadata",
     "ClientRegistration",

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-watched-folder-is-read-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: a watched folder with many files does not stop the Host from answering."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized reading a watched folder without holding the Host's event loop for each of its files, and telling an Agent once of a file that a killed Host had not read."
+
+[change.contract]
+version = 1
+approved_base = "cd6dbeea9d126c6bbdef83011fc1fd4e7f921a26" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A look at a watched folder holds the folder once and reads its entries on a worker thread."
+acceptance = ["The folder is acquired and decided under the current permissions at each look, and proven again after its entries are read.", "An entry is decided on its own when a protected path, a storage boundary or another source lies inside the folder.", "A watch sees and refuses the same entries as before, and a removed grant ends it at the next look.", "Reading 100, 1,000 and 5,000 entries is measured before and after, in processor time and in the longest hold of the event loop."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A file written before a Host was killed, and not told by it, reaches its Agent once from the next Host."
+acceptance = ["A subscription that fired before is told of a file the killed Host had not read or was still waiting to settle.", "A file the log shows as told is not told again, unless its content changed since.", "A file written while no Host ran is told in the same way."]
+
+[change.contract.autonomy]
+allowed = ["Choose how many entries one look reads"]
+requires_confirmation = ["Showing a watch an entry that the permissions refuse"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the entries of the comparison, the census and the kernel notifications through one held folder."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Store up to when a Context's files were read and told, and owe what changed since, checked against the fires in the log."

@@ -78,6 +78,23 @@ reference and never the value; a delivery payload is masked for the exact
 credential before it is committed.
 
 MCP OAuth access and refresh tokens use the same owner-scoped secret backend.
+The access token is a secret of the Personal Context, so an Agent resolves it by
+the ordinary lineage rule: every workspace inherits it with the Instance's MCP
+configuration, and one that disables its name does not have it. The refresh
+token and the newest access token stay Instance secrets, which only the Host
+uses. A renewal therefore changes no Context and ends no session: the secret an
+Agent inherits says that it may use the sign-in, and the transport asks the Host
+for the newest token of that sign-in before it sends one.
+
+The Host renews a sign-in on its own: shortly before the lifetime that the
+authorization server stated ends, and when the MCP server answers 401. One
+refresh runs at a time for each server; callers that hold the same old token
+share its result. A request that got a 401 did nothing, so the transport sends
+it once more with the new token, after proving the Context's permission again.
+Only a Context that still inherits the secret receives the newest token. A refused
+refresh token ends the grant, and the error names the sign-in in Dashboard
+Plugins; an authorization server that does not answer leaves the grant as it is.
+
 The grant record and MCP configuration retain only generated
 `OpaqueSecretRef` names; token plaintext is never a Plugin config value,
 MessageLog field, Dashboard response, prompt input, URL, or query parameter.
@@ -101,7 +118,9 @@ no credential to lose, so its own answer decides. Stdio does not enter this
 OAuth gate. The header is produced only by the builtin
 `tool-mcp` credential resolver from the opaque reference: package OAuth values
 are stored as token plaintext in the secret backend and are materialized once
-as `Bearer <token>` at the HTTP header boundary. Discovery candidates contain
+as `Bearer <token>` at the HTTP header boundary. A configured server's
+`Authorization` reference resolves the same way when the stored value names no
+scheme. Discovery candidates contain
 neither vendor credentials nor vendor config secrets. OAuth does not resolve
 or store a second copy of the secret.
 

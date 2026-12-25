@@ -95,7 +95,9 @@ export const zhCNEvents = {
     "cancelled": "已停止"
   },
   "pauseReason": {
-    "no_progress": "多次运行没有进展，已暂停"
+    "consecutive_failures": "连续多次运行失败，已暂停",
+    "outcome_unknown": "上次运行结果未知，已暂停",
+    "withError": "{reason}：{error}"
   },
   "timeline": {
     "ruleSummary": "{source}：{sourceDetail} → {action}：{actionDetail}"

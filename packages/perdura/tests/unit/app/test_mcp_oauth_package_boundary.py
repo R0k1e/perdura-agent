@@ -31,6 +31,7 @@ from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
     build_canonical_plugin_package,
 )
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     MessageId,
     PluginContentDigest,
@@ -38,6 +39,8 @@ from perdura.primitive.identities import (
     PluginVersion,
     ResourceId,
 )
+
+_HOST = "http://127.0.0.1:8420"
 
 
 class _Runtime:
@@ -68,8 +71,9 @@ class _PackagePort:
         runtime: object,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: object,
     ) -> None:
-        del runtime
+        del runtime, idempotency_key
         self.bound.append((descriptor.connect_id, reference))
 
 
@@ -90,14 +94,24 @@ class _OwnerlessPort:
         runtime: object,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: object,
     ) -> None:
-        del runtime, descriptor, reference
+        del runtime, descriptor, reference, idempotency_key
 
 
 class _Secrets:
     def __init__(self) -> None:
         self.writes: list[tuple[str, str]] = []
         self.values: dict[str, str] = {}
+        self.commands: list[object] = []
+
+    async def store(self, name: str, value: str, command_id: object) -> None:
+        self.commands.append(command_id)
+        self.writes.append((name, value))
+        self.values[name] = value
+
+    async def holds(self, name: str) -> bool:
+        return name in self.values
 
     async def write_instance_secret(
         self,
@@ -315,7 +329,9 @@ def _service(
         state_store=state,
         resolver=resolver,
         secrets=secrets,
+        access_tokens=secrets,
         client_factory=lambda: AsyncClient(transport=_transport(_metadata)),
+        clock=lambda: 100.0,
     )
 
 
@@ -332,12 +348,14 @@ async def test_qualified_id_uses_package_port_and_binds_only_opaque_credential(
         "linear/cloud",
         scopes=("issues:read",),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
     result = await service.callback(
         _Runtime(),
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
 
     assert result.status == "authorized"
@@ -359,6 +377,7 @@ async def test_ownerless_config_cannot_satisfy_qualified_package_identity(
             "tool-mcp/cloud",
             scopes=(),
             client=ClientRegistration(client_id="client"),
+            host_url=_HOST,
         )
 
 
@@ -374,12 +393,14 @@ async def test_restart_reuses_the_stored_grant(
         "linear/cloud",
         scopes=(),
         client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
     )
     await service.callback(
         _Runtime(),
         state=_state(start.authorization_url),
         code="authorization-code",
         issuer="https://issuer.example.test",
+        host_url=_HOST,
     )
 
     reopened_state = JsonFileMcpOAuthStateStore(
@@ -392,7 +413,9 @@ async def test_restart_reuses_the_stored_grant(
             package=PackageMcpOAuthServerResolver(port),
         ),
         secrets=secrets,
+        access_tokens=secrets,
         client_factory=lambda: AsyncClient(transport=_transport(_metadata)),
+        clock=lambda: 100.0,
     )
 
     restored = await restarted.status(_Runtime(), "linear/cloud")
@@ -441,6 +464,7 @@ async def test_installed_package_adapter_reads_declaration_and_preserves_credent
         runtime,
         descriptor,
         OpaqueSecretRef(name="mcp.oauth.linear.access"),
+        IdempotencyKey("bind-linear"),
     )
 
     assert descriptor.plugin_name == "linear"

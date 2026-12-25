@@ -16,7 +16,10 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 
-from perdura.abi.execution.network import NetworkDestinationRequirement
+from perdura.abi.execution.network import (
+    NetworkDestinationRequirement,
+    NetworkEgressPort,
+)
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
@@ -154,10 +157,26 @@ class TaskSessionNamespaces:
         proxy = self.http_egress_proxy
         return proxy is not None and proxy.ledger.has_open_invocation()
 
-    def refresh_network_egress(self, authority: TaskEgressAuthority) -> None:
+    def refresh_network_egress(self, authority: NetworkEgressPort) -> None:
         router = self.egress_router
-        if router is not None:
-            router.refresh_task_authority(authority)
+        if router is None:
+            return
+        # The traffic of a command that outlives the call which started it is
+        # its own: it keeps the Context's current network permission for as long
+        # as any invocation in these namespaces still runs, whichever call or
+        # command came last.
+        route = (
+            authority.live_or_resource_background(self.has_open_network_invocation)
+            if isinstance(authority, TaskEgressAuthority)
+            else authority
+        )
+        if not isinstance(route, TaskEgressAuthority):
+            raise TypeError(
+                "task_session_namespaces.py:TaskSessionNamespaces."
+                "refresh_network_egress: expected TaskEgressAuthority; "
+                f"actual={type(route).__qualname__}"
+            )
+        router.refresh_task_authority(route)
 
     def close_network_invocation(
         self, operation_id: str

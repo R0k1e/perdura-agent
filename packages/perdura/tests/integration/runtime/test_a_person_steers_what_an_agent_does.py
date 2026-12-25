@@ -8,15 +8,22 @@ renames a conversation and reads the Agent's memory.
 from __future__ import annotations
 
 import json
+from multiprocessing.connection import Connection
 from pathlib import Path
 from time import time
 
+import anyio
 import pytest
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from loguru import logger
+from perdura.abi.execution.syscall import OperationPhase
+from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextId, IdempotencyKey
 from returns.pipeline import is_successful
 
@@ -56,10 +63,37 @@ await events.subscribe(source=events.source.timer.every(3600), name="hourly")
 await events.subscribe(source=events.source.timer.every(86400), name="daily")
 await me.dashboard.send("Watching.")"""
 
-_WATCH_FOR_NOTHING = """async def look(event):
-    pass
+# One trigger that fails beside two that work, one of them finding nothing.
+_WATCH_DOORS = """async def look(event):
+    raise ValueError(f"the door is stuck at {event['fire_ordinal']}")
 
-await events.subscribe(source=events.source.timer.every(1), action=look, name="door")
+async def quiet(event):
+    return "nothing new"
+
+async def posts(event):
+    await me.dashboard.send("Still here.")
+
+for name, action in [("door", look), ("quiet", quiet), ("posts", posts)]:
+    await events.subscribe(
+        source=events.source.timer.every(1), action=action, name=name
+    )
+await me.dashboard.send("Watching.")"""
+
+# Two triggers that a stop of the Host interrupts: one waits, one has a command run.
+_WATCH_AND_CALL = """import asyncio
+
+async def look(event):
+    if event["fire_ordinal"] == 1:
+        await asyncio.Event().wait()
+
+async def call(event):
+    if event["fire_ordinal"] == 1:
+        await shell.spawn(["sleep", "600"], timeout=None)
+
+for name, action in [("door", look), ("bell", call)]:
+    await events.subscribe(
+        source=events.source.timer.every(1), action=action, name=name
+    )
 await me.dashboard.send("Watching.")"""
 
 _RESUME = """[door] = [s for s in await events.list_subscriptions() if s["name"] == "door"]
@@ -211,12 +245,7 @@ async def test_a_person_follows_and_cancels_the_triggers_of_an_agent(
             assert "The archive opens with the violet key." in str(concept["content"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A trigger never pauses: the no-progress rule compares what each firing "
-    "was given, and every firing carries its own time.",
-)
-async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
+async def test_only_a_trigger_that_keeps_failing_pauses_until_it_is_resumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
@@ -224,25 +253,25 @@ async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         async with open_lane_host(store) as host:
-            person = Person(host)
+            person = Person(host, may_fail="door")
             context = await person.workspace("Archive")
 
             async def pauses(after: int) -> Json:
-                """The trigger, paused within five firings after `after`."""
+                """The trigger, paused after it fired more often than `after`."""
 
                 async def paused() -> Json | None:
                     row = await _trigger(person, context, "door")
-                    fired = row["fire_count"]
-                    assert isinstance(fired, int) and fired <= after + 5, row
-                    return row if row["status"] == "paused" else None
+                    held = row["status"] == "paused" and _count(row) > after
+                    return row if held else None
 
                 return await person.until(paused, "a pause", context=context)
 
-            script.when("Watch the door", _WATCH_FOR_NOTHING)
+            script.when("Watch the door", _WATCH_DOORS)
             await person.write(context, "Watch the door")
             await person.told(context, "Watching.")
             door = await pauses(0)
-            assert door["pause_reason"] == "no_progress"
+            assert door["pause_reason"] == "consecutive_failures"
+            assert "the door is stuck at 2" in str(door["pause_error"])
             await person.change(
                 "POST",
                 f"/ui-api/v1/contexts/{context}/events/{door['event_id']}/resume",
@@ -251,7 +280,108 @@ async def test_a_trigger_that_finds_nothing_pauses_until_it_is_resumed(
             script.when("Look again", _RESUME)
             await person.write(context, "Look again")
             assert await person.told(context, "Resumed: ") == "Resumed: active"
-            assert _count(await pauses(_count(door))) > _count(door)
+            await pauses(_count(door))
+
+            async def worked() -> bool | None:
+                rows = [
+                    await _trigger(person, context, name) for name in ("quiet", "posts")
+                ]
+                assert {row["status"] for row in rows} == {"active"}, rows
+                return min(map(_count, rows)) >= 10 or None
+
+            await person.until(worked, "ten firings that worked", context=context)
+        assert "subscription_paused" in script.asked()
+
+
+async def _both_interrupted(host: LaneHost) -> str:
+    """Set both triggers up; return their Context once both of them run."""
+
+    person = Person(host)
+    context = await person.workspace("Archive")
+    await person.write(context, "Watch the door")
+    await person.told(context, "Watching.")
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context,
+        predicate=_both_run,
+        what="both triggers to run",
+    )
+    return context
+
+
+def _host_until_both_run(root: Path, connection: Connection, _cut: str) -> None:
+    async def run() -> None:
+        async with open_lane_host(root) as host:
+            hold_host_at_cut(connection, (await _both_interrupted(host)).encode())
+
+    anyio.run(run)
+
+
+async def test_an_orderly_host_stop_pauses_no_trigger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    # One failure would pause: the stop counts as none.
+    write_runtime_overlay(store, {"execution": {"max_code_runs_without_progress": 1}})
+    with AgentScript() as script:
+        await configure_local_provider(store, script.port, monkeypatch)
+        script.when("Watch the door", _WATCH_AND_CALL)
+        async with open_lane_host(store) as host:
+            context = await _both_interrupted(host)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            for name in ("door", "bell"):
+                await _goes_on(person, context, name)
+
+            async def read() -> bool | None:
+                return (
+                    "The Host stopped while this CodeRun ran" in script.asked() or None
+                )
+
+            await person.until(read, "the Agent to read the stop")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda _: True,
+                what="the Context",
+            )
+            stopped = [item for item in state.code_runs.settled if item.stopped_by_host]
+            assert len(stopped) == 2
+            assert any(item.operations for item in stopped)
+
+
+async def test_a_killed_host_pauses_the_trigger_whose_command_has_no_known_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    with AgentScript() as script:
+        await configure_local_provider(store, script.port, monkeypatch)
+        script.when("Watch the door", _WATCH_AND_CALL)
+        context = (await kill_host_at_cut(_host_until_both_run, store, "")).decode()
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            await _goes_on(person, context, "door")
+            bell = await _trigger(person, context, "bell")
+            assert bell["status"] == "paused", bell
+            assert bell["pause_reason"] == "outcome_unknown"
+
+
+async def _goes_on(person: Person, context: str, name: str) -> None:
+    async def fired() -> bool | None:
+        row = await _trigger(person, context, name)
+        assert row["status"] == "active", row
+        return _count(row) >= 3 or None
+
+    await person.until(fired, f"later firings of {name}", context=context)
+
+
+def _both_run(state: ContextState) -> bool:
+    """The waiting trigger's code runs, and so does the other one's command."""
+
+    return len(state.code_runs.running) == 2 and any(
+        operation.phase is OperationPhase.EXECUTING
+        for operation in state.current_operations.operations
+    )
 
 
 def _shown(card: Json) -> str:

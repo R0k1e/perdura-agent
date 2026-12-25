@@ -31,6 +31,7 @@ from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.host_ports import (
     PluginKernelOpRegistrar,
 )
+from perdura.abi.plugin.mcp_oauth import McpSignIn
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
@@ -125,6 +126,7 @@ class PluginContext:
         llm_registry: LLMRegistryPort | None = None,
         shell_runtime: PluginShellRuntime | None = None,
         context_secret_resolver_factory: ContextSecretResolverFactory | None = None,
+        mcp_sign_in: McpSignIn | None = None,
         allowed_surfaces: PluginSurfaceSet | None = None,
     ) -> None:
         self.plugin_name = plugin_name
@@ -136,6 +138,7 @@ class PluginContext:
         self._llm_registry = llm_registry
         self._shell_runtime = shell_runtime
         self._context_secret_resolver_factory = context_secret_resolver_factory
+        self._mcp_sign_in = mcp_sign_in
         self._allowed_surfaces = allowed_surfaces
 
     @property
@@ -275,6 +278,7 @@ class PluginContext:
             shell_service=self._shell_runtime,
             context_secret_resolver_factory=self._context_secret_resolver_factory,
             llm_registry=self._llm_registry,
+            mcp_sign_in=self._mcp_sign_in,
         )
 
         def runtime[Runtime](
@@ -537,6 +541,7 @@ class PluginContext:
                 else self._shell_runtime
             ),
             context_secret_resolver_factory=self._context_secret_resolver_factory,
+            mcp_sign_in=self._mcp_sign_in,
             allowed_surfaces=child_allowed_surfaces,
         )
         if context.instance_key is not None:

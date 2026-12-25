@@ -317,6 +317,20 @@ async def test_detached_setup_masks_only_its_actual_credential_messages(
     assert "***" in statuses[-1].message
 
 
+class _UnconnectedAdapter:
+    async def connect(self):
+        raise AssertionError("Smoke construction cannot connect")
+
+    async def disconnect(self):
+        raise AssertionError("Smoke construction cannot disconnect")
+
+    def events(self) -> AsyncIterator[IMEvent]:
+        raise AssertionError("Smoke construction cannot consume events")
+
+    async def send(self, request):
+        raise AssertionError("Smoke construction cannot send")
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("raises", (False, True))
 async def test_operator_smoke_masks_the_exact_resolved_value_without_rereading(
@@ -343,22 +357,9 @@ async def test_operator_smoke_masks_the_exact_resolved_value_without_rereading(
             raise RuntimeError(message)
         return Failure(message)
 
-    class UnconnectedAdapter:
-        async def connect(self):
-            raise AssertionError("Smoke construction cannot connect")
-
-        async def disconnect(self):
-            raise AssertionError("Smoke construction cannot disconnect")
-
-        def events(self) -> AsyncIterator[IMEvent]:
-            raise AssertionError("Smoke construction cannot consume events")
-
-        async def send(self, request):
-            raise AssertionError("Smoke construction cannot send")
-
     def build_adapter(args, context):
         assert args["token"] == credential
-        return UnconnectedAdapter()
+        return _UnconnectedAdapter()
 
     spec = replace(
         _Provider().spec(),
@@ -394,6 +395,55 @@ async def test_operator_smoke_masks_the_exact_resolved_value_without_rereading(
     assert "provider refused" in result.message
     assert "***" in result.message
     assert calls == ["catalog", "used"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("has_check", (True, False))
+async def test_testing_an_account_saves_and_starts_nothing(
+    tmp_path: Path, has_check: bool
+) -> None:
+    checked = []
+
+    class Configuration(_Configuration):
+        def read_secret_values(self):
+            return {}
+
+        async def upsert_im_profile(self, request, **kwargs):
+            raise AssertionError("A test cannot save the account")
+
+    async def verify(fields):
+        checked.append(fields)
+        return Success(
+            IMConnectivityProof(
+                level=IMConnectivityLevel.CREDENTIAL_VALID, summary="The token works."
+            )
+        )
+
+    spec = replace(
+        _Provider().spec(),
+        run_setup_session=None,
+        build_startup_adapter=lambda args, context: _UnconnectedAdapter(),
+        persist_runtime_config=lambda args: dict(args),
+        verify_connectivity=verify if has_check else None,
+        setup_fields=(IMSetupField(key="token", label="Credential", secret=True),),
+    )
+    coordinator = GatewaySetupCoordinator(
+        Configuration(tmp_path),
+        plugin_registry=_Specs(spec),
+        session_registry=GatewaySetupSessionRegistry(),
+    )
+    result = await coordinator.test_gateway(
+        IMSetupRequest(
+            platform=spec.platform,
+            enabled=True,
+            name="main",
+            fields={"token": "isolated-token"},
+        )
+    )
+    assert result.ok
+    assert result.state is IMSetupSessionState.COMPLETED
+    assert checked == ([{"token": "isolated-token"}] if has_check else [])
+    assert ("The token works." in result.message) is has_check
 
 
 @pytest.mark.anyio

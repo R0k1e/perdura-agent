@@ -60,9 +60,9 @@ export const zhCNChat = {
         "shell-external": "{place}运行命令",
         "plugin-change": "安装或启用插件",
         "network": "访问网站",
-        "root": "以 root 身份{place}运行命令",
+        "root": "{place}以 root 身份运行命令",
         "script": { one: "{place}运行 {program} 脚本（{count} 行）", other: "{place}运行 {program} 脚本（{count} 行）" },
-        "rootScript": { one: "以 root 身份{place}运行 {program} 脚本（{count} 行）", other: "以 root 身份{place}运行 {program} 脚本（{count} 行）" },
+        "rootScript": { one: "{place}以 root 身份运行 {program} 脚本（{count} 行）", other: "{place}以 root 身份运行 {program} 脚本（{count} 行）" },
         "watchProtected": "监视受保护的文件夹",
         "scheduledCommand": "定时命令：{action}",
         "workspace-folder": "在这个文件夹里打开工作区"

@@ -46,6 +46,7 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     MacOSHostView,
 )
 from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.file_permissions import names_leading_to
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceBinding,
     FilesystemSourceRegistry,
@@ -224,20 +225,6 @@ class _Component:
     identity: _ObjectIdentity
     link: str | None
     mount_id: int | None
-
-
-@dataclass(frozen=True)
-class HeldChildEntry:
-    """One entry read beneath a held directory, with what deciding it needs.
-
-    Everything is `None` when the caller must take the full acquisition
-    instead: for a link, which a held child never follows or decides, and for
-    a parent whose route is not the plain canonical path below its source.
-    """
-
-    information: os.stat_result | None
-    identity: FilesystemIdentity | None
-    requested_identity: FilesystemIdentity | None
 
 
 def _open_component(parent: int, name: str) -> int:
@@ -2336,121 +2323,102 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
         for component in target._components:
             self._verify_component(component)
 
-    def _verify_component(
-        self, component: _Component, *, current_binding: _SealedBind | None = None
-    ) -> None:
-        """Check one route component against the source binding that owns it.
-
-        `current_binding` names a binding whose backing the caller has just
-        proven current, so its route is not walked again for this component.
-        """
+    def _verify_component(self, component: _Component) -> None:
+        """Check one route component against the source binding that owns it."""
         if not component.path.is_relative_to(PurePosixPath(str(self.source_path))):
             if PurePosixPath(str(self.source_path)).is_relative_to(component.path):
                 return
             raise PermissionError("Retained directory target left its source")
         binding = self._binding(component.path)
-        if binding is not current_binding:
-            binding.intent.backing.require_current()
+        binding.intent.backing.require_current()
         identity, link = _backing_entry(binding, component.path)
         if (
             identity != component.identity
             or link != component.link
-            or (
-                (
-                    self._native_owner is not None
-                    or binding.intent.identity.namespace is FilesystemNamespace.TASK
-                )
-                and component.mount_id != binding.mount_id
-            )
+            or (self._proves_mounts(binding) and component.mount_id != binding.mount_id)
         ):
             raise PermissionError("Retained directory target acquired another source")
 
-    def held_child(
+    def names_apart(
         self,
         parent: HeldFilesystemTarget,
         relative: str,
-        name: str,
         *,
         storage_profile: SandboxProfile,
-        proposal_veto: Callable[[FilesystemIdentity], None],
-    ) -> HeldChildEntry:
-        """One entry of a directory of this source, opened beneath its descriptor.
+    ) -> frozenset[str] | None:
+        """The entries of a directory that its own acquisition does not settle.
 
-        `parent` is the directory at `relative`, acquired from this source by a
-        full route walk without following a link, and the caller proves its
-        route, this source and the storage boundary current before and after
-        every use of it. The entry is opened beneath the parent's held
-        descriptor without following a link, so it is that directory object's
-        child and its canonical path is the parent's plus `name`, the path the
-        full acquisition would also find. In the order the full acquisition
-        uses: the requested identity goes to `proposal_veto` and the storage
-        boundary is applied to the path before the entry is looked at; then
-        only what the parent's route cannot prove is checked, which is the
-        entry's own source binding, backing identity and mount. A link is
-        reported, never followed or checked, so the caller takes its full
-        acquisition instead. Every permission decision stays the caller's, for
-        this one use; nothing here is remembered.
+        Those that are, or lead to, another source or a storage boundary. Any
+        other entry is supplied by the directory's own source and published as
+        the directory is. `None` when every entry needs an acquisition of its
+        own: the route went through a link, or only an exact file grant
+        publishes the directory.
         """
-        if name in ("", ".", "..") or "/" in name or "\x00" in name:
-            raise ValueError("A held child is one basename")
-        parent_path = PurePosixPath(relative)
-        if parent_path.is_absolute() or ".." in parent_path.parts:
-            raise ValueError("Source entry must stay relative")
-        if parent._view is not self:
-            raise PermissionError("Held child parent belongs to another source")
-        path = PurePosixPath(str(self.source_path / relative)) / name
-        if parent._path.canonical_path != path.parent or any(
+        directory = PurePosixPath(str(self.source_path / relative))
+        if parent._path.canonical_path != directory or any(
             component.link is not None for component in parent._path._components
         ):
-            return HeldChildEntry(None, None, None)
-        requested = (
-            self._sources.object_at(Path(str(path))).identity
-            if self.requested_identity == self.identity
-            else self.requested_identity.model_copy(
-                update={
-                    "path": str(
-                        PurePosixPath(self.requested_identity.path) / parent_path / name
-                    )
-                }
-            )
+            return None
+        apart = names_leading_to(
+            directory, (binding.intent.view_root for binding in self._bindings)
         )
-        proposal_veto(self._sources.object_at(Path(str(path))).identity)
-        aliases = (
-            ()
-            if self._requested_host_path is None
-            else (str(self._requested_host_path / parent_path / name),)
-        )
-        self._require_source_storage(
-            storage_profile, str(path), (str(path), *aliases), is_write=False
-        )
-        if self._storage_profile is not None:
-            self._require_source_storage(
-                self._storage_profile, str(path), (str(path),), is_write=False
-            )
-        with parent._path._held.borrow() as descriptor:
-            observed = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-            if stat.S_ISLNK(observed.st_mode):
-                return HeldChildEntry(observed, None, None)
-            opened = _open_component(descriptor, name)
-            try:
-                information = os.fstat(opened)
-                component = _Component(
-                    path,
-                    _ObjectIdentity.from_stat(information),
-                    None,
-                    _mount_id(opened),
+        spellings = [str(directory)]
+        if self._requested_host_path is not None:
+            spellings.append(str(self._requested_host_path / relative))
+        for profile in (storage_profile, self._storage_profile):
+            if profile is None:
+                continue
+            for spelling in spellings:
+                placed = self._storage_path(spelling)
+                if placed is None:
+                    continue
+                if sandbox_profile_excludes_path(profile, path=placed, op="read"):
+                    return None
+                apart |= names_leading_to(
+                    PurePosixPath(placed),
+                    (
+                        PurePosixPath(root)
+                        for root in (
+                            *profile.file_excluded_roots,
+                            *profile.file_scoped_roots,
+                        )
+                    ),
                 )
-            finally:
-                os.close(opened)
-        if component.identity != _ObjectIdentity.from_stat(observed):
-            raise PermissionError("Filesystem component changed during capture")
-        self._verify_component(
-            component, current_binding=self._binding(parent._path.canonical_path)
+        return apart
+
+    def open_child(self, parent: HeldFilesystemTarget, name: str) -> int | None:
+        """Open one entry beneath a held directory of this source.
+
+        The caller proves the directory's route before the first entry and
+        after the last one, and `names_apart` does not hold the name. What is
+        left to check is the entry itself: that it is not a link, for which
+        this returns `None`, and that nothing is mounted on it.
+        """
+        binding = self._binding(parent._path.canonical_path)
+        with parent._path._held.borrow() as directory:
+            observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if stat.S_ISLNK(observed.st_mode):
+                return None
+            opened = _open_component(directory, name)
+        try:
+            if _ObjectIdentity.from_stat(os.fstat(opened)) != _ObjectIdentity.from_stat(
+                observed
+            ):
+                raise PermissionError("Filesystem component changed during capture")
+            if self._proves_mounts(binding) and _mount_id(opened) != binding.mount_id:
+                raise PermissionError(
+                    "Retained directory target acquired another source"
+                )
+        except BaseException:
+            os.close(opened)
+            raise
+        return opened
+
+    def _proves_mounts(self, binding: _SealedBind) -> bool:
+        return (
+            self._native_owner is not None
+            or binding.intent.identity.namespace is FilesystemNamespace.TASK
         )
-        identity = self._sources.object_at(
-            Path(str(path)), extent=FilesystemObjectExtent.EXACT
-        ).identity
-        return HeldChildEntry(information, identity, requested)
 
     @contextmanager
     def borrow_descriptor(self) -> Iterator[int]:
@@ -2532,18 +2500,20 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
         *,
         is_write: bool,
     ) -> None:
+        placed = tuple(
+            path for path in map(self._storage_path, paths) if path is not None
+        )
+        require_published_storage(profile, requested, placed, is_write=is_write)
+
+    def _storage_path(self, path: str) -> str | None:
+        """Where a path of this source lies on the Host, `None` for nowhere."""
         if self._native_owner is None:
-            require_published_storage(profile, requested, paths, is_write=is_write)
-            return
-        actual: list[str] = []
-        for path in paths:
-            selected = self._binding(_absolute(path))
-            origin = selected.intent.backing.host_origin_path
-            if origin is not None:
-                actual.append(
-                    str(origin / _absolute(path).relative_to(selected.intent.view_root))
-                )
-        require_published_storage(profile, requested, tuple(actual), is_write=is_write)
+            return path
+        binding = self._binding(_absolute(path))
+        origin = binding.intent.backing.host_origin_path
+        if origin is None:
+            return None
+        return str(origin / _absolute(path).relative_to(binding.intent.view_root))
 
     def _require_storage_boundary(
         self,

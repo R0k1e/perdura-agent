@@ -394,7 +394,7 @@ class BoundVfsSyscallExecutor:
             )
         try:
             if isinstance(request.arguments, dict):
-                replacements = operations.secret_replacements(request.arguments)
+                replacements = await operations.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, context)
         except PermissionCancelledError as cancelled:
             return RecordedSyscallCancelled(

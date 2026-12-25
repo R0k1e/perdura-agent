@@ -183,6 +183,11 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
             first_fire = _file_subscription(parked, _FIRED).last_fired_message_id
             assert first_fire is not None
             assert _latest(parked).origin.input_message_id == first_fire
+            if cut == "before_the_reading":
+                # Another program writes it, and nothing here lets the Host read
+                # the folder again before it dies.
+                folder = context_workspace_root(root, ContextId(context_id)) / "fired"
+                (folder / "just-before.txt").write_text("written\n", encoding="utf-8")
             hold_host_at_cut(
                 connection,
                 _ParkedContext(context_id=ContextId(context_id))
@@ -297,12 +302,12 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
         assert inference.unserved_turns == 0
 
 
-async def test_files_written_before_the_answering_host_watches_reach_their_agent(
+async def test_files_no_host_read_reach_their_agent_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
     context_id = _ParkedContext.model_validate_json(
-        await kill_host_at_cut(_park_then_hold_for_the_kill, root, "before_the_watch")
+        await kill_host_at_cut(_park_then_hold_for_the_kill, root, "before_the_reading")
     ).context_id
     fired = context_workspace_root(root, context_id) / "fired"
     (fired / "while-down.txt").write_text("written while down\n", encoding="utf-8")
@@ -321,7 +326,7 @@ async def test_files_written_before_the_answering_host_watches_reach_their_agent
     monkeypatch.setattr(EventSourceBindingRuntime, "start", held_start)
     async with (
         scripted_inference(
-            root, monkeypatch, ("A file came.", "Another file came.")
+            root, monkeypatch, ("A file came.", *("Another file came.",) * 3)
         ) as inference,
         open_lane_host(root) as host,
     ):
@@ -339,9 +344,10 @@ async def test_files_written_before_the_answering_host_watches_reach_their_agent
             context_id=str(context_id),
             predicate=lambda snapshot: inference_parked(snapshot)
             and all(
-                name in told() for name in ("fired/written.txt", "fired/moved.txt")
+                f"fired/{name}.txt" in told()
+                for name in ("just-before", "while-down", "written", "moved")
             ),
-            what="both files to reach the Agent",
+            what="every file to reach the Agent",
         )
-        assert _fire_count(settled, _FIRED) == 3
-        assert "while-down.txt" not in told()
+        # The first one was told before the kill.
+        assert _fire_count(settled, _FIRED) == 5

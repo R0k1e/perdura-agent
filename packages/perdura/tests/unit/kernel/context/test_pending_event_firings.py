@@ -3,11 +3,20 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from helpers.aging_context import CONTEXT_ID, SOURCE, AgingContext, open_aging_context
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.first_version_store import remove_pending_event_projection
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -29,6 +38,7 @@ from perdura.abi.plugin.events import (
     UpdateEventSubscription,
     event_task_argument,
 )
+from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
@@ -60,7 +70,15 @@ from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.primitive.identities import CommandId, MessageId, OccurredAt
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_EXECUTION_STARTED,
+    RECORD_SYSCALL_REQUEST,
+    RECORD_SYSCALL_SUCCESS,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+    RecordSyscallSuccess,
+)
+from perdura.primitive.identities import CommandId, MessageId, OccurredAt, OperationId
 
 _ACTION = EventFunctionAction(
     name="handle", code="async def handle(event):\n    return 42"
@@ -164,7 +182,15 @@ async def _claim(context: AgingContext, submission: CodeRunSubmission) -> CodeRu
     return claim
 
 
-async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
+async def _settle(
+    context: AgingContext,
+    claim: CodeRunClaim,
+    outcome: CodeRunOutcome = CodeRunOutcome.FAILED,
+    *,
+    started: bool = True,
+    by_host: bool = False,
+    limit: int = 2,
+) -> None:
     identity = MessageId(f"settle-{claim.code_run_id}")
     await context.ask(
         str(identity),
@@ -174,11 +200,150 @@ async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
             occurred_at=context.tick(),
             source=SOURCE,
             settlement=CodeRunSettlement(
-                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
+                claim=claim,
+                outcome=outcome,
+                exception_type="ValueError",
+                started=started,
+                stopped_by_host=by_host,
             ),
-            progress_limit=1,
+            progress_limit=limit,
         ),
     )
+
+
+class _Call(NamedTuple):
+    """One call of a firing, left without an end unless it `ends`."""
+
+    effect: ToolEffect | None
+    name: str = "mail.send"
+    ends: bool = False
+
+
+async def _record(context: AgingContext, claim: CodeRunClaim, call: _Call) -> None:
+    operation_id = OperationId(f"call-{claim.claim_id}")
+    requested, started, settled = (
+        MessageId(f"{operation_id}-{step}")
+        for step in ("requested", "started", "settled")
+    )
+    await context.ask(
+        str(requested),
+        RECORD_SYSCALL_REQUEST,
+        RecordSyscallRequest(
+            host_handle_source_operation_id=None,
+            operation_id=operation_id,
+            context_id=CONTEXT_ID,
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+            request=SyscallRequest(
+                name=SyscallName(call.name),
+                result_authority=MessageAuthority.RUNTIME,
+                tool_effect=call.effect,
+                arguments={},
+            ),
+            message_id=requested,
+            occurred_at=context.tick(),
+            deadline_at=OccurredAt(1_000_000),
+        ),
+    )
+    await context.ask(
+        str(started),
+        RECORD_SYSCALL_EXECUTION_STARTED,
+        RecordSyscallExecutionStarted(
+            operation_id=operation_id, message_id=started, occurred_at=context.tick()
+        ),
+    )
+    if call.ends:
+        await context.ask(
+            str(settled),
+            RECORD_SYSCALL_SUCCESS,
+            RecordSyscallSuccess(
+                operation_id=operation_id,
+                message_id=settled,
+                occurred_at=context.tick(),
+                result=SyscallResult(value=None),
+            ),
+        )
+
+
+@pytest.mark.anyio
+async def test_only_failed_and_unknown_firings_pause_a_subscription(
+    tmp_path: Path,
+) -> None:
+    """A success resets the count, a pause starts a new one, unknown pauses at once."""
+
+    async with open_aging_context(tmp_path) as context:
+        await _register(context, tmp_path, "watch")
+        subscription = SubscriptionId("watch")
+        rounds = iter(range(100))
+
+        async def ends(
+            outcome: CodeRunOutcome,
+            call: _Call | None = None,
+            *,
+            started: bool = True,
+            by_host: bool = False,
+        ) -> object:
+            firing = await _fire(context, "watch", f"round-{next(rounds)}")
+            claim = await _claim(context, await _submit(context, firing))
+            if call is not None:
+                await _record(context, claim, call)
+            await _settle(
+                context, claim, outcome, started=started, by_host=by_host, limit=3
+            )
+            return context.state.events.require(subscription).hold
+
+        async def resume() -> None:
+            await context.ask(
+                f"resume-{next(rounds)}",
+                RESUME_EVENT_SUBSCRIPTION,
+                ResumeEventSubscription(
+                    subscription_id=subscription,
+                    event_message_id=MessageId(f"resumed-{next(rounds)}"),
+                    schedule_message_id=None,
+                    occurred_at=context.tick(),
+                ),
+            )
+
+        failed, stopped = CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED
+        mutate, observe = ToolEffect.MUTATE, ToolEffect.OBSERVE
+        for _ in range(10):
+            assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        # Neither a success nor a failure.
+        assert await ends(CodeRunOutcome.CANCELLED) is None
+        assert await ends(failed) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        await resume()
+        assert await ends(failed) is None
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+
+        # Interrupted code that cannot have left an unknown change failed once.
+        assert await ends(stopped, started=False) is None
+        assert await ends(stopped) is None
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert await ends(stopped, _Call(observe)) is None
+        assert await ends(stopped, _Call(None, min(WAIT_ONLY_SYSCALLS))) is None
+        assert await ends(CodeRunOutcome.SUCCEEDED) is None
+        assert await ends(stopped, _Call(mutate, ends=True)) is None
+        assert await ends(failed) is None
+        assert await ends(stopped) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        await resume()
+
+        # An orderly stop ended the firing and its call: no failure, no reset.
+        assert [await ends(failed) for _ in range(2)] == [None, None]
+        assert await ends(stopped, _Call(mutate), by_host=True) is None
+        assert await ends(failed) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        await resume()
+
+        # A started call without a known end pauses at once, declared or not.
+        for effect in (mutate, None):
+            assert await ends(failed) is None
+            assert await ends(failed) is None
+            assert await ends(stopped, _Call(effect)) is (
+                SubscriptionHoldReason.OUTCOME_UNKNOWN
+            )
+            await resume()
 
 
 def _raw_history(database: Path) -> list[tuple[object, ...]]:
@@ -207,7 +372,7 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         await _settle(context, running)
         assert (
             context.state.events.require(SubscriptionId("held")).hold
-            is SubscriptionHoldReason.NO_PROGRESS
+            is SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
         active = await _fire(context, "active", "fourth")
         assert context.state.pending_event_firings == (held, active)

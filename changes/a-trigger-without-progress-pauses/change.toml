@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-trigger-without-progress-pauses"
+
+[change.source]
+kind = "human_direction"
+summary = "Architecture consolidation plan approved 2026-12-23/24, and its rule of 2026-12-25 that the consolidation loses no feature. The coordinator scheduled this repair on 2026-12-25 under that plan: a trigger that keeps failing no longer pauses, as it did in 0.1.4."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The approved plan keeps every existing feature working; this change restores one of them and adds no feature."
+
+[change.contract]
+version = 1
+approved_base = "c32a3d3d8abd0184baa6e313059a17c0f83d8d98" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A subscription pauses when as many firings in a row failed as the ceiling allows, and at once when the outcome of a firing is unknown."
+acceptance = ["On a running Host a timer whose action keeps failing pauses, the Dashboard and the Agent state what failed, and the person and the Agent can each resume it.", "A firing that never started counts as failed; one interrupted while it ran pauses at once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A successful firing resets the count, whatever it printed or found."
+acceptance = ["A timer that keeps finding nothing and one that keeps posting stay active past the limit."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Chains of model code keep their no-progress rule."
+acceptance = ["The tests of that rule pass unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Add the tests that prove the rule", "State the rule in the architecture", "Name the reason and the error of a pause in the event views"]
+requires_confirmation = ["Another limit or another reason to pause"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Judge a firing by its outcome alone, state why and on what error a subscription paused, and cover paused and working triggers."

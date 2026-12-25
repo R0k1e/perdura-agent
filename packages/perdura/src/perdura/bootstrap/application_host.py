@@ -68,6 +68,10 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
 )
+from perdura.app.context_secret_writes import (
+    ContextSecretWriter,
+    PersonalContextSecrets,
+)
 from perdura.app.delivery_executor import (
     ContextDeliveryResourceReader,
     DurableDeliveryExecutor,
@@ -79,6 +83,7 @@ from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.mcp_oauth_use_cases import (
     CompositeMcpOAuthServerResolver,
+    HostMcpSignIn,
     McpOAuthApplicationService,
     OwnerlessMcpOAuthServerResolver,
     PackageMcpOAuthServerPort,
@@ -330,7 +335,12 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.resource.models import ResourceScope
-from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OperationId,
+    RuntimeComponentId,
+)
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
@@ -855,12 +865,14 @@ async def _open_host(
         process_scratch=processes.scratch,
         shutdown_deadline=opening.shutdown_deadline,
     )
+    mcp_sign_in = HostMcpSignIn()
     plugin_context_factory = PluginContextFactory(
         plugin_registry=plugin_registry,
         driver_registry=driver_registry,
         secret_service=config_service,
         shell_runtime=shell_runtime,
         egress=host_egress,
+        mcp_sign_in=mcp_sign_in,
     )
     plugin_loader = partial(
         load_plugins,
@@ -955,6 +967,7 @@ async def _open_host(
             package_archive=package_archive,
             marketplace=github_marketplace_source,
             asset_grants=SignedPluginAssetGrantAuthority.create(),
+            mcp_sign_in=mcp_sign_in,
             builtin_identities=builtin_package_identities,
             builtin_context_artifacts=load_builtin_plugin_message_artifacts(
                 processes.builtin_packages, scope=MessageScope.CONTEXT
@@ -1577,8 +1590,21 @@ async def _build_application_services(
             ),
         ),
         secrets=settings,
+        access_tokens=PersonalContextSecrets(
+            coordinator=context.admission,
+            writer=ContextSecretWriter(
+                instance=context.runtime,
+                contexts=context.runtime,
+                commands=context.runtime.commands,
+                settings=settings,
+                component=RuntimeComponentId("mcp-oauth"),
+            ),
+            configurations=context.configurations,
+        ),
         client_factory=httpx.AsyncClient,
+        clock=time,
     )
+    host.mcp_sign_in.bind(mcp_oauth, lifecycle)
     context_creation = LocalExternalContextCreation(
         secrets=host.secret_backend,
         folders=workspace_folder_policy(host.instance_root),

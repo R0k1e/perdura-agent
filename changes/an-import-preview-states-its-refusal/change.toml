@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-import-preview-states-its-refusal"
+
+[change.source]
+kind = "human_direction"
+summary = "Architecture consolidation plan approved 2026-12-23/24, and its rule of 2026-12-25 that the consolidation loses no feature. The coordinator scheduled this repair on 2026-12-25 under that plan: the preview of a package import promises what the import then refuses."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The approved plan keeps every existing feature working; this change restores one of them and adds no feature."
+
+[change.contract]
+version = 1
+approved_base = "c32a3d3d8abd0184baa6e313059a17c0f83d8d98" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The preview of a candidate that the import would refuse states that refusal instead of a list of kept parts."
+acceptance = ["For a native package with App assets and no UI declaration the preview and the import return the same problem.", "A package that imports still previews its kept and dropped parts."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Looking at a package installs nothing and runs none of its code."
+acceptance = ["A preview of a package with an entry point leaves no trace of that code having run."]
+
+[change.contract.autonomy]
+allowed = ["Share the admission checks between the preview and the import", "Update the architecture text of the preview"]
+requires_confirmation = ["A change to which packages an import accepts"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Judge the previewed package with the admission checks that need none of its code, and prove the agreement over HTTP."

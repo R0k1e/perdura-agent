@@ -6,6 +6,7 @@ answers each card with Allow once and counts which calls asked.
 """
 
 import json
+import os
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -253,6 +254,23 @@ _IN_A_WORKSPACE = {
 _SAID = {"outside files": "Allow once covers this file until it is closed."}
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in CLI is a fixed script that prints an empty Plugin list.",
+)
+def _install_a_codex_cli(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Put a `codex` with no Plugins first on PATH.
+
+    A search of `codex` asks before it runs that CLI, and runs none where no
+    CLI is installed, so the machine must not decide which happens.
+    """
+
+    executable = folder / "codex"
+    executable.write_text("#!/bin/sh\nprintf '{\"installed\": []}'\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
 def _answer_searches(monkeypatch: pytest.MonkeyPatch) -> None:
     real_send = httpx.AsyncClient.send
     marketplace = codex_marketplace_transport()
@@ -391,11 +409,16 @@ _PREPARED: dict[str, Callable[[LaneHost, str, Path], Awaitable[None]]] = {
 )
 @pytest.mark.parametrize("group", _CASES)
 async def test_code_uses_every_open_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path, group: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+    outside: Path,
+    group: str,
 ) -> None:
     """Each call succeeds once; one that needs a person asks once."""
 
     _answer_searches(monkeypatch)
+    _install_a_codex_cli(monkeypatch, tmp_path_factory.mktemp("cli"))
     asked: dict[MessageId, str] = {}
     with StreamingOrigin() as origin:
         turns = (

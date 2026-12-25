@@ -220,7 +220,8 @@ class EventSubscriptionStatus(StrEnum):
 class SubscriptionHoldReason(StrEnum):
     """Why a subscription stopped firing until it is resumed."""
 
-    NO_PROGRESS = "no_progress"
+    CONSECUTIVE_FAILURES = "consecutive_failures"
+    OUTCOME_UNKNOWN = "outcome_unknown"
 
 
 class EventSourceRuntimeStatus(StrEnum):

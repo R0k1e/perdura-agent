@@ -286,6 +286,26 @@ class ContextRuntimeQueries:
             defaults=self._default_settings(),
         )
 
+    async def prepared_resident(self, context_id: ContextId) -> ResolvedContext:
+        """The newest configuration of an open Context, with its view built.
+
+        A stored secret or a changed setting selects another view at once, and
+        nothing builds it before somebody asks. A caller of `runtime_for` that
+        did not get its configuration from a building read takes it from here
+        and looks the view up before it waits again.
+        """
+
+        configuration = self.resident_configuration(context_id)
+        await self._materializer.ensure(configuration)
+        return configuration
+
+    async def prepared_lineage(self, lineage: ContextLineage) -> ResolvedContext:
+        """`resolve_lineage`, with the view it selects built."""
+
+        configuration = self.resolve_lineage(lineage)
+        await self._materializer.ensure(configuration)
+        return configuration
+
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | InferenceAddress | None
     ) -> ResolvedContext:

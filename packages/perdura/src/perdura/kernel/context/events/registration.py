@@ -109,9 +109,10 @@ def cancelled_commands_program(
         f"An update cancelled {len(cancelled)} event subscription(s) of yours, "
         "because a subscription no longer runs a command by itself. The output "
         "of this code names each one with its schedule and its original "
-        "command; events.list_subscriptions() keeps them under status "
+        "command, and why it was 'paused' if it was; events.list_subscriptions() keeps them under status "
         "'cancelled'. Subscribe again, with an async action function that runs "
-        "the command, for each one still wanted, or tell the person."
+        "the command, for each one still wanted, or tell the person. Ask the "
+        "person before you subscribe a paused one again."
     )
     return (
         tuple(subscription_id for subscription_id, _ in cancelled),
