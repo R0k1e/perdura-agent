@@ -10,6 +10,7 @@ once per record) and calls of one named filesystem method.
 from __future__ import annotations
 
 import gc
+import os
 import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -105,7 +106,7 @@ async def async_executed_lines(operation: Callable[[], Awaitable[object]]) -> in
 
 @dataclass
 class PathCallCounts:
-    """Calls of each counted `pathlib.Path` method since the last reset."""
+    """Calls of each counted function or `pathlib.Path` method since the last reset."""
 
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -138,10 +139,31 @@ def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCo
     return recorded
 
 
+def count_os_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCounts:
+    """Count calls of the named `os` functions for the rest of the test."""
+
+    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    for name in names:
+        original = getattr(os, name)
+
+        def _counting(
+            *args: object,
+            _original: Callable[..., object] = original,
+            _name: str = name,
+            **kwargs: object,
+        ) -> object:
+            recorded.counts[_name] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, _counting)
+    return recorded
+
+
 __all__ = [
     "ExecutedLineCount",
     "PathCallCounts",
     "async_executed_lines",
+    "count_os_calls",
     "count_path_calls",
     "counting_executed_lines",
     "executed_lines",

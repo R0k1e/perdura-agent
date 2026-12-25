@@ -71,6 +71,10 @@ max_loop_lag_seconds = 3.0
 budget_ms = 50.0
 
 
+[host_observation]
+# Usage and resource samples of 100 Contexts, ten of them busy each minute.
+cpu_seconds_per_hour = 1.0
+
 [held_commit]
 # The median steady post into a 10,000-Message history against one into 100
 # Messages; the allowance absorbs timer and scheduler noise of a few-ms commit.
