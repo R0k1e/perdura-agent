@@ -505,14 +505,41 @@ class ContextSupervisor:
 
     @asynccontextmanager
     async def _log(self, context_id: ContextId) -> AsyncIterator[SQLiteMessageLog]:
-        """The Context's log, which no release closes while it is read."""
+        """The Context's log, of its owner if that is open, else from its store.
 
-        owner = await self._owner(self._entry(context_id))
-        owner.readers += 1
+        Reading opens no owner. No release closes one while its log is read.
+        """
+
+        self._group()
+        self._entry(context_id)
+        self.require_available(context_id)
+        owner = self._owners.get(context_id)
+        if owner is not None and not self._stops[context_id].is_set():
+            owner.readers += 1
+            try:
+                yield owner.log
+            finally:
+                owner.readers -= 1
+            return
         try:
-            yield owner.log
+            log = await SQLiteMessageLog.open_read_only(
+                context_store_path(self._instance_root, context_id),
+                definitions=self._artifacts.message_definitions,
+                scope=MessageScope.CONTEXT,
+                owner_id=LogOwnerId(str(context_id)),
+                validate_history=False,
+            )
+        except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
+            raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
+        except (MessageLogValidationFailed, StoreRefused) as error:
+            raise _unreadable(
+                context_id, ContextOwnerFailure.RECORDS_INVALID
+            ) from error
+        try:
+            yield log
         finally:
-            owner.readers -= 1
+            with anyio.CancelScope(shield=True):
+                await log.close()
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
