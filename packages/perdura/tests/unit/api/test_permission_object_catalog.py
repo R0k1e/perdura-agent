@@ -1,42 +1,49 @@
 """Known object selection uses canonical rule and answerable request identities."""
 
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from typing import cast
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request
-from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
-from helpers.context_plugin_services import _harness
-from helpers.native_approval_contracts import resolve_native_approval
-from helpers.native_work import CONTEXT_ID
+from helpers.conversation_rows import channel_rows
+from helpers.plugin_removal import held_context
+from helpers.settings_rows import SettingsRows
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.plugin.interaction_protocol import ApprovalDecision
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.dashboard.context_settings import router
 from perdura.api.http.deps import get_application_services
-from perdura.app.context_settings_use_cases import ContextSettingsUseCases
-from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.infra.runtime.context_reads import LocalOperatorContextReads
-from perdura.kernel.instance.context_provisioning import (
-    ContextDirectory,
-    ContextDirectoryEntry,
-    ContextProvisioningIntent,
-    ContextProvisioningPhase,
+from perdura.app.application_boundary import ContextAccessDenied
+from perdura.app.context_settings_use_cases import (
+    ContextSettingsRuntime,
+    ContextSettingsUseCases,
 )
+from perdura.app.settings_use_cases import SettingsConfig, SettingsUseCases
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.now import context_now
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import ChannelId, ContextId
 
+CONTEXT_ID = ContextId("context-1")
 pytestmark = pytest.mark.anyio
 
 
-def _boundary(tmp_path, monkeypatch, *, answered=False, principal="operator"):
+class _OperatorRows(SettingsRows):
+    """Reads that serve the operator alone."""
+
+    async def read(self, call, context_id, question):
+        if call.principal_id != "operator":
+            raise ContextAccessDenied("A real operator is required")
+        return await super().read(call, context_id, question)
+
+
+def _boundary(*, answered=False, principal="operator"):
     host = FilesystemPermissionObject(
         instance_id=LOCAL_INSTANCE_ID,
         namespace=FilesystemNamespace.HOST,
@@ -61,67 +68,23 @@ def _boundary(tmp_path, monkeypatch, *, answered=False, principal="operator"):
             reason="Read the reports",
         ),
     )
-    approval = resolve_native_approval(ApprovalDecision.APPROVE, permissions)
-    state = approval.after if answered else approval.before
-    _, runtime, backend, _ = _harness(tmp_path)
-    personal = runtime.states[ContextId("parent")]
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "parent_context_id": personal.record.context_id,
-                    "layer": AgentRole.WORKSPACE,
-                }
-            )
-        }
+    # An answered card is no longer pending.
+    card = SimpleNamespace(
+        content=InteractionRequestContent.model_construct(
+            request=ApprovalRequest.model_construct(permissions=permissions)
+        )
     )
-    runtime.states[state.record.context_id] = state
-    directory = ContextDirectory(
-        personal_context_id=personal.record.context_id,
-        entries=tuple(
-            ContextDirectoryEntry(
-                intent=ContextProvisioningIntent(
-                    context_id=owner.record.context_id,
-                    parent_context_id=owner.record.parent_context_id,
-                    layer=owner.record.layer,
-                    operation_id=OperationId(f"catalog-{owner.record.context_id}"),
-                    instructions=owner.record.instructions,
-                    initial_responsible=read_responsible(owner),
-                    initial_declarations=owner.record.declarations,
-                    parent_endpoint=None
-                    if owner.record.parent_context_id is None
-                    else read_responsible(personal),
-                ),
-                provisioning_message_id=owner.record.opened_message_id,
-                opened_message_id=owner.record.opened_message_id,
-                phase=ContextProvisioningPhase.READY,
-            )
-            for owner in (personal, state)
-        ),
-    )
-
-    async def snapshot_directory(call):
-        await runtime.snapshot(call, state.record.context_id)
-        return directory
-
-    # Reuse the production answerability path over the genuinely posted request.
-    reads = LocalOperatorContextReads(
-        instance=MagicMock(),
-        contexts=MagicMock(),
-        configurations=MagicMock(),
-        bindings=MagicMock(),
-    )
-    monkeypatch.setattr(
-        runtime, "pending_requests", reads.pending_requests, raising=False
-    )
-    monkeypatch.setattr(
-        runtime, "snapshot_directory", snapshot_directory, raising=False
-    )
-    config = build_test_config_service(
-        tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
-    )
+    personal = held_context(ContextId("parent"))
+    state = held_context(CONTEXT_ID, parent_context_id=personal.context_id)
+    opened = channel_rows(ChannelId("opened"))
+    state.write(lambda tx: tx.put(*opened))
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        cast(
+            "ContextSettingsRuntime",
+            _OperatorRows(personal, state, pending=() if answered else (card,)),
+        ),
+        cast("SettingsConfig", None),
+        settings=cast("SettingsUseCases", None),
     )
 
     class Services:
@@ -150,18 +113,18 @@ _DECIDED_ELSEWHERE = {
 }
 
 
-async def test_catalog_offers_only_objects_a_rule_can_decide(tmp_path, monkeypatch):
-    app, state, host, task = _boundary(tmp_path, monkeypatch)
+async def test_catalog_offers_only_objects_a_rule_can_decide():
+    app, state, host, task = _boundary()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://catalog.test"
     ) as client:
         response = await client.get(
-            f"/ui-api/v1/contexts/{state.record.context_id}/permissions/objects"
+            f"/ui-api/v1/contexts/{state.context_id}/permissions/objects"
         )
     assert response.status_code == 200
     body = response.json()
-    assert body["context_id"] == str(state.record.context_id)
-    assert body["revision"] == state.record.revision
+    assert body["context_id"] == str(state.context_id)
+    assert body["revision"] == state.ask(context_now).record.revision
     objects = body["objects"]
     assert host.model_dump(mode="json") not in objects
     assert task.model_dump(mode="json") not in objects
@@ -169,7 +132,7 @@ async def test_catalog_offers_only_objects_a_rule_can_decide(tmp_path, monkeypat
     assert {
         "kind": "context",
         "instance_id": str(LOCAL_INSTANCE_ID),
-        "context_id": str(state.record.context_id),
+        "context_id": str(state.context_id),
     } in objects
     assert any(object["kind"] == "channel" for object in objects)
     assert not {object["kind"] for object in objects} & _DECIDED_ELSEWHERE
@@ -178,27 +141,27 @@ async def test_catalog_offers_only_objects_a_rule_can_decide(tmp_path, monkeypat
 async def test_catalog_keeps_recorded_rule_targets_after_the_request_is_answered(
     tmp_path, monkeypatch
 ):
-    app, state, host, task = _boundary(tmp_path, monkeypatch, answered=True)
+    app, state, host, task = _boundary(answered=True)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://catalog.test"
     ) as client:
         response = await client.get(
-            f"/ui-api/v1/contexts/{state.record.context_id}/permissions/objects"
+            f"/ui-api/v1/contexts/{state.context_id}/permissions/objects"
         )
     assert response.status_code == 200
     objects = response.json()["objects"]
     assert host.model_dump(mode="json") not in objects
     assert task.model_dump(mode="json") not in objects
-    assert state.record.declarations.permissions.rules == ()
+    assert state.ask(context_now).record.declarations.permissions.rules == ()
     assert any(item["kind"] == "context" for item in objects)
 
 
-async def test_catalog_refuses_a_nonoperator(tmp_path, monkeypatch):
-    app, state, _, _ = _boundary(tmp_path, monkeypatch, principal="agent")
+async def test_catalog_refuses_a_nonoperator():
+    app, state, _, _ = _boundary(principal="agent")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://catalog.test"
     ) as client:
         response = await client.get(
-            f"/ui-api/v1/contexts/{state.record.context_id}/permissions/objects"
+            f"/ui-api/v1/contexts/{state.context_id}/permissions/objects"
         )
     assert response.status_code == 403

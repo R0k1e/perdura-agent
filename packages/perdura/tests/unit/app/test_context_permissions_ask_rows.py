@@ -1,17 +1,16 @@
 """What the settings page shows of a Context's permissions, asked of its rows."""
 
-from collections.abc import Callable
 from typing import cast
 
 import pytest
 from helpers.conversation_rows import channel_rows
-from helpers.held_contexts import HeldContext, HeldContexts
+from helpers.held_contexts import HeldContext
 from helpers.plugin_removal import (
     binding,
-    context_directory,
     dashboard_call,
     held_context,
 )
+from helpers.settings_rows import SettingsRows
 from helpers.work_rows import queued_inference
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -22,26 +21,13 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    authorize_operator_call,
-)
-from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_settings_use_cases import (
     ContextSettingsRuntime,
     ContextSettingsUseCases,
 )
 from perdura.app.settings_use_cases import SettingsConfig, SettingsUseCases
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.resolution import (
-    ContextLineage,
-    ResolvedContext,
-    resolve_context,
-)
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.rows import CONTEXT
-from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ChannelId, ContextId, InferenceAddress
 from returns.result import Failure, Success
@@ -50,54 +36,9 @@ pytestmark = pytest.mark.anyio
 ROOT, CHILD = ContextId("root"), ContextId("child")
 
 
-class _Settings:
-    """The reads the settings page has on these Contexts; nothing is written."""
-
-    def __init__(self, *contexts: HeldContext) -> None:
-        self._contexts = HeldContexts(contexts)
-        self._directory = context_directory(tuple(item.context_id for item in contexts))
-        self.hold = ContextAdmissionCoordinator().hold
-
-    async def read[AnswerT](
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        question: Callable[[ContextRows], AnswerT],
-    ) -> AnswerT:
-        authorize_operator_call(call)
-        return await self._contexts.read(context_id, question)
-
-    async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
-    ) -> tuple[PostedCommunicationMessage, ...]:
-        del call, state
-        return ()
-
-    async def snapshot_directory(self, call: BoundaryCallContext) -> ContextDirectory:
-        authorize_operator_call(call)
-        return self._directory
-
-    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
-        nodes = [state.record]
-        while (parent := nodes[0].parent_context_id) is not None:
-            nodes.insert(0, self._contexts.now_at_once(parent).record)
-        return ContextLineage(nodes=tuple(nodes))
-
-    async def read_configuration(
-        self, state: ContextNow, run_id: InferenceAddress | None = None
-    ) -> ResolvedContext:
-        del run_id
-        return resolve_context(await self.lineage_for_held(state))
-
-    async def read_configuration_held(
-        self, state: ContextNow, run_id: InferenceAddress | None = None
-    ) -> ResolvedContext:
-        return await self.read_configuration(state, run_id)
-
-
 def _use_cases(*contexts: HeldContext) -> ContextSettingsUseCases:
     return ContextSettingsUseCases(
-        cast("ContextSettingsRuntime", _Settings(*contexts)),
+        cast("ContextSettingsRuntime", SettingsRows(*contexts)),
         cast("SettingsConfig", None),
         settings=cast("SettingsUseCases", None),
     )
