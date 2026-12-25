@@ -20,6 +20,7 @@ from helpers.context_completion import (
 )
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
+from helpers.damaged_rows import captured_refusals, damaged_rows
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -67,6 +68,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.rows import CONFIGURATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.handle_identity import handle_public_identity
@@ -854,3 +856,81 @@ async def test_discovery_admission_observes_its_pending_activation(
             finally:
                 release.set()
                 gate.release.set()
+
+
+@pytest.mark.anyio
+async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "damaged-receiver"
+    gate = _SendGate(tmp_path / "damaged-receiver-send-count", hold=True)
+    _install_provider(monkeypatch, gate)
+    refusals = captured_refusals(monkeypatch)
+    turns = (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CLOSE)
+    async with scripted_inference(root, monkeypatch, turns):
+        async with open_lane_host(root) as host:
+            context_id = await _start_parked_activation(host, gate)
+            gate.release.set()
+
+            async def rested() -> None:
+                # An Inference that starts meanwhile would read the damaged row.
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda state: (operation := _activation(state))
+                    is not None
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    and state.active_inference is None
+                    and not state.open_inputs
+                    and not state.open_code_runs,
+                    what="the connected conversation to rest",
+                )
+
+            await rested()
+            (adapter,) = gate.adapters
+
+            async def say(text: str) -> None:
+                adapter.consumed.clear()
+                adapter.inbound.put_nowait(
+                    IMEvent(
+                        chat_id=_CHAT,
+                        sender_id="ou_interruption",
+                        sender_name="Test person",
+                        title="Release room",
+                        text=text,
+                        message_id=f"om_{text}",
+                        chat_type=IMChatType.DIRECT,
+                        raw={},
+                    )
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await adapter.consumed.wait()
+
+            with damaged_rows(root, context_id, CONFIGURATION.name):
+                await say("first-refused")
+                await say("second-refused")
+            (stated,) = refusals
+            assert stated.context_id == context_id
+            assert "'Release room' on the feishu connection 'work'" in stated.summary
+            assert "a stored record it needs is damaged" in stated.summary
+            assert "refused" not in stated.summary
+
+            await say("taken")
+            await rested()
+            assert len(refusals) == 1
+            with damaged_rows(root, context_id, CONFIGURATION.name):
+                await say("third-refused")
+            assert len(refusals) == 2
+
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
+            )
+            said = [
+                message.content.text
+                for message in state.messages
+                if isinstance(message.content, TextMessageContent)
+            ]
+            assert "taken" in said
+            assert not [text for text in said if text.endswith("-refused")]
+            # Nothing was answered into the chat: only the greeting was sent.
+            assert len(gate.requests) == 1

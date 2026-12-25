@@ -9,6 +9,7 @@ from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.refused_inputs import RefusedInputs
 from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -51,7 +52,7 @@ class ContextCommandActorPort(ContextReads, Protocol):
 class ContextWorkPort(Protocol):
     async def require_workable_held(
         self, context_id: ContextId, arriving: Arriving
-    ) -> None: ...
+    ) -> bool: ...
 
 
 class ContextCommandAdmission:
@@ -61,7 +62,9 @@ class ContextCommandAdmission:
         actors: ContextCommandActorPort,
         coordinator: ContextAdmissionCoordinator,
         work: ContextWorkPort,
+        refused_inputs: RefusedInputs | None = None,
     ) -> None:
+        self._refused_inputs = refused_inputs
         self._actors = actors
         self._coordinator = coordinator
         self._work = work
@@ -92,7 +95,9 @@ class ContextCommandAdmission:
             return
         with outside_the_syscall_ceiling():
             try:
-                await self._work.require_workable_held(context_id, command.data)
+                checked = await self._work.require_workable_held(
+                    context_id, command.data
+                )
             except ContextRuntimeUnavailableError:
                 if (
                     await self._actors.read_command_receipt(
@@ -101,6 +106,9 @@ class ContextCommandAdmission:
                     is None
                 ):
                     raise
+            else:
+                if checked and self._refused_inputs is not None:
+                    self._refused_inputs.works(context_id)
 
     async def submit_if_operation_pending(
         self,

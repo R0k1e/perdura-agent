@@ -14,6 +14,7 @@ from perdura.abi.plugin.module_reference import (
     PluginModulePackage,
 )
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
+from perdura.app.refused_inputs import RefusedInputs
 from perdura.app.webhook_ingress_saga import (
     CommittedIMIngressEnricher,
     CommittedWebhookIngressPlanner,
@@ -83,6 +84,7 @@ class WebhookDeliverySupervisor:
         planner: CommittedWebhookIngressPlanner,
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces,
+        refused_inputs: RefusedInputs,
         subscribe: Callable[[], LogAdvanceSubscription],
     ) -> None:
         self._instance = instance
@@ -92,6 +94,7 @@ class WebhookDeliverySupervisor:
             approval_grants=approval_grants,
             enrich=enrich,
             workspaces=workspaces,
+            refused_inputs=refused_inputs,
         )
         self._subscribe = subscribe
 

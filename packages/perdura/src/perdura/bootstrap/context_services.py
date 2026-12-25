@@ -55,6 +55,7 @@ from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
     SameRunSecretWrites,
 )
+from perdura.app.refused_inputs import RefusedInputs
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.bootstrap.host_services import HostServices
 from perdura.bootstrap.instance_plugin_services import InstancePluginServices
@@ -124,6 +125,7 @@ class ContextServices:
     open_requests: OpenModelRequests
     activity: ContextActivityQueries
     inbound_workspaces: InboundWorkspaces
+    refused_inputs: RefusedInputs
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,7 @@ class ContextOwners:
     transports: ContextTransportPreparation
     commands: ContextCommandAdmission
     open_requests: OpenModelRequests
+    refused_inputs: RefusedInputs
 
 
 def compose_context_packages(
@@ -260,10 +263,12 @@ async def compose_context_owners(
         configurations=context_configurations,
         coordinator=context_admission,
     )
+    refused_inputs = RefusedInputs(host.diagnostics)
     context_commands = ContextCommandAdmission(
         actors=contexts,
         coordinator=context_admission,
         work=context_configurations,
+        refused_inputs=refused_inputs,
     )
     return ContextOwners(
         actors=contexts,
@@ -272,6 +277,7 @@ async def compose_context_owners(
         transports=context_transports,
         commands=context_commands,
         open_requests=open_requests,
+        refused_inputs=refused_inputs,
     )
 
 
@@ -465,6 +471,7 @@ def compose_context_services(
         hand_over=library.conversations.forward_messages_held,
     )
     return ContextServices(
+        refused_inputs=owners.refused_inputs,
         open_requests=owners.open_requests,
         service=context_service,
         configurations=owners.configurations,

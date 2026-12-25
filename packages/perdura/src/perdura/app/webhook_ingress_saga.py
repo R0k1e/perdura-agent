@@ -23,6 +23,7 @@ from perdura.app.gateway_ingress_use_cases import (
     ingress_rejection_reason,
 )
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
+from perdura.app.refused_inputs import RefusedInputs
 from perdura.kernel.context.events.models import WebhookEventValue
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.webhook_delivery_state import (
@@ -107,7 +108,9 @@ class CommittedWebhookIngressSaga:
         approval_grants: HostApprovalGrants,
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces | None = None,
+        refused_inputs: RefusedInputs | None = None,
     ) -> None:
+        self._refused_inputs = refused_inputs
         self._approval_grants = approval_grants
         self._planner = planner
         self._enrich = enrich
@@ -270,6 +273,7 @@ class CommittedWebhookIngressSaga:
                 workspaces=self._workspaces,
                 approval_grants=self._approval_grants,
                 always_allow=None,
+                refused_inputs=self._refused_inputs,
             ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
             if ingress_result is None:
                 failures.append(

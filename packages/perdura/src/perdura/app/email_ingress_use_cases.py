@@ -16,6 +16,7 @@ from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_email_event,
 )
+from perdura.app.refused_inputs import RefusedInputs
 from perdura.kernel.communication.channel_rows import operator_channel
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.rows import InstanceRows
@@ -38,8 +39,14 @@ class EmailInboundService:
     already lives, outbound included.
     """
 
-    def __init__(self, runtime: EmailIngressRuntime) -> None:
+    def __init__(
+        self,
+        runtime: EmailIngressRuntime,
+        *,
+        refused_inputs: RefusedInputs | None = None,
+    ) -> None:
         self._runtime = runtime
+        self._refused_inputs = refused_inputs
 
     async def deliver(
         self,
@@ -81,7 +88,10 @@ class EmailInboundService:
             occurred_at=self._runtime.command_time(),
         )
         await CommunicationIngressService(
-            self._runtime, approval_grants=None, always_allow=None
+            self._runtime,
+            approval_grants=None,
+            always_allow=None,
+            refused_inputs=self._refused_inputs,
         ).ingest_bound(
             envelope,
             context_id=context_id,

@@ -1305,6 +1305,7 @@ async def _open_live_host(
                     diagnostic_sink=host.diagnostics,
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
+                    refused_inputs=context.refused_inputs,
                 )
                 running_effects = RunningEffects()
                 execution = compose_context_scheduler(
@@ -1346,6 +1347,7 @@ async def _open_live_host(
                         workspaces=context.inbound_workspaces,
                         approval_grants=host.approval_grants,
                         always_allow=AlwaysAllowSettings(runtime),
+                        refused_inputs=context.refused_inputs,
                     ),
                     owns_live_operation=app_shell.owns_operation,
                 )

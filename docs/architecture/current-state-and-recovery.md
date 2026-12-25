@@ -184,9 +184,11 @@ read (its configuration, the last Inference and turn, the notes, the prompt
 sections, current state and the inputs that wait) and for nothing else. When one
 is damaged, the input is refused as `records_invalid` and nothing is stored; the
 owner is not quarantined, and a damaged row outside that set blocks nothing. The
-sender reads the reason. An instant message or a mail is dropped with a logged
-refusal, and its connection goes on for other Contexts. A timer stays due and a
-file change stays owed until the row reads again, and one diagnostic states each.
+sender reads the reason. An instant message or a mail is dropped, and its
+connection goes on for other Contexts. A timer stays due and a file change stays
+owed until the row reads again. `RefusedInputs` publishes one diagnostic for each
+of these three kinds of input until the Context takes an input again; for a
+message it names the conversation or the connection, never what the message says.
 
 The
 directory names an unavailable Context by the title its store records, read

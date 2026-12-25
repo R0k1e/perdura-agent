@@ -32,12 +32,12 @@ def read_what_answers(
     lineage: ContextLineage,
     *,
     defaults: ExecutionSettings | ResolvedSettings,
-) -> None:
+) -> bool:
     """Read each row the Inference that answers this input will read.
 
     A damaged one raises here, before the input is stored. Any other damaged
     row, such as an old message or the configuration of an earlier Inference,
-    is not read and blocks nothing.
+    is not read and blocks nothing. False when no Inference answers the input.
     """
 
     flags = arriving_flags(
@@ -46,7 +46,7 @@ def read_what_answers(
         instance=RequestFlags(sandbox=lineage.sandbox, approval=lineage.approval),
     )
     if flags is None:
-        return
+        return False
     # Its admission takes the last Inference's Skills and every waiting input,
     # and its end adds to the notes.
     latest(rows, INFERENCE)
@@ -68,6 +68,7 @@ def read_what_answers(
     )
     if rows.get(CONFIGURATION, reference.sha256) is not None:
         kept_configuration(rows, reference)
+    return True
 
 
 __all__ = ["read_what_answers"]

@@ -432,14 +432,15 @@ class ContextRuntimeQueries:
 
     async def require_workable_held(
         self, context_id: ContextId, arriving: Arriving
-    ) -> None:
+    ) -> bool:
         """Read what the Inference that answers this input will read.
 
-        A damaged row among it raises ``ContextRuntimeUnavailableError``.
+        False when none will. A damaged row among it raises
+        ``ContextRuntimeUnavailableError``.
         """
 
         lineage = await self.lineage_for_held(await self._current(context_id))
-        await self._contexts.read(
+        return await self._contexts.read(
             context_id,
             lambda rows: read_what_answers(
                 rows, arriving, lineage, defaults=self._default_settings()

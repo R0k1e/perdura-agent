@@ -64,6 +64,7 @@ from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.im_setup_conversation import bind_setup_conversation
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace, reaching
+from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.source_supervision import state_source_failure
 from perdura.kernel.communication.card_queries import (
@@ -153,6 +154,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
+from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 _INTERACTION_RESPONSE = TypeAdapter(InteractionResponse)
@@ -453,8 +455,10 @@ class CommunicationIngressService:
         sessions: GatewaySessionLifecyclePort | None = None,
         owner_context_id: ContextId | None = None,
         workspaces: InboundWorkspaces | None = None,
+        refused_inputs: RefusedInputs | None = None,
     ) -> None:
         self._runtime = runtime
+        self._refused_inputs = refused_inputs
         self._approval_grants = approval_grants
         self._sessions = sessions
         self._owner_context_id = owner_context_id
@@ -1230,6 +1234,13 @@ class CommunicationIngressService:
                 raise
             # A damaged row stays damaged: only this Context's messages are
             # refused, and the connection goes on for every other one.
+            if self._refused_inputs is not None:
+                self._refused_inputs.refused(
+                    context_id,
+                    RefusedInputKind.MESSAGE,
+                    f"A message from {_channel_name(envelope)} was not taken.",
+                    error,
+                )
             raise InboundEventRefused(
                 InboundEventRefusalKind.CONTEXT_REFUSED,
                 error.agent_sentence,
@@ -1397,6 +1408,15 @@ def _answer_source(
         if card is None
         else approval_refusal(rows, context_of(rows), card.content, card.message_id),
     )
+
+
+def _channel_name(envelope: NormalizedIngressEnvelope) -> str:
+    """The conversation a message came from, without anything it says."""
+
+    profile = envelope.profile
+    named = clip_cell(envelope.title or envelope.display_name, 200)
+    connection = f"the {profile.platform} connection {profile.connection_name!r}"
+    return f"{named!r} on {connection}" if named else connection
 
 
 def _routed_channels(

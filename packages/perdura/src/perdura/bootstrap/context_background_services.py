@@ -87,7 +87,7 @@ def compose_context_observers(
         source_bindings=EventSourceBindingRuntime(
             runtime=context.runtime,
             file_sources=context.execution_authorities.file_sources,
-            diagnostics=host.diagnostics,
+            refused_inputs=context.refused_inputs,
         ),
     )
 
@@ -237,6 +237,7 @@ def compose_context_lifecycle_services(
         ),
         enrich=enrich_committed_im_event,
         workspaces=context.inbound_workspaces,
+        refused_inputs=context.refused_inputs,
         subscribe=host.activity.subscribe,
     )
     return (run_closing, residencies, context_deletion, webhook_deliveries)

@@ -179,7 +179,9 @@ def compose_email_services(
                 backend=host.secret_backend,
             ).select,
         ),
-        inbound=EmailInboundService(context.runtime),
+        inbound=EmailInboundService(
+            context.runtime, refused_inputs=context.refused_inputs
+        ),
         source_failures=context.runtime,
         delivery_configuration=email_configuration,
         delivery_transport=EmailDeliveryUseCases(
@@ -241,6 +243,7 @@ def compose_im_services(
         approval_grants=host.approval_grants,
         workspaces=context.inbound_workspaces,
         always_allow=always_allow,
+        refused_inputs=context.refused_inputs,
     )
     im_runtime = IMAdapterRuntime(
         builder=RestoredIMAdapterBuilder(
@@ -353,6 +356,7 @@ def compose_im_services(
             owner_context_id=ContextId(owner.owner_id),
             workspaces=context.inbound_workspaces,
             always_allow=always_allow,
+            refused_inputs=context.refused_inputs,
         ),
         replay_configs=partial(
             _scoped_im_replay_configs, context.configurations, host.secret_backend
