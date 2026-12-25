@@ -1234,7 +1234,7 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     work = read_retired_work(connection)
     if work is None:
         return
-    position = _append_settlements(connection, work.settlements)
+    position = append_settlements(connection, work.settlements)
     write_retired(
         connection,
         CONTEXT_INFERENCE_ADMISSION,
@@ -1442,7 +1442,7 @@ def _rewrite_typed[PayloadT: BaseModel](
         )
 
 
-def _append_settlements(
+def append_settlements(
     connection: sqlite3.Connection,
     settlements: Iterable[tuple[Command, tuple[Message, ...]]],
 ) -> int:
@@ -1560,6 +1560,7 @@ def _recount(
 
 __all__ = [
     "RetiredWork",
+    "append_settlements",
     "convert_retired_work",
     "model_call_turn",
     "read_retired_work",
