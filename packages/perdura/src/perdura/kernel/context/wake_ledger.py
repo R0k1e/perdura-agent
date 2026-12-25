@@ -28,6 +28,7 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import EventSourceKind
 from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -289,10 +290,11 @@ def _classify(
     elif name == "event.timer_missed":
         event = EventCategory.TIMER
     elif name == "event.fired":
+        source = body.get("source")
         event = (
-            EventCategory.SUBSCRIPTION
-            if body.get("timer_due_at") is None
-            else EventCategory.TIMER
+            EventCategory.TIMER
+            if isinstance(source, dict) and source.get("kind") == EventSourceKind.TIMER
+            else EventCategory.SUBSCRIPTION
         )
     elif name in SOURCE_FAILURE_MESSAGE_NAMES:
         event = EventCategory.SUBSCRIPTION

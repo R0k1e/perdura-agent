@@ -4,8 +4,22 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
+from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    RECORD_EXTERNAL_EVENT_FIRE,
+    FireEventTimer,
+    FireOrdinal,
+    RecordExternalEventFire,
+    SubscriptionId,
+    TimerAtSource,
+    TimerCronSource,
+    TimerEverySource,
+    WebhookEventSource,
+    WebhookEventValue,
+)
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
@@ -21,6 +35,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntryRead,
     ContextSegmentEdit,
 )
+from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.maintenance_report import (
     MaintenanceRun,
     maintenance_runs,
@@ -37,7 +52,7 @@ from perdura.kernel.context.wake_ledger import (
     wake_message_ids,
 )
 from perdura.kernel.execution.usage import RecordedRequest, turn_calls
-from perdura.primitive.identities import MessageId, OperationId
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 pytestmark = pytest.mark.anyio
 
@@ -178,4 +193,59 @@ async def test_the_reports_name_what_woke_and_what_it_led_to(tmp_path: Path) -> 
     assert run.folded_refs
     assert (run.read_back_calls, run.read_back_refs) == (1, 1)
     assert run.read_back_share == pytest.approx(1 / run.folded_refs)
+    await context.close()
+
+
+async def test_every_timer_that_wakes_an_agent_counts_as_a_timer(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "domain.db"
+    context = await open_lived_context(path)
+    fired_at = OccurredAt(1_000_000.0)
+    for name, source in (
+        ("every", TimerEverySource(seconds=60)),
+        ("at", TimerAtSource(fire_at=100.0)),
+        ("cron", TimerCronSource(cron_expr="* * * * *")),
+    ):
+        await register(context.store, name, source)
+        await context.store.run(
+            EVENT_COMMANDS,
+            FIRE_EVENT_TIMER,
+            FireEventTimer(
+                schedule_id=derive_event_schedule_id(
+                    SubscriptionId(name), FireOrdinal(1)
+                ),
+                fired_at=fired_at,
+                schedule_message_id=MessageId(f"{name}-schedule"),
+                event_message_id=MessageId(f"{name}-fired"),
+                next_schedule_message_id=None
+                if name == "at"
+                else MessageId(f"{name}-next"),
+            ),
+            command_id=f"fire-{name}",
+        )
+    await register(context.store, "hook", WebhookEventSource(endpoint_id="hook"))
+    await context.store.run(
+        EVENT_COMMANDS,
+        RECORD_EXTERNAL_EVENT_FIRE,
+        RecordExternalEventFire(
+            subscription_id=SubscriptionId("hook"),
+            source=WebhookEventValue(
+                endpoint_id="hook",
+                event_name="push",
+                headers=(),
+                payload={},
+                occurred_at=fired_at,
+            ),
+            event_message_id=MessageId("hook-fired"),
+            occurred_at=fired_at,
+        ),
+        command_id="fire-hook",
+    )
+    for name in ("every", "at", "cron", "hook"):
+        woken = await context.goes_on(MessageId(f"{name}-fired"))
+        await context.concludes(woken, "Seen.")
+
+    summary = summarize_wakes((_wakes(path),))
+    assert summary.events_by_category == {"timer": 3, "subscription_event": 1}
     await context.close()
