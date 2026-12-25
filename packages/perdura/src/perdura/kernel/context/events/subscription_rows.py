@@ -70,7 +70,9 @@ from perdura.kernel.context.events.source_failure import (
     RecordSourceFailure,
     decide_record_source_failure,
 )
+from perdura.kernel.context.inference_commands import next_number
 from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
     SCHEDULE,
     SUBSCRIPTION,
     ContextTransaction,
@@ -341,7 +343,8 @@ def resume_subscription(tx: ContextTransaction, data: ResumeEventSubscription) -
     due = resumed_timer_due(tx, record, data.occurred_at)
     if (due is None) != (data.schedule_message_id is None):
         raise ValueError("resume schedule reservation must match its next time")
-    tx.put(record.model_copy(update={"hold": None}))
+    counts_from = next_number(tx, CODE_RUN_RECORD, lambda row: row.seq)
+    tx.put(record.model_copy(update={"hold": None, "counts_from": counts_from}))
     _state(
         tx,
         data.event_message_id,

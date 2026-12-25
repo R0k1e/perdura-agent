@@ -5,6 +5,7 @@ from pathlib import Path
 
 from helpers.context_store import CONTEXT, SOURCE, open_context_store
 from helpers.conversation_rows import code_call
+from helpers.event_rows import EVENT_COMMANDS
 from helpers.python_values import encoded_python_value
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.syscall import (
@@ -14,9 +15,11 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.plugin.events import (
+    RESUME_EVENT_SUBSCRIPTION,
     EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
+    ResumeEventSubscription,
     SubscriptionHoldReason,
     SubscriptionId,
     TimerEverySource,
@@ -28,9 +31,11 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
 )
+from perdura.kernel.context.events.firing_rows import last_judged_firing
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -62,20 +67,14 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
     )
     store = await open_context_store(tmp_path / "domain.db", active)
     rounds = count(1)
+    resumes = count(1)
 
-    async def ends(
-        outcome: CodeRunOutcome,
-        *,
-        call: str | None = None,
-        effect: ToolEffect | None = None,
-        settled: bool = False,
-        **reported: object,
-    ) -> SubscriptionHoldReason | None:
-        name = f"round-{next(rounds)}"
+    async def begins() -> CodeRunClaim:
+        number = next(rounds)
         claim = CodeRunClaim(
-            code_run_id=CodeRunId(name),
+            code_run_id=CodeRunId(f"round-{number}"),
             context_id=CONTEXT,
-            claim_id=MessageId(f"claim-{name}"),
+            claim_id=MessageId(f"claim-round-{number}"),
         )
         submission = CodeRunSubmission(
             code_run_id=claim.code_run_id,
@@ -85,7 +84,29 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
             inputs=CodeRuntimePreparation(args=encoded_python_value({})),
             notify=CodeRunNotify.NEVER,
         )
-        await store.step(lambda tx: tx.put(submission, claim))
+        record = CodeRunRecord(
+            seq=number,
+            code_run_id=claim.code_run_id,
+            submitted_message_id=MessageId(f"round-{number}-submitted"),
+            submitted_at=OccurredAt(1.0),
+            origin=submission.origin,
+            subscription_id=_WATCH,
+        )
+        await store.step(lambda tx: tx.put(submission, record, claim))
+        return claim
+
+    async def ends(
+        outcome: CodeRunOutcome,
+        *,
+        claim: CodeRunClaim | None = None,
+        call: str | None = None,
+        effect: ToolEffect | None = None,
+        settled: bool = False,
+        **reported: object,
+    ) -> SubscriptionHoldReason | None:
+        claim = claim or await begins()
+        name = str(claim.code_run_id)
+        before = await store.read(lambda rows: rows.get(SUBSCRIPTION, str(_WATCH)))
         if call is not None:
             made = code_call(name, call, {})
             fields = {
@@ -123,13 +144,28 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
                 rows.get(INPUT, str(message_id)),
             )
         )
+        assert before is not None
         assert record is not None
         # The Agent hears of a pause, whatever the subscription told it before.
-        assert (told is not None) is (record.hold is not None)
+        assert (told is not None) is (before.hold is not record.hold)
         return record.hold
 
     async def resume() -> None:
-        await store.step(lambda tx: tx.put(active))
+        number = next(resumes)
+        await store.run(
+            EVENT_COMMANDS,
+            RESUME_EVENT_SUBSCRIPTION,
+            ResumeEventSubscription(
+                subscription_id=_WATCH,
+                event_message_id=MessageId(f"resumed-{number}"),
+                schedule_message_id=MessageId(f"resumed-{number}-timer"),
+                occurred_at=OccurredAt(3.0),
+            ),
+            command_id=f"resume-{number}",
+        )
+
+    async def judged() -> CodeRunSettlement | None:
+        return await store.read(lambda rows: last_judged_firing(rows, _WATCH))
 
     for _ in range(10):
         assert await ends(_SUCCEEDED) is None
@@ -139,9 +175,39 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
     # Neither a success nor a failure, however many come between.
     for _ in range(10):
         assert await ends(CodeRunOutcome.CANCELLED) is None
+    beside = [await begins() for _ in range(5)]
+    assert await ends(_FAILED) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+    paused_it = await judged()
+    assert paused_it is not None and paused_it.progress_limited
+    # Firings that ran beside the one that paused end after it. They count for
+    # nothing, before the resume and after it: the pause keeps its cause, and
+    # the series of the resume holds only firings that began after it.
+    for outcome in (_FAILED, _SUCCEEDED):
+        assert (
+            await ends(outcome, claim=beside.pop())
+            is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+        )
+        assert await judged() == paused_it
+    await resume()
+    assert await ends(_FAILED, claim=beside.pop()) is None
+    assert await ends(_FAILED) is None
+    assert await ends(_FAILED, claim=beside.pop()) is None
+    assert await ends(_FAILED) is None
+    assert await ends(_SUCCEEDED, claim=beside.pop()) is None
     assert await ends(_FAILED) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
     await resume()
-    assert await ends(_FAILED) is None
+
+    # An unknown effect beside the pause is the graver reason and replaces it.
+    beside = [await begins() for _ in range(2)]
+    assert [await ends(_FAILED) for _ in range(2)] == [None, None]
+    assert await ends(_FAILED) is SubscriptionHoldReason.CONSECUTIVE_FAILURES
+    unknown = SubscriptionHoldReason.OUTCOME_UNKNOWN
+    lost = beside.pop()
+    assert await ends(_STOPPED, claim=lost, call="mail.send") is unknown
+    assert await ends(_FAILED, claim=beside.pop()) is unknown
+    kept = await judged()
+    assert kept is not None and kept.claim == lost
+    await resume()
     assert await ends(_SUCCEEDED) is None
 
     # Interrupted code that cannot have left an unknown change failed once.

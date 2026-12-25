@@ -502,7 +502,7 @@ def firing_chain(subscription_id: SubscriptionId) -> str:
 def last_judged_firing(
     rows: RowReader, subscription_id: SubscriptionId
 ) -> CodeRunSettlement | None:
-    """The latest firing that counted: not one cancelled or stopped by the Host."""
+    """The latest firing that counted; `_firing_progress` says which do not."""
 
     chain = ("chain", firing_chain(subscription_id))
     before = None
@@ -523,10 +523,17 @@ def hold_subscription(
     *,
     reason: SubscriptionHoldReason,
 ) -> None:
-    """Pause a subscription. Resuming it arms its next regular time."""
+    """Pause a subscription. Resuming it arms its next regular time.
+
+    An unknown effect replaces failures as the reason: a person checks it first.
+    """
 
     record = tx.get(SUBSCRIPTION, str(subscription_id))
-    if record is None or record.cancelled or record.hold is not None:
+    if (
+        record is None
+        or record.cancelled
+        or record.hold in {reason, SubscriptionHoldReason.OUTCOME_UNKNOWN}
+    ):
         return
     tx.put(record.model_copy(update={"hold": reason}))
     for schedule in pending_timers(tx, subscription_id):

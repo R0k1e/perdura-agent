@@ -105,6 +105,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     OPERATION,
     SECTION_ENTRY,
+    SUBSCRIPTION,
     WORK_ITEM,
     ContextTransaction,
 )
@@ -541,12 +542,21 @@ def _firing_progress(
 ) -> StepProgress | None:
     """A firing's verdict: only failures in a row since the last pause add up.
 
-    None for one that was cancelled or that the Host stopped, which count as
+    None for one that was cancelled, that the Host stopped or that ran beside
+    the one that paused and ended after it, resumed or not, which count as
     nothing, and for one with an unknown effect, which pauses by itself.
     """
 
+    subscription = tx.get(SUBSCRIPTION, str(subscription_id))
+    record = tx.get(CODE_RUN_RECORD, str(fact.claim.code_run_id))
     if (
         fact.outcome is CodeRunOutcome.CANCELLED
+        or (subscription is not None and subscription.hold is not None)
+        or (
+            subscription is not None
+            and record is not None
+            and record.seq < subscription.counts_from
+        )
         or fact.stopped_by_host
         or _effect_unknown(fact, operations)
     ):

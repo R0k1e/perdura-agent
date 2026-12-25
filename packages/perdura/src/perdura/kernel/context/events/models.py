@@ -182,6 +182,9 @@ class EventSubscriptionRecord(BaseModel):
     missed_count: int = Field(default=0, ge=0)
     last_fired_message_id: MessageId | None = None
     hold: SubscriptionHoldReason | None = None
+    # The first CodeRun number after the last resume. An earlier firing that
+    # still runs then belongs to the series the pause ended.
+    counts_from: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
     @property
     def status(self) -> EventSubscriptionStatus:
