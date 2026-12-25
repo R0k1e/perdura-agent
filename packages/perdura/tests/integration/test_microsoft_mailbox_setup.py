@@ -43,6 +43,7 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.execution.network import NetworkDestinationRequirement
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
@@ -65,7 +66,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.microsoft_oauth import MicrosoftMailConfig
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -549,11 +549,8 @@ async def _verify_mail_round_trip(
     await wait_for_context_state(
         state,
         context_id=context_id.root,
-        predicate=lambda snapshot: len(snapshot.deliveries) == 2
-        and all(
-            delivery.phase is DeliveryPhase.SUCCEEDED
-            for delivery in snapshot.deliveries
-        ),
+        predicate=lambda snapshot: len(snapshot.sends) == 2
+        and all(delivery.delivered for delivery in snapshot.sends),
         what="Graph to accept the outbound message and reply",
     )
     assert smtp.accepted_connections == 0
@@ -835,8 +832,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in snapshot.deliveries
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the second confirmation",
             )
@@ -922,8 +918,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in snapshot.deliveries
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the replacement setup",
             )
@@ -981,42 +976,36 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
-                        item.phase is DeliveryPhase.RETRY_WAIT
-                        for item in snapshot.deliveries
+                        item.progress == "retry_wait" for item in snapshot.sends
                     ),
                     what="the Graph throttle to schedule a delivery retry",
                 )
-                (waiting,) = retry.deliveries
-                assert waiting.last_error is not None
-                assert waiting.last_error.category is DeliveryErrorCategory.RATE_LIMITED
-                assert not waiting.last_error.possibly_delivered
+                (waiting,) = retry.sends
+                assert waiting.error is not None
+                assert waiting.error.category is DeliveryErrorCategory.RATE_LIMITED
+                assert not waiting.error.possibly_delivered
             finished = await wait_for_context_state(
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: any(
-                    item.phase in (DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED)
-                    for item in snapshot.deliveries
-                ),
+                predicate=lambda snapshot: any(item.settled for item in snapshot.sends),
                 what="the Graph delivery to settle",
             )
-            (record,) = finished.deliveries
+            (record,) = finished.sends
             if status == 429:
-                assert record.phase is DeliveryPhase.SUCCEEDED
-                assert len(posts) == record.completed_attempts == 2
+                assert record.delivered
+                assert len(posts) == record.delivery.attempts == 2
                 return
-            assert record.last_error is not None
-            assert len(posts) == record.completed_attempts == 1
+            assert record.error is not None
+            assert len(posts) == record.delivery.attempts == 1
             if status == 403:
-                assert record.abandon_reason is DeliveryAbandonReason.TERMINAL_FAILURE
-                assert (
-                    record.last_error.category is DeliveryErrorCategory.AUTHENTICATION
-                )
-                assert code in record.last_error.detail
-                assert message in record.last_error.detail
-                assert _GRAPH_ACCESS not in record.last_error.detail
+                assert record.operation.outcome is OperationOutcome.FAILED
+                assert record.error.category is DeliveryErrorCategory.AUTHENTICATION
+                assert code in record.error.detail
+                assert message in record.error.detail
+                assert _GRAPH_ACCESS not in record.error.detail
             else:
-                assert record.abandon_reason is DeliveryAbandonReason.OUTCOME_UNKNOWN
-                assert record.last_error.category is (
+                assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
+                assert record.error.category is (
                     DeliveryErrorCategory.TRANSPORT_UNAVAILABLE
                 )
 
@@ -1126,13 +1115,12 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
                     state,
                     context_id=evidence["context_id"],
                     predicate=lambda snapshot: any(
-                        item.phase is DeliveryPhase.ABANDONED
-                        for item in snapshot.deliveries
+                        item.progress == "abandoned" for item in snapshot.sends
                     ),
                     what="the interrupted Graph delivery to become uncertain",
                 )
-                (record,) = recovered.deliveries
-                assert record.last_error is not None
-                assert record.last_error.possibly_delivered
-                assert record.abandon_reason is DeliveryAbandonReason.OUTCOME_UNKNOWN
-                assert len(seen) == record.completed_attempts == 1
+                (record,) = recovered.sends
+                assert record.error is not None
+                assert record.error.possibly_delivered
+                assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
+                assert len(seen) == record.delivery.attempts == 1

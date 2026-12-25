@@ -39,7 +39,6 @@ from perdura.primitive.identities import (
 from helpers.active_code_run import create_native_context as create_native_context
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.python_values import encoded_python_value
 
@@ -54,14 +53,11 @@ _SOURCE = RuntimeMessageSource(
 async def native_active_run(
     root: Path,
     *,
-    delivery_policies=fixture_delivery_policy,
     builtin_plugins: tuple[str, ...] = (),
 ) -> AsyncIterator[
     tuple[NativeExternalRuns, ContextId, InferenceAdmission, CodeRunClaim]
 ]:
-    async with native_external_runs(
-        root, delivery_policies=delivery_policies, builtin_plugins=builtin_plugins
-    ) as opened:
+    async with native_external_runs(root, builtin_plugins=builtin_plugins) as opened:
         context_id, admission, claim = await admit_active_run(opened)
         yield (opened, context_id, admission, claim)
 

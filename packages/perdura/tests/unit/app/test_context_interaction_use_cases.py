@@ -652,7 +652,7 @@ async def test_request_lifecycle_and_attention_share_native_answerability(
             _requester_is(context, phase)
         lifecycle = interaction_request_lifecycle(
             communication=context.state.communication,
-            delivery=context.state.delivery,
+            operations=context.state.operations,
             request_message_id=request_id,
             owning_run_phase=phase,
         )
@@ -694,7 +694,7 @@ async def test_an_already_recorded_answer_outranks_unanswerable_owner_phase(
         assert isinstance(result, Success)
         lifecycle = interaction_request_lifecycle(
             communication=context.state.communication,
-            delivery=context.state.delivery,
+            operations=context.state.operations,
             request_message_id=request_id,
             owning_run_phase=phase,
         )

@@ -131,7 +131,7 @@ class _CurrentPolicyAdmission:
             )
 
 
-async def test_a_stored_rule_does_not_decide_and_always_allow_does(
+async def test_an_address_rule_is_refused_and_always_allow_decides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     contacts = []
@@ -182,9 +182,11 @@ async def test_a_stored_rule_does_not_decide_and_always_allow_does(
                     owner,
                     current,
                     _draft(current, denial),
-                    "stored-none",
+                    "address-none",
                 )
-                assert denied.status_code == 200, denied.text
+                assert denied.status_code == 400, denied.text
+                assert "A rule cannot block or allow a network address." in denied.text
+                assert await _personal_context_permissions(client) == (owner, current)
                 async with open_network.open_tcp(destination) as stream:
                     await stream.send(b"still-inside")
                     await stream.send_eof()

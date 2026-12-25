@@ -12,15 +12,21 @@ import cloudpickle
 import pytest
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.granted_objects import granted
-from helpers.mcp_sessions import FakeMcpSessionModule, invoke_prepared_mcp
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.handle_work import HandleWorkHost
+from helpers.mcp_sessions import (
+    FakeMcpSessionModule,
+    invoke_prepared_mcp,
+    unrecorded_departure,
+)
 from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
+    OperationOutcome,
     OperationOutcomeUnknown,
+    OperationRecord,
 )
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.json import JsonValue
@@ -39,7 +45,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.runtime_settings import MCPTextValue, McpTransport
 from perdura.abi.plugin.security import OpaqueSecretRef, SecretBindingMetadata
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import HandleCompletionWithError, McpCallIdentity
 from perdura.abi.tool.handle_status import ResultState, SessionState
 from perdura.abi.tool.resource_closed import ResourceClosed
 from perdura.app.plugin_host.runtime_config_binding import (
@@ -55,6 +60,7 @@ from perdura.plugins.builtin.mcp.driver import (
     MCPDriver,
     MCPSessionClosed,
     MCPSessionResource,
+    MCPToolCall,
     MCPToolReturnedError,
 )
 from perdura.plugins.builtin.mcp.handles import (
@@ -234,66 +240,6 @@ async def test_mcp_driver_close_releases_owned_session() -> None:
     assert not driver.holds(
         {"session_id": str(resource.session_id)}, context_id=ctx.context_id
     )
-
-
-@pytest.mark.asyncio
-async def test_mcp_driver_write_rejects_non_string_tool() -> None:
-    driver = _driver()
-    resource = await _fake_resource("release")
-
-    with pytest.raises(TypeError, match="tool must be a non-empty str"):
-        await driver.write(
-            resource,
-            {"tool": ["bad"], "arguments": {}},
-            MagicMock(),
-        )
-
-    await resource.close()
-
-
-@pytest.mark.asyncio
-async def test_mcp_driver_write_starts_call(tmp_path) -> None:
-    driver = _driver()
-    resource = await _fake_resource("release")
-    resource.start_tool_call = AsyncMock(return_value="call-1")
-    ctx = MagicMock(
-        run_id="task-mcp-1",
-        context_id="job-mcp-1",
-        instance_id="instance-mcp",
-        require_permissions=AsyncMock(),
-    )
-    deadline = LocalDeadline(asyncio.get_running_loop().time() + 300.0)
-
-    start_result = await driver.write(
-        resource,
-        {
-            "tool": "release_status",
-            "arguments": {"verbose": True},
-            "private_root": tmp_path,
-            "deadline": deadline,
-        },
-        ctx,
-    )
-
-    assert start_result == {"call_id": "call-1"}
-
-    await resource.close()
-
-
-@pytest.mark.asyncio
-async def test_mcp_driver_write_rejects_missing_private_root() -> None:
-    driver = _driver()
-    resource = await _fake_resource("release")
-    resource.start_tool_call = AsyncMock(return_value="call-1")
-
-    with pytest.raises(TypeError, match="requires a private_root Path"):
-        await driver.write(
-            resource,
-            {"tool": "release_status", "arguments": {}},
-            MagicMock(),
-        )
-
-    await resource.close()
 
 
 @pytest.mark.asyncio
@@ -1225,14 +1171,9 @@ async def test_mcp_session_worker_preserves_structured_content_with_text(
         sessions=_SESSION_MODULE.implementations().resolve(EXTERNAL_TOOL_SESSIONS),
     )
 
-    call_id = await resource.start_tool_call(
-        "release_status",
-        {"verbose": True},
-        MagicMock(),
-        private_root=tmp_path,
-        deadline=LocalDeadline(asyncio.get_running_loop().time() + 300.0),
+    result = await _answer(
+        resource, "release_status", {"verbose": True}, private_root=tmp_path
     )
-    result = await resource.tool_call_future(call_id)
 
     assert result == {
         "content": [
@@ -1278,14 +1219,9 @@ async def test_mcp_session_worker_returns_structured_payload_when_text_empty(
         sessions=_SESSION_MODULE.implementations().resolve(EXTERNAL_TOOL_SESSIONS),
     )
 
-    call_id = await resource.start_tool_call(
-        "release_status",
-        {"verbose": True},
-        MagicMock(),
-        private_root=tmp_path,
-        deadline=LocalDeadline(asyncio.get_running_loop().time() + 300.0),
+    result = await _answer(
+        resource, "release_status", {"verbose": True}, private_root=tmp_path
     )
-    result = await resource.tool_call_future(call_id)
 
     assert result == {
         "content": [
@@ -1393,49 +1329,20 @@ async def test_only_the_first_json_text_becomes_the_structured_block(
     }
 
 
-_MCP_IDENTITY = McpCallIdentity(
-    call_id="call-1",
-    session_id="session-1",
-    server_name="toolmaze",
-    tool_name="get_flight_info",
-)
-
-
-class _CompletionSink:
-    def __init__(self) -> None:
-        self.completions: list[HandleCompletionWithError] = []
-        self.record_handle_operation_started = AsyncMock()
-
-    async def complete_handle_operation(
-        self, completion: HandleCompletionWithError
-    ) -> None:
-        self.completions.append(completion)
-
-
 async def _complete_failing_call(
     exception: Exception, *, arguments: dict[str, object] | None = None
-) -> HandleCompletionWithError:
-    sink = _CompletionSink()
-    sink.submit_handle_operation = AsyncMock()
-    sink.finished = asyncio.Event()
-    original_complete = sink.complete_handle_operation
-
-    async def complete(value):
-        await original_complete(value)
-        sink.finished.set()
-
-    sink.complete_handle_operation = complete
+) -> OperationRecord:
+    host = HandleWorkHost()
     context = _scoped_context()
     context.live_permissions = SimpleNamespace(
         resolve=AsyncMock(return_value=SimpleNamespace(denied=(), missing=()))
     )
     context.private_root = Path(".")
-    context.run_owned_operations = sink
+    context.run_owned_operations = host
     driver = _driver()
-    await driver.open_context(context.context_id)
     resource = await _held_session(driver, context, error=exception)
     try:
-        await _invoke_mcp(
+        handle = await _invoke_mcp(
             driver,
             "mcp.call",
             {
@@ -1446,11 +1353,9 @@ async def _complete_failing_call(
             },
             context,
         )
-        await asyncio.wait_for(sink.finished.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        return await host.ended(handle["operation_id"])
     finally:
         await driver.shutdown()
-    (completion,) = sink.completions
-    return completion
 
 
 @pytest.mark.asyncio
@@ -1463,28 +1368,28 @@ async def test_an_mcp_tool_error_is_stated_as_the_tool_and_what_it_reported() ->
         payload=[{"type": "structured", "structured": {"error": "Cache Unavailable"}}],
     )
 
-    completion = await _complete_failing_call(error)
+    ended = await _complete_failing_call(error)
 
-    assert completion.error.expected is True
-    assert completion.identity.tool_name == "get_flight_info"
-    assert completion.error.details["exception_type"] == "MCPToolReturnedError"
+    assert ended.error.expected is True
+    assert "get_flight_info" in ended.error.agent_sentence
+    assert ended.error.details["exception_type"] == "MCPToolReturnedError"
     # The developer text is untouched: the Agent's own code and the log still
     # read the whole payload.
-    assert completion.error.code == "mcp_call_failed"
+    assert ended.error.code == "mcp_call_failed"
 
 
 @pytest.mark.asyncio
 async def test_a_session_closed_under_a_sent_call_is_the_closed_refusal_with_unknown_outcome() -> (
     None
 ):
-    completion = await _complete_failing_call(
+    ended = await _complete_failing_call(
         MCPSessionClosed("session closed"), arguments={"flight": "LH400"}
     )
 
-    assert completion.error.expected is True
-    assert completion.status.value == "outcome_unknown"
+    assert ended.error.expected is True
+    assert ended.outcome is OperationOutcome.OUTCOME_UNKNOWN
     # The sentence names the call, so it reads as an unknown outcome of that call.
-    sentence = completion.error.agent_sentence
+    sentence = ended.error.agent_sentence
     assert "get_flight_info" in sentence and "LH400" in sentence
 
 
@@ -2174,6 +2079,14 @@ async def _held_session(driver, context, *, session_id=None, error=None):
         )
 
 
+async def _answer(resource, tool, arguments, *, private_root):
+    answered = await resource.start_tool_call(
+        MCPToolCall(tool, arguments, private_root, unrecorded_departure),
+        deadline=LocalDeadline(asyncio.get_running_loop().time() + 30),
+    )
+    return await answered
+
+
 async def _call_result(answer, *, private_root, server_name):
     session = MagicMock()
     session.initialize = AsyncMock()
@@ -2195,14 +2108,7 @@ async def _call_result(answer, *, private_root, server_name):
         sessions=sessions,
     )
     try:
-        call_id = await resource.start_tool_call(
-            "echo",
-            {},
-            MagicMock(),
-            private_root=private_root,
-            deadline=LocalDeadline(asyncio.get_running_loop().time() + 30),
-        )
-        return await resource.tool_call_future(call_id)
+        return await _answer(resource, "echo", {}, private_root=private_root)
     finally:
         await resource.close()
 

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import (
     PermissionLevel,
@@ -74,7 +73,6 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
-from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -89,7 +87,6 @@ from perdura.infra.runtime.execution.task_environment_cache import protected_sto
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.local_file_opener import SystemLocalFileOpener
 from perdura.infra.runtime.plugin_ui import DashboardPluginUi
-from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -186,11 +183,6 @@ async def compose_context_owners(
 ) -> ContextOwners:
     open_requests = OpenModelRequests()
 
-    def delivery_policies(
-        provider: str, *, state: BaseModel, target: ProviderTarget
-    ) -> DeliveryPolicy:
-        return context_transports(provider, state=state, target=target)
-
     context_artifacts = NativeContextArtifactsFactory(
         instance_state=lambda: runtime.state,
         builtin_names=frozenset(name for name, _, _ in host.builtin_identities),
@@ -198,7 +190,6 @@ async def compose_context_owners(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, host.instance_root),
         ),
-        delivery_policies=delivery_policies,
         open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
@@ -273,14 +264,13 @@ async def compose_context_owners(
     context_transports = ContextTransportPreparation(
         instance_state=lambda: runtime.state,
         instance_policies=host.registry.resolve_delivery_policy,
-        targets=ContextDeliveryTargets(contexts),
+        contexts=contexts,
         configurations=context_configurations,
         coordinator=context_admission,
     )
     context_commands = ContextCommandAdmission(
         actors=contexts,
         coordinator=context_admission,
-        transports=context_transports,
     )
     return ContextOwners(
         actors=contexts,

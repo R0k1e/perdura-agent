@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 from helpers.communication_state import context_endpoint, dashboard_endpoint
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from perdura.abi.execution.syscall import MessageOperationOrigin
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.email import EmailDeliveryRoute, EmailExecutionOwner
 from perdura.abi.plugin.endpoint import (
@@ -44,7 +43,6 @@ from perdura.kernel.communication.history_import_commands import (
     decide_import_channel_history,
 )
 from perdura.kernel.communication.message_commands import (
-    DeliveryRequestDraft,
     DirectDeliveryTarget,
     PostCommunicationMessage,
     decide_post_message,
@@ -52,13 +50,10 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_RENAMED,
-    DELIVERY_REQUESTED,
     ENDPOINT_REMOVED,
     MEMBER_REMOVED,
     DeliveryTargetKind,
     EmailDeliveryTarget,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
 )
 from perdura.kernel.communication.models import (
     ChannelDefinition,
@@ -70,7 +65,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.policy import (
-    plan_provider_deliveries,
+    requested_sends,
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.reducer import (
@@ -85,10 +80,10 @@ from perdura.kernel.resource.models import (
     ResourceState,
     ResourceStoreLocator,
 )
+from perdura.kernel.syscall.messages import SyscallRequested
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     EndpointId,
     MessageId,
     OccurredAt,
@@ -99,16 +94,6 @@ from perdura.primitive.identities import (
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
     context_id=ContextId("context"), run_id=RunId("run")
 )
-
-
-@dataclass(frozen=True)
-class _OneDelivery:
-    draft: DeliveryRequestDraft
-
-    def __call__(
-        self, command: PostCommunicationMessage, state: CommunicationState
-    ) -> tuple[DeliveryRequestDraft, ...]:
-        return (self.draft,)
 
 
 def _seed() -> tuple[
@@ -181,9 +166,8 @@ def _resource_state(*resource_ids: str) -> ResourceState:
     return ResourceState(scope=ResourceScope.CONTEXT, records=tuple(records))
 
 
-def test_post_returns_one_posted_and_zero_or_more_delivery_requests() -> None:
-    state, sender, recipient, channel_id = _seed()
-    resources = _resource_state("r1")
+def test_a_dashboard_recipient_needs_no_send() -> None:
+    state, sender, _recipient, channel_id = _seed()
     command = PostCommunicationMessage(
         origin=None,
         channel_id=channel_id,
@@ -194,34 +178,16 @@ def test_post_returns_one_posted_and_zero_or_more_delivery_requests() -> None:
         occurred_at=OccurredAt(5.0),
         reply_to=None,
     )
-    planner = _OneDelivery(
-        DeliveryRequestDraft(
-            fact_message_id=MessageId("delivery-fact"),
-            delivery_id=DeliveryId("delivery-1"),
-            endpoint_id=recipient,
-            provider_target=ImDeliveryTarget(
-                kind=DeliveryTargetKind.IM,
-                provider="dashboard",
-                chat_id="context-1",
-                profile_id=None,
-                profile_owner=None,
-                binding=HostControlDeliveryBinding(),
-            ),
-        )
-    )
 
-    batch = decide_post_message(
+    posted = decide_post_message(
         command,
         state,
-        resources=resources,
+        resources=_resource_state("r1"),
         resource_validator=validate_registered_context_resources,
-        delivery_planner=planner,
     )
 
-    assert tuple(message.meta.name for message in batch) == (
-        MESSAGE_POSTED,
-        DELIVERY_REQUESTED,
-    )
+    assert posted.meta.name == MESSAGE_POSTED
+    assert requested_sends(command, state, ContextId("context-1")) == ()
 
 
 def test_import_channel_history_emits_one_atomic_existing_fact_batch() -> None:
@@ -324,11 +290,10 @@ def test_post_rejects_complete_batch_when_any_resource_is_unregistered() -> None
             state,
             resources=_resource_state("registered"),
             resource_validator=validate_registered_context_resources,
-            delivery_planner=lambda command, state: (),
         )
 
 
-def test_one_email_envelope_mints_one_replay_stable_delivery_request() -> None:
+def test_one_email_envelope_requests_one_send_and_the_same_one_again() -> None:
     state, sender, _dashboard, channel_id = _seed()
     mailbox_ids = tuple(
         email_endpoint_id(address)
@@ -395,22 +360,17 @@ def test_one_email_envelope_mints_one_replay_stable_delivery_request() -> None:
         ),
     )
 
-    first_plan = plan_provider_deliveries(command, state)
-    replay_plan = plan_provider_deliveries(command, state)
-    batch = decide_post_message(
-        command,
-        state,
-        resources=_resource_state(),
-        resource_validator=validate_registered_context_resources,
-        delivery_planner=plan_provider_deliveries,
-    )
+    first = requested_sends(command, state, ContextId("context-1"))
+    replay = requested_sends(command, state, ContextId("context-1"))
 
-    assert first_plan == replay_plan
-    assert len(first_plan) == 1
-    assert tuple(message.meta.name for message in batch) == (
-        MESSAGE_POSTED,
-        DELIVERY_REQUESTED,
+    assert first == replay
+    (requested,) = first
+    assert isinstance(requested.data, SyscallRequested)
+    assert requested.data.origin == MessageOperationOrigin(
+        message_id=command.message_id
     )
+    assert requested.data.delivery is not None
+    assert requested.data.delivery.endpoint_id == mailbox_ids[0]
 
 
 def test_post_rejects_non_member_and_invalid_reply_parent() -> None:
@@ -432,7 +392,6 @@ def test_post_rejects_non_member_and_invalid_reply_parent() -> None:
             state,
             resources=_resource_state(),
             resource_validator=validate_registered_context_resources,
-            delivery_planner=lambda command, state: (),
         )
 
     response = command.model_copy(
@@ -454,7 +413,6 @@ def test_post_rejects_non_member_and_invalid_reply_parent() -> None:
             state,
             resources=_resource_state(),
             resource_validator=validate_registered_context_resources,
-            delivery_planner=lambda command, state: (),
         )
 
 

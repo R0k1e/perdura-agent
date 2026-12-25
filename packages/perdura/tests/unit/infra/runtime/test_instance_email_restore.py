@@ -15,7 +15,7 @@ from perdura.abi.plugin.email import (
     email_connection_identity,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.app.delivery_executor import (
+from perdura.app.email_connection_restore import (
     restore_email_connections,
     retry_email_restores,
 )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -100,6 +101,15 @@ class DriverCall:
             if isinstance(request.arguments, dict):
                 replacements = operations.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, self.context, entry)
+        except asyncio.CancelledError as cancelled:
+            task = asyncio.current_task()
+            if task is None or task.cancelling():
+                raise
+            # Something the driver waited for was cancelled, not this call. Its
+            # caller would otherwise wait for an end that never comes.
+            raise RuntimeError(
+                "The call lost something it was waiting for"
+            ) from cancelled
         except HandleWorkFailed as failed:
             if entry is not None and failed.shell_execution is not None:
                 entry.measured(failed.shell_execution)

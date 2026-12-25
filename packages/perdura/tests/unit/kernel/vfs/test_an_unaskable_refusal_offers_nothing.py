@@ -145,7 +145,7 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         assert posted.message_id not in {message.message_id for message in pending}
         lifecycle = interaction_request_lifecycle(
             communication=boundary.state.communication,
-            delivery=boundary.state.delivery,
+            operations=boundary.state.operations,
             request_message_id=posted.message_id,
             owning_run_phase=boundary.state.runs[-1].phase,
         )

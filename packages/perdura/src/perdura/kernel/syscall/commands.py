@@ -38,6 +38,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.delivery.models import DeliveryError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import validate_native_source
@@ -49,12 +50,14 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_POSTPONED,
     SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     SyscallAuthorizationNoted,
     SyscallExecutionStarted,
+    SyscallPostponed,
     SyscallQueued,
     SyscallRequested,
     SyscallSettledInError,
@@ -256,6 +259,15 @@ class OperationEnd(BaseModel):
         return self
 
 
+class OperationPostponed(BaseModel):
+    """A send that certainly did not arrive and waits for its next attempt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    error: DeliveryError
+    next_attempt_at: OccurredAt
+
+
 class RecordOperation(BaseModel):
     """Write one Operation's row: its request, its start and its end.
 
@@ -271,7 +283,7 @@ class RecordOperation(BaseModel):
     request: RecordSyscallRequest | None = None
     queued: RecordSyscallQueued | None = None
     started: RecordSyscallExecutionStarted | None = None
-    end: OperationEnd | None = None
+    end: OperationEnd | OperationPostponed | None = None
     end_message_id: MessageId | None = None
 
     @model_validator(mode="after")
@@ -409,7 +421,25 @@ def decide_record_operation(
     if command.started is not None:
         decided(decide_record_execution_started(command.started, state))
     end, message_id = command.end, command.end_message_id
-    if end is not None and message_id is not None:
+    if isinstance(end, OperationPostponed) and message_id is not None:
+        operation = state.require(command.operation_id)
+        decided(
+            (
+                _message(
+                    name=SYSCALL_POSTPONED,
+                    message_id=message_id,
+                    occurred_at=command.occurred_at,
+                    data=SyscallPostponed(
+                        operation_id=command.operation_id,
+                        error=end.error,
+                        next_attempt_at=end.next_attempt_at,
+                    ),
+                    caused_by=operation.request_message_id,
+                    content_authority=MessageAuthority.RUNTIME,
+                ),
+            )
+        )
+    elif isinstance(end, OperationEnd) and message_id is not None:
         operation = state.require(command.operation_id)
         decided(
             (
@@ -655,6 +685,7 @@ __all__ = [
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
     "OperationEnd",
+    "OperationPostponed",
     "RecordOperation",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",

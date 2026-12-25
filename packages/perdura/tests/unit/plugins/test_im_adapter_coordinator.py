@@ -47,7 +47,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.im_delivery_use_cases import IMDeliveryUseCases
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     IMAdapterRuntime,
 )
@@ -226,7 +226,7 @@ async def _send_direct_delivery(runtime, lineage, account, interaction):
         context_id,
         selected_account,
         counterpart_id,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ):
         assert native_delivery is None
         await authority.authorize(

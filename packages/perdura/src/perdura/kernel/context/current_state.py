@@ -64,10 +64,6 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_SETTINGS,
     CONTEXT_WORKSPACE_GRANTS,
 )
-from perdura.kernel.context.partitions.delivery import (
-    CONTEXT_DELIVERY,
-    CONTEXT_DELIVERY_CIRCUIT,
-)
 from perdura.kernel.context.partitions.inbox import (
     CONTEXT_INBOX_ENTRY,
     CONTEXT_INBOX_SETTLED,
@@ -136,7 +132,6 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.context.value_index import ValueIndex
 from perdura.kernel.context.work.publications import ResultStore, restored_results
 from perdura.kernel.context.work.records import WorkState
-from perdura.kernel.delivery.models import DeliveryState
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -450,7 +445,6 @@ class _CurrentFields(TypedDict):
     delegations: tuple[DelegationRecord, ...]
     schedules: ScheduleState
     communication: CommunicationState
-    delivery: DeliveryState
     definition_pins: tuple[ContextDefinitionPin, ...]
     references: tuple[ReferenceRecord, ...]
     resources: ResourceState
@@ -581,10 +575,6 @@ def _current_fields(
             schedules=CONTEXT_SCHEDULE.payloads(materialization)
         ),
         "communication": _communication(materialization),
-        "delivery": DeliveryState(
-            deliveries=CONTEXT_DELIVERY.payloads(materialization),
-            circuit_breakers=CONTEXT_DELIVERY_CIRCUIT.payloads(materialization),
-        ),
         "definition_pins": CONTEXT_DEFINITION_PIN.payloads(materialization),
         "references": CONTEXT_REFERENCE.payloads(materialization),
         "grounded_write_versions": CONTEXT_GROUNDED_WRITE_VERSION.payloads(
@@ -689,7 +679,6 @@ def message_pin_sources(
 
     return MessagePinSources(
         inbox_entries=decoded(CONTEXT_INBOX_ENTRY),
-        deliveries=decoded(CONTEXT_DELIVERY),
         current_operations=decoded(CONTEXT_CURRENT_OPERATION),
         permission_rules=decoded(CONTEXT_PERMISSION_RULE),
         work_items=decoded(CONTEXT_WORK_ITEM),

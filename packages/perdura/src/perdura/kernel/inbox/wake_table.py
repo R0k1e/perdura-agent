@@ -32,7 +32,6 @@ class InboxInputKind(StrEnum):
     DECISION_REQUESTED = "decision_requested"
     PROGRESS_REMINDER = "progress_reminder"
     UNAWAITED_RESULT = "unawaited_result"
-    DELIVERY_SETTLED = "delivery_settled"
     INSTRUCTIONS_CHANGED = "instructions_changed"
     MAINTENANCE_DUE = "maintenance_due"
     CONTEXT_FULL = "context_full"
@@ -45,7 +44,6 @@ _ALWAYS_WAKES = frozenset(
         InboxInputKind.DECISION_REQUESTED,
         InboxInputKind.PROGRESS_REMINDER,
         InboxInputKind.UNAWAITED_RESULT,
-        InboxInputKind.DELIVERY_SETTLED,
         InboxInputKind.INSTRUCTIONS_CHANGED,
         InboxInputKind.MAINTENANCE_DUE,
         InboxInputKind.CONTEXT_FULL,
