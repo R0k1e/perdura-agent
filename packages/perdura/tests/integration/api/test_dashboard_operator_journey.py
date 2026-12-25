@@ -371,8 +371,8 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
             for log in (tmp_path / "instance").rglob("*.log")
         ]
         assert not any(secret in log for log in logs)
-
         await desk.turn_over("ledger token is stored")
+
         # Refusing with a direction, allowing for good, and being told by the
         # system that something waits (M12, P5, D32).
         desk.script(_ASK_FOR_ONE_COMMAND_AFTER_ANOTHER)
@@ -479,8 +479,11 @@ async def test_approvals_of_one_call_are_decided_as_one_checklist(
         await desk.consumed()
         await desk.open_home()
         await desk.open_workspace("Crate counter")
-        await expect(page.get_by_role("checkbox")).to_have_count(2)
-        await page.get_by_role(
+        card = (
+            page.get_by_role("article").filter(has=page.get_by_role("checkbox")).first
+        )
+        await expect(card.get_by_role("checkbox")).to_have_count(2)
+        await card.get_by_role(
             "button", name=re.compile(r"^Allow the [12] ticked request")
         ).click()
         await expect(
@@ -572,6 +575,9 @@ async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
         )
         await anywhere.click()
         await expect(anywhere).to_have_attribute("aria-pressed", "true")
+        await expect(
+            connection.get_by_role("button", name="Start sign-in")
+        ).to_be_visible()
         # The person signs the computer in from a terminal, not from this page.
         (tailscale / "state.in").touch()
         await connection.get_by_role("button", name="Re-check").click()
