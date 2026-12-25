@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from math import inf
 
 from perdura.app.code_run_facts import code_ms
-from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.archived_code_run import ArchivedCodeRunFigures
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     TurnFigures,
@@ -64,7 +64,7 @@ class WorkFact:
 def _of_code_run(
     record: CodeRunFigures,
     turn: TurnFigures | None,
-    archived: ArchivedCodeRun | None,
+    archived: ArchivedCodeRunFigures | None,
 ) -> WorkFact:
     began = None if turn is None else turn.requested_at
     ran = code_ms(record, archived) or 0
@@ -104,7 +104,10 @@ def work_facts(rows: RowReader) -> tuple[WorkFact, ...]:
     """All work of the Context in the order it ended, the running code last."""
 
     turns = {turn.message_id: turn for turn in rows.figures(TURN, TurnFigures)}
-    archived = {archive.code_run_id: archive for archive in rows.all(CODE_RUN_ARCHIVE)}
+    archived = {
+        archive.code_run_id: archive
+        for archive in rows.figures(CODE_RUN_ARCHIVE, ArchivedCodeRunFigures)
+    }
     facts = [
         _of_code_run(
             record,

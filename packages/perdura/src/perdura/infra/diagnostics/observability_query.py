@@ -49,6 +49,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.telemetry.resource_sampler import ResourceSample
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
+from perdura.kernel.context.archived_code_run import ArchivedCodeRunFigures
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     ContextInferenceOrigin,
@@ -595,7 +596,10 @@ def _context_work(
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
     }
-    archived = {archive.code_run_id: archive for archive in rows.all(CODE_RUN_ARCHIVE)}
+    archived = {
+        archive.code_run_id: archive
+        for archive in rows.figures(CODE_RUN_ARCHIVE, ArchivedCodeRunFigures)
+    }
     calls: dict[MessageId, list[OperationFigures]] = defaultdict(list)
     for call in rows.figures(OPERATION, OperationFigures):
         calls[call.claim_id].append(call)

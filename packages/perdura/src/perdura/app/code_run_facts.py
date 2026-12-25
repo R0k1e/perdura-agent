@@ -8,7 +8,10 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunOrigin,
     DashboardCodeRunStatus,
 )
-from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunFigures,
+)
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     CodeRunRecord,
@@ -87,7 +90,8 @@ def code_run_operations(
 
 
 def code_ms(
-    record: CodeRunRecord | CodeRunFigures, archived: ArchivedCodeRun | None
+    record: CodeRunRecord | CodeRunFigures,
+    archived: ArchivedCodeRun | ArchivedCodeRunFigures | None,
 ) -> int | None:
     """How long a CodeRun's code took, or None when nothing measured it.
 

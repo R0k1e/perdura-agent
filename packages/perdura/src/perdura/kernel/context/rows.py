@@ -35,7 +35,10 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunFigures,
+)
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
@@ -469,7 +472,10 @@ CODE_RUN_RECORD = RowKind(
     },
 )
 CODE_RUN_ARCHIVE = RowKind(
-    "code_run_archive", (ArchivedCodeRun,), lambda row: (str(row.code_run_id),)
+    "code_run_archive",
+    (ArchivedCodeRun,),
+    lambda row: (str(row.code_run_id),),
+    lookups={"figures": lambda row: _figures(ArchivedCodeRunFigures, row)},
 )
 
 OPERATION = RowKind(

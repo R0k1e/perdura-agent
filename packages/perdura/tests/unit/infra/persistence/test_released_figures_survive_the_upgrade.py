@@ -14,6 +14,8 @@ No released store states a currency.
 """
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -156,4 +158,23 @@ async def test_the_figures_of_released_work_survive_the_upgrade(
             count or 0 for count in tokens
         ]
         assert spend.total_cost == was_cost
+    await upgraded.close()
+
+
+async def test_the_receipt_sums_of_released_work_read_no_archive_body(
+    tmp_path: Path,
+) -> None:
+    source = FIXTURES / "persisted/released_step_work_1/three_steps/instance"
+    upgraded = await open_upgraded(source, tmp_path / "copy")
+    (context_id,) = upgraded.context_ids()
+    measured = await upgraded.read(context_id, work_facts)
+    # A body that is read from now on is refused: it no longer matches.
+    (database,) = (tmp_path / "copy").glob("contexts/*/domain.db")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        damaged = connection.execute(
+            "UPDATE object SET body = '{}' WHERE kind = 'code_run_archive'"
+        )
+        assert damaged.rowcount == len(measured) > 0
+
+    assert await upgraded.read(context_id, work_facts) == measured
     await upgraded.close()

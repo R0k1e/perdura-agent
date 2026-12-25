@@ -69,6 +69,15 @@ class ArchivedContextBudget(BaseModel):
     context_window: int = Field(ge=1)
 
 
+class ArchivedCodeRunFigures(BaseModel):
+    """What a sum needs of each archive, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    code_run_id: str
+    execution_ms: float | None = None
+
+
 class ArchivedCodeRun(BaseModel):
     """The Agent-level record of one CodeRun a released build ran as a Step."""
 
@@ -101,6 +110,7 @@ class ArchivedCodeRun(BaseModel):
 __all__ = [
     "ArchivedCodeRun",
     "ArchivedCodeRunError",
+    "ArchivedCodeRunFigures",
     "ArchivedCodeRunStatus",
     "ArchivedContextBudget",
     "ArchivedToolCall",
