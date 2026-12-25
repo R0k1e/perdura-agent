@@ -677,7 +677,7 @@ async def refusal_of(job):
         }
     return {"refused": None, "exit_code": result["exit_code"], "stderr": result["stderr"][-4000:]}
 session = await shell.new_session()
-ordinary = await refusal_of(await session.spawn(["touch", "/usr/share/perdura-corpus-probe"]))
+ordinary = await refusal_of(session.spawn(["touch", "/usr/share/perdura-corpus-probe"]))
 await session.close()
 elevated = shell.sudo(
     command=["dpkg", "-i", f"{inputs}/perdura-corpus-dpkg.deb"],

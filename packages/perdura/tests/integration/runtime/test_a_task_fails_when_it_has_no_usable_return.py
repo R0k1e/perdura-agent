@@ -114,7 +114,9 @@ async def test_a_last_statement_raise_fails_the_code_run_with_the_agents_reason(
         async with open_test_http_client(store_root) as client:
             result = await _run(client, "find the record")
 
-            assert result.status is RunOutcomeStatus.RETURNED, result
+            assert result.after_failed_program().status is RunOutcomeStatus.RETURNED, (
+                result
+            )
             assert inference.request_count == 2
             assert _REASON in _stated_reason(_failed_code_run(result.state))
 
@@ -143,7 +145,9 @@ async def test_a_raise_anywhere_in_the_code_fails_its_code_run_with_its_reason(
         async with open_test_http_client(store_root) as client:
             result = await _run(client, f"find the record ({placement})")
 
-            assert result.status is RunOutcomeStatus.RETURNED, result
+            assert result.after_failed_program().status is RunOutcomeStatus.RETURNED, (
+                result
+            )
             assert inference.request_count == 2
             assert "gave up" in _stated_reason(_failed_code_run(result.state))
 
@@ -161,7 +165,9 @@ async def test_a_last_statement_raise_over_open_work_fails_the_code_run(
         async with open_test_http_client(store_root) as client:
             result = await _run(client, "find the record with open work")
 
-            assert result.status is RunOutcomeStatus.RETURNED, result
+            assert result.after_failed_program().status is RunOutcomeStatus.RETURNED, (
+                result
+            )
             assert inference.request_count == 2
             assert _REASON in _stated_reason(_failed_code_run(result.state))
 
