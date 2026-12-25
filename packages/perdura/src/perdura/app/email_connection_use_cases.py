@@ -82,7 +82,7 @@ class EmailConnectionUseCases:
             configurations.current_lineage(context_id) as lineage,
             AsyncExitStack() as files,
         ):
-            configuration = configurations.resolve_lineage(lineage)
+            configuration = await configurations.prepared_lineage(lineage)
             units = configurations.runtime_for(
                 configuration
             ).registry.plugin_config_inheritance_units(account.platform)

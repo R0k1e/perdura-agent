@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-view-is-built-before-it-is-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a call that waited while a person stored a secret failed, and local Plugin work ended at a clock on a loaded machine."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "6fd76b29eefa09a67f45ca197da9dd4d6e2af0c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call that reads the newest configuration of its Context finds the Plugin view it selects, whoever changed the configuration meanwhile."
+acceptance = ["A call dispatched after a secret was stored, and before anything else built the new view, completes.", "Every lookup of a view follows a read that built it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Installing, enabling, configuring or removing a local Plugin does not fail because the machine is slow."
+acceptance = ["Only the operations that reach a remote source carry a limit of their own."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names"]
+requires_confirmation = ["Reading a view other than the one the configuration selects", "Removing the limit of an operation that reaches a service"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Build the view where the newest configuration is resolved for a lookup, prove it with the forced order, and declare local Plugin work as local."
