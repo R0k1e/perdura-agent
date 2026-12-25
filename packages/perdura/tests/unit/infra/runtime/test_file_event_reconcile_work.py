@@ -52,8 +52,15 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
-from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
-from perdura.kernel.context.events.models import EventState, EventSubscriptionRegistered
+from perdura.kernel.context.events.messages import (
+    EVENT_FIRED,
+    EVENT_SUBSCRIPTION_REGISTERED,
+)
+from perdura.kernel.context.events.models import (
+    EventFired,
+    EventState,
+    EventSubscriptionRegistered,
+)
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
@@ -107,6 +114,8 @@ class _Runtime:
         self.logged: dict[MessageId, EventSubscription] = {}
         # When the person last reopened the archived Context, if they did.
         self.reopened_at: float | None = None
+        # Every fire the log holds, whatever a test takes from `submitted`.
+        self.fired: list[RecordExternalEventFire] = []
 
     async def read_by_name(
         self,
@@ -137,6 +146,30 @@ class _Runtime:
                     ),
                 ),
             )
+        if name == EVENT_FIRED:
+            return tuple(
+                (
+                    LogPosition(position),
+                    SchemaVersion(1),
+                    Message(
+                        meta=MessageMeta(
+                            id=MessageId(f"fired-{position}"),
+                            name=EVENT_FIRED,
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test:fires"),
+                            ),
+                            at=fire.occurred_at,
+                        ),
+                        data=EventFired(
+                            subscription_id=fire.subscription_id, source=fire.source
+                        ),
+                    ),
+                )
+                for position, fire in enumerate(self.fired, start=1)
+                if position > after
+            )[:limit]
         if name != EVENT_SUBSCRIPTION_REGISTERED:
             return ()
         return tuple(
@@ -193,7 +226,7 @@ class _Runtime:
         )
 
     def command_time(self) -> OccurredAt:
-        return OccurredAt(1.0)
+        return OccurredAt(time.time())
 
     def new_deadline(self) -> LocalDeadline:
         return create_local_deadline(30.0)
@@ -211,6 +244,8 @@ class _Runtime:
     ) -> object:
         del context_id, deadline
         self.submitted.append(command)
+        if isinstance(command.data, RecordExternalEventFire):
+            self.fired.append(command.data)
         return None
 
 
@@ -1153,6 +1188,86 @@ async def test_what_changes_while_no_binding_watches_fires_once(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("pattern", ["inbox/*.txt", "inbox/**/*.txt"])
+async def test_what_a_killed_binding_had_not_told_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    """A kill keeps what was stored before it, so the test puts that back."""
+
+    registered_at = time.time() - 100.0
+    watchers = _Watchers()
+    runtime, bindings, workdir = _restarted_binding(
+        tmp_path.resolve(),
+        monkeypatch,
+        _agent_subscription(
+            tmp_path.resolve(),
+            pattern,
+            changes=(FileChangeKind.CREATED, FileChangeKind.MODIFIED),
+        ),
+        registered_at=registered_at,
+        before={"inbox/a/old.txt": registered_at - 60.0},
+        fire_count=1,
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
+    )
+    folder = "inbox" if pattern == "inbox/*.txt" else "inbox/a"
+    for name in ("told", "rewritten"):
+        (workdir / folder / f"{name}.txt").write_text("written\n")
+    assert len(await _fires_of_a_binding(runtime, bindings, watchers)) == 2
+    (stored,) = tmp_path.resolve().rglob("files-read")
+    before_the_kill = stored.read_text()
+
+    (workdir / folder / "unread.txt").write_text("written while the Host ran\n")
+    (workdir / folder / "rewritten.txt").write_text("written again\n")
+    # Its content was told; only its attributes changed since.
+    (workdir / folder / "told.txt").chmod(0o600)
+    stored.write_text(before_the_kill)
+    restarted = _watch_bindings(runtime=runtime)
+    assert await _fires_of_a_binding(runtime, restarted, watchers) == [
+        ("event:agent-notes", f"{folder}/rewritten.txt", FileChangeKind.MODIFIED),
+        ("event:agent-notes", f"{folder}/unread.txt", FileChangeKind.CREATED),
+    ]
+    # Killed again before it could store that it told them.
+    stored.write_text(before_the_kill)
+    again = _watch_bindings(runtime=runtime)
+    assert await _fires_of_a_binding(runtime, again, watchers) == []
+    await bindings.close()
+
+
+@pytest.mark.anyio
+async def test_a_file_still_settling_when_the_host_dies_is_told_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registered_at = time.time() - 100.0
+    watchers = _Watchers()
+    runtime, _, workdir = _restarted_binding(
+        tmp_path.resolve(),
+        monkeypatch,
+        _agent_subscription(tmp_path.resolve(), "inbox/*.txt"),
+        registered_at=registered_at,
+        before={"inbox/old.txt": registered_at - 60.0},
+        fire_count=1,
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
+    )
+    slow = _watch_bindings(runtime=runtime, settle_seconds=3600.0)
+    async with anyio.create_task_group() as task_group:
+        await slow.start(_CONTEXT, task_group)
+        await slow.reconcile(_CONTEXT)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await watchers.ready.wait()
+        (workdir / "inbox" / "slow.txt").write_text("written\n")
+        await _after_a_step(slow, runtime)
+        assert runtime.submitted == []
+        await slow.stop(_CONTEXT)
+    assert await _fires_of_a_binding(
+        runtime, _watch_bindings(runtime=runtime), watchers
+    ) == [("event:agent-notes", "inbox/slow.txt", FileChangeKind.CREATED)]
+
+
+@pytest.mark.anyio
 async def test_a_change_after_the_first_reading_of_an_unfired_subscription_fires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1450,6 +1565,7 @@ async def test_a_write_between_start_up_censuses_fires_once(
     deep = workdir / "logs" / "deep" / "run.log"
     shallow = workdir / "logs" / "top.log"
     runtime = _Runtime(root, _watch_state(runs=state.runs, events=events))
+    runtime.registered = [(MessageId("sub-extra"), time.time() - 100.0)]
     watchers = _WriteBetweenCensuses(deep)
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
