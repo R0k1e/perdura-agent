@@ -107,22 +107,17 @@ export function statusFormOf(status: ExecutionAxisStatus): StatusForm {
 }
 
 function tokenSegments(item: ExecutionAxisItem): ExecutionAxisColumn["segments"] {
-  if (item.inputTokens === null && item.outputTokens === null) {
-    return null;
-  }
   const parts: { readonly key: string; readonly value: number }[] = [];
   if (item.cachedInputTokens !== null) {
     parts.push({ key: "cached", value: item.cachedInputTokens });
   }
   if (item.uncachedInputTokens !== null) {
     parts.push({ key: "uncached", value: item.uncachedInputTokens });
-  } else if (item.inputTokens !== null) {
-    parts.push({ key: "uncached", value: Math.max(0, item.inputTokens - (item.cachedInputTokens ?? 0)) });
   }
   if (item.outputTokens !== null) {
     parts.push({ key: "output", value: item.outputTokens });
   }
-  return parts;
+  return parts.length === 0 ? null : parts;
 }
 
 function outputSegments(item: ExecutionAxisItem): ExecutionAxisColumn["segments"] {
@@ -276,6 +271,7 @@ export function ExecutionAxis({
   const runningPatternId = `${patternBase}-running`;
   const bandRefs = useRef<(SVGRectElement | null)[]>([]);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
 
   const columns = buildExecutionAxis(items, channel);
   const series = CHANNEL_SERIES[channel];
@@ -290,14 +286,25 @@ export function ExecutionAxis({
     items.find((item) => item.id === selectedId) ??
     null;
 
+  const activeBandIndex = (() => {
+    if (columns.length === 0) return -1;
+    const candidate = activeId ?? selectedId;
+    if (candidate !== null) {
+      const found = columns.findIndex((column) => column.item.id === candidate);
+      if (found >= 0) return found;
+    }
+    return 0;
+  })();
+
   const presentForms = new Set(columns.map((column) => column.form));
   const moveFocus = (nextIndex: number) => {
     const clamped = Math.max(0, Math.min(columns.length - 1, nextIndex));
-    bandRefs.current[clamped]?.focus();
     const target = columns[clamped];
     if (target !== undefined) {
+      setActiveId(target.item.id);
       setInspectedId(target.item.id);
     }
+    bandRefs.current[clamped]?.focus();
   };
 
   return (
@@ -364,7 +371,7 @@ export function ExecutionAxis({
             })}
             className="observability-axis-svg"
             height={GEOMETRY.height}
-            role="img"
+            role="group"
             viewBox={`0 0 ${width} ${GEOMETRY.height}`}
             width={width}
           >
@@ -430,8 +437,14 @@ export function ExecutionAxis({
                     })}
                     className={`observability-axis-band${focused ? " is-focused" : ""}`}
                     height={innerHeight + 12}
-                    onClick={() => onSelectItem(item.id)}
-                    onFocus={() => setInspectedId(item.id)}
+                    onClick={() => {
+                      setActiveId(item.id);
+                      onSelectItem(item.id);
+                    }}
+                    onFocus={() => {
+                      setActiveId(item.id);
+                      setInspectedId(item.id);
+                    }}
                     onBlur={() => setInspectedId((current) => (current === item.id ? null : current))}
                     onMouseEnter={() => setInspectedId(item.id)}
                     onKeyDown={(event) => {
@@ -454,7 +467,7 @@ export function ExecutionAxis({
                     }}
                     rx={6}
                     role="button"
-                    tabIndex={0}
+                    tabIndex={index === activeBandIndex ? 0 : -1}
                     width={GEOMETRY.column - 4}
                     x={GEOMETRY.left + index * GEOMETRY.column + 2}
                     y={GEOMETRY.top - 8}

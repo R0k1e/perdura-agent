@@ -97,6 +97,33 @@ describe("ExecutionAxis", () => {
     expect(durationColumns[0]?.total).toBe(900);
     expect(durationColumns[1]?.segments).toEqual([{ key: "code", value: 250 }]);
     expect(durationColumns[3]?.segments).toBeNull();
+
+    // Never compute uncached tokens in the browser when the server did not state them.
+    const serverSplitOmitted: readonly ExecutionAxisItem[] = [
+      {
+        ...ITEMS[0]!,
+        id: "turn:no-split",
+        inputTokens: 1_000,
+        cachedInputTokens: null,
+        uncachedInputTokens: null,
+        outputTokens: null,
+      },
+      {
+        ...ITEMS[0]!,
+        id: "turn:cached-only",
+        inputTokens: 1_000,
+        cachedInputTokens: 600,
+        uncachedInputTokens: null,
+        outputTokens: 200,
+      },
+    ];
+    const noSplitColumns = buildExecutionAxis(serverSplitOmitted, ExecutionChannel.TOKENS);
+    expect(noSplitColumns[0]?.segments).toBeNull();
+    expect(noSplitColumns[0]?.total).toBeNull();
+    expect(noSplitColumns[1]?.segments).toEqual([
+      { key: "cached", value: 600 },
+      { key: "output", value: 200 },
+    ]);
   });
 
   it("distinguishes failed, cancelled and running states by form and shows hover/focus numbers and keyboard open", async () => {
@@ -134,9 +161,15 @@ describe("ExecutionAxis", () => {
     // Unknown turns draw an explicit dash gap rather than a zero bar.
     expect(container.querySelector('[data-axis-item="turn:1"] .observability-axis-gap')?.textContent).toBe("—");
 
+    // Chart svg exposes its interactive child bars via role="group", not role="img",
+    // and uses one roving tab stop across all bars instead of one per bar.
+    const svg = container.querySelector(".observability-axis-svg");
+    expect(svg?.getAttribute("role")).toBe("group");
+
     // Focusing a bar updates the live readout with its exact figures, and Enter opens it.
     const bands = [...container.querySelectorAll<SVGRectElement>(".observability-axis-band")];
     expect(bands).toHaveLength(4);
+    expect(bands.map((band) => band.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
     await act(async () => {
       bands[0]!.focus();
     });
@@ -147,11 +180,12 @@ describe("ExecutionAxis", () => {
     expect(readout?.textContent).toContain("400ms");
     expect(readout?.textContent).toContain("500ms");
 
-    // ArrowRight moves focus to turn:1 and shows unknown tokens as — and its error text.
+    // ArrowRight moves focus and the single tab stop to turn:1 and shows unknown tokens as — and its error text.
     await act(async () => {
       bands[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
     expect(document.activeElement).toBe(bands[1]);
+    expect(bands.map((band) => band.getAttribute("tabindex"))).toEqual(["-1", "0", "-1", "-1"]);
     expect(readout?.textContent).toContain("ValueError: ledger locked");
 
     await act(async () => {
