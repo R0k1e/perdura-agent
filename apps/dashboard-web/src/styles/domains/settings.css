@@ -974,14 +974,14 @@
   border-bottom: 1px solid var(--line-soft);
 }
 .task-permission-entry-copy {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: grid;
   gap: var(--space-hairline);
 }
 .task-permission-entry-main {
   min-width: 0;
-  row-gap: var(--spacing-tight);
+  row-gap: var(--space-hairline);
 }
 .task-permission-kind {
   flex: none;
@@ -1004,6 +1004,7 @@
 }
 .task-permission-entry-meta {
   min-width: 0;
+  row-gap: var(--space-hairline);
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);
   overflow-wrap: anywhere;
@@ -1013,11 +1014,7 @@
 }
 @container settings (width <= 480px) {
   .task-permission-list > .task-permission-entry {
-    flex-wrap: wrap;
     align-items: flex-start;
-  }
-  .task-permission-revoke {
-    margin-inline-start: auto;
   }
 }
 .settings-group-title { min-width: 0; }

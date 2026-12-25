@@ -132,7 +132,7 @@ function TaskPermissionRow({
           )}
         </Row>
         {(directory !== null || entry.command?.elevated || item.granted_at != null) ? (
-          <Row as="p" gap="normal" wrap="wrap" className="task-permission-entry-meta">
+          <Row as="div" gap="normal" wrap="wrap" className="task-permission-entry-meta">
             {directory !== null ? (
               <span>{t("chat.interactionCards.sandbox.directory", { path: directory })}</span>
             ) : null}
