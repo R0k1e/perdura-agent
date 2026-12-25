@@ -7,6 +7,7 @@ import { untilObserved } from "@/__tests__/observedUpdate";
 import { createDashboardTestFetch } from "@/__tests__/dashboardTestFetch";
 import { createApiClient } from "@/infra/platform/apiClient";
 import { t } from "@/infra/i18n/t";
+import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
 import { RunDetailPanel } from "./RunDetailPanel";
 import { ContextDetailPanel } from "./ContextDetailPanel";
 
@@ -255,12 +256,14 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <ContextDetailPanel
-            contextId="ctx-1"
-            onSelectAttention={vi.fn()}
-            onSelectRun={onSelectRun}
-            runLabels={[]}
-          />
+          <WorkspaceShellStoreProvider>
+            <ContextDetailPanel
+              contextId="ctx-1"
+              onSelectAttention={vi.fn()}
+              onSelectRun={onSelectRun}
+              runLabels={[]}
+            />
+          </WorkspaceShellStoreProvider>
         </QueryClientProvider>,
       );
     });
