@@ -261,6 +261,7 @@ class HandleOperationSubmission(BaseModel):
     # complete the operation; the runtime does not synthesize a deadline.
     timeout_seconds: float | None = Field(gt=0.0)
     host_admission: WebTransferAdmission | None = None
+    defer_start: bool = False
 
 
 class HandleCompletionWithResult(BaseModel):

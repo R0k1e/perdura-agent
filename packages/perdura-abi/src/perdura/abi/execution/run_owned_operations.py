@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     )
     from perdura.abi.plugin.security import SecretBindingMetadata, SecretResolverPort
     from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
+    from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
     from perdura.abi.tool.handle_ready import (
         HandleCompletion,
         HandleOperationSubmission,
@@ -223,6 +224,12 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """Prepare the actual selected provider's private admitted search effect."""
         ...
 
+    async def read_web_search_service(
+        self, provider: WebSearchProvider
+    ) -> PreparedWebSearchService:
+        """Read the configured keyed web search service without materializing secrets."""
+        ...
+
     async def prepare_search_service(
         self, provider: WebSearchProvider
     ) -> ConfiguredSearchAdmission:
@@ -326,6 +333,10 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """Whether one IM session is attached to this Task, and through what."""
         ...
 
+    def im_session_of_channel(self, channel_id: str) -> str | None:
+        """The IM session a Channel of this Context was attached for, if any."""
+        ...
+
     def owned_message_delivery(
         self, *, channel_id: str, identity: str
     ) -> SentMessageDelivery | None:
@@ -427,6 +438,10 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         A setup code started waits for its person past the Host that started
         it while its Context stays open; the next start of the Context ends it.
         """
+        ...
+
+    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
+        """Record that a deferred Handle operation has begun sending."""
         ...
 
     async def complete_context_handle_operation(

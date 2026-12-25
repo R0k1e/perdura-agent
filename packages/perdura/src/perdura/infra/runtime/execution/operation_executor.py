@@ -223,6 +223,7 @@ from perdura.infra.runtime.context_execution_access import (
     require_recorded_call,
 )
 from perdura.infra.runtime.egress_grant import grant_egress
+from perdura.infra.runtime.execution import v0_1_4_port_compat
 from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
@@ -1200,6 +1201,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self._communication().im_session_binding(
             platform=platform, name=name, chat_id=chat_id
         )
+
+    def im_session_of_channel(self, channel_id: str) -> str | None:
+        return v0_1_4_port_compat.im_session_of_channel(self, channel_id)
 
     def owned_message_delivery(
         self, *, channel_id: str, identity: str
@@ -2331,6 +2335,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ).registry.plugin_config_inheritance_units("tool-web"),
         )
 
+    async def read_web_search_service(
+        self, provider: WebSearchProvider
+    ) -> PreparedWebSearchService:
+        return await v0_1_4_port_compat.read_web_search_service(self, provider)
+
     async def _read_web_search_service_held(
         self, provider: WebSearchProvider
     ) -> PreparedWebSearchService:
@@ -3221,11 +3230,25 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "Handle submission changed its recorded request"
                 )
+            if (
+                existing.phase is OperationPhase.REQUEST_COMMITTED
+                and not submission.defer_start
+            ):
+                await self.submit(
+                    v0_1_4_port_compat.handle_start_command(
+                        self, submission.operation_id
+                    )
+                )
             return
-        await self._begin_held(request)
+        await self._begin_held(request, starts=not submission.defer_start)
 
-    async def _begin_held(self, request: RecordSyscallRequest) -> None:
-        """Commit an Operation this call opened and its start."""
+    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
+        await v0_1_4_port_compat.record_handle_operation_started(self, operation_id)
+
+    async def _begin_held(
+        self, request: RecordSyscallRequest, *, starts: bool = True
+    ) -> None:
+        """Commit an Operation this call opened and, unless deferred, its start."""
 
         command_id = handle_command_id(request.operation_id, "request")
         now = self.clock()
@@ -3237,10 +3260,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     operation_id=request.operation_id,
                     occurred_at=now,
                     request=request,
-                    started=RecordSyscallExecutionStarted(
-                        operation_id=request.operation_id,
-                        message_id=derive_message_id(command_id, 1),
-                        occurred_at=now,
+                    started=(
+                        None
+                        if not starts
+                        else RecordSyscallExecutionStarted(
+                            operation_id=request.operation_id,
+                            message_id=derive_message_id(command_id, 1),
+                            occurred_at=now,
+                        )
                     ),
                 ),
             )
