@@ -314,11 +314,9 @@ class _Chat:
         # A Host that just started opens the Context here.
         await view_context(runtime.contexts, ContextId(self.chat.context_id))
         await self.wait(
-            # An unsettled call is current state, which a Context that has
-            # dropped its history holds as well.
             lambda current: all(
                 operation.phase is OperationPhase.SETTLED
-                for operation in current.recent_operations
+                for operation in current.operations
                 if operation.request.name == ChannelOperation.SEND.value
                 and operation.run_id is None
             )
