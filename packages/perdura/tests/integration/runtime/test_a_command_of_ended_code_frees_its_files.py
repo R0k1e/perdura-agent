@@ -85,15 +85,11 @@ async def test_the_directory_is_let_go_however_the_command_ends(
     folder.mkdir()
     found = folder.stat()
     launching, go_on = anyio.Event(), anyio.Event()
-    checks = 0
     launch = HostExecutionFileAdmission.authorized_execution
 
     @asynccontextmanager
     async def at_the_launch(self, requirements, **given):
-        nonlocal checks
-        checks += bool(given.get("verify"))
-        # The call is checked first; then the command it starts.
-        if given.get("verify") and checks == 2:
+        if given.get("verify"):
             launching.set()
             await go_on.wait()
             if ending == "refused":
