@@ -90,7 +90,7 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
     # A permission-rule draft is not a creation declaration.
     request = _request()
     async with native_external_runs(tmp_path) as opened:
-        parent = await opened.contexts.snapshot(ContextId("personal"))
+        parent = await opened.contexts.now(ContextId("personal"))
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "bootstrap"},
@@ -98,7 +98,7 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
         )
         assert response.status_code == 200, response.text
         context_id = ContextId(response.json()["context_id"])
-        committed = await opened.contexts.snapshot(context_id)
+        committed = await opened.contexts.now(context_id)
         record = committed.record
         assert record.title == request.spec.name
         assert record.instructions == request.instructions
@@ -139,10 +139,10 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
             ).model_dump(mode="json"),
         )
         assert changed.status_code == 409, changed.text
-        assert await opened.contexts.snapshot(context_id) == committed
-        assert await opened.contexts.snapshot(ContextId("personal")) == parent
+        assert await opened.contexts.now(context_id) == committed
+        assert await opened.contexts.now(ContextId("personal")) == parent
     async with native_external_runs(tmp_path, recover=True) as recovered:
-        assert await recovered.contexts.snapshot(context_id) == committed
+        assert await recovered.contexts.now(context_id) == committed
         async with recovered.coordinator.hold():
             lineage = await recovered.configurations.lineage_for_held(committed)
         _assert_context_object_is_not_a_leaving(
@@ -173,7 +173,7 @@ async def test_full_access_creation_does_not_require_a_capability(
             json=request.model_dump(mode="json"),
         )
         assert created.status_code == 200, created.text
-        state = await opened.contexts.snapshot(ContextId(created.json()["context_id"]))
+        state = await opened.contexts.now(ContextId(created.json()["context_id"]))
         settings = state.record.declarations.settings
         assert settings.sandbox is SandboxMode.FULL_ACCESS
         assert settings.approval is None

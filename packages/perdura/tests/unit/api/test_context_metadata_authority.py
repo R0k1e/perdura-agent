@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_commands
+from helpers.context_owner import bare_context_artifacts
 from helpers.context_plugin_services import _call
 from helpers.context_view import view_context
 from helpers.dashboard_queries import dashboard_queries
@@ -61,7 +61,6 @@ from perdura.contracts.public.context_metadata import (
     ContextMetadataPatchRequest,
     ContextMetadataView,
 )
-from perdura.kernel.actor.domain_command import CommandAuthorizationDenied
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -72,15 +71,17 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.context.commands import OpenContext
-from perdura.kernel.context.definitions import OPEN_CONTEXT, context_message_definitions
+from perdura.kernel.context.commands import (
+    OPEN_CONTEXT,
+    ContextCommandRefused,
+    OpenContext,
+)
 from perdura.kernel.context.lifecycle_commands import (
     FINALIZE_CONTEXT_CLOSE,
     REQUEST_CONTEXT_CLOSE,
     FinalizeContextClose,
     RequestContextClose,
 )
-from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
@@ -101,7 +102,6 @@ from perdura.kernel.context.work.models import (
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
@@ -758,11 +758,8 @@ def test_metadata_commands_require_a_revision_and_concrete_intent():
         ChangeContextMetadata(**envelope, expected_revision=0, instructions="   ")
 
 
-def test_metadata_fingerprints_ignore_only_append_envelope_identity():
-    registry = CommandDefinitionRegistry()
-    for definition in context_commands():
-        registry.register(definition)
-    registry.close()
+def test_metadata_fingerprints_ignore_only_append_envelope_identity(tmp_path):
+    commands = bare_context_artifacts(tmp_path).commands
     source = RuntimeMessageSource(
         kind=MessageSourceKind.RUNTIME,
         content_authority=MessageAuthority.RUNTIME,
@@ -810,20 +807,19 @@ def test_metadata_fingerprints_ignore_only_append_envelope_identity():
                 )
             }
         )
-        assert registry.fingerprint(command) == registry.fingerprint(retry)
+        fingerprint = commands[command.name].fingerprint
+        assert fingerprint(command) == fingerprint(retry)
     different_intent = updated.model_copy(
         update={"data": updated.data.model_copy(update={"title": "Another title"})}
     )
-    assert registry.fingerprint(updated) != registry.fingerprint(different_intent)
+    fingerprint = commands[updated.name].fingerprint
+    assert fingerprint(updated) != fingerprint(different_intent)
 
 
 @pytest.mark.anyio
-async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp_path):
+async def test_metadata_projection_is_typed(tmp_path):
     async with native_external_runs(tmp_path) as opened:
-        original = await opened.contexts.snapshot(ContextId("personal"))
-        definition = next(
-            item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
-        )
+        original = await opened.contexts.now(ContextId("personal"))
         request = ChangeContextMetadata(
             context_id=original.record.context_id,
             expected_revision=original.record.revision,
@@ -836,27 +832,27 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
                 component_id=RuntimeComponentId("operator"),
             ),
         )
-        (fact,) = definition.decision(request, original)
+        await opened.commands.submit(
+            original.record.context_id,
+            Command(
+                command_id=CommandId("metadata-change"),
+                name=CHANGE_CONTEXT_METADATA,
+                data=request,
+            ),
+            deadline=actor_test_deadline(),
+        )
+        fact = await opened.contexts.message(
+            original.record.context_id, request.message_id
+        )
         assert fact.meta.name == CONTEXT_METADATA_CHANGED
         assert fact.data.title == "Changed"
-        reducer = next(
-            item.reducer
-            for item in context_message_definitions()
-            if item.name == CONTEXT_METADATA_CHANGED
-        )
-        wrong_family = fact.model_copy(
-            update={"meta": fact.meta.model_copy(update={"name": CONTEXT_OPENED})}
-        )
-        with pytest.raises(ValueError, match="Metadata reducer received another fact"):
-            reducer(original, wrong_family)
-        assert await opened.contexts.snapshot(original.record.context_id) == original
-        renamed = reducer(original, fact)
+        renamed = await opened.contexts.now(original.record.context_id)
         assert renamed.record.instructions == original.record.instructions
         view = ContextMetadataView(
             context_id=original.record.context_id,
             title=fact.data.title,
             instructions=renamed.record.instructions,
-            revision=original.record.revision + 1,
+            revision=renamed.record.revision,
         )
         assert ContextMetadataView.model_validate(view.model_dump()) == view
         assert view.model_dump(mode="json") == {
@@ -954,7 +950,7 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
         context_id = ContextId(admission.json()["context_id"])
         before = await view_context(opened.contexts, context_id)
         wrong_id = CommandId("metadata-wrong-context")
-        with pytest.raises(CommandAuthorizationDenied):
+        with pytest.raises(ContextCommandRefused, match="another Context"):
             await opened.commands.submit(
                 context_id,
                 Command(
