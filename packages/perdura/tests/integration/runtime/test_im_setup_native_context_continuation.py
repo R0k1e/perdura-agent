@@ -23,6 +23,7 @@ from helpers.http_app import (
     create_test_http_app,
     http_app_token,
 )
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -154,14 +155,14 @@ from pathlib import Path
 
 _BEGIN_SETUP_THEN_END_PYTHON_RESIDENCY = execute_python_turn(
     "Start setup, record this Python residency, then end the sandbox process.",
-    """import json
-import os
+    MARK_THIS_PROCESS
+    + """import json
 import signal
 from pathlib import Path
 
 setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await setup_handle
-residency_report = {"session_id": setup_handle.session_id, "pid": os.getpid()}
+residency_report = {"session_id": setup_handle.session_id}
 (Path(me.agentdir) / "step-report-latest.json").write_text(
     json.dumps(residency_report), encoding="utf-8"
 )
@@ -172,14 +173,14 @@ _SETUP_LEFT_PENDING = "The setup waits for the scan."
 
 _REPLACED_RESIDENCY_REPORT = execute_python_turn(
     "Confirm the replacement Python residency and leave setup pending.",
-    """import json
-import os
+    f"in_first_process = {IS_THE_MARKED_PROCESS}\n"
+    + """import json
 from pathlib import Path
 
 report_path = Path(me.agentdir) / "step-report-latest.json"
 # A write follows a read of the file's current content.
 report_path.read_text(encoding="utf-8")
-residency_report = {"pid": os.getpid()}
+residency_report = {"in_first_process": in_first_process}
 report_path.write_text(json.dumps(residency_report), encoding="utf-8")
 """
     + return_expression(),
@@ -897,7 +898,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                     ContextId(started.context_id),
                     context="Python residency after sandbox replacement",
                 )
-                assert after_residency["pid"] != before_residency["pid"]
+                assert after_residency == {"in_first_process": False}
                 assert (
                     before_residency["session_id"]
                     == lifecycle.request.arguments["session_id"]

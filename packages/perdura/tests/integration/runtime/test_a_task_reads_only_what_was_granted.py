@@ -187,9 +187,10 @@ def _home_tools_program() -> ExecutePythonTurn:
         "Read the two fixture-owned tool installations after the filesystem probes.",
         _SHELL_HELPER
         + f"""
+# The probes before may still run, and they share this Context's names.
 report["shell_tools"] = {{}}
-for name in {sorted(_TOOLS)!r}:
-    report["shell_tools"][name] = await run([name])
+for tool in {sorted(_TOOLS)!r}:
+    report["shell_tools"][tool] = await run([tool])
 """
         + written_report_return(),
     )

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "tests-tell-sandboxed-processes-apart"
+
+[change.source]
+kind = "agent_direction"
+summary = "Host tests fail on Linux although the product does what they check: they compare process ids that every bubblewrap sandbox gives alike, count bubblewrap as a shell, compare a stored process identity with a live one, or use a form of code that the runtime no longer has."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of these tests in one change without a change to the product, and for the package descriptors a new expectation only if a test shows that they are returned after the code processes end. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 2
+approved_base = "d794c407feac222c1b51b4a812780c500c3931f2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test that asks whether code has the same process as earlier code gets a true answer inside a PID namespace."
+acceptance = ["A process is known by a mark that code set in it, not by its process id."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The other listed tests state what the product does on Linux and macOS."
+acceptance = ["A shell session counts once under bubblewrap.", "A stored process identity is compared by what a store keeps.", "Tests that install a package wait for the installation and report in the present form.", "A test whose last program fails on purpose says so."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The number of package descriptors is bounded by the resident code processes."
+acceptance = ["More Contexts than the limit of resident processes add none.", "The descriptors are returned after the processes end."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers"]
+requires_confirmation = ["Any change to the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Repair each test by its cause and run on macOS what macOS can run."

@@ -18,6 +18,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
@@ -81,9 +82,9 @@ async def test_code_keeps_its_process_when_permissions_change_while_they_are_rea
         tmp_path,
         monkeypatch,
         (
-            code_tool_turn("Keep a process.", "import os\nfirst = os.getpid()"),
+            code_tool_turn("Keep a process.", MARK_THIS_PROCESS),
             "Kept.",
-            code_tool_turn("Compare.", "import os\nos.getpid() == first"),
+            code_tool_turn("Compare.", IS_THE_MARKED_PROCESS),
             "Compared.",
         ),
     ):
