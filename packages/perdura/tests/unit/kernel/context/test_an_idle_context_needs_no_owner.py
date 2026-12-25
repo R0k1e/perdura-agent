@@ -74,6 +74,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel
@@ -335,6 +336,39 @@ async def test_idle_maintenance_waits_for_its_rest_and_runs_once(
         lambda tx: tx.put(_ended(str(ran), InferencePhase.FAILED, maintenance=True))
     )
     assert await due(101) is None
+    await store.log.close()
+
+
+async def test_former_work_counts_once_an_inference_has_read_it(
+    tmp_path: Path,
+) -> None:
+    def tail(order: int, kind: str) -> StoredContextEntry:
+        return StoredContextEntry(
+            segment=ContextSegment.TAIL,
+            order=order,
+            entry=ContextEntry(id=kind, kind=kind, text="x" * 100, version=1),
+        )
+
+    former = _ended("former")
+    store = await _open(
+        tmp_path,
+        former.model_copy(
+            update={"origin": former.origin.model_copy(update={"run_id": RunId("run")})}
+        ),
+        tail(0, "message"),
+        tail(1, "code"),
+        tail(2, "settlement"),
+    )
+
+    async def due(chars: int) -> object:
+        return await store.read(
+            lambda rows: idle_maintenance(rows, idle_seconds=60, min_tail_chars=chars)
+        )
+
+    assert await due(101) is None
+    assert await due(100) == (MessageId("former-ended"), OccurredAt(65.0))
+    await store.step(lambda tx: tx.put(_ended("read")))
+    assert await due(300) == (MessageId("read-ended"), OccurredAt(65.0))
     await store.log.close()
 
 
