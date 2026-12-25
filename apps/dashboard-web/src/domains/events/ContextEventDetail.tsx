@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { cancelEventUiApiV1ContextsContextIdEventsEventIdCancelPost } from "@/generated/ui/client";
-import type { DashboardContextEventOutput } from "@/generated/ui/schemas";
+import type { ContextEventOutput } from "@/generated/ui/schemas";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
@@ -22,7 +22,7 @@ import { EventFireRow } from "./EventFireRow";
 import { useResumeSubscription } from "./useResumeSubscription";
 import { actionBody, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
 
-function EventActionBody({ rule }: { rule: DashboardContextEventOutput }) {
+function EventActionBody({ rule }: { rule: ContextEventOutput }) {
   const body = actionBody(rule);
   const [expanded, setExpanded] = useState(false);
   const shown = expanded || !body.collapses;

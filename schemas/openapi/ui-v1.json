@@ -2944,6 +2944,167 @@
         "title": "ConfirmationResponse",
         "type": "object"
       },
+      "ContextEvent": {
+        "additionalProperties": false,
+        "description": "One retained source-to-action rule with disposable runtime readiness.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventFunctionAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "fire_count": {
+            "minimum": 0.0,
+            "title": "Fire Count",
+            "type": "integer"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          },
+          "notify": {
+            "$ref": "#/components/schemas/CodeRunNotify",
+            "default": "on_failure"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/EventSubscriptionOrigin"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          },
+          "pause_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Error"
+          },
+          "pause_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "registered_at": {
+            "title": "Registered At",
+            "type": "number"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "at": "#/components/schemas/TimerAtSource",
+                    "cron": "#/components/schemas/TimerCronSource",
+                    "every": "#/components/schemas/TimerEverySource"
+                  },
+                  "propertyName": "schedule"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TimerAtSource"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TimerEverySource"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TimerCronSource"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/components/schemas/WebhookEventSourceView"
+              },
+              {
+                "$ref": "#/components/schemas/FileEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventSource"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_runtime": {
+            "$ref": "#/components/schemas/EventSourceRuntimeStatus"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventSubscriptionStatus"
+          }
+        },
+        "required": [
+          "event_id",
+          "owner_context_id",
+          "origin",
+          "source",
+          "status",
+          "source_runtime",
+          "fire_count",
+          "registered_at"
+        ],
+        "title": "ContextEvent",
+        "type": "object"
+      },
+      "ContextEventListResponse": {
+        "items": {
+          "$ref": "#/components/schemas/ContextEvent"
+        },
+        "title": "ContextEventListResponse",
+        "type": "array"
+      },
       "ContextExecutionStatus": {
         "enum": [
           "idle",
@@ -5581,167 +5742,6 @@
         "title": "DashboardContextDirectoryItemView",
         "type": "object"
       },
-      "DashboardContextEvent": {
-        "additionalProperties": false,
-        "description": "One retained source-to-action rule with disposable runtime readiness.",
-        "properties": {
-          "action": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventFunctionAction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "fire_count": {
-            "minimum": 0.0,
-            "title": "Fire Count",
-            "type": "integer"
-          },
-          "last_fired_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Fired At"
-          },
-          "name": {
-            "anyOf": [
-              {
-                "maxLength": 80,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "next_fire_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Fire At"
-          },
-          "notify": {
-            "$ref": "#/components/schemas/CodeRunNotify",
-            "default": "on_failure"
-          },
-          "origin": {
-            "$ref": "#/components/schemas/EventSubscriptionOrigin"
-          },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
-            "type": "string"
-          },
-          "pause_error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pause Error"
-          },
-          "pause_reason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SubscriptionHoldReason"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "registered_at": {
-            "title": "Registered At",
-            "type": "number"
-          },
-          "source": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "at": "#/components/schemas/TimerAtSource",
-                    "cron": "#/components/schemas/TimerCronSource",
-                    "every": "#/components/schemas/TimerEverySource"
-                  },
-                  "propertyName": "schedule"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/TimerAtSource"
-                  },
-                  {
-                    "$ref": "#/components/schemas/TimerEverySource"
-                  },
-                  {
-                    "$ref": "#/components/schemas/TimerCronSource"
-                  }
-                ]
-              },
-              {
-                "$ref": "#/components/schemas/DashboardWebhookEventSourceView"
-              },
-              {
-                "$ref": "#/components/schemas/FileEventSource"
-              },
-              {
-                "$ref": "#/components/schemas/WorkItemEventSource"
-              },
-              {
-                "$ref": "#/components/schemas/MessageEventSource"
-              }
-            ],
-            "title": "Source"
-          },
-          "source_runtime": {
-            "$ref": "#/components/schemas/EventSourceRuntimeStatus"
-          },
-          "status": {
-            "$ref": "#/components/schemas/EventSubscriptionStatus"
-          }
-        },
-        "required": [
-          "event_id",
-          "owner_context_id",
-          "origin",
-          "source",
-          "status",
-          "source_runtime",
-          "fire_count",
-          "registered_at"
-        ],
-        "title": "DashboardContextEvent",
-        "type": "object"
-      },
-      "DashboardContextEventListResponse": {
-        "items": {
-          "$ref": "#/components/schemas/DashboardContextEvent"
-        },
-        "title": "DashboardContextEventListResponse",
-        "type": "array"
-      },
       "DashboardContextEvidenceRefView": {
         "additionalProperties": false,
         "properties": {
@@ -7449,306 +7449,6 @@
         "title": "DashboardDeviceRenameRequest",
         "type": "object"
       },
-      "DashboardEventActivityListResponse": {
-        "items": {
-          "discriminator": {
-            "mapping": {
-              "fired": "#/components/schemas/DashboardEventFiredView",
-              "source_rejected": "#/components/schemas/DashboardEventSourceRejectedView"
-            },
-            "propertyName": "kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/components/schemas/DashboardEventSourceRejectedView"
-            },
-            {
-              "$ref": "#/components/schemas/DashboardEventFiredView"
-            }
-          ]
-        },
-        "title": "DashboardEventActivityListResponse",
-        "type": "array"
-      },
-      "DashboardEventCancellation": {
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/EventSubscriptionStatus"
-          }
-        },
-        "required": [
-          "status",
-          "context_id",
-          "event_id"
-        ],
-        "title": "DashboardEventCancellation",
-        "type": "object"
-      },
-      "DashboardEventCodeExecutionView": {
-        "additionalProperties": false,
-        "description": "The background CodeRun this fire ran its action as.",
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "kind": {
-            "const": "code",
-            "default": "code",
-            "title": "Kind",
-            "type": "string"
-          },
-          "phase": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationPhase"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "title": "DashboardEventCodeExecutionView",
-        "type": "object"
-      },
-      "DashboardEventFiredView": {
-        "additionalProperties": false,
-        "description": "One committed fire: what occurred, what it started, and how that ended.\n\n``outcome`` is the one field a reader consults to know whether this fire\nsucceeded, and it means the same across every action kind. It is null while\nthe action has not ended — still running, or never joined to this fire —\nneither of which is a success or a failure.",
-        "properties": {
-          "activity_id": {
-            "minLength": 1,
-            "title": "Activity Id",
-            "type": "string"
-          },
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "execution": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/components/schemas/DashboardEventCodeExecutionView",
-                "wake": "#/components/schemas/DashboardEventWakeExecutionView"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/DashboardEventWakeExecutionView"
-              },
-              {
-                "$ref": "#/components/schemas/DashboardEventCodeExecutionView"
-              }
-            ],
-            "title": "Execution"
-          },
-          "kind": {
-            "const": "fired",
-            "default": "fired",
-            "title": "Kind",
-            "type": "string"
-          },
-          "occurred_at": {
-            "title": "Occurred At",
-            "type": "number"
-          },
-          "occurrence": {
-            "discriminator": {
-              "mapping": {
-                "file": "#/components/schemas/FileEventValue",
-                "message": "#/components/schemas/MessageEventValue",
-                "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue",
-                "work_item": "#/components/schemas/WorkItemEventValue"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/TimerEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/FileEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/WebhookEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/WorkItemEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/MessageEventValue"
-              }
-            ],
-            "title": "Occurrence"
-          },
-          "outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "activity_id",
-          "event_id",
-          "occurred_at",
-          "occurrence",
-          "execution"
-        ],
-        "title": "DashboardEventFiredView",
-        "type": "object"
-      },
-      "DashboardEventResumption": {
-        "description": "A subscription the person resumed, and its status since.",
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/EventSubscriptionStatus"
-          }
-        },
-        "required": [
-          "status",
-          "context_id",
-          "event_id"
-        ],
-        "title": "DashboardEventResumption",
-        "type": "object"
-      },
-      "DashboardEventScheduleListResponse": {
-        "items": {
-          "$ref": "#/components/schemas/DashboardEventScheduleOccurrenceView"
-        },
-        "title": "DashboardEventScheduleListResponse",
-        "type": "array"
-      },
-      "DashboardEventScheduleOccurrenceView": {
-        "additionalProperties": false,
-        "description": "One future timer occurrence projected from the current Context schedule.",
-        "properties": {
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
-            "type": "string"
-          },
-          "scheduled_at": {
-            "title": "Scheduled At",
-            "type": "number"
-          }
-        },
-        "required": [
-          "event_id",
-          "owner_context_id",
-          "scheduled_at"
-        ],
-        "title": "DashboardEventScheduleOccurrenceView",
-        "type": "object"
-      },
-      "DashboardEventSourceRejectedView": {
-        "additionalProperties": false,
-        "properties": {
-          "activity_id": {
-            "minLength": 1,
-            "title": "Activity Id",
-            "type": "string"
-          },
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "source_rejected",
-            "default": "source_rejected",
-            "title": "Kind",
-            "type": "string"
-          },
-          "occurred_at": {
-            "title": "Occurred At",
-            "type": "number"
-          },
-          "occurrence": {
-            "discriminator": {
-              "mapping": {
-                "file": "#/components/schemas/FileEventValue",
-                "message": "#/components/schemas/MessageEventValue",
-                "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue",
-                "work_item": "#/components/schemas/WorkItemEventValue"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/TimerEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/FileEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/WebhookEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/WorkItemEventValue"
-              },
-              {
-                "$ref": "#/components/schemas/MessageEventValue"
-              }
-            ],
-            "title": "Occurrence"
-          },
-          "rejection": {
-            "title": "Rejection",
-            "type": "string"
-          }
-        },
-        "required": [
-          "activity_id",
-          "event_id",
-          "occurred_at",
-          "occurrence",
-          "rejection"
-        ],
-        "title": "DashboardEventSourceRejectedView",
-        "type": "object"
-      },
       "DashboardEventSubscription": {
         "additionalProperties": false,
         "properties": {
@@ -7820,28 +7520,6 @@
           "url"
         ],
         "title": "DashboardEventTransportFrame",
-        "type": "object"
-      },
-      "DashboardEventWakeExecutionView": {
-        "additionalProperties": false,
-        "description": "The owner a firing with no action woke.\n\nCommitting the fire is the whole effect, so it has no later lifecycle: it\nnames its owner and nothing else, and its ending is always the instant it\noccurred.",
-        "properties": {
-          "kind": {
-            "const": "wake",
-            "default": "wake",
-            "title": "Kind",
-            "type": "string"
-          },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "owner_context_id"
-        ],
-        "title": "DashboardEventWakeExecutionView",
         "type": "object"
       },
       "DashboardFileLinkRequest": {
@@ -14498,42 +14176,6 @@
         "title": "DashboardWebSearchPluginConfigView",
         "type": "object"
       },
-      "DashboardWebhookEventSourceView": {
-        "additionalProperties": false,
-        "description": "Dashboard webhook source view carrying the URL its calls arrive on.\n\n``ingress_url`` is derived per read from the instance's published base URL\nand the registered ingress route; it is never persisted, because a stored\ncopy would outlive both.",
-        "properties": {
-          "condition": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CelCondition"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "endpoint_id": {
-            "title": "Endpoint Id",
-            "type": "string"
-          },
-          "ingress_url": {
-            "title": "Ingress Url",
-            "type": "string"
-          },
-          "kind": {
-            "const": "webhook",
-            "default": "webhook",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "endpoint_id",
-          "ingress_url"
-        ],
-        "title": "DashboardWebhookEventSourceView",
-        "type": "object"
-      },
       "DashboardWorkActivityApprovalSummary": {
         "additionalProperties": false,
         "properties": {
@@ -16937,6 +16579,86 @@
         "title": "EscalationKind",
         "type": "string"
       },
+      "EventActivityListResponse": {
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "fired": "#/components/schemas/EventFiredView",
+              "source_rejected": "#/components/schemas/EventSourceRejectedView"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/EventSourceRejectedView"
+            },
+            {
+              "$ref": "#/components/schemas/EventFiredView"
+            }
+          ]
+        },
+        "title": "EventActivityListResponse",
+        "type": "array"
+      },
+      "EventCancellation": {
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventSubscriptionStatus"
+          }
+        },
+        "required": [
+          "status",
+          "context_id",
+          "event_id"
+        ],
+        "title": "EventCancellation",
+        "type": "object"
+      },
+      "EventCodeExecutionView": {
+        "additionalProperties": false,
+        "description": "A firing that ran its action as a background CodeRun.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "kind": {
+            "const": "code",
+            "default": "code",
+            "title": "Kind",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "EventCodeExecutionView",
+        "type": "object"
+      },
       "EventExecutionKind": {
         "description": "What one firing did: woke the owner's model, or ran its action's code.",
         "enum": [
@@ -16945,6 +16667,99 @@
         ],
         "title": "EventExecutionKind",
         "type": "string"
+      },
+      "EventFiredView": {
+        "additionalProperties": false,
+        "description": "One fire and, for an action, the outcome of the CodeRun it ran.\n\nA firing with no action has no outcome: it is input to its owner's model,\na fact separate from any WorkItem result.",
+        "properties": {
+          "activity_id": {
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "execution": {
+            "discriminator": {
+              "mapping": {
+                "code": "#/components/schemas/EventCodeExecutionView",
+                "wake": "#/components/schemas/EventWakeExecutionView"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EventWakeExecutionView"
+              },
+              {
+                "$ref": "#/components/schemas/EventCodeExecutionView"
+              }
+            ],
+            "title": "Execution"
+          },
+          "kind": {
+            "const": "fired",
+            "default": "fired",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "occurrence": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
+                "timer": "#/components/schemas/TimerEventValue",
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimerEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/FileEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
+              }
+            ],
+            "title": "Occurrence"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "activity_id",
+          "event_id",
+          "occurred_at",
+          "occurrence",
+          "execution"
+        ],
+        "title": "EventFiredView",
+        "type": "object"
       },
       "EventFunctionAction": {
         "additionalProperties": false,
@@ -16966,6 +16781,64 @@
         "title": "EventFunctionAction",
         "type": "object"
       },
+      "EventResumption": {
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventSubscriptionStatus"
+          }
+        },
+        "required": [
+          "status",
+          "context_id",
+          "event_id"
+        ],
+        "title": "EventResumption",
+        "type": "object"
+      },
+      "EventScheduleListResponse": {
+        "items": {
+          "$ref": "#/components/schemas/EventScheduleOccurrenceView"
+        },
+        "title": "EventScheduleListResponse",
+        "type": "array"
+      },
+      "EventScheduleOccurrenceView": {
+        "additionalProperties": false,
+        "description": "One future timer occurrence projected from the current Context schedule.",
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          },
+          "scheduled_at": {
+            "title": "Scheduled At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "event_id",
+          "owner_context_id",
+          "scheduled_at"
+        ],
+        "title": "EventScheduleOccurrenceView",
+        "type": "object"
+      },
       "EventSourceKind": {
         "enum": [
           "timer",
@@ -16976,6 +16849,74 @@
         ],
         "title": "EventSourceKind",
         "type": "string"
+      },
+      "EventSourceRejectedView": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": {
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "source_rejected",
+            "default": "source_rejected",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "occurrence": {
+            "discriminator": {
+              "mapping": {
+                "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
+                "timer": "#/components/schemas/TimerEventValue",
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimerEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/FileEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
+              }
+            ],
+            "title": "Occurrence"
+          },
+          "rejection": {
+            "title": "Rejection",
+            "type": "string"
+          }
+        },
+        "required": [
+          "activity_id",
+          "event_id",
+          "occurred_at",
+          "occurrence",
+          "rejection"
+        ],
+        "title": "EventSourceRejectedView",
+        "type": "object"
       },
       "EventSourceRuntimeStatus": {
         "enum": [
@@ -17006,6 +16947,28 @@
         ],
         "title": "EventSubscriptionStatus",
         "type": "string"
+      },
+      "EventWakeExecutionView": {
+        "additionalProperties": false,
+        "description": "A firing with no action: it wakes its owner's model with the event.",
+        "properties": {
+          "kind": {
+            "const": "wake",
+            "default": "wake",
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_context_id"
+        ],
+        "title": "EventWakeExecutionView",
+        "type": "object"
       },
       "ExecutionEnvironmentBoundary": {
         "enum": [
@@ -26458,6 +26421,42 @@
         "title": "WebhookEventSource",
         "type": "object"
       },
+      "WebhookEventSourceView": {
+        "additionalProperties": false,
+        "description": "Public webhook source view carrying the URL its calls arrive on.\n\n``ingress_url`` is derived per read from the instance's published base URL\nand the registered ingress route; it is never persisted, because a stored\ncopy would outlive both.",
+        "properties": {
+          "condition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CelCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "endpoint_id": {
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "ingress_url": {
+            "title": "Ingress Url",
+            "type": "string"
+          },
+          "kind": {
+            "const": "webhook",
+            "default": "webhook",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint_id",
+          "ingress_url"
+        ],
+        "title": "WebhookEventSourceView",
+        "type": "object"
+      },
       "WebhookEventValue": {
         "additionalProperties": false,
         "properties": {
@@ -32413,7 +32412,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardContextEventListResponse"
+                  "$ref": "#/components/schemas/ContextEventListResponse"
                 }
               }
             },
@@ -32624,7 +32623,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardEventActivityListResponse"
+                  "$ref": "#/components/schemas/EventActivityListResponse"
                 }
               }
             },
@@ -32771,7 +32770,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardEventScheduleListResponse"
+                  "$ref": "#/components/schemas/EventScheduleListResponse"
                 }
               }
             },
@@ -32920,7 +32919,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardEventCancellation"
+                  "$ref": "#/components/schemas/EventCancellation"
                 }
               }
             },
@@ -33069,7 +33068,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardEventResumption"
+                  "$ref": "#/components/schemas/EventResumption"
                 }
               }
             },

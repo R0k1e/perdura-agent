@@ -1,5 +1,5 @@
 import { Cluster, Grid, Inline, Text } from "@/primitives/StyleUtilities";
-import type { DashboardEventFiredViewOutput } from "@/generated/ui/schemas";
+import type { EventFiredViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { t } from "@/infra/i18n/t";
@@ -8,7 +8,7 @@ import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import { outcomeClassOf, outcomeLabel } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 
-type EventOccurrence = DashboardEventFiredViewOutput["occurrence"];
+type EventOccurrence = EventFiredViewOutput["occurrence"];
 
 
 function describeOccurrence(item: EventActivity): string | null {

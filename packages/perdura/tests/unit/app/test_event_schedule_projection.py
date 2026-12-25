@@ -33,7 +33,6 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.event_use_cases import EventUseCases
-from perdura.contracts.dashboard.context_events import DashboardContextEvent
 from perdura.contracts.public.events.views import (
     ContextEvent,
     EventScheduleOccurrenceView,
@@ -317,21 +316,17 @@ async def test_a_refused_read_is_not_an_empty_list(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("origin", tuple(EventSubscriptionOrigin))
-async def test_an_origin_is_read_as_stored_through_both_http_contracts(
+async def test_an_origin_is_read_as_stored(
     tmp_path: Path, origin: EventSubscriptionOrigin
 ) -> None:
     (row,) = await _list(tmp_path, TimerAtSource(fire_at=100), origin=origin)
     assert row.model_dump()["origin"] is origin
-    dashboard = DashboardContextEvent.model_validate(row.model_dump(mode="python"))
-    assert dashboard.model_dump()["origin"] is origin
 
 
 async def test_a_name_stays_apart_from_source_and_action(tmp_path: Path) -> None:
     source = TimerEverySource(seconds=86400, max_fires=3)
     (row,) = await _list(tmp_path, source, name="Morning export")
-    dashboard = DashboardContextEvent.model_validate(row.model_dump(mode="python"))
-    for view in (row, dashboard):
-        assert view.name == "Morning export"
-        assert view.action is None
-        assert isinstance(view.source, TimerEverySource)
-        assert view.source.seconds == 86400
+    assert row.name == "Morning export"
+    assert row.action is None
+    assert isinstance(row.source, TimerEverySource)
+    assert row.source.seconds == 86400

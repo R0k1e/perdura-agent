@@ -6,12 +6,11 @@ from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
-from perdura.contracts.dashboard.context_events import (
-    DashboardContextEventListResponse,
-    DashboardEventActivityListResponse,
-    DashboardEventCancellation,
-    DashboardEventResumption,
-    DashboardEventScheduleListResponse,
+from perdura.contracts.public.events.commands import EventCancellation, EventResumption
+from perdura.contracts.public.events.views import (
+    ContextEventListResponse,
+    EventActivityListResponse,
+    EventScheduleListResponse,
 )
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -21,20 +20,18 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=DashboardContextEventListResponse)
+@router.get("", response_model=ContextEventListResponse)
 async def list_events(
     request: Request, context_id: str, services: ApplicationServicesDep
-) -> DashboardContextEventListResponse:
+) -> ContextEventListResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     rows = await invoke_application(
         request, services.events.list_events(call, ContextId(context_id))
     )
-    return DashboardContextEventListResponse.model_validate(
-        [row.model_dump(mode="python") for row in rows]
-    )
+    return ContextEventListResponse(tuple(rows))
 
 
-@router.get("/activity", response_model=DashboardEventActivityListResponse)
+@router.get("/activity", response_model=EventActivityListResponse)
 async def event_activity(
     request: Request,
     context_id: str,
@@ -44,7 +41,7 @@ async def event_activity(
     until: float | None = None,
     limit: int | None = Query(None, ge=1),
     before: MessageId | None = None,
-) -> DashboardEventActivityListResponse:
+) -> EventActivityListResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     rows = await invoke_application(
         request,
@@ -58,19 +55,17 @@ async def event_activity(
             before=before,
         ),
     )
-    return DashboardEventActivityListResponse.model_validate(
-        [row.model_dump(mode="python") for row in rows]
-    )
+    return EventActivityListResponse(tuple(rows))
 
 
-@router.get("/schedule", response_model=DashboardEventScheduleListResponse)
+@router.get("/schedule", response_model=EventScheduleListResponse)
 async def event_schedule(
     request: Request,
     context_id: str,
     services: ApplicationServicesDep,
     since: float,
     until: float,
-) -> DashboardEventScheduleListResponse:
+) -> EventScheduleListResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     rows = await invoke_application(
         request,
@@ -78,40 +73,36 @@ async def event_schedule(
             call, ContextId(context_id), since=since, until=until
         ),
     )
-    return DashboardEventScheduleListResponse.model_validate(
-        [row.model_dump(mode="python") for row in rows]
-    )
+    return EventScheduleListResponse(tuple(rows))
 
 
-@router.post("/{event_id}/cancel", response_model=DashboardEventCancellation)
+@router.post("/{event_id}/cancel", response_model=EventCancellation)
 async def cancel_event(
     request: Request,
     context_id: str,
     event_id: str,
     services: ApplicationServicesDep,
     call: DashboardMutationContextDep,
-) -> DashboardEventCancellation:
-    result = await invoke_application(
+) -> EventCancellation:
+    return await invoke_application(
         request,
         services.events.cancel_event(
             call, ContextId(context_id), SubscriptionId(event_id)
         ),
     )
-    return DashboardEventCancellation.model_validate(result.model_dump(mode="python"))
 
 
-@router.post("/{event_id}/resume", response_model=DashboardEventResumption)
+@router.post("/{event_id}/resume", response_model=EventResumption)
 async def resume_event(
     request: Request,
     context_id: str,
     event_id: str,
     services: ApplicationServicesDep,
     call: DashboardMutationContextDep,
-) -> DashboardEventResumption:
-    result = await invoke_application(
+) -> EventResumption:
+    return await invoke_application(
         request,
         services.events.resume_event(
             call, ContextId(context_id), SubscriptionId(event_id)
         ),
     )
-    return DashboardEventResumption.model_validate(result.model_dump(mode="python"))

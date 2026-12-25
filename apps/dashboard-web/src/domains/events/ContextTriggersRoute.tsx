@@ -2,7 +2,7 @@ import { Grid, Row, Text } from "@/primitives/StyleUtilities";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { ContextQueryView, SourceUnavailable } from "@/domains/personal/ContextQueryView";
-import type { DashboardContextEventOutput } from "@/generated/ui/schemas";
+import type { ContextEventOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { FailureNote } from "@/infra/platform/failurePresentation";
@@ -14,9 +14,9 @@ import { pauseReasonNote, presentedSubscription, triggerExecutionSummary, trigge
 import { useContextEvents } from "./eventsQueries";
 import { useResumeSubscription } from "./useResumeSubscription";
 
-const STATUS_ORDER: Readonly<Record<DashboardContextEventOutput["status"], number>> = { active: 0, paused: 1, exhausted: 2, cancelled: 3 };
+const STATUS_ORDER: Readonly<Record<ContextEventOutput["status"], number>> = { active: 0, paused: 1, exhausted: 2, cancelled: 3 };
 
-function RuleRow({ api, target, rule, onOpen }: { api: ApiClient | null; target: ContextTarget; rule: DashboardContextEventOutput; onOpen: () => void }) {
+function RuleRow({ api, target, rule, onOpen }: { api: ApiClient | null; target: ContextTarget; rule: ContextEventOutput; onOpen: () => void }) {
   const resume = useResumeSubscription(api, target, rule.event_id);
   const pauseReason = pauseReasonNote(rule);
   const status = presentedSubscription(rule);

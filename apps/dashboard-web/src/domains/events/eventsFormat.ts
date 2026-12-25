@@ -1,7 +1,7 @@
 import type {
-  DashboardEventActivityListResponseOutput,
+  EventActivityListResponseOutput,
   OperationOutcome,
-  DashboardContextEventOutput,
+  ContextEventOutput,
 } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
@@ -9,7 +9,7 @@ import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardContextContinuationViewOutput } from "@/generated/ui/schemas";
 
-type EventSource = DashboardContextContinuationViewOutput["source"] | DashboardContextEventOutput["source"];
+type EventSource = DashboardContextContinuationViewOutput["source"] | ContextEventOutput["source"];
 
 export type EventSourceKind = NonNullable<EventSource["kind"]>;
 
@@ -21,7 +21,7 @@ type WebhookSource = Extract<EventSource, { endpoint_id: string }>;
 type FileSource = Extract<EventSource, { paths: string[] }>;
 type MessageSource = Extract<EventSource, { kind?: "message" }>;
 
-export type EventActivity = DashboardEventActivityListResponseOutput[number];
+export type EventActivity = EventActivityListResponseOutput[number];
 
 /**
  * How one occurrence reads on this surface. Narrower than `OperationOutcome`,
@@ -153,7 +153,7 @@ export function sourceKindLabel(kind: EventSourceKind): string {
   return t(SOURCE_KIND_KEY[kind]);
 }
 
-const SUBSCRIPTION_STATUS_KEY: Readonly<Record<DashboardContextEventOutput["status"], TranslationKey>> =
+const SUBSCRIPTION_STATUS_KEY: Readonly<Record<ContextEventOutput["status"], TranslationKey>> =
   Object.freeze({
     active: "events.subscriptionStatus.active",
     paused: "events.subscriptionStatus.paused",
@@ -161,7 +161,7 @@ const SUBSCRIPTION_STATUS_KEY: Readonly<Record<DashboardContextEventOutput["stat
     cancelled: "events.subscriptionStatus.cancelled",
   });
 
-export function subscriptionStatusLabel(status: DashboardContextEventOutput["status"]): string {
+export function subscriptionStatusLabel(status: ContextEventOutput["status"]): string {
   return t(SUBSCRIPTION_STATUS_KEY[status]);
 }
 
@@ -171,7 +171,7 @@ export function subscriptionStatusLabel(status: DashboardContextEventOutput["sta
  * surface that marks a subscription's status (the Work Plan list, the
  * `event_subscription` detail) reads this rather than restating the mapping.
  */
-export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<DashboardContextEventOutput["status"], StatusTone>> =
+export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<ContextEventOutput["status"], StatusTone>> =
   Object.freeze({
     active: "active",
     paused: "attention",
@@ -180,7 +180,7 @@ export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<DashboardContextEventOutp
   });
 
 /** A subscription's state as the Automatic runs tab and its detail state it. */
-export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; source: EventSource }>(rule: T): { tone: StatusTone; label: string } {
+export function presentedSubscription<T extends { status: ContextEventOutput["status"]; source: EventSource }>(rule: T): { tone: StatusTone; label: string } {
   const label = rule.status === "exhausted" && "work_item_id" in rule.source
     ? t("events.subscriptionStatus.oneShotFired")
     : subscriptionStatusLabel(rule.status);
@@ -453,7 +453,7 @@ export function triggerScheduleLine(rule: { source: EventSource; next_fire_at?: 
   ].join(" · ");
 }
 
-const SOURCE_RUNTIME_LABEL: Readonly<Record<DashboardContextEventOutput["source_runtime"], TranslationKey>> = Object.freeze({
+const SOURCE_RUNTIME_LABEL: Readonly<Record<ContextEventOutput["source_runtime"], TranslationKey>> = Object.freeze({
   ready: "personal.sourceRuntime.ready",
   starting: "personal.sourceRuntime.starting",
   failed: "personal.sourceRuntime.failed",
@@ -466,8 +466,8 @@ const SOURCE_RUNTIME_LABEL: Readonly<Record<DashboardContextEventOutput["source_
  * stays visible, and none of these labels is an action outcome.
  */
 export function sourceReadinessNote(rule: {
-  status?: DashboardContextEventOutput["status"];
-  source_runtime?: DashboardContextEventOutput["source_runtime"] | null;
+  status?: ContextEventOutput["status"];
+  source_runtime?: ContextEventOutput["source_runtime"] | null;
 }): string | null {
   const runtime = rule.source_runtime;
   if (runtime == null || runtime === "ready") return null;
@@ -484,8 +484,8 @@ export function triggerExecutionSummary(
   rule: {
     fire_count: number;
     last_fired_at?: number | null;
-    status?: DashboardContextEventOutput["status"];
-    source_runtime?: DashboardContextEventOutput["source_runtime"] | null;
+    status?: ContextEventOutput["status"];
+    source_runtime?: ContextEventOutput["source_runtime"] | null;
   },
   options?: { source?: boolean },
 ): string {
@@ -501,21 +501,21 @@ export function triggerExecutionSummary(
 }
 
 /** Why a paused subscription stopped firing and what failed, or nothing when it did not hold itself. */
-const PAUSE_REASON_KEY: Readonly<Record<NonNullable<DashboardContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
+const PAUSE_REASON_KEY: Readonly<Record<NonNullable<ContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
   consecutive_failures: "events.pauseReason.consecutive_failures",
   outcome_unknown: "events.pauseReason.outcome_unknown",
 });
 
 export function pauseReasonNote(rule: {
-  pause_reason?: DashboardContextEventOutput["pause_reason"];
-  pause_error?: DashboardContextEventOutput["pause_error"];
+  pause_reason?: ContextEventOutput["pause_reason"];
+  pause_error?: ContextEventOutput["pause_error"];
 }): string | null {
   if (rule.pause_reason == null) return null;
   const reason = t(PAUSE_REASON_KEY[rule.pause_reason]);
   return rule.pause_error == null ? reason : t("events.pauseReason.withError", { reason, error: rule.pause_error });
 }
 
-const NOTIFY_KEY: Readonly<Record<DashboardContextEventOutput["notify"], TranslationKey>> = Object.freeze({
+const NOTIFY_KEY: Readonly<Record<ContextEventOutput["notify"], TranslationKey>> = Object.freeze({
   always: "events.notify.always",
   on_failure: "events.notify.on_failure",
   never: "events.notify.never",
@@ -528,7 +528,7 @@ const ACTION_BODY_LIMIT = 120;
  * its name and notify setting as facts. A long or multiline body can collapse
  * visually; the string is not copied.
  */
-export function actionBody(rule: Pick<DashboardContextEventOutput, "action" | "notify">): {
+export function actionBody(rule: Pick<ContextEventOutput, "action" | "notify">): {
   text: string;
   code: boolean;
   collapses: boolean;
@@ -564,7 +564,7 @@ function exactElapsedField(source: EventSource, field: SummaryField): SummaryFie
 export function sourceRecordFields(rule: {
   event_id: string;
   registered_at: number;
-  source_runtime: DashboardContextEventOutput["source_runtime"];
+  source_runtime: ContextEventOutput["source_runtime"];
   source: EventSource;
 }): SummaryField[] {
   const described = describeSource({ source: rule.source, next_fire_at: null });

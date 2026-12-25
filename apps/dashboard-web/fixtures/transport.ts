@@ -2,7 +2,7 @@ import { z } from "zod";
 import { apiErrorFromResponse } from "@/infra/platform/apiError";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardInferenceRequestPage, DashboardInferenceRequestView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
-import { AlwaysAllowEntry, DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption, DashboardRevokeTaskPermissionRequest, DashboardTaskPermissionsView, DashboardTaskPermissionRevokeReceipt } from "@/generated/ui/schemas";
+import { AlwaysAllowEntry, DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, ContextEvent, ContextEventListResponse, EventActivityListResponse, EventCancellation, EventResumption, DashboardRevokeTaskPermissionRequest, DashboardTaskPermissionsView, DashboardTaskPermissionRevokeReceipt } from "@/generated/ui/schemas";
 import { DEMO_BACKEND_SECTIONS } from "@/domains/settings/__tests__/backendSectionFixtures";
 import supplierReport from "./resources/supplier-comparison.html?raw";
 import investmentTool from "./resources/investment-bot.html?raw";
@@ -533,7 +533,7 @@ const longTriggerAction = ["async def review_quotes(event):", "    # Review ever
 const failedProgramError = "The comparison stopped before a price was written.";
 function presentationEvents() {
   const owner = { owner_context_id: "supplier", origin: "agent" as const, registered_at: now - 5000 };
-  return valid("DashboardContextEventListResponse", DashboardContextEventListResponse, [
+  return valid("ContextEventListResponse", ContextEventListResponse, [
     { ...owner, event_id: "morning-export", name: "Morning export", status: "active", source_runtime: "starting", fire_count: 0, last_fired_at: null, next_fire_at: now + 86400, action: null, source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 4 } },
     { ...owner, event_id: "operator-replies", name: null, status: "active", source_runtime: "ready", fire_count: 2, last_fired_at: now - 600, next_fire_at: null, action: null, source: { kind: "message", channel: "operator", sender: null, reply_to: "supplier-approval-card" } },
     { ...owner, event_id: "overnight-cron", name: null, status: "active", source_runtime: "unavailable", fire_count: 2, last_fired_at: now - 3600, next_fire_at: now + 3600, action: null, source: { kind: "timer", schedule: "cron", cron_expr: "0 8 * * *", timezone_name: "Asia/Shanghai", max_fires: 30 } },
@@ -551,12 +551,12 @@ function deliveredActivity(eventId: string, activityId: string, ordinal: number,
   return { activity_id: activityId, event_id: eventId, kind: "fired" as const, occurred_at: at, occurrence: { kind: "timer" as const, schedule_id: `schedule-${eventId}`, fire_ordinal: ordinal, fired_at: at }, execution: { kind: "wake" as const, owner_context_id: "supplier" }, outcome: null };
 }
 let triggerEvents = fixtureMode === "trigger-presentation" ? presentationEvents() : [];
-const triggerActivity = new Map<string, z.output<typeof DashboardEventActivityListResponse>>(fixtureMode === "trigger-presentation" ? [
-  ["overnight-cron", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("overnight-cron", "cron-1", 1, now - 7200), deliveredActivity("overnight-cron", "cron-2", 2, now - 3600)])],
-  ["stopped-digest", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("stopped-digest", "digest-1", 1, now - 7200)])],
-  ["weekly-limit", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("weekly-limit", "week-1", 1, now - 172800), deliveredActivity("weekly-limit", "week-2", 2, now - 86400), deliveredActivity("weekly-limit", "week-3", 3, now - 50)])],
-  ["inbox-check", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [functionRun("inbox-38", 38, now - 3600, null), functionRun("inbox-39", 39, now - 2700, inboxDenied), functionRun("inbox-40", 40, now - 1800, inboxDenied), functionRun("inbox-41", 41, now - 900, inboxDenied)])],
-  ["failed-instruction", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [{ activity_id: "failed-1", event_id: "failed-instruction", kind: "fired" as const, occurred_at: now - 50, occurrence: { kind: "timer" as const, schedule_id: "schedule-failed-instruction", fire_ordinal: 1, fired_at: now - 50 }, execution: { kind: "code" as const, phase: "settled" as const, error: failedProgramError }, outcome: "failed" as const }])],
+const triggerActivity = new Map<string, z.output<typeof EventActivityListResponse>>(fixtureMode === "trigger-presentation" ? [
+  ["overnight-cron", valid("EventActivityListResponse", EventActivityListResponse, [deliveredActivity("overnight-cron", "cron-1", 1, now - 7200), deliveredActivity("overnight-cron", "cron-2", 2, now - 3600)])],
+  ["stopped-digest", valid("EventActivityListResponse", EventActivityListResponse, [deliveredActivity("stopped-digest", "digest-1", 1, now - 7200)])],
+  ["weekly-limit", valid("EventActivityListResponse", EventActivityListResponse, [deliveredActivity("weekly-limit", "week-1", 1, now - 172800), deliveredActivity("weekly-limit", "week-2", 2, now - 86400), deliveredActivity("weekly-limit", "week-3", 3, now - 50)])],
+  ["inbox-check", valid("EventActivityListResponse", EventActivityListResponse, [functionRun("inbox-38", 38, now - 3600, null), functionRun("inbox-39", 39, now - 2700, inboxDenied), functionRun("inbox-40", 40, now - 1800, inboxDenied), functionRun("inbox-41", 41, now - 900, inboxDenied)])],
+  ["failed-instruction", valid("EventActivityListResponse", EventActivityListResponse, [{ activity_id: "failed-1", event_id: "failed-instruction", kind: "fired" as const, occurred_at: now - 50, occurrence: { kind: "timer" as const, schedule_id: "schedule-failed-instruction", fire_ordinal: 1, fired_at: now - 50 }, execution: { kind: "code" as const, phase: "settled" as const, error: failedProgramError }, outcome: "failed" as const }])],
 ] : []);
 const progressHold = fixtureMode === "loading" || fixtureMode === "receipts-loading" ? new Promise<void>(resolve => {
   Object.defineProperty(window, "releaseFixtureProgress", { value: resolve });
@@ -881,7 +881,7 @@ export const fixtureApi: ApiClient = {
   }
   else if (path.endsWith("/events/activity")) {
     if (fixtureMode !== "trigger-presentation") { console.error("Fixture route is not implemented", init?.method ?? "GET", path); return Response.json({ detail: "Fixture route is not implemented: " + path }, { status: 501 }); }
-    data = valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, triggerActivity.get(url.searchParams.get("event_id") ?? "") ?? []);
+    data = valid("EventActivityListResponse", EventActivityListResponse, triggerActivity.get(url.searchParams.get("event_id") ?? "") ?? []);
   }
   else if (/\/events\/[^/]+\/cancel$/.test(path) && init?.method === "POST") {
     if (fixtureMode !== "trigger-presentation") { console.error("Fixture route is not implemented", "POST", path); return Response.json({ detail: "Fixture route is not implemented: " + path }, { status: 501 }); }
@@ -889,9 +889,9 @@ export const fixtureApi: ApiClient = {
     const index = triggerEvents.findIndex(event => event.event_id === eventId && event.owner_context_id === id);
     const current = index < 0 ? undefined : triggerEvents[index];
     if (current === undefined) return Response.json({ detail: "Unknown event" }, { status: 404 });
-    const cancelled = valid("DashboardContextEvent", DashboardContextEvent, { ...current, status: "cancelled", next_fire_at: null });
+    const cancelled = valid("ContextEvent", ContextEvent, { ...current, status: "cancelled", next_fire_at: null });
     triggerEvents = triggerEvents.map((event, position) => position === index ? cancelled : event);
-    data = valid("DashboardEventCancellation", DashboardEventCancellation, { status: "cancelled", context_id: id, event_id: eventId });
+    data = valid("EventCancellation", EventCancellation, { status: "cancelled", context_id: id, event_id: eventId });
   }
   else if (/\/events\/[^/]+\/resume$/.test(path) && init?.method === "POST") {
     if (fixtureMode !== "trigger-presentation") { console.error("Fixture route is not implemented", "POST", path); return Response.json({ detail: "Fixture route is not implemented: " + path }, { status: 501 }); }
@@ -899,11 +899,11 @@ export const fixtureApi: ApiClient = {
     const index = triggerEvents.findIndex(event => event.event_id === eventId && event.owner_context_id === id);
     const current = index < 0 ? undefined : triggerEvents[index];
     if (current === undefined) return Response.json({ detail: "Unknown event" }, { status: 404 });
-    const resumed = valid("DashboardContextEvent", DashboardContextEvent, { ...current, status: "active", pause_reason: null, next_fire_at: now + 900 });
+    const resumed = valid("ContextEvent", ContextEvent, { ...current, status: "active", pause_reason: null, next_fire_at: now + 900 });
     triggerEvents = triggerEvents.map((event, position) => position === index ? resumed : event);
-    data = valid("DashboardEventResumption", DashboardEventResumption, { status: "active", context_id: id, event_id: eventId });
+    data = valid("EventResumption", EventResumption, { status: "active", context_id: id, event_id: eventId });
   }
-  else if (path.endsWith("/events")) data = fixtureMode === "trigger-presentation" && id === "supplier" ? valid("DashboardContextEventListResponse", DashboardContextEventListResponse, triggerEvents) : [];
+  else if (path.endsWith("/events")) data = fixtureMode === "trigger-presentation" && id === "supplier" ? valid("ContextEventListResponse", ContextEventListResponse, triggerEvents) : [];
   else if (context && path.endsWith("/contexts/" + id)) { if (init?.method === "PATCH") { const patch = z.object({ title: z.string().optional(), instructions: z.string().optional() }).parse(body);if (patch.title !== undefined) context.title = patch.title;if (patch.instructions !== undefined) context.instructions = patch.instructions;context.revision++; }data = context; }
   else { console.error("Fixture route is not implemented", init?.method ?? "GET", path);return Response.json({ detail: "Fixture route is not implemented: " + path }, { status: 501 }); }
   if (init?.method && init.method !== "GET" && !path.endsWith("/activity/query") && !path.endsWith("/files/links")) changed();

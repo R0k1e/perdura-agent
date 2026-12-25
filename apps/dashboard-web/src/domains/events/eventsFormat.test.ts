@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { t } from "@/infra/i18n/t";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
-import type { OperationOutcome, DashboardContextEventOutput } from "@/generated/ui/schemas";
+import type { OperationOutcome, ContextEventOutput } from "@/generated/ui/schemas";
 import {
   OutcomeClass,
   actionBody,
@@ -20,7 +20,7 @@ import {
 } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 
-type EventOverrides = Partial<DashboardContextEventOutput> & {
+type EventOverrides = Partial<ContextEventOutput> & {
   context_id?: string;
   sourceKind?: "timer" | "webhook" | "file";
   // "after" is not a wire schedule value: a one-shot relative timer is
@@ -45,7 +45,7 @@ it("uses stop wording while explaining that cancellation is permanent", () => {
   } finally { setLocale(previous); }
 });
 
-function event(overrides: EventOverrides): DashboardContextEventOutput {
+function event(overrides: EventOverrides): ContextEventOutput {
   const sourceKind = overrides.sourceKind ?? overrides.source?.kind ?? "timer";
   const schedule = overrides.schedule ?? "at";
   const source = overrides.source ?? (sourceKind === "timer"
