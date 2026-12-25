@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from helpers.context_execution import bind_responsible
-from perdura.abi.execution.context import ExecutionSettings
+from pathlib import Path
+
+from helpers.context_store import open_context_store
 from perdura.abi.execution.source_version import (
     SourceRead,
     SourceVersion,
@@ -12,8 +13,8 @@ from perdura.abi.execution.source_version import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.context_editing import (
     OUTSIDE_MAINTENANCE_NOTE,
+    ContextView,
     apply_context_edit,
-    context_view,
     instructions_entry,
 )
 from perdura.kernel.context.context_sections import (
@@ -37,9 +38,10 @@ from perdura.kernel.context.context_tail import (
     discard_maintenance,
     publish_maintenance,
 )
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.context_state_elements import overridden
+from perdura.kernel.context.context_view_rows import context_view
+from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.section_rows import write_sections
+from perdura.kernel.execution.current_state_rows import overridden
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, RunId
 
 _CONTEXT = ContextId("a_research0000")
@@ -51,27 +53,17 @@ def _entry(name: str, text: str, *, version: int = 0) -> ContextEntry:
     )
 
 
-def _state(sections: ContextSections) -> ContextState:
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=_CONTEXT,
-                parent_context_id=None,
-                layer=AgentRole.WORKSPACE,
-                title="Research",
-                instructions="Read the sources and report.",
-                responsible_endpoint_id=None,
-                declarations=ContextDeclarations(
-                    settings=ExecutionSettings(user_timezone="UTC")
-                ),
-            )
-        )
-    )
-    return state.model_copy(update={"context_sections": sections})
+_RECORD = ContextMetadata(
+    context_id=_CONTEXT,
+    parent_context_id=None,
+    layer=AgentRole.WORKSPACE,
+    title="Research",
+    instructions="Read the sources and report.",
+)
 
 
 def _apply(
-    state: ContextState,
+    sections: ContextSections,
     edit: ContextEdit,
     *,
     author: str,
@@ -80,13 +72,24 @@ def _apply(
     """Apply one edit to a Context whose current state shows nothing."""
 
     return apply_context_edit(
-        state.context_sections,
+        sections,
         edit,
-        instructions=instructions_entry(state.record),
+        instructions=instructions_entry(_RECORD),
         current_state=tuple,
         author=author,
         maintenance_run=maintenance_run,
     )
+
+
+async def _view(path: Path, sections: ContextSections) -> ContextView:
+    """What ``me.context`` holds of a stored Context with these lists."""
+
+    store = await open_context_store(path, context_id=_CONTEXT)
+    await store.step(lambda tx: tx.put(_RECORD))
+    await store.step(lambda tx: write_sections(tx, ContextSections(), sections))
+    view = await store.read(context_view)
+    await store.log.close()
+    return view
 
 
 def _tail_edit(
@@ -103,9 +106,11 @@ def _tail_edit(
     )
 
 
-def _applied(state: ContextState, edit: ContextEdit, author: str) -> ContextState:
-    sections, _ = _apply(state, edit, author=author, maintenance_run=None)
-    return state.model_copy(update={"context_sections": sections})
+def _applied(
+    sections: ContextSections, edit: ContextEdit, author: str
+) -> ContextSections:
+    sections, _ = _apply(sections, edit, author=author, maintenance_run=None)
+    return sections
 
 
 def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
@@ -114,7 +119,7 @@ def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
         _entry("second", "A long tool dump"),
         _entry("third", "Thanks"),
     )
-    state = _state(ContextSections(tail=(first, second, third)))
+    state = ContextSections(tail=(first, second, third))
     edit = _tail_edit(
         0,
         (first, second, third),
@@ -137,7 +142,7 @@ def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
 
 def test_an_entry_over_a_limit_is_refused_alone() -> None:
     kept, cited = _entry("kept", "Hello"), _entry("cited", "A dump")
-    state = _state(ContextSections(tail=(kept, cited)))
+    state = ContextSections(tail=(kept, cited))
     edit = _tail_edit(
         0,
         (kept, cited),
@@ -167,19 +172,17 @@ def test_an_entry_over_a_limit_is_refused_alone() -> None:
 
 def test_entries_appended_after_the_read_stay() -> None:
     first = _entry("first", "Hello")
-    state = _state(ContextSections(tail=(first,)))
+    state = ContextSections(tail=(first,))
     later = _entry("later", "Arrived while the code ran")
-    state = state.model_copy(
-        update={"context_sections": state.context_sections.appended(later)}
-    )
+    state = state.appended(later)
     edit = _tail_edit(0, (first,), ())
     state = _applied(state, edit, "m_claim")
-    assert [entry.id for entry in state.context_sections.tail] == [later.id]
+    assert [entry.id for entry in state.tail] == [later.id]
 
 
 def test_concurrent_edits_of_one_entry_keep_the_first_settlement() -> None:
     entry = _entry("shared", "Original")
-    state = _state(ContextSections(tail=(entry,)))
+    state = ContextSections(tail=(entry,))
     first = _tail_edit(0, (entry,), (ContextEditEntry(id=entry.id, text="First"),))
     second = _tail_edit(0, (entry,), (ContextEditEntry(id=entry.id, text="Second"),))
     state = _applied(state, first, "m_first")
@@ -193,10 +196,10 @@ def test_concurrent_edits_of_one_entry_keep_the_first_settlement() -> None:
     assert any("was not removed" in note for note in notes)
 
 
-def test_standing_and_history_change_only_in_maintenance() -> None:
+async def test_standing_and_history_change_only_in_maintenance(tmp_path: Path) -> None:
     fact = ContextEntry(id=context_entry_id("test", "fact"), kind="fact", text="Old")
-    state = _state(ContextSections(standing=(fact,)))
-    view = context_view(state)
+    state = ContextSections(standing=(fact,))
+    view = await _view(tmp_path / "domain.db", state)
     edit = ContextEdit(
         version=0,
         standing=ContextSegmentEdit(
@@ -216,19 +219,19 @@ def test_standing_and_history_change_only_in_maintenance() -> None:
     assert OUTSIDE_MAINTENANCE_NOTE in notes
 
 
-def test_the_instructions_are_restored_when_deleted() -> None:
-    state = _state(ContextSections())
-    head = instructions_entry(state.record)
-    assert context_view(state).standing == (head,)
+async def test_the_instructions_are_restored_when_deleted(tmp_path: Path) -> None:
+    state = ContextSections()
+    head = instructions_entry(_RECORD)
+    assert (await _view(tmp_path / "before.db", state)).standing == (head,)
     edit = ContextEdit(
         version=0,
         standing=ContextSegmentEdit(
             base=(ContextEntryRead(id=head.id, digest=""),), entries=()
         ),
     )
-    _, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
+    edited, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
     assert any(note.startswith(f"Restored {head.id}") for note in notes)
-    assert context_view(state).standing == (head,)
+    assert (await _view(tmp_path / "after.db", edited)).standing == (head,)
 
 
 def test_a_hidden_state_entry_returns_when_its_fact_changes() -> None:
@@ -295,11 +298,11 @@ def test_maintenance_cannot_remove_an_entry_that_arrived_after_the_freeze() -> N
 
     absorbed = _entry("absorbed", "Old chat")
     arrived = _entry("arrived", "Sent during Maintenance")
-    state = _state(_staged(ContextSections(tail=(absorbed,))).appended(arrived))
-    live = state.context_sections.tail
+    state = _staged(ContextSections(tail=(absorbed,))).appended(arrived)
+    live = state.tail
     sections, _ = _apply(
         state,
-        _tail_edit(state.context_sections.head.version, live, ()),
+        _tail_edit(state.head.version, live, ()),
         author="m_claim",
         maintenance_run=RunId("maintenance"),
     )
