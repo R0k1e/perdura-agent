@@ -1,6 +1,6 @@
 """Operator search over what the Dashboard shows, read from the rows of each Context."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -15,8 +15,8 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.channel_views import sender_identity
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.dashboard_search_text import excerpt, match_start, rendered_text
-from perdura.app.file_use_cases import ContextFileSearch
 from perdura.contracts.dashboard.contexts import DashboardContextWorkPhase
 from perdura.contracts.dashboard.search import (
     DashboardFileSearchHit,
@@ -49,7 +49,6 @@ from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.context.work.result_rows import current_results
 from perdura.kernel.instance.context_provisioning import (
-    ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
@@ -67,29 +66,6 @@ FILE_CANDIDATE_LIMIT = 1000
 # Messages one question to a Context reads before others may ask.
 _MESSAGE_PAGE = 500
 _LAYER_ORDER = {AgentRole.PERSONAL: 0, AgentRole.WORKSPACE: 1}
-
-
-class DashboardSearchReadPort(Protocol):
-    async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
-    async def read[AnswerT](
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        question: Callable[[ContextRows], AnswerT],
-    ) -> AnswerT: ...
-    async def stored_title(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> str | None: ...
-    async def files(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        query: str,
-        *,
-        exclude: frozenset[Path],
-        limit: int,
-        candidate_limit: int,
-    ) -> Result[ContextFileSearch, BoundaryError]: ...
 
 
 class DashboardSearchApplicationService(Protocol):
@@ -278,7 +254,7 @@ def _message_hit(
 
 
 class DashboardSearchUseCases:
-    def __init__(self, port: DashboardSearchReadPort) -> None:
+    def __init__(self, port: DashboardSearchSources) -> None:
         self._port = port
 
     async def search(

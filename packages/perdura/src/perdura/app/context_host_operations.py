@@ -35,7 +35,6 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.channel import ChannelSendIntent
-from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
 from perdura.abi.plugin.host_ports import (
     PermissionTargetEvidence,
     PreparedEffect,
@@ -59,7 +58,6 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import (
-    SecretArg,
     SecretBindingMetadata,
     SecretResolverPort,
 )
@@ -71,6 +69,7 @@ from perdura.app.context_agent_messages import (
     ContextAgentMessages,
     ReferencedChannelTarget,
 )
+from perdura.app.context_agent_plugins import ContextAgentPlugins
 from perdura.app.context_agent_reads import ContextAgentReads
 from perdura.app.context_agent_run_control import ContextAgentRunControl
 from perdura.app.context_agent_secrets import (
@@ -98,8 +97,6 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     MessageId,
-    PluginName,
-    PluginVersion,
     RunId,
     SecretBindingId,
 )
@@ -124,35 +121,6 @@ class AgentRunAdmission(Protocol):
     ) -> str | None:
         """The resolved folder, or the refusal of the folder or the model."""
         ...
-
-
-class AgentPluginCommands(Protocol):
-    async def enable(
-        self,
-        caller: ContextCaller,
-        context_id: ContextId,
-        name: PluginName,
-        version: PluginVersion,
-    ) -> JsonObject: ...
-    async def disable(
-        self, caller: ContextCaller, context_id: ContextId, name: PluginName
-    ) -> JsonObject: ...
-    async def configure(
-        self,
-        caller: ContextCaller,
-        context_id: ContextId,
-        name: PluginName,
-        *,
-        params: JsonObject,
-        secret_args: dict[str, SecretArg],
-        removals: tuple[PluginConfigEntryRemoval, ...],
-    ) -> JsonObject: ...
-    async def register_mcp_server(
-        self,
-        caller: ContextCaller,
-        request: ContextRegisterMcpServerRequest,
-        server: MCPServerConfig,
-    ) -> JsonObject: ...
 
 
 class PreparedContextCreation(BaseModel):
@@ -207,7 +175,7 @@ class ContextHostOperations:
         reads: ContextAgentReads,
         settings: ContextAgentSettings,
         secrets: ContextAgentSecrets,
-        plugins: AgentPluginCommands,
+        plugins: ContextAgentPlugins,
         capabilities: ContextCapabilitiesQuery,
         run_control: ContextAgentRunControl,
         lifecycle: ContextAgentLifecycle,

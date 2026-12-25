@@ -36,6 +36,7 @@ from perdura.app.command_app_assets import read_command_app_asset
 from perdura.app.context_applications import effective_context_applications
 from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority, PluginAssetReader
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.dashboard.plugins import PluginAssetContent
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.instance.rows import InstanceRows
@@ -51,27 +52,6 @@ from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
-
-
-class PluginPortRegistry(Protocol):
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
-
-    def resolve_system_plugin_instance(
-        self, plugin_name: str
-    ) -> PluginInstanceKey | None: ...
-
-    def resolve_plugin_port(self, owner: str, port_name: str) -> PluginPort | None: ...
-
-    def resolve_plugin_port_provider(
-        self,
-        owner: str,
-        port_name: str,
-    ) -> PluginPortProvider | None: ...
-
-    def resolve_plugin_port_binding(
-        self,
-        binding_id: str,
-    ) -> PluginPortBinding | None: ...
 
 
 class PluginPortRuntime(Protocol):
@@ -115,7 +95,7 @@ class AppPortCallRefused(ValueError):
 class PluginPortUseCases:
     def __init__(
         self,
-        registry: PluginPortRegistry,
+        registry: PluginRegistry,
         asset_grants: PluginAssetGrantAuthority,
         runtime: PluginPortRuntime,
         asset_reader: PluginAssetReader,
@@ -496,7 +476,7 @@ async def _invoke_port(
 
 
 async def dispatch_context_plugin_port(
-    registry: PluginPortRegistry,
+    registry: PluginRegistry,
     *,
     instance_key: PluginInstanceKey,
     context_id: ContextId,
@@ -520,7 +500,6 @@ async def dispatch_context_plugin_port(
 
 
 __all__ = [
-    "PluginPortRegistry",
     "PluginPortRuntime",
     "PluginPortUseCases",
     "dispatch_context_plugin_port",

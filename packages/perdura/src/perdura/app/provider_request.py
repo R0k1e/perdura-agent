@@ -19,6 +19,7 @@ from perdura.abi.plugin.security import (
     contains_secret_reference,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.messages import EmailDeliveryTarget, ProviderTarget
 from perdura.kernel.communication.models import (
@@ -41,7 +42,6 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OperationId,
-    ResourceId,
 )
 from pydantic import BaseModel, ConfigDict, NonNegativeFloat
 
@@ -132,16 +132,10 @@ class DeliveryResourceReader(Protocol):
     async def read(self, context_id: ContextId, record: ResourceRecord) -> bytes: ...
 
 
-class CanonicalContextResources(Protocol):
-    async def resolve_record(self, resource_id: ResourceId) -> ResourceRecord: ...
-
-    async def read(self, resource_id: ResourceId) -> bytes: ...
-
-
 class ContextResourceRuntime(Protocol):
     def context_resource_service(
         self, context_id: ContextId
-    ) -> CanonicalContextResources: ...
+    ) -> ResourceApplicationService: ...
 
 
 class ContextDeliveryResourceReader:

@@ -14,7 +14,7 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.port import PluginPortBinding
 from perdura.abi.plugin.ui import PluginUiRegistration, plugin_display_name
-from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.dashboard.contexts import DashboardContextApplicationView
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
 from perdura.kernel.context.now import ContextNow
@@ -31,14 +31,6 @@ from perdura.primitive.identities import (
 )
 
 
-class ContextApplicationRegistry(Protocol):
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
-
-    def plugin_package(
-        self, name: str, plugin_version: str
-    ) -> PluginPackageRegistration | None: ...
-
-
 class PluginPortBindingDirectory(Protocol):
     def register_plugin_port_binding(self, binding: PluginPortBinding) -> None: ...
 
@@ -52,7 +44,7 @@ class ContextApplication:
 
 
 def effective_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     context_id: ContextId,
     configuration: ResolvedContext,
@@ -133,7 +125,7 @@ def _owned_by(application: ContextApplication, context_id: ContextId) -> bool:
 
 
 def owned_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     context_id: ContextId,
     configuration: ResolvedContext,
@@ -150,7 +142,7 @@ def owned_context_applications(
 
 class _ApplicationRuntimeView(Protocol):
     @property
-    def registry(self) -> ContextApplicationRegistry: ...
+    def registry(self) -> PluginRegistry: ...
 
 
 class ContextApplicationConfigurations(Protocol):
@@ -177,7 +169,7 @@ class ContextOwnedApplications:
 
 
 def project_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     bindings: PluginPortBindingDirectory,
     context_id: ContextId,
@@ -240,7 +232,6 @@ def project_context_applications(
 
 __all__ = [
     "ContextApplication",
-    "ContextApplicationRegistry",
     "ContextOwnedApplications",
     "application_descriptor_id",
     "dashboard_application_link",

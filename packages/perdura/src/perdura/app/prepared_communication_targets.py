@@ -54,21 +54,6 @@ from perdura.primitive.identities import (
 )
 
 
-class ChannelTargetAuthority(Protocol):
-    """Who sends: what names its accounts and the conversations it set up."""
-
-    @property
-    def instance_id(self) -> InstanceId: ...
-
-    def bound_account(
-        self, *, owner: IMProfileOwner, platform: str, name: str
-    ) -> MessagingAccountPermissionObject: ...
-
-    async def owns_counterpart(
-        self, account: MessagingAccountPermissionObject, counterpart_id: str
-    ) -> bool: ...
-
-
 @dataclass(frozen=True)
 class StepChannelTargetAuthority:
     """The sender is the Step whose kernel context this is."""
@@ -102,7 +87,7 @@ def context_secret_revisions(state: ContextNow) -> dict[str, SecretRevision]:
 
 
 async def channel_target_requirements(
-    authority: ChannelTargetAuthority,
+    authority: StepChannelTargetAuthority,
     *,
     channel_owner: ContextId,
     channel_id: ChannelId,
