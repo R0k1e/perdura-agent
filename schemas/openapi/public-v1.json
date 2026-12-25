@@ -2698,6 +2698,16 @@
         "title": "ContextOpenQuestion",
         "type": "object"
       },
+      "ContextOwnerFailure": {
+        "description": "What failed when an owner_failed Context's owner stopped.\n\nRead from the owner's first failure and what it was doing; the\nexception itself stays in the Host log.",
+        "enum": [
+          "records_invalid",
+          "store_failed",
+          "other"
+        ],
+        "title": "ContextOwnerFailure",
+        "type": "string"
+      },
       "ContextPermissionObject": {
         "additionalProperties": false,
         "properties": {
@@ -2770,6 +2780,16 @@
           "manual"
         ],
         "title": "ContextTitleSource",
+        "type": "string"
+      },
+      "ContextUnavailableCause": {
+        "description": "Why a Context owner cannot open, as a person can act on it.",
+        "enum": [
+          "definition_pin_unavailable",
+          "parent_unavailable",
+          "owner_failed"
+        ],
+        "title": "ContextUnavailableCause",
         "type": "string"
       },
       "DataPlaneContentRoot": {
@@ -5051,6 +5071,62 @@
         "title": "PublicContextSchedulingView",
         "type": "object"
       },
+      "PublicContextTaskPermissions": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "entries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicTaskPermissionItem"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole"
+          },
+          "parent_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Id"
+          },
+          "workspace_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Context Id"
+          }
+        },
+        "required": [
+          "context_id",
+          "display_name",
+          "layer"
+        ],
+        "title": "PublicContextTaskPermissions",
+        "type": "object"
+      },
       "PublicDamagedWorkspaceDeleteRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5102,6 +5178,126 @@
           "backup_location"
         ],
         "title": "PublicDamagedWorkspaceDeletionView",
+        "type": "object"
+      },
+      "PublicTaskPermissionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          },
+          "granted_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Granted At"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "PublicTaskPermissionItem",
+        "type": "object"
+      },
+      "PublicTaskPermissionUnavailableContext": {
+        "additionalProperties": false,
+        "description": "An open Context whose task permissions could not be read.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opening": {
+            "default": false,
+            "title": "Opening",
+            "type": "boolean"
+          },
+          "plugins": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Context Id"
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "title": "PublicTaskPermissionUnavailableContext",
+        "type": "object"
+      },
+      "PublicTaskPermissionsView": {
+        "additionalProperties": false,
+        "properties": {
+          "contexts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicContextTaskPermissions"
+            },
+            "title": "Contexts",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicTaskPermissionUnavailableContext"
+            },
+            "title": "Unavailable",
+            "type": "array"
+          }
+        },
+        "title": "PublicTaskPermissionsView",
         "type": "object"
       },
       "PublicWorkspaceArchiveRequest": {
@@ -5510,6 +5706,19 @@
         "title": "ResourceUploadResponse",
         "type": "object"
       },
+      "RevokeTaskPermissionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "RevokeTaskPermissionRequest",
+        "type": "object"
+      },
       "RunInteractionMode": {
         "description": "Whether a one-shot Run may wait for a human interaction.",
         "enum": [
@@ -5756,6 +5965,30 @@
         ],
         "title": "SubscriptionSourceKind",
         "type": "string"
+      },
+      "TaskPermissionRevokeReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "context_id",
+          "entry",
+          "revoked"
+        ],
+        "title": "TaskPermissionRevokeReceipt",
+        "type": "object"
       },
       "TimerAtSource": {
         "additionalProperties": false,
@@ -9786,6 +10019,159 @@
         ]
       }
     },
+    "/api/v1/contexts/{context_id}/task-permissions/revoke": {
+      "post": {
+        "operationId": "permissions.revoke_task_permission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeTaskPermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPermissionRevokeReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Revoke Task Permission",
+        "tags": [
+          "permissions"
+        ]
+      }
+    },
     "/api/v1/contexts/{context_id}/upload": {
       "post": {
         "operationId": "upload_api_v1_contexts__context_id__upload_post",
@@ -10982,6 +11368,127 @@
         "summary": "Backend Directories",
         "tags": [
           "files"
+        ]
+      }
+    },
+    "/api/v1/task-permissions": {
+      "get": {
+        "operationId": "permissions.list_task_permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicTaskPermissionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "List Task Permissions",
+        "tags": [
+          "permissions"
         ]
       }
     },

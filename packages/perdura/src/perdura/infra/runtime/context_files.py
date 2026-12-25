@@ -94,6 +94,11 @@ class LocalContextFileRuntime:
     ) -> AnswerT:
         return await self._reads.read(call, context_id, question)
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return await self._reads.stored_title(call, context_id)
+
     async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:

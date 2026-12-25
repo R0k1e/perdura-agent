@@ -19,6 +19,10 @@ from perdura.contracts.dashboard.context_resources import (
     DashboardContextResourceGrantsView,
 )
 from perdura.contracts.dashboard.scopes import DashboardScopedSettingsDocumentView
+from perdura.contracts.dashboard.task_permissions import (
+    DashboardRevokeTaskPermissionRequest,
+    DashboardTaskPermissionRevokeReceipt,
+)
 from perdura.primitive.identities import ContextId, InferenceAddress, SecretName
 
 router = APIRouter(
@@ -184,4 +188,29 @@ async def patch_context_permissions_endpoint(
     return await invoke_application(
         request,
         services.context_settings.patch_permissions(call, ContextId(context_id), body),
+    )
+
+
+@router.post(
+    "/{context_id}/task-permissions/revoke",
+    response_model=DashboardTaskPermissionRevokeReceipt,
+    operation_id="dashboard.revoke_task_permission",
+)
+async def revoke_context_task_permission_endpoint(
+    request: Request,
+    context_id: str,
+    body: DashboardRevokeTaskPermissionRequest,
+    services: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> DashboardTaskPermissionRevokeReceipt:
+    receipt = await invoke_application(
+        request,
+        services.context_settings.revoke_task_permission(
+            call, ContextId(context_id), body.entry
+        ),
+    )
+    return DashboardTaskPermissionRevokeReceipt(
+        context_id=receipt.context_id,
+        entry=receipt.entry,
+        revoked=receipt.revoked,
     )

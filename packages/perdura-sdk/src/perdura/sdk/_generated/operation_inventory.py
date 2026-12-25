@@ -181,6 +181,18 @@ LIST_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_GET = PublicOperation(
     path="/api/v1/contexts/{context_id}/events",
 )
 
+PERMISSIONS_LIST_TASK_PERMISSIONS = PublicOperation(
+    operation_id="permissions.list_task_permissions",
+    method=HttpMethod.GET,
+    path="/api/v1/task-permissions",
+)
+
+PERMISSIONS_REVOKE_TASK_PERMISSION = PublicOperation(
+    operation_id="permissions.revoke_task_permission",
+    method=HttpMethod.POST,
+    path="/api/v1/contexts/{context_id}/task-permissions/revoke",
+)
+
 RESOURCE_API_V1_CONTEXTS_CONTEXT_ID_RESOURCES_RESOURCE_ID_GET = PublicOperation(
     operation_id="resource_api_v1_contexts__context_id__resources__resource_id__get",
     method=HttpMethod.GET,
@@ -241,4 +253,4 @@ WORKSPACES_RESTORE = PublicOperation(
     path="/api/v1/workspaces/{workspace_id}:restore",
 )
 
-PUBLIC_OPERATION_COUNT = 37
+PUBLIC_OPERATION_COUNT = 39

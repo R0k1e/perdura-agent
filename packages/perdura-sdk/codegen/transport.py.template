@@ -54,6 +54,7 @@ from perdura.sdk._generated.models import (
     PublicContextSchedulingView,
     PublicDamagedWorkspaceDeleteRequest,
     PublicDamagedWorkspaceDeletionView,
+    PublicTaskPermissionsView,
     PublicWorkspaceArchiveRequest,
     PublicWorkspaceDeleteRequest,
     PublicWorkspaceDeletionView,
@@ -62,6 +63,8 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    RevokeTaskPermissionRequest,
+    TaskPermissionRevokeReceipt,
     WorkItemDelegated,
     WorkItemDelegateRequest,
     WorkItemResultView,
@@ -870,6 +873,33 @@ class GeneratedPublicTransport:
             path_parameters={} if context_id is None else _context_path(context_id),
             decode=TypeAdapter(ResourceUploadResponse).validate_json,
             call_options=call_options,
+        )
+
+    async def list_task_permissions(
+        self,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[PublicTaskPermissionsView, RemoteFailure]:
+        return await self._request(
+            operations.PERMISSIONS_LIST_TASK_PERMISSIONS,
+            path_parameters={},
+            call_options=call_options,
+            decode=TypeAdapter(PublicTaskPermissionsView).validate_json,
+        )
+
+    async def revoke_task_permission(
+        self,
+        context_id: ContextId,
+        request: RevokeTaskPermissionRequest,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[TaskPermissionRevokeReceipt, RemoteFailure]:
+        return await self._request(
+            operations.PERMISSIONS_REVOKE_TASK_PERMISSION,
+            path_parameters=_context_path(context_id),
+            call_options=call_options,
+            body=request.model_dump(mode="json"),
+            decode=TypeAdapter(TaskPermissionRevokeReceipt).validate_json,
         )
 
     async def aclose(self) -> None:

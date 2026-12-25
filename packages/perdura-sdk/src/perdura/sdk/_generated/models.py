@@ -701,6 +701,19 @@ class ContextMetadataPatchRequest(BaseModel):
     title: Annotated[Title | None, Field(title="Title")] = None
 
 
+class ContextOwnerFailure(StrEnum):
+    """
+    What failed when an owner_failed Context's owner stopped.
+
+    Read from the owner's first failure and what it was doing; the
+    exception itself stays in the Host log.
+    """
+
+    RECORDS_INVALID = "records_invalid"
+    STORE_FAILED = "store_failed"
+    OTHER = "other"
+
+
 class ContextPermissionObject(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -731,6 +744,16 @@ class ContextTitleSource(StrEnum):
     UNKNOWN = "unknown"
     AUTO = "auto"
     MANUAL = "manual"
+
+
+class ContextUnavailableCause(StrEnum):
+    """
+    Why a Context owner cannot open, as a person can act on it.
+    """
+
+    DEFINITION_PIN_UNAVAILABLE = "definition_pin_unavailable"
+    PARENT_UNAVAILABLE = "parent_unavailable"
+    OWNER_FAILED = "owner_failed"
 
 
 class DataPlaneContentRoot(StrEnum):
@@ -1454,6 +1477,14 @@ class PublicContextSchedulingView(BaseModel):
     status: ContextExecutionStatus
 
 
+class WorkspaceContextId(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Workspace Context Id")]
+
+
 class PublicDamagedWorkspaceDeleteRequest(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -1474,6 +1505,43 @@ class DeletedContextId(RootModel[str]):
         frozen=True,
     )
     root: Annotated[str, Field(min_length=1)]
+
+
+class GrantedAt(RootModel[float]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[float, Field(ge=0.0, title="Granted At")]
+
+
+class UnavailableContextId(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Unavailable Context Id")]
+
+
+class PublicTaskPermissionUnavailableContext(BaseModel):
+    """
+    An open Context whose task permissions could not be read.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    cause: ContextUnavailableCause | None = None
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    failure: ContextOwnerFailure | None = None
+    opening: Annotated[bool, Field(title="Opening")] = False
+    plugins: Annotated[list[str], Field(title="Plugins")] = Field(default_factory=list)
+    title: Annotated[str | None, Field(title="Title")] = None
+    unavailable_context_id: Annotated[
+        UnavailableContextId | None, Field(title="Unavailable Context Id")
+    ] = None
 
 
 class PublicWorkspaceArchiveRequest(BaseModel):
@@ -2466,6 +2534,16 @@ class PublicDamagedWorkspaceDeletionView(BaseModel):
     workspace_id: Annotated[str, Field(min_length=1, title="Workspace Id")]
 
 
+class PublicTaskPermissionItem(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    entry: AlwaysAllowEntry
+    granted_at: Annotated[GrantedAt | None, Field(title="Granted At")] = None
+
+
 class RequestValidationDetail(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2476,6 +2554,15 @@ class RequestValidationDetail(BaseModel):
     refusal: Annotated[
         Literal[RemoteProblemRefusal.REQUEST_VALIDATION], Field(title="Refusal")
     ] = RemoteProblemRefusal.REQUEST_VALIDATION
+
+
+class RevokeTaskPermissionRequest(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    entry: AlwaysAllowEntry
 
 
 class SecretBindingPermissionObject(BaseModel):
@@ -2530,6 +2617,17 @@ class SubscriptionAction(BaseModel):
     source: SubscriptionSourceKind
     subscription: Annotated[Subscription | None, Field(title="Subscription")] = None
     target: Annotated[str, Field(min_length=1, title="Target")]
+
+
+class TaskPermissionRevokeReceipt(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    entry: AlwaysAllowEntry
+    revoked: Annotated[bool, Field(title="Revoked")]
 
 
 class WebhookEndpointPermissionObject(BaseModel):
@@ -2894,6 +2992,42 @@ class PermissionRequirement(BaseModel):
         | ServicePermissionObject,
         Field(discriminator="kind", title="Object"),
     ]
+
+
+class PublicContextTaskPermissions(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    display_name: Annotated[str, Field(title="Display Name")]
+    entries: Annotated[
+        list[PublicTaskPermissionItem], Field(title="Entries", validate_default=True)
+    ] = Field(default_factory=list)
+    layer: AgentRole
+    parent_context_id: Annotated[
+        ParentContextId | None, Field(title="Parent Context Id")
+    ] = None
+    workspace_context_id: Annotated[
+        WorkspaceContextId | None, Field(title="Workspace Context Id")
+    ] = None
+
+
+class PublicTaskPermissionsView(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    contexts: Annotated[
+        list[PublicContextTaskPermissions],
+        Field(title="Contexts", validate_default=True),
+    ] = Field(default_factory=list)
+    unavailable: Annotated[
+        list[PublicTaskPermissionUnavailableContext],
+        Field(title="Unavailable", validate_default=True),
+    ] = Field(default_factory=list)
 
 
 class RemoteProblem(BaseModel):

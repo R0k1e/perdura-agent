@@ -60,6 +60,7 @@ from .public.context_lifecycle import router as public_context_lifecycle_router
 from .public.context_work_items import router as context_work_items_router
 from .public.files import router as files_router
 from .public.interactions import router as interactions_router
+from .public.task_permissions import router as public_task_permissions_router
 from .public.workspace_lifecycle import router as public_workspace_lifecycle_router
 
 PUBLIC_ROUTERS: tuple[APIRouter, ...] = (
@@ -71,6 +72,7 @@ PUBLIC_ROUTERS: tuple[APIRouter, ...] = (
     context_events_router,
     context_channels_router,
     interactions_router,
+    public_task_permissions_router,
     files_router,
     context_files_router,
 )

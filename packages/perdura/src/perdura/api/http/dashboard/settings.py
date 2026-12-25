@@ -14,6 +14,12 @@ from perdura.contracts.dashboard.scopes import (
     DashboardScopedSettingsDocumentView,
 )
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
+from perdura.contracts.dashboard.task_permissions import (
+    DashboardContextTaskPermissions,
+    DashboardTaskPermissionItem,
+    DashboardTaskPermissionsView,
+    DashboardTaskPermissionUnavailableContext,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 router = APIRouter(
@@ -78,6 +84,52 @@ async def patch_instance_scoped_settings_endpoint(
     # settings, so every open view of it reads again.
     services.channels.invalidate_backend()
     return document
+
+
+@router.get(
+    "/instance/task-permissions",
+    response_model=DashboardTaskPermissionsView,
+    operation_id="dashboard.list_task_permissions",
+)
+async def list_task_permissions_endpoint(
+    request: Request,
+    services: ApplicationServicesDep,
+) -> DashboardTaskPermissionsView:
+    context = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    listing = await invoke_application(
+        request,
+        services.context_settings.list_task_permissions(context),
+    )
+    return DashboardTaskPermissionsView(
+        contexts=tuple(
+            DashboardContextTaskPermissions(
+                context_id=group.context_id,
+                display_name=group.display_name,
+                layer=group.layer,
+                parent_context_id=group.parent_context_id,
+                workspace_context_id=group.workspace_context_id,
+                entries=tuple(
+                    DashboardTaskPermissionItem(
+                        entry=item.entry, granted_at=item.granted_at
+                    )
+                    for item in group.entries
+                ),
+            )
+            for group in listing.contexts
+        ),
+        unavailable=tuple(
+            DashboardTaskPermissionUnavailableContext(
+                context_id=item.context_id,
+                title=item.title,
+                opening=item.opening,
+                unavailable_context_id=item.unavailable_context_id,
+                cause=item.cause,
+                failure=item.failure,
+                plugins=item.plugins,
+            )
+            for item in listing.unavailable
+        ),
+    )
 
 
 @router.patch("/instance/secrets/{key}", response_model=SecretLocatorView | None)

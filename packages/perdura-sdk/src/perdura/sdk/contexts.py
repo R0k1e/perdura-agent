@@ -13,6 +13,9 @@ from perdura.sdk._generated.models import (
     PublicContextControlRequest,
     PublicContextListView,
     PublicContextSchedulingView,
+    PublicTaskPermissionsView,
+    RevokeTaskPermissionRequest,
+    TaskPermissionRevokeReceipt,
     WorkItemDelegated,
     WorkItemDelegateRequest,
     WorkItemResultView,
@@ -143,4 +146,26 @@ class ContextAPI:
             work_item_id,
             wait=wait,
             call_options=stamped_options(self._options),
+        )
+
+    async def list_task_permissions(
+        self,
+    ) -> Result[PublicTaskPermissionsView, RemoteFailure]:
+        """Per-task sandbox permissions held by every open Context."""
+        return await self._backend.list_task_permissions(
+            call_options=stamped_options(self._options)
+        )
+
+    async def revoke_task_permission(
+        self,
+        context_id: ContextId,
+        request: RevokeTaskPermissionRequest,
+        *,
+        idempotency_key: IdempotencyKey,
+    ) -> Result[TaskPermissionRevokeReceipt, RemoteFailure]:
+        """Take back one exact per-task sandbox permission from a Context."""
+        return await self._backend.revoke_task_permission(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
         )

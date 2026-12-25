@@ -497,7 +497,10 @@ def compose_context_services(
             context_access, public_base_url=host.bootstrap.public_base_url
         ),
         settings=ContextSettingsUseCases(
-            context_access, host.config, settings=instance.settings
+            context_access,
+            host.config,
+            settings=instance.settings,
+            approval_grants=host.approval_grants,
         ),
         plugins=context_plugins,
         search=context_search,

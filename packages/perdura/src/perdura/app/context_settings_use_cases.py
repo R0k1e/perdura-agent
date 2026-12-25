@@ -7,6 +7,7 @@ from functools import partial
 from typing import NamedTuple, Protocol, Self
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -50,6 +51,12 @@ from perdura.app.settings_use_cases import (
     SettingsConfig,
     SettingsUseCases,
 )
+from perdura.app.task_permissions import (
+    TaskPermissionRevocation,
+    TaskPermissionsListing,
+    read_task_permissions,
+    revoke_context_task_permission,
+)
 from perdura.contracts.config.sections.secrets import SecretLocatorView
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -71,7 +78,10 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.context.permissions import rule_applies_to_context
+from perdura.kernel.context.permissions import (
+    HostApprovalGrants,
+    rule_applies_to_context,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.rows import CHANNEL, addressed_inference
@@ -237,6 +247,15 @@ class ContextSettingsApplicationService(Protocol):
         context_id: ContextId,
         request: ContextPermissionsPatchRequest,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]: ...
+    async def list_task_permissions(
+        self, call: BoundaryCallContext
+    ) -> Result[TaskPermissionsListing, BoundaryError]: ...
+    async def revoke_task_permission(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        entry: AlwaysAllowEntry,
+    ) -> Result[TaskPermissionRevocation, BoundaryError]: ...
 
 
 class ContextSettingsUseCases:
@@ -246,10 +265,12 @@ class ContextSettingsUseCases:
         config: SettingsConfig,
         *,
         settings: SettingsUseCases,
+        approval_grants: HostApprovalGrants | None = None,
     ) -> None:
         self._runtime = runtime
         self._config = config
         self._settings = settings
+        self._approval_grants = approval_grants
 
     async def read(
         self,
@@ -699,6 +720,27 @@ class ContextSettingsUseCases:
             return await self.permissions(call.call, context_id)
 
         return await boundary_result_passthrough(operation)
+
+    async def list_task_permissions(
+        self, call: BoundaryCallContext
+    ) -> Result[TaskPermissionsListing, BoundaryError]:
+        return await boundary_result(lambda: read_task_permissions(self._runtime, call))
+
+    async def revoke_task_permission(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        entry: AlwaysAllowEntry,
+    ) -> Result[TaskPermissionRevocation, BoundaryError]:
+        return await boundary_result(
+            lambda: revoke_context_task_permission(
+                self._runtime,
+                call,
+                context_id,
+                entry,
+                approval_grants=self._approval_grants,
+            )
+        )
 
 
 def _source() -> RuntimeMessageSource:

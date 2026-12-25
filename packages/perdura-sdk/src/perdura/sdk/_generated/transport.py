@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 494154b1bfeee7bced584f6a4bd4375b8eb93ffecfaff721b519d7fe39213a82
+# Public OpenAPI SHA256: 4613e7d99dc15ded56bfe89c190c199a90a9f9d66707d0ec8b0285695dc2d140
 from __future__ import annotations
 
 import re
@@ -54,6 +54,7 @@ from perdura.sdk._generated.models import (
     PublicContextSchedulingView,
     PublicDamagedWorkspaceDeleteRequest,
     PublicDamagedWorkspaceDeletionView,
+    PublicTaskPermissionsView,
     PublicWorkspaceArchiveRequest,
     PublicWorkspaceDeleteRequest,
     PublicWorkspaceDeletionView,
@@ -62,6 +63,8 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    RevokeTaskPermissionRequest,
+    TaskPermissionRevokeReceipt,
     WorkItemDelegated,
     WorkItemDelegateRequest,
     WorkItemResultView,
@@ -870,6 +873,33 @@ class GeneratedPublicTransport:
             path_parameters={} if context_id is None else _context_path(context_id),
             decode=TypeAdapter(ResourceUploadResponse).validate_json,
             call_options=call_options,
+        )
+
+    async def list_task_permissions(
+        self,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[PublicTaskPermissionsView, RemoteFailure]:
+        return await self._request(
+            operations.PERMISSIONS_LIST_TASK_PERMISSIONS,
+            path_parameters={},
+            call_options=call_options,
+            decode=TypeAdapter(PublicTaskPermissionsView).validate_json,
+        )
+
+    async def revoke_task_permission(
+        self,
+        context_id: ContextId,
+        request: RevokeTaskPermissionRequest,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[TaskPermissionRevokeReceipt, RemoteFailure]:
+        return await self._request(
+            operations.PERMISSIONS_REVOKE_TASK_PERMISSION,
+            path_parameters=_context_path(context_id),
+            call_options=call_options,
+            body=request.model_dump(mode="json"),
+            decode=TypeAdapter(TaskPermissionRevokeReceipt).validate_json,
         )
 
     async def aclose(self) -> None:
