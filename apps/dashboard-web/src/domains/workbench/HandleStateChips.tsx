@@ -70,10 +70,7 @@ export function HandleStateChips({ state }: { state: HandleChipState }) {
   return (
     <Inline as="span" align="center" gap="tight" className="handle-state-chips">
       {entries.map(({ capability, value }) => (
-        <Inline
-          as="small"
-          align="center"
-          gap="tight"
+        <small
           className={`badge is-${HANDLE_STATE_TONES[value] ?? "neutral"}`}
           data-handle-capability={capability}
           data-handle-state={value}
@@ -81,11 +78,11 @@ export function HandleStateChips({ state }: { state: HandleChipState }) {
         >
           <Text role="metadata" className="handle-state-capability">
             {t(CAPABILITY_LABEL_KEYS[capability])}
-          </Text>
+          </Text>{" "}
           {capability === "outcome"
             ? t(HANDLE_OUTCOME_LABEL_KEYS[value] ?? "workbench.namespace.handleState.unknown")
             : t(HANDLE_STATE_LABEL_KEYS[value] ?? "workbench.namespace.handleState.unknown")}
-        </Inline>
+        </small>
       ))}
     </Inline>
   );
