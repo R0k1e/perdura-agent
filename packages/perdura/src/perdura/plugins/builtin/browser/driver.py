@@ -604,7 +604,7 @@ class BrowserResource(FDResource):
         self._closed = False
         self._waits: dict[str, asyncio.Task[dict[str, object]]] = {}
         self._plugin_ui_refusal: PluginUiUnavailable | None = None
-        self.navigation_policy = BrowserNavigationPolicy()
+        self.navigation_policy = BrowserNavigationPolicy(self.end_page)
 
     def refresh_authority(
         self, egress: NetworkEgressPort, *, run_id: RunId | None
@@ -660,7 +660,36 @@ class BrowserResource(FDResource):
         live = self._pages.get(page_id)
         if live is None:
             raise BrowserPageNotHeld(browser_id=self.browser_id, page_id=page_id)
+        self.navigation_policy.require_served(live)
         return live
+
+    async def end_page(self, page: Page) -> None:
+        """Close one page, or end the session when that close does not end.
+
+        Chromium drops a page close sent while the page commits a navigation,
+        and Playwright then waits for it without a limit. The context close of
+        the session ends such a page.
+        """
+
+        try:
+            with anyio.fail_after(CLOSE_BOUND_MS / 1000):
+                await page.close()
+        except Exception as error:
+            if page.is_closed():
+                return
+            logger.warning(
+                "Browser page close did not end; closing its session "
+                "location=driver.py:BrowserResource.end_page "
+                "reason={reason} after at most {bound_ms} ms "
+                "context=browser_id={browser_id!r} page_id={page_id!r}",
+                reason=type(error).__name__,
+                bound_ms=CLOSE_BOUND_MS,
+                browser_id=self.browser_id,
+                page_id=next(
+                    (key for key, held in self._pages.items() if held is page), None
+                ),
+            )
+            await self.close()
 
     def page_lock(self, page_id: str) -> asyncio.Lock:
         lock = self._page_locks.get(page_id)
@@ -1440,7 +1469,7 @@ class BrowserDriver(ResourceDriver):
                 _require_network_egress(ctx),
                 run_id=ctx.run_id,
             )
-        await resource.navigation_policy.check(page)
+        resource.navigation_policy.check(page)
         root = page
         chain = args.get("chain")
         arguments = args.get("arguments") or {}
@@ -1450,16 +1479,18 @@ class BrowserDriver(ResourceDriver):
         if member.adapter is ResultAdapter.ASYNC_HANDLE:
 
             async def start() -> object:
-                if before_effect is not None:
-                    await before_effect()
-                return await self._start_browser_wait(
-                    member,
-                    args,
-                    ctx,
-                    resource=resource,
-                    root=root,
-                    arguments=arguments,
-                )
+                with resource.navigation_policy.serving(page):
+                    if before_effect is not None:
+                        await before_effect()
+                    return await self._start_browser_wait(
+                        member,
+                        args,
+                        ctx,
+                        resource=resource,
+                        page=page,
+                        root=root,
+                        arguments=arguments,
+                    )
 
             async with resource.page_lock(lock_id):
                 if member.permission is PermissionClass.GATED:
@@ -1518,15 +1549,14 @@ class BrowserDriver(ResourceDriver):
                             )
                             with anyio.move_on_after(remaining):
                                 await navigated.wait()
-                        await resource.navigation_policy.check(page)
+                        resource.navigation_policy.check(page)
                         if (
                             native_limit is not None
                             and isinstance(error, TimeoutError)
                             and member.effect is ToolEffect.MUTATE
                         ):
                             with anyio.CancelScope(shield=True):
-                                with anyio.fail_after(CLOSE_BOUND_MS / 1000):
-                                    await page.close()
+                                await resource.end_page(page)
                             raise OperationOutcomeUnknown(
                                 expected_syscall_error(
                                     call_outcome_sentence(
@@ -1548,7 +1578,7 @@ class BrowserDriver(ResourceDriver):
                         raise
                 finally:
                     page.remove_listener("framenavigated", on_navigation)
-                await resource.navigation_policy.check(page)
+                resource.navigation_policy.check(page)
             else:
                 budget = SyscallBudget.of(
                     ctx.deadline,
@@ -1562,11 +1592,11 @@ class BrowserDriver(ResourceDriver):
                         answer = await dispatch()
                 except BaseException as error:
                     # Remote input can continue after its Python await is cancelled.
-                    with anyio.CancelScope(shield=True):
-                        with anyio.fail_after(CLOSE_BOUND_MS / 1000):
-                            await page.close()
+                    if not resource.navigation_policy.withdrawn(page):
+                        with anyio.CancelScope(shield=True):
+                            await resource.end_page(page)
                     if isinstance(error, Exception):
-                        await resource.navigation_policy.check(page)
+                        resource.navigation_policy.check(page)
                     if isinstance(error, TimeoutError):
                         raise OperationOutcomeUnknown(
                             expected_syscall_error(
@@ -1588,17 +1618,21 @@ class BrowserDriver(ResourceDriver):
                             )
                         ) from error
                     raise
-                await resource.navigation_policy.check(page)
+                resource.navigation_policy.check(page)
             resource.last_activity_at = time.time()
             return answer
+
+        async def serve() -> object:
+            with resource.navigation_policy.serving(page):
+                return await execute()
 
         async with resource.page_lock(lock_id):
             if member.permission is PermissionClass.GATED:
                 answer = await self._run_browser_write(
-                    ctx, resource, member.operation, args, execute
+                    ctx, resource, member.operation, args, serve
                 )
             else:
-                answer = await execute()
+                answer = await serve()
             if not isinstance(answer, dict):
                 return answer
             report = self._report(resource, page)
@@ -1631,6 +1665,7 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         *,
         resource: BrowserResource,
+        page: Page,
         root: object,
         arguments: object,
     ) -> dict[str, object]:
@@ -1675,17 +1710,19 @@ class BrowserDriver(ResourceDriver):
             arguments=arguments,
             deadline=ctx.deadline,
         )
-        task = asyncio.create_task(
-            replay.wait_member(
-                root,
-                member,
-                chain=args.get("chain"),
-                arguments=arguments,
-                held_at_start=held_at_start,
-                native_limit=native_limit,
-            ),
-            name=f"browser-wait-{wait_id}",
-        )
+
+        async def wait() -> dict[str, object]:
+            with resource.navigation_policy.serving(page):
+                return await replay.wait_member(
+                    root,
+                    member,
+                    chain=args.get("chain"),
+                    arguments=arguments,
+                    held_at_start=held_at_start,
+                    native_limit=native_limit,
+                )
+
+        task = asyncio.create_task(wait(), name=f"browser-wait-{wait_id}")
         resource.register_wait(wait_id, task)
         task.add_done_callback(lambda _future: resource.forget_wait(wait_id))
         operations = require_run_owned_operations(ctx)
