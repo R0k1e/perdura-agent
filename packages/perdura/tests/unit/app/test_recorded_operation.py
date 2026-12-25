@@ -15,9 +15,11 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import MessageAuthority
 from perdura.app.recorded_operation import RecordedOperationRecovery
 from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.rows import INPUT
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
+    RecordSyscallExecutionStarted,
     RecordSyscallRequest,
 )
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
@@ -146,6 +148,38 @@ async def test_a_lost_setup_ends_by_whether_its_account_exists(
     )
 
     assert (await context.call(call.operation_id)).outcome is outcome
+
+
+async def test_settling_an_outlived_executing_call_wakes_the_waiting_owner(
+    context: LivedContext,
+) -> None:
+    claim = await context.runs("code")
+    call = await context.calls(claim, "web.request", {}, phase=_REQUESTED)
+    await context.asks(call, MessageId("card"))
+    at = OccurredAt(context.time + 1.0)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=call.operation_id,
+            occurred_at=at,
+            started=RecordSyscallExecutionStarted(
+                operation_id=call.operation_id,
+                message_id=MessageId("started-after-approval"),
+                occurred_at=at,
+            ),
+        ),
+    )
+    await context.ends(claim)
+    before = await context.read(lambda rows: tuple(rows.all(INPUT)))
+
+    await _starts_again(context)
+
+    ended = await context.call(call.operation_id)
+    assert ended.outcome is OperationOutcome.OUTCOME_UNKNOWN
+    after = await context.read(lambda rows: tuple(rows.all(INPUT)))
+    added = [entry for entry in after if entry not in before]
+    assert len(added) == 1
+    assert added[0].claimed_by is None
 
 
 async def _starts_again(context: LivedContext) -> None:

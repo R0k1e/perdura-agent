@@ -394,10 +394,12 @@ async def test_restart_outcome_unknown_is_a_typed_terminal_failure(
         set_tool_invoker(None)
 
 
+@pytest.mark.parametrize("sig", (signal.SIGTERM, signal.SIGABRT))
 async def test_unrequested_sigterm_is_reported_as_an_error(
     tmp_path: Path,
     process_registry: ProcessRegistry,
     monkeypatch: pytest.MonkeyPatch,
+    sig: signal.Signals,
 ) -> None:
     """A signal number is not evidence that the Host expected the exit."""
 
@@ -409,7 +411,7 @@ async def test_unrequested_sigterm_is_reported_as_an_error(
             child_pid = sandbox.pid
             assert child_pid is not None
 
-            os.kill(child_pid, signal.SIGTERM)
+            os.kill(child_pid, sig)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await watch.matched.wait()
 
@@ -440,11 +442,37 @@ async def test_sandbox_has_its_own_process_group_apart_from_the_broker(
         registry = ProcessRegistry(broker)
         sandbox = await _sandbox(tmp_path / "workdir", registry, monkeypatch)
         try:
-            await sandbox.start()
-            sandbox_pid = sandbox.pid
-            assert sandbox_pid is not None
+            with _termination_log("subprocess exited unexpectedly") as watch:
+                await sandbox.start()
+                sandbox_pid = sandbox.pid
+                assert sandbox_pid is not None
 
-            assert os.getpgid(sandbox_pid) != os.getpgid(broker.pid)
+                assert os.getpgid(sandbox_pid) != os.getpgid(broker.pid)
+                os.killpg(os.getpgid(broker.pid), signal.SIGTERM)
+                # The sandbox itself stays alive after a broker-group signal.
+                os.kill(sandbox_pid, 0)
+            assert watch.matching("ERROR", "subprocess exited unexpectedly") == []
+        finally:
+            await sandbox.aclose()
+
+
+async def test_broker_loss_settles_running_sandbox_without_hanging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Killing the broker settles its running sandbox instead of leaving a hang."""
+
+    async with ProcessBroker.running() as broker:
+        registry = ProcessRegistry(broker)
+        sandbox = await _sandbox(tmp_path / "workdir", registry, monkeypatch)
+        try:
+            with _termination_log("ProcessBrokerLost") as watch:
+                await sandbox.start()
+                assert broker.pid is not None
+                os.kill(broker.pid, signal.SIGKILL)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await watch.matched.wait()
+            assert watch.matching("DEBUG", "ProcessBrokerLost")
         finally:
             await sandbox.aclose()
 
