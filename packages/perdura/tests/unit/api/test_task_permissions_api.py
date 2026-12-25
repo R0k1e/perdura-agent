@@ -28,13 +28,19 @@ from perdura.api.http.dashboard.context_settings import (
 from perdura.api.http.dashboard.settings import router as dashboard_settings_router
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.task_permissions import router as public_router
-from perdura.app.application_boundary import BoundaryCallContext, MutationCallContext
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundarySourcePlane,
+    BoundaryTraceContext,
+    MutationCallContext,
+)
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_settings_use_cases import (
     ContextSettingsRuntime,
     ContextSettingsUseCases,
 )
 from perdura.app.settings_use_cases import SettingsConfig, SettingsUseCases
+from perdura.app.task_permissions import TaskPermissionsRuntime, read_task_permissions
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
 from perdura.kernel.context.permissions import HostApprovalGrants
@@ -60,6 +66,8 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    PrincipalId,
+    RequestId,
 )
 from perdura.sdk import (
     AlwaysAllowEntry as SdkAlwaysAllowEntry,
@@ -575,3 +583,84 @@ async def test_revoke_fails_when_committed_fact_cannot_be_read_back() -> None:
 
     assert response.status_code == 500, response.text
     assert _HOST not in grants.entries_for(str(_WORKSPACE), 0)
+
+
+async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -> None:
+    personal = held_context(_PERSONAL)
+    workspaces: list[HeldContext] = []
+    for index in range(200):
+        workspace_id = ContextId(f"workspace-{index:03d}")
+        workspace = held_context(workspace_id, parent_context_id=_PERSONAL)
+        workspace.write(
+            lambda tx, idx=index: tx.put(
+                tx.context.model_copy(update={"title": f"Workspace {idx:03d}"}),
+                ContextWorkspaceGrants(
+                    entries=(_HOST,), granted_at=(OccurredAt(1000.0 + idx),)
+                ),
+            )
+        )
+        workspaces.append(workspace)
+
+    hung_id = ContextId("workspace-000")
+    hung_started = anyio.Event()
+    all_others_finished = anyio.Event()
+    others_finished_while_hung_active = False
+    completed_before_timeout = 0
+    in_flight = 0
+    peak_in_flight = 0
+    max_concurrency = 8
+    read_budget_seconds = 0.2
+
+    class _ConcurrentRuntime(_TaskPermissionRuntime):
+        async def read[AnswerT](
+            self,
+            call: BoundaryCallContext,
+            context_id: ContextId,
+            question: Callable[[ContextRows], AnswerT],
+        ) -> AnswerT:
+            nonlocal completed_before_timeout, in_flight, peak_in_flight
+            nonlocal others_finished_while_hung_active
+            in_flight += 1
+            peak_in_flight = max(peak_in_flight, in_flight)
+            try:
+                if context_id == hung_id:
+                    hung_started.set()
+                    try:
+                        await anyio.Event().wait()
+                    finally:
+                        others_finished_while_hung_active = all_others_finished.is_set()
+                await anyio.lowlevel.checkpoint()
+                result = await super().read(call, context_id, question)
+                if context_id != _PERSONAL:
+                    completed_before_timeout += 1
+                    if completed_before_timeout == 199:
+                        all_others_finished.set()
+                return result
+            finally:
+                in_flight -= 1
+
+    runtime = _ConcurrentRuntime(personal, *workspaces)
+    call = BoundaryCallContext(
+        request_id=RequestId("task-permissions-concurrency"),
+        principal_id=PrincipalId("local:operator"),
+        capabilities=frozenset(),
+        source_plane=BoundarySourcePlane.PUBLIC,
+        trace_context=BoundaryTraceContext(),
+    )
+    listing = await read_task_permissions(
+        cast("TaskPermissionsRuntime", runtime),
+        call,
+        max_concurrency=max_concurrency,
+        read_timeout_seconds=read_budget_seconds,
+    )
+
+    assert hung_started.is_set()
+    assert all_others_finished.is_set()
+    assert others_finished_while_hung_active
+    assert completed_before_timeout == 199
+    assert 1 < peak_in_flight <= max_concurrency
+    assert len(listing.contexts) == 199
+    assert [str(group.context_id) for group in listing.contexts] == [
+        f"workspace-{index:03d}" for index in range(1, 200)
+    ]
+    assert [str(item.context_id) for item in listing.unavailable] == [str(hung_id)]

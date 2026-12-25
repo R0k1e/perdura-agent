@@ -7,6 +7,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
+import anyio
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message import (
@@ -53,6 +54,8 @@ from perdura.primitive.identities import (
 )
 
 _LAYER_ORDER = {AgentRole.PERSONAL: 0, AgentRole.WORKSPACE: 1}
+_MAX_CONCURRENT_CONTEXT_READS = 16
+_CONTEXT_READ_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -161,47 +164,51 @@ def _source() -> RuntimeMessageSource:
 async def read_task_permissions(
     runtime: TaskPermissionsRuntime,
     call: BoundaryCallContext,
+    *,
+    max_concurrency: int = _MAX_CONCURRENT_CONTEXT_READS,
+    read_timeout_seconds: float = _CONTEXT_READ_TIMEOUT_SECONDS,
 ) -> TaskPermissionsListing:
-    """Read the workspace grants row from each open Context without loading history."""
+    """Read each open Context's workspace grants row concurrently.
+
+    Reads only stored metadata and grant rows through ``runtime.read`` without
+    opening a Context owner, starting an execution process, or waking an idle
+    or asleep Agent. Ready Contexts are read concurrently up to
+    ``max_concurrency`` with an independent ``read_timeout_seconds`` budget per
+    Context so one non-answering Context cannot hold back the others.
+    """
 
     authorize_operator_call(call)
     directory = await runtime.snapshot_directory(call)
     entries_by_id = {entry.intent.context_id: entry for entry in directory.entries}
-    contexts: list[ContextTaskPermissions] = []
-    unavailable: list[UnreadableTaskPermissionContext] = []
-
-    for entry in sorted(
+    ordered = sorted(
         directory.entries,
         key=lambda item: (
             _LAYER_ORDER.get(item.intent.layer, 2),
             str(item.intent.context_id),
         ),
-    ):
+    )
+    results: list[ContextTaskPermissions | UnreadableTaskPermissionContext | None] = [
+        None
+    ] * len(ordered)
+    limiter = anyio.CapacityLimiter(max(1, max_concurrency))
+
+    async def _read_one(index: int, entry: ContextDirectoryEntry) -> None:
         context_id = entry.intent.context_id
-        if entry.phase is ContextProvisioningPhase.DELETING:
-            continue
-        if entry.phase is not ContextProvisioningPhase.READY:
-            unavailable.append(
-                UnreadableTaskPermissionContext(
-                    context_id=context_id,
-                    title=entry.intent.title,
-                    opening=True,
-                )
-            )
-            continue
-        try:
-            row = await runtime.read(call, context_id, _read_grant_row)
-        except ContextRuntimeUnavailableError as error:
-            cause, failure, plugins = error.seen_from(context_id)
-            title = entry.intent.title
+        async with limiter:
             try:
-                found_title = await runtime.stored_title(call, context_id)
-            except (ContextRuntimeUnavailableError, TimeoutError, OSError):
-                found_title = None
-            if found_title:
-                title = found_title
-            unavailable.append(
-                UnreadableTaskPermissionContext(
+                with anyio.fail_after(read_timeout_seconds):
+                    row = await runtime.read(call, context_id, _read_grant_row)
+            except ContextRuntimeUnavailableError as error:
+                cause, failure, plugins = error.seen_from(context_id)
+                title = entry.intent.title
+                try:
+                    with anyio.fail_after(read_timeout_seconds):
+                        found_title = await runtime.stored_title(call, context_id)
+                except (ContextRuntimeUnavailableError, TimeoutError, OSError):
+                    found_title = None
+                if found_title:
+                    title = found_title
+                results[index] = UnreadableTaskPermissionContext(
                     context_id=context_id,
                     title=title,
                     opening=False,
@@ -210,38 +217,53 @@ async def read_task_permissions(
                     failure=failure,
                     plugins=plugins,
                 )
-            )
-            continue
-        except (TimeoutError, OSError):
-            unavailable.append(
-                UnreadableTaskPermissionContext(
+                return
+            except (TimeoutError, OSError):
+                results[index] = UnreadableTaskPermissionContext(
                     context_id=context_id,
                     title=entry.intent.title,
                     opening=False,
                     unavailable_context_id=context_id,
                 )
-            )
-            continue
+                return
         if row.context.lifecycle is not ContextLifecycle.OPEN:
-            continue
+            return
         if row.grants is None:
-            continue
-        contexts.append(
-            ContextTaskPermissions(
-                context_id=context_id,
-                display_name=context_display_title(row.context),
-                layer=row.context.layer,
-                parent_context_id=row.context.parent_context_id,
-                workspace_context_id=_workspace_of(context_id, entries_by_id),
-                entries=tuple(
-                    TaskPermissionEntry(entry=item, granted_at=at)
-                    for item, at in row.grants.items()
-                ),
-            )
+            return
+        results[index] = ContextTaskPermissions(
+            context_id=context_id,
+            display_name=context_display_title(row.context),
+            layer=row.context.layer,
+            parent_context_id=row.context.parent_context_id,
+            workspace_context_id=_workspace_of(context_id, entries_by_id),
+            entries=tuple(
+                TaskPermissionEntry(entry=item, granted_at=at)
+                for item, at in row.grants.items()
+            ),
         )
+
+    async with anyio.create_task_group() as task_group:
+        for index, entry in enumerate(ordered):
+            if entry.phase is ContextProvisioningPhase.DELETING:
+                continue
+            if entry.phase is not ContextProvisioningPhase.READY:
+                results[index] = UnreadableTaskPermissionContext(
+                    context_id=entry.intent.context_id,
+                    title=entry.intent.title,
+                    opening=True,
+                )
+                continue
+            task_group.start_soon(_read_one, index, entry)
+
+    contexts = tuple(
+        item for item in results if isinstance(item, ContextTaskPermissions)
+    )
+    unavailable = tuple(
+        item for item in results if isinstance(item, UnreadableTaskPermissionContext)
+    )
     return TaskPermissionsListing(
-        contexts=tuple(contexts),
-        unavailable=tuple(unavailable),
+        contexts=contexts,
+        unavailable=unavailable,
     )
 
 

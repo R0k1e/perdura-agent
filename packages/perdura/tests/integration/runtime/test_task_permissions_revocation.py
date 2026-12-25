@@ -36,6 +36,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
 )
+from helpers.resident_contexts import ObservedResidency, inferences, resident
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.events import (
@@ -884,3 +885,72 @@ async def test_helper_agent_keeps_inherited_grant_while_later_helper_does_not(
                 assert archived.status_code == 200, archived.text
                 listed_closed = await _list_task_permissions(host)
                 assert listed_closed["contexts"] == []
+
+
+async def test_listing_task_permissions_does_not_wake_idle_or_asleep_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "idle-listing"
+    residency = ObservedResidency(monkeypatch)
+    with CountingOrigin() as origin:
+        with QueuedInferenceServer(["Noted."] * 4) as inference:
+            await configure_local_provider(root, inference.port, monkeypatch)
+            inference.answer_when(
+                "grant-and-finish",
+                execute_python_turn(
+                    "Fetch once and finish.",
+                    _fetch(origin.base_url, "/once") + return_expression("'done'"),
+                ),
+            )
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                workspace_id = await _open_workspace(
+                    host, "Idle workspace listing test", "idle-ws"
+                )
+                await post_directed_message(host, workspace_id, "grant-and-finish")
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_has_unanswered,
+                    what="workspace asking for the host",
+                )
+                await _respond(host, workspace_id, _cards(asked)[-1], "for_task")
+                await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=lambda current: len(current.code_run_ends) == 1
+                    and _idle(current)
+                    and parked(current),
+                    what="workspace finishing its code run and parking",
+                )
+
+            residency.next_host()
+            requests_before = inference.request_count
+            async with open_lane_host(root) as host:
+                await residency.started()
+                ws_id = ContextId(workspace_id)
+                assert not resident(host, ws_id)
+                assert residency.opened[ws_id] == 0
+                inferences_before = await inferences(host, ws_id)
+
+                public_listed = await _list_task_permissions(host)
+                dash_listed = await host.http.get(
+                    "/ui-api/v1/settings/instance/task-permissions"
+                )
+                assert dash_listed.status_code == 200, dash_listed.text
+                assert dash_listed.json() == public_listed
+
+                groups = public_listed["contexts"]
+                assert isinstance(groups, list) and len(groups) == 1
+                assert groups[0]["context_id"] == workspace_id
+                assert groups[0]["entries"][0]["entry"]["target"] == (
+                    f"{origin.host}:{origin.port}"
+                )
+
+                # Listing must not open the Context owner, start its scheduler
+                # or process, or wake its Agent.
+                assert not resident(host, ws_id)
+                assert residency.opened[ws_id] == 0
+                assert await inferences(host, ws_id) == inferences_before
+                assert inference.request_count == requests_before
