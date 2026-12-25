@@ -781,7 +781,7 @@ def _wake_input(
                 "instructions": revised.instructions,
             }
         }
-    if entry.name in CALL_END_MESSAGE_NAMES:
+    if entry.name in CALL_END_MESSAGE_NAMES and ended_send(state, entry) is None:
         # A call waited for an approval longer than its code lived.
         ended = _inbox_input(state, origin.input_message_id)
         operation = (
