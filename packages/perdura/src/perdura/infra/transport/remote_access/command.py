@@ -7,9 +7,10 @@ import subprocess
 from typing import Protocol
 
 import anyio
-from anyio.abc import ByteReceiveStream
+from anyio.abc import ByteReceiveStream, Process
 
 TAILSCALE_COMMAND_TIMEOUT_SECONDS = 5.0
+_STOP_GRACE_SECONDS = 2.0
 _TAILSCALE_OUTPUT_DRAIN_TIMEOUT_SECONDS = 0.25
 _TAILSCALE_AUTHORIZATION_URL_PATTERN = re.compile(r"https://login\.tailscale\.com/\S+")
 
@@ -43,6 +44,27 @@ async def _drain_output(
         await _read_output(stream, target)
 
 
+async def end_process(process: Process) -> bool:
+    """Stop a process, then kill it after a grace time; False if it still runs.
+
+    A command started through sudo belongs to root, so this user may neither
+    stop nor kill it. The caller then names it instead of waiting for it.
+    """
+
+    for request in (process.terminate, process.kill):
+        if process.returncode is not None:
+            return True
+        try:
+            request()
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        with anyio.move_on_after(_STOP_GRACE_SECONDS):
+            await process.wait()
+    return process.returncode is not None
+
+
 async def run_tailscale_command(
     argv: tuple[str, ...],
     *,
@@ -50,32 +72,50 @@ async def run_tailscale_command(
 ) -> tuple[int, str, str]:
     """Run one Tailscale CLI observation or action with bounded cleanup."""
 
+    return await run_limited_command(
+        argv, timeout_seconds=timeout_seconds, name="tailscale command"
+    )
+
+
+async def run_limited_command(
+    argv: tuple[str, ...], *, timeout_seconds: float, name: str
+) -> tuple[int, str, str]:
+    """Run one command to its end or to its limit; ``name`` states it in the error."""
+
     try:
         process = await anyio.open_process(
-            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
     except OSError as exc:
         return 127, "", str(exc)
     if process.stdout is None or process.stderr is None:
         await process.aclose()
         raise ValueError(
-            "perdura.infra.transport.remote_access.command.run_tailscale_command: "
-            f"tailscale process did not expose output pipes; argv={argv!r}"
+            "perdura.infra.transport.remote_access.command.run_limited_command: "
+            f"process did not expose output pipes; argv={argv!r}"
         )
 
     stdout_parts: list[bytes] = []
     stderr_parts: list[bytes] = []
-    with anyio.move_on_after(timeout_seconds) as timeout_scope:
-        async with anyio.create_task_group() as task_group:
-            task_group.start_soon(_read_output, process.stdout, stdout_parts)
-            task_group.start_soon(_read_output, process.stderr, stderr_parts)
-            await process.wait()
+    try:
+        with anyio.move_on_after(timeout_seconds) as timeout_scope:
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(_read_output, process.stdout, stdout_parts)
+                task_group.start_soon(_read_output, process.stderr, stderr_parts)
+                await process.wait()
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            if await end_process(process):
+                await process.aclose()
+        raise
     timed_out = timeout_scope.cancel_called
+    ended = True
     if timed_out:
         with anyio.CancelScope(shield=True):
-            if process.returncode is None:
-                process.terminate()
-                await process.wait()
+            ended = await end_process(process)
             await _drain_output(
                 process.stderr,
                 stderr_parts,
@@ -86,11 +126,16 @@ async def run_tailscale_command(
                 stdout_parts,
                 timeout_seconds=_TAILSCALE_OUTPUT_DRAIN_TIMEOUT_SECONDS,
             )
-    await process.aclose()
+    if ended:
+        await process.aclose()
     stdout = b"".join(stdout_parts).decode("utf-8", errors="replace")
     stderr = b"".join(stderr_parts).decode("utf-8", errors="replace")
     if timed_out:
-        timeout_message = f"tailscale command timed out after {timeout_seconds}s"
+        timeout_message = f"{name} timed out after {timeout_seconds}s"
+        if not ended:
+            timeout_message += (
+                f"; it could not be stopped and is still running, pid {process.pid}"
+            )
         combined_stderr = (
             f"{stderr.strip()}\n{timeout_message}"
             if stderr.strip()
@@ -103,6 +148,8 @@ async def run_tailscale_command(
 __all__ = [
     "TAILSCALE_COMMAND_TIMEOUT_SECONDS",
     "TailscaleCommandRunner",
+    "end_process",
     "extract_tailscale_authorization_url",
+    "run_limited_command",
     "run_tailscale_command",
 ]

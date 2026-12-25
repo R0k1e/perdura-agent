@@ -1295,7 +1295,7 @@ def approval_card(
     """The card that asks one permission, with the answers its object allows."""
 
     entries = tuple(item for item in always_allow if isinstance(item, AlwaysAllowEntry))
-    # A command run as root is allowed only once: no task or stored grant.
+    # A `shell.sudo` command is allowed only once: no task or stored grant.
     once_only = any(
         entry.command is not None and entry.command.elevated for entry in entries
     )

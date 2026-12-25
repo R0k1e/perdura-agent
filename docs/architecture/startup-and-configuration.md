@@ -45,7 +45,9 @@ five minutes or more starts again at once; quicker ends wait 1, 2, 4, 8 and
 the record and stated on standard error. The child's standard input is its
 lifeline: a supervisor given `--stop-on-stdin-eof` hands its own on,
 otherwise it holds a pipe's write end, so the Host stops however its
-supervisor ends. Only the child writes the Host log; it holds the Instance
+supervisor ends. The end of a lifeline handed on is also a stop asked of the
+supervisor: it starts no other Host, whatever the child reported, also during
+a wait before a restart. Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 
@@ -53,6 +55,12 @@ A command that asks who holds the Instance takes the lock as a reader for an
 instant. Readers never take each other for a holder. A Host that meets one
 waits for it, for at most five seconds, and is refused at once when another
 process owns the Instance.
+
+From the first moment of a stop that no new Host follows, the Host's lock
+record says that it is stopping. A later start does not attach to that Host:
+it waits for the supervisor lock and the Instance lock, within the Host's stop
+limit, and then starts. A Host still holding them after the limit is named,
+with its pid, in the refusal.
 
 `perdura --instance <path> stop` requests a graceful stop from the selected
 Instance's live CLI supervisor. The supervisor holds a separate sidecar lock
@@ -102,11 +110,9 @@ lives in one process, because a persisted result would be a file another
 process could write, and the probe is off the start path.
 
 The CLI root reads one command declaration table. Selecting a command, its
-nested help or its completion resolves that command's existing Typer definition
-through CLI composition resolution; root help constructs no command implementation
+nested help or its completion imports the module that defines it; root help constructs no command implementation
 or SDK client. Remote SDK transport resolves when a command connects.
-The supervisor and Dashboard attachment resolve the CLI startup composition.
-The HTTP serving composition loads in the Host process and when
+The supervisor and Dashboard attachment use the CLI startup composition alone. The HTTP serving composition loads in the Host process and when
 `--check-and-stop` opens an Instance directly.
 Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
@@ -407,6 +413,9 @@ names.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   is the final in-process composition root. It retains provider preparation,
   publication and shutdown order while composing named capability families.
+- [`perdura.bootstrap.host_services`](../../packages/perdura/src/perdura/bootstrap/host_services.py)
+  states `HostServices`, the one value every composition function takes for what
+  the open Host shares.
 - [`perdura.bootstrap.host_runtime_services`](../../packages/perdura/src/perdura/bootstrap/host_runtime_services.py)
   prepares Host process, browser, Plugin and security services.
 - [`perdura.bootstrap.context_services`](../../packages/perdura/src/perdura/bootstrap/context_services.py)
@@ -432,15 +441,13 @@ names.
   projects the Instance execution authority for downstream Job and Task
   consumers; the Job settings projection owns only local override merging.
 - [`perdura.cli.composition.host`](../../apps/perdura-cli/src/perdura/cli/composition/host.py)
-  selects local Runtime composition or the remote SDK path. The CLI's command
-  table imports declarations only. Each command names the composition it runs
-  in [`perdura.cli.compositions`](../../apps/perdura-cli/src/perdura/cli/compositions.py),
-  and [`perdura.cli.composition.resolution`](../../apps/perdura-cli/src/perdura/cli/composition/resolution.py)
-  imports it when the command runs. A command composes at one of three
-  weights: one that opens a Host resolves `perdura.bootstrap.application_host`;
-  a provider or settings write resolves only
-  `perdura.bootstrap.settings_command`; help and every other command resolve
-  neither. Provider listing and testing construct provider dependencies only
+  selects local Runtime composition or the remote SDK path. A command that runs
+  a local operation is defined beside it in `perdura.cli.composition`; one that
+  works through the application services or the SDK is in `perdura.cli.commands`.
+  A command composes at one of three weights: one that opens a Host loads
+  `perdura.bootstrap.application_host`; a provider or settings write loads only
+  `perdura.bootstrap.settings_command`; every other command but `update`, which
+  reads the installed Dashboard's contract, loads neither. Provider listing and testing construct provider dependencies only
   when their command dispatches. They share the committed current-state snapshot
   reader with settings inspection through the store-readiness boundary.
   These reads remain available while a resident Host

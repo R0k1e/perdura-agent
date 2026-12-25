@@ -55,7 +55,7 @@ from perdura.plugins.builtin.llm_wiki.store import (
     OKF_VERSION,
     RESERVED_FILE_NAMES,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 _CONTEXT_ID = ContextId("okf-conformance")
 _RUN_ID = RunId("okf-conformance-run")
@@ -182,6 +182,10 @@ class _MemoryKernelContext:
     @property
     def run_id(self) -> RunId:
         return _RUN_ID
+
+    @property
+    def operation_id(self) -> OperationId:
+        return OperationId("memory-call")
 
     @property
     def context_lineage(self) -> tuple[ContextId, ...]:

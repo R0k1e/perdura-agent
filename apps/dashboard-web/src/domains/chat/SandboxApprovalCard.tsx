@@ -90,7 +90,7 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
         {action.script == null ? null : <ScriptBox script={action.script} />}
         {action.stdin_secret == null ? null : <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.stdinSecret", { name: action.stdin_secret })}</span></Row>}
         {action.runs_any_code ? <Text as="p" role="metadata" className="approval-runs-code">{t("chat.interactionCards.sandbox.runsAnyCode")}</Text> : null}
-        {action.script != null || action.stdin_secret != null || action.runs_any_code ? <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.taskCoversScript")}</span></Row> : null}
+        {request.allow_task && (action.script != null || action.stdin_secret != null || action.runs_any_code) ? <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.taskCoversScript")}</span></Row> : null}
       </Grid>;
     }
     if (action?.kind === "web_request") {

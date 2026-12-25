@@ -25,6 +25,7 @@ from perdura.abi.execution.sandbox_policy import (
     path_is_temporary,
     protected_path_roots,
 )
+from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
@@ -165,19 +166,19 @@ def record_answer_grants(
     goal_epoch: int,
     *,
     message_id: str,
-    once: bool,
+    decision: ApprovalDecision,
     entries: tuple[AlwaysAllowEntry, ...],
 ) -> None:
     """Hold one answered card's sandbox grants on this Host.
 
-    Allow once waits for the one call that takes it. A workspace or always
-    answer is held for the current epoch; the Context records a workspace
-    answer durably as well.
+    Allow once waits for the one call that takes it. A workspace answer is
+    held for the current epoch; the Context records it durably as well. An
+    answer for good is an entry in Settings, and removing it there ends it.
     """
 
-    if once:
+    if decision is ApprovalDecision.APPROVE:
         grants.grant_once(context_id, goal_epoch, message_id, entries)
-    else:
+    elif decision is ApprovalDecision.TASK:
         grants.grant(context_id, goal_epoch, entries)
 
 
@@ -515,7 +516,7 @@ def grant_scope_options(
     a filesystem root, or a folder that holds or lies in protected storage.
     A web endpoint widens to its host. A command widens to a leading part of
     its argv of at least two words in the same directory, whatever it reads
-    on standard input. A command run as root, a program that runs any code
+    on standard input. A ``shell.sudo`` command, a program that runs any code
     and a plugin do not widen.
     """
 

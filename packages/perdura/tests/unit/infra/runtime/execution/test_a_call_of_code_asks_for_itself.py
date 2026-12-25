@@ -28,6 +28,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_wait import bind_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
+    ApprovalRequest,
     ApprovalResponse,
     InteractionIntent,
 )
@@ -50,10 +51,10 @@ from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
     allowed_once_for_code_call,
-    answered_for_the_goal,
     approval_still_applies,
     cards_of_one_code_call,
     code_waits_on_card,
+    covered_by_a_standing_grant,
     decide_admit_permission_approval,
     unspent_approval,
 )
@@ -266,32 +267,44 @@ async def test_each_call_of_code_waits_on_its_own_sandbox_card(
 
 
 @pytest.mark.parametrize(
-    ("decision", "covered"),
+    ("answer", "in_settings", "in_workspace", "covered"),
     [
-        (ApprovalDecision.APPROVE, False),
-        (ApprovalDecision.DENY, False),
-        (ApprovalDecision.TASK, True),
-        (ApprovalDecision.ALWAYS, True),
+        (ApprovalDecision.APPROVE, False, False, False),
+        (ApprovalDecision.DENY, False, False, False),
+        (ApprovalDecision.TASK, False, True, True),
+        (ApprovalDecision.ALWAYS, True, False, True),
+        pytest.param(
+            ApprovalDecision.ALWAYS, False, False, False, id="removed-from-settings"
+        ),
     ],
 )
-async def test_only_a_lasting_answer_covers_the_card_of_another_call(
-    tmp_path: Path, decision: ApprovalDecision, covered: bool
+async def test_only_a_grant_in_force_covers_the_card_of_another_call(
+    tmp_path: Path,
+    answer: ApprovalDecision,
+    in_settings: bool,
+    in_workspace: bool,
+    covered: bool,
 ) -> None:
     boundary = NativeRunOperationBoundary(tmp_path)
     card = await _ask(boundary, code_executor(boundary, _TOOL, operation_id=_CALL))
     other = await _ask(
         boundary, code_executor(boundary, _TOOL, operation_id=OperationId("second"))
     )
-    answer = _answer(card, decision)
+    assert isinstance(card.content, InteractionRequestContent)
+    assert isinstance(card.content.request, ApprovalRequest)
+    entries = card.content.request.always_allow
+    assert entries
     communication = boundary.state.communication
     state = boundary.state.model_copy(
         update={
             "communication": with_messages(
-                communication, (*communication.all_messages(), answer)
-            )
+                communication, (*communication.all_messages(), _answer(card, answer))
+            ),
+            "workspace_grants": entries if in_workspace else (),
         }
     )
-    assert bool(answered_for_the_goal(state, other.message_id)) is covered
+    standing = entries if in_settings else ()
+    assert covered_by_a_standing_grant(state, other.message_id, standing) is covered
 
 
 @pytest.mark.parametrize(

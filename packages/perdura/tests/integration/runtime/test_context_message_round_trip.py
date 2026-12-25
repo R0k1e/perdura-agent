@@ -40,8 +40,6 @@ pytestmark = [
 
 _PARENT_GOAL = "Wait for a child text reply"
 _CHILD_GOAL = "Reply to the parent message with pong."
-_PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
-_CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
 
 
 def _ended(state: ContextState, count: int | None = None) -> bool:
@@ -135,14 +133,14 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
     with _HeldChildReply() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Create a child.",
                 'child = await agents.create("Reply to the parent message with pong.")',
             ),
         )
-        inference.enqueue_for(_PARENT_ROUTE, "The child is created.")
-        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
+        inference.enqueue_for(_PARENT_GOAL, "The child is created.")
+        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -176,15 +174,15 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             assert not created_child.code_runs.records
             assert opened.record.opened_message_id is not None
             inference.enqueue_for(
-                _PARENT_ROUTE, _send_ping(str(opened.record.opened_message_id))
+                _PARENT_GOAL, _send_ping(str(opened.record.opened_message_id))
             )
-            inference.enqueue_for(_PARENT_ROUTE, "The request is sent.")
-            inference.enqueue_for(_CHILD_ROUTE, _CHILD_REPLY)
-            inference.enqueue_for(_CHILD_ROUTE, "Replied to the parent.")
-            inference.enqueue_for(_PARENT_ROUTE, finish)
-            inference.enqueue_for(_PARENT_ROUTE, "The reply was verified.")
-            inference.enqueue_for(_CHILD_ROUTE, acknowledge)
-            inference.enqueue_for(_CHILD_ROUTE, "Acknowledgement verified.")
+            inference.enqueue_for(_PARENT_GOAL, "The request is sent.")
+            inference.enqueue_for(_CHILD_GOAL, _CHILD_REPLY)
+            inference.enqueue_for(_CHILD_GOAL, "Replied to the parent.")
+            inference.enqueue_for(_PARENT_GOAL, finish)
+            inference.enqueue_for(_PARENT_GOAL, "The reply was verified.")
+            inference.enqueue_for(_CHILD_GOAL, acknowledge)
+            inference.enqueue_for(_CHILD_GOAL, "Acknowledgement verified.")
             try:
                 await post_directed_message(host, str(owner), "Send the request now")
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

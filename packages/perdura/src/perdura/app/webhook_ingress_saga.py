@@ -265,8 +265,12 @@ class CommittedWebhookIngressSaga:
                 raise ValueError(
                     "IM webhook enrichment changed the frozen account identity"
                 )
-            rejection = ingress_rejection_reason(event)
-            if rejection is not None:
+            ingress_result = await CommunicationIngressService(
+                runtime,
+                workspaces=self._workspaces,
+                approval_grants=self._approval_grants,
+            ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
+            if ingress_result is None:
                 failures.append(
                     WebhookIngressFailure(
                         kind=WebhookIngressFailureKind.INGRESS_POLICY_REJECTED,
@@ -279,16 +283,9 @@ class CommittedWebhookIngressSaga:
                         ),
                         caused_by=str(committed.meta.id),
                         match_count=0,
-                        error_type=rejection,
+                        error_type=ingress_rejection_reason(event) or "",
                     )
                 )
-                continue
-            ingress_result = await CommunicationIngressService(
-                runtime,
-                workspaces=self._workspaces,
-                approval_grants=self._approval_grants,
-            ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
-            if ingress_result is None:
                 continue
             submitted += ingress_result.submitted_effect_count
             if ingress_result.route_count != 1 and not ingress_result.preserved:

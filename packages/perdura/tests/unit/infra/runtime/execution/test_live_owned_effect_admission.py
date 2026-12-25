@@ -324,7 +324,7 @@ class _Fixture:
             media_inputs_root=root / "media",
             shared_dir=None,
             effective_sandbox_profile=SandboxProfile(profile_id="metadata-only"),
-            process_boundary=ResolvedProcessBoundary(
+            process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),

@@ -6,14 +6,17 @@ Run settled, or waits non-interactively on an interaction or approval, or the
 Context is paused. The returned value is the public projection a Step recorded
 for its return. On the native path an inference returns nothing: the value is
 that of the last expression its last succeeded CodeRun evaluated, read back
-from the recorded excerpt.
+from the recorded excerpt. An inference whose last program raised, was
+interrupted or was cancelled did not do its work, whatever the model answered:
+it reads as failed, with what the program's settlement says. A test whose last
+program fails on purpose reads `RunOutcome.after_failed_program`.
 """
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum, unique
 from pathlib import Path
 
@@ -37,6 +40,9 @@ from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 _POLL_SECONDS = 0.02
+_UNFINISHED_PROGRAM = frozenset(
+    {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
+)
 
 
 @unique
@@ -57,6 +63,17 @@ class RunOutcome:
     error: str | None
     failure_origin: RunFailureClaimOrigin | None
     state: ContextState
+    # How the inference itself ended, when its last program did not finish.
+    _answered: RunOutcome | None = field(default=None, repr=False)
+
+    def after_failed_program(self) -> RunOutcome:
+        """How the inference ended after a last program that fails on purpose.
+
+        Refused when that program finished, so the expectation stays true.
+        """
+
+        assert self._answered is not None, "The last program did not fail."
+        return self._answered
 
     @property
     def step_count(self) -> int:
@@ -153,6 +170,27 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
     return excerpt
 
 
+def _last_program_failure(
+    state: ContextState, run_id: RunId | InferenceAddress
+) -> str | None:
+    records = state.code_runs.records_of(run_id)
+    settlement = (
+        state.code_runs.settlement(records[-1].code_run_id) if records else None
+    )
+    if settlement is None or settlement.outcome not in _UNFINISHED_PROGRAM:
+        return None
+    return "\n".join(
+        part
+        for part in (
+            f"The last program is {settlement.outcome.value}.",
+            settlement.detail,
+            settlement.traceback,
+            settlement.stderr_tail,
+        )
+        if part
+    )
+
+
 def run_outcome(state: ContextState) -> RunOutcome:
     """How the latest Run of a Context ended, read from committed state."""
 
@@ -182,20 +220,34 @@ def run_outcome(state: ContextState) -> RunOutcome:
         None,
     )
     output = None
+    failure = None
+    error = (
+        None
+        if latest is None or latest.error is None
+        else latest.error.developer.summary
+    )
     if latest is not None and status is RunOutcomeStatus.RETURNED:
+        failure = _last_program_failure(state, latest.inference_id)
         if admission is not None and admission.lifecycle is not None:
             output = _last_code_run_value(state, latest.inference_id)
         elif historical is not None:
             output = _returned_output(state, historical)
-    return RunOutcome(
+    outcome = RunOutcome(
         context_id=state.record.context_id,
         status=status,
         output=output,
-        error=None
-        if latest is None or latest.error is None
-        else latest.error.developer.summary,
+        error=error,
         failure_origin=None if historical is None else historical.failure_claim_origin,
         state=state,
+    )
+    if failure is None:
+        return outcome
+    return replace(
+        outcome,
+        status=RunOutcomeStatus.FAILED,
+        output=None,
+        error=failure,
+        _answered=outcome,
     )
 
 
