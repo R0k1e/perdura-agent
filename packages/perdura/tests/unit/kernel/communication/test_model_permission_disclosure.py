@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from helpers.communication_state import complete_communication
+from helpers.held_contexts import HeldContext
 from helpers.lived_context import open_lived_context
 from helpers.message_sends import message_send
 from perdura.abi.plugin.channel import (
@@ -29,6 +29,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     ServicePermissionObject,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.channel_views import agent_message_view, message_views
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
@@ -37,12 +38,11 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.delivery.models import (
     DeliveryError,
 )
-from perdura.kernel.execution.agent_projection import (
-    message_preview_text,
-)
+from perdura.kernel.execution.agent_projection import message_preview
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -118,11 +118,17 @@ def test_reply_preview_does_not_recover_private_model_card_title() -> None:
         occurred_at=OccurredAt(2),
         origin=None,
     )
-    assert (
-        message_preview_text(
-            response, communication=complete_communication(messages=(posted, response))
+    context = HeldContext(
+        ContextRecord(
+            context_id=_CONTEXT,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            instructions="",
         )
-        == "selected-model"
+    )
+    context.write(lambda tx: tx.put(posted, response))
+    assert context.ask(lambda rows: message_preview(rows, response)) == (
+        "selected-model"
     )
 
 

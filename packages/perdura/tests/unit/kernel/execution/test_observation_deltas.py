@@ -8,7 +8,6 @@ from perdura.kernel.execution.observation_deltas import (
     NamespaceDiffKind,
     namespace_category_diff,
     text_size,
-    text_size_delta,
 )
 
 
@@ -17,21 +16,6 @@ def test_text_size_keeps_characters_and_utf8_bytes_distinct() -> None:
 
     assert measured.characters == 2
     assert measured.utf8_bytes == 6
-
-
-def test_text_size_delta_reports_growth_against_previous() -> None:
-    delta = text_size_delta("内容更多", "内容")
-
-    assert delta.current.characters == 4
-    assert delta.character_delta == 2
-    assert delta.utf8_byte_delta == 6
-
-
-def test_text_size_delta_against_empty_previous_is_the_current_size() -> None:
-    delta = text_size_delta("abc", "")
-
-    assert delta.character_delta == 3
-    assert delta.utf8_byte_delta == 3
 
 
 @dataclass(frozen=True)

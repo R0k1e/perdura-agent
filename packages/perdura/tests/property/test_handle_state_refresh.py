@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import math
 
+from helpers.held_contexts import HeldContext, HeldContexts
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
-    OperationState,
     StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
@@ -35,6 +34,7 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import (
     HandleStates,
     ReferenceState,
@@ -42,11 +42,13 @@ from perdura.abi.tool.handle_status import (
     handle_state_summary,
 )
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.execution.handle_state_refresh import (
     HandleStateRefresh,
     OperationRecordStateSource,
     refresh_handle_observations,
 )
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -80,9 +82,10 @@ def _record(
     requested_at: float,
     timeout: float | None,
     ending: tuple[OperationOutcome, float] | None,
-) -> OperationRecord:
+) -> NativeOperationRecord:
     outcome = None if ending is None else ending[0]
-    return OperationRecord(
+    return NativeOperationRecord(
+        host_handle_source_operation_id=None,
         operation_id=_OPERATION_ID,
         context_id=_CONTEXT,
         run_id=_RUN,
@@ -120,8 +123,24 @@ def _record(
     )
 
 
+def _holding(record: NativeOperationRecord | None) -> HeldContext:
+    """The rows of the Context, with this call among them or with none."""
+
+    context = HeldContext(
+        ContextRecord(
+            context_id=_CONTEXT,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            instructions="",
+        )
+    )
+    if record is not None:
+        context.write(lambda tx: tx.put(record))
+    return context
+
+
 async def _refresh(
-    record: OperationRecord | None,
+    record: NativeOperationRecord | None,
     reported: HandleStates,
     step_started_at: float,
 ) -> HandleStateRefresh:
@@ -145,9 +164,7 @@ async def _refresh(
             variables=(),
             variable_memory_total_bytes=0,
         ),
-        OperationRecordStateSource(
-            operations=OperationState(operations=() if record is None else (record,))
-        ),
+        OperationRecordStateSource(HeldContexts((_holding(record),)), _CONTEXT),
         step_started_at=OccurredAt(step_started_at),
         holding_run_id=_RUN,
     )

@@ -8,7 +8,7 @@ approval nobody titled is previewed by the reasons the Agent gave.
 
 from __future__ import annotations
 
-from helpers.communication_state import complete_communication
+from helpers.held_contexts import HeldContext
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -27,13 +27,18 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.execution.agent_projection import (
+    message_preview,
+    message_preview_text,
+)
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -89,15 +94,27 @@ def _response() -> PostedCommunicationMessage:
     )
 
 
+def _previewed(
+    request: PostedCommunicationMessage, answer: PostedCommunicationMessage
+) -> str:
+    """The preview of an answer, read where its request is a row."""
+
+    context = HeldContext(
+        ContextRecord(
+            context_id=ContextId("context-1"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            instructions="",
+        )
+    )
+    context.write(lambda tx: tx.put(request, answer))
+    return context.ask(lambda rows: message_preview(rows, answer))
+
+
 def test_an_interaction_response_is_previewed_by_its_request_title() -> None:
     request, response = _request(), _response()
 
-    assert (
-        message_preview_text(
-            response, communication=complete_communication(messages=(request, response))
-        )
-        == _TITLE
-    )
+    assert _previewed(request, response) == _TITLE
 
 
 def test_an_untitled_approval_and_its_answer_are_previewed_by_its_reasons() -> None:
@@ -142,17 +159,5 @@ def test_an_untitled_approval_and_its_answer_are_previewed_by_its_reasons() -> N
             )
         }
     )
-    messages = (request, response)
-
-    assert (
-        message_preview_text(
-            request, communication=complete_communication(messages=messages)
-        )
-        == reason
-    )
-    assert (
-        message_preview_text(
-            response, communication=complete_communication(messages=messages)
-        )
-        == reason
-    )
+    assert message_preview_text(request) == reason
+    assert _previewed(request, response) == reason

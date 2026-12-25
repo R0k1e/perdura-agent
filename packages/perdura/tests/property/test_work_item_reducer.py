@@ -1,112 +1,74 @@
 """WorkItem result versions remain contiguous across completion and reopen."""
 
+from helpers.context_store import CONTEXT
+from helpers.held_contexts import HeldContext
+from helpers.work_rows import completes, delivered, resource
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.notice.message import Message
-from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.aggregate_reduction import reduce_context_work
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.scheduling.models import ScheduleState
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import (
-    decide_complete,
-    decide_create,
-    decide_start,
+from perdura.kernel.context.rows import RESULT_VERSION, WORK_ITEM
+from perdura.kernel.context.work.item_rows import (
+    complete_work,
+    create_work,
+    start_work,
 )
-from perdura.kernel.context.work.models import (
-    CompleteWorkItem,
-    CreateWorkItem,
-    StartWorkItem,
-    WorkResultInput,
-)
+from perdura.kernel.context.work.models import CreateWorkItem, StartWorkItem
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    ResourceId,
-    WorkItemId,
-)
+from perdura.primitive.identities import MessageId, OccurredAt, WorkItemId
+
+_ITEM = WorkItemId("report")
 
 
-def _initial() -> ContextState:
-    return ContextState(
-        record=ContextRecord(
-            context_id=ContextId("context"),
+def _delivered(count: int) -> HeldContext:
+    held = HeldContext(
+        ContextRecord(
+            context_id=CONTEXT,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            title="Results",
-            instructions="Deliver",
+            instructions="",
         )
     )
-
-
-def _apply(state: ContextState, messages: tuple[Message, ...]) -> ContextState:
-    for message in messages:
-        if str(message.meta.name).startswith("work."):
-            state = ContextState.model_validate(reduce_context_work(state, message))
-    return state
+    created = CreateWorkItem(
+        work_item_id=_ITEM,
+        context_id=CONTEXT,
+        goal="Report",
+        done_when=("The report exists.",),
+        initial_refs=(),
+        origin=WorkItemOrigin.AGENT,
+        message_id=MessageId("created"),
+        occurred_at=OccurredAt(1),
+    )
+    held.write(lambda tx: create_work(tx, created))
+    for index in range(1, count + 1):
+        report = resource(f"resource-{index}", body=f"version {index}")
+        held.write(lambda tx, report=report: tx.put(report))
+        # A created item is active; each later version follows a reopen.
+        if index > 1:
+            reopened = StartWorkItem(
+                work_item_id=_ITEM,
+                message_id=MessageId(f"start-{index}"),
+                occurred_at=OccurredAt(index * 2),
+            )
+            held.write(lambda tx, data=reopened: start_work(tx, data))
+        completed = completes(
+            str(_ITEM),
+            f"complete-{index}",
+            at=index * 2 + 1,
+            files=(delivered("report.md", report),),
+        )
+        held.write(lambda tx, data=completed: complete_work(tx, data))
+    return held
 
 
 @given(count=st.integers(min_value=1, max_value=12))
 def test_result_versions_replay_contiguously(count: int) -> None:
-    state = _initial()
-    item_id = WorkItemId("report")
-    facts = list(
-        decide_create(
-            CreateWorkItem(
-                work_item_id=item_id,
-                context_id=state.record.context_id,
-                goal="Report",
-                done_when=("The report exists.",),
-                initial_refs=(),
-                origin=WorkItemOrigin.AGENT,
-                message_id=MessageId("created"),
-                occurred_at=OccurredAt(1),
-            ),
-            state.work,
-            ScheduleState(),
-        )
+    held, again = _delivered(count), _delivered(count)
+
+    versions = held.ask(lambda rows: rows.all(RESULT_VERSION))
+    assert [row.version.ref.version for row in versions] == list(range(1, count + 1))
+    assert len({row.version.ref.result_id for row in versions}) == 1
+    assert again.ask(lambda rows: rows.all(RESULT_VERSION)) == versions
+    assert again.ask(lambda rows: rows.all(WORK_ITEM)) == held.ask(
+        lambda rows: rows.all(WORK_ITEM)
     )
-    state = _apply(state, tuple(facts))
-    for index in range(1, count + 1):
-        # A created item is active; each later version follows a reopen.
-        started = (
-            ()
-            if index == 1
-            else decide_start(
-                StartWorkItem(
-                    work_item_id=item_id,
-                    message_id=MessageId(f"start-{index}"),
-                    occurred_at=OccurredAt(index * 2),
-                ),
-                state.work,
-                ScheduleState(),
-            )
-        )
-        state = _apply(state, started)
-        completed = decide_complete(
-            CompleteWorkItem(
-                work_item_id=item_id,
-                message_id=MessageId(f"complete-{index}"),
-                occurred_at=OccurredAt(index * 2 + 1),
-                result=WorkResultInput(
-                    title="Report",
-                    resources=(
-                        SubmittedResource(
-                            resource_id=ResourceId(f"resource-{index}"),
-                            name="report.md",
-                        ),
-                    ),
-                ),
-            ),
-            state.work,
-            ScheduleState(),
-        )
-        state = _apply(state, completed)
-        facts.extend((*started, *completed))
-    assert [head.version for head in state.work.require(item_id).results] == list(
-        range(1, count + 1)
-    )
-    assert _apply(_initial(), tuple(facts)) == state

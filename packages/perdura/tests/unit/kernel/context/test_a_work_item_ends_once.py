@@ -49,8 +49,7 @@ from perdura.kernel.context.work.commands import (
     START_WORK,
     UPDATE_WORK,
 )
-from perdura.kernel.context.work.handle_rows import work_handle_data
-from perdura.kernel.context.work.item_rows import WORK_COMMANDS
+from perdura.kernel.context.work.item_rows import WORK_COMMANDS, require_item
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     CompleteWorkItem,
@@ -59,7 +58,10 @@ from perdura.kernel.context.work.models import (
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.projection import work_terminal_data
+from perdura.kernel.context.work.projection import (
+    work_item_handle_data,
+    work_terminal_data,
+)
 from perdura.kernel.context.work.records import (
     WORK_CANCELLATION_NOTE_CHARS,
     WorkCancellationReason,
@@ -400,7 +402,29 @@ async def test_each_delivery_of_a_path_is_its_next_version(tmp_path: Path) -> No
     await store.log.close()
 
 
-async def test_a_handle_shows_the_last_delivery_and_what_the_item_cites(
+async def test_a_handle_shows_what_the_item_cites(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await store.step(lambda tx: write_post(tx, post("asked")))
+    await store.run(
+        WORK_COMMANDS,
+        CREATE_WORK,
+        _creates("plan", "created", "asked", "elsewhere"),
+        command_id="create",
+    )
+    plan = WorkItemId("plan")
+
+    created = await store.read(
+        lambda rows: work_item_handle_data(rows, require_item(rows, plan))
+    )
+
+    assert created["ref_displays"] == [
+        "ref asked",
+        "ref (not in this Context)",
+    ]
+    await store.log.close()
+
+
+async def test_a_handle_shows_the_last_delivery(
     tmp_path: Path,
 ) -> None:
     first, second = resource("r1", body="one"), resource("r2", body="two")
@@ -415,13 +439,10 @@ async def test_a_handle_shows_the_last_delivery_and_what_the_item_cites(
         command_id="create",
     )
     plan = WorkItemId("plan")
-    created = await store.read(lambda rows: work_handle_data(rows, plan))
+    created = await store.read(
+        lambda rows: work_item_handle_data(rows, require_item(rows, plan))
+    )
     assert (created["phase"], created["result"]) == ("active", None)
-    assert created["ref_displays"] == [
-        "ref asked",
-        "ref (not in this Context)",
-    ]
-
     for message, at, path, record in (
         ("one", 3.0, "draft.md", first),
         ("two", 5.0, "report.md", second),
@@ -440,7 +461,9 @@ async def test_a_handle_shows_the_last_delivery_and_what_the_item_cites(
         )
 
     draft, report = await store.read(lambda rows: rows.all(RESULT_PUBLICATION))
-    shown = await store.read(lambda rows: work_handle_data(rows, plan))
+    shown = await store.read(
+        lambda rows: work_item_handle_data(rows, require_item(rows, plan))
+    )
     assert shown["result"] == {
         "version": 1,
         "title": "Do plan",
@@ -459,7 +482,9 @@ async def test_a_handle_shows_the_last_delivery_and_what_the_item_cites(
         phase=WorkPhase.COMPLETED,
         publication=draft.publication,
     )
-    assert await store.read(lambda rows: work_terminal_data(rows, end)) == {
+    assert await store.read(
+        lambda rows: work_terminal_data(rows, require_item(rows, plan), end)
+    ) == {
         "phase": "completed",
         "goal": "Do plan",
         "done_when": [],

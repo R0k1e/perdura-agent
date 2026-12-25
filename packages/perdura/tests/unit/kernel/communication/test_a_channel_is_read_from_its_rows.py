@@ -3,13 +3,14 @@
 from collections.abc import Iterable
 
 import pytest
-from helpers.communication_state import (
-    complete_communication,
-    context_endpoint,
-    dashboard_endpoint,
+from helpers.context_store import CONTEXT
+from helpers.conversation_rows import (
+    agent_endpoint,
+    channel_rows,
+    endpoint_row,
+    im_endpoint,
 )
-from helpers.history_rows import HeldRows
-from helpers.native_work import CONTEXT_ID, opened_context
+from helpers.held_contexts import HeldContext
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
@@ -17,6 +18,7 @@ from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
     InteractionIntent,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_reads import (
     CommunicationQueryError,
     channel_messages,
@@ -25,10 +27,7 @@ from perdura.kernel.communication.channel_reads import (
     unread_alerts,
     unread_messages,
 )
-from perdura.kernel.communication.channel_records import (
-    ChannelMembership,
-    ChannelReadCursor,
-)
+from perdura.kernel.communication.channel_rows import advance_read_cursor
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
@@ -36,10 +35,14 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.pending_requests import unanswered_requests
+from perdura.kernel.communication.read_cursor_commands import (
+    AdvanceChannelReadCursor,
+)
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import ChannelId, MessageId, OccurredAt
 
-_CONTEXT = CONTEXT_ID
+_CONTEXT = CONTEXT
 _AGENT = context_endpoint_id(_CONTEXT)
 _READER = dashboard_endpoint_id(_CONTEXT)
 _READERS = frozenset({_READER})
@@ -82,47 +85,48 @@ def _rows(
     *messages: PostedCommunicationMessage,
     read: str | None = None,
     shown: tuple[ChannelId, ...] = (_FIRST, _SECOND),
-) -> HeldRows:
+) -> HeldContext:
     """The rows of these Messages, read by the person through `read`."""
 
-    return HeldRows.of(
-        opened_context().model_copy(
-            update={
-                "communication": complete_communication(
-                    endpoints=(
-                        context_endpoint(str(_CONTEXT)),
-                        dashboard_endpoint(str(_CONTEXT)),
-                    ),
-                    memberships=tuple(
-                        ChannelMembership(channel_id=channel, endpoint_id=_READER)
-                        for channel in shown
-                    ),
-                    messages=messages,
-                    channel_read_cursors=()
-                    if read is None
-                    else (
-                        ChannelReadCursor(
-                            channel_id=next(
-                                message.channel_id
-                                for message in messages
-                                if message.message_id == read
-                            ),
-                            reader_endpoint_id=_READER,
-                            through_message_id=MessageId(read),
-                            through_index=0,
-                        ),
-                    ),
-                )
-            }
+    held = HeldContext(
+        ContextRecord(
+            context_id=_CONTEXT,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            instructions="",
         )
     )
+    held.write(
+        lambda tx: tx.put(
+            endpoint_row(agent_endpoint(_CONTEXT)),
+            endpoint_row(im_endpoint(_READER, "dashboard", "default", str(_CONTEXT))),
+            *channel_rows(_FIRST, *((_READER,) if _FIRST in shown else ())),
+            *channel_rows(_SECOND, *((_READER,) if _SECOND in shown else ())),
+            *messages,
+        )
+    )
+    if read is not None:
+        channel = next(item.channel_id for item in messages if item.message_id == read)
+        held.write(
+            lambda tx: advance_read_cursor(
+                tx,
+                AdvanceChannelReadCursor(
+                    channel_id=channel,
+                    reader_endpoint_id=_READER,
+                    through_message_id=MessageId(read),
+                    message_id=MessageId("read"),
+                    occurred_at=OccurredAt(11),
+                ),
+            )
+        )
+    return held
 
 
 def _names(messages: Iterable[PostedCommunicationMessage]) -> list[str]:
     return [str(message.message_id) for message in messages]
 
 
-def _unread(rows: HeldRows, channel: ChannelId) -> tuple[int, str | None]:
+def _unread(rows: HeldContext, channel: ChannelId) -> tuple[int, str | None]:
     def asked(held):
         cards = tuple(
             (number, card)
@@ -167,12 +171,13 @@ def test_a_thread_is_the_same_from_every_reply_and_pages_oldest_first() -> None:
             thread("root", 2, MessageId(cursor))
     with pytest.raises(CommunicationQueryError):
         thread("elsewhere", 2)
-    with pytest.raises(CommunicationQueryError):
-        rows.ask(
-            lambda held: channel_messages(
-                held, _FIRST, limit=2, cursor=MessageId("missing")
+    for cursor in ("missing", "elsewhere"):
+        with pytest.raises(CommunicationQueryError):
+            rows.ask(
+                lambda held, cursor=cursor: channel_messages(
+                    held, _FIRST, limit=2, cursor=MessageId(cursor)
+                )
             )
-        )
 
 
 @given(st.lists(st.integers(min_value=0, max_value=11), min_size=1, max_size=12))
@@ -240,7 +245,7 @@ def test_an_alert_needs_the_person_until_their_cursor_covers_it() -> None:
         _post("own", own=True, alert=True),
     )
 
-    def alerts(rows: HeldRows) -> list[str]:
+    def alerts(rows: HeldContext) -> list[str]:
         return _names(rows.ask(lambda held: unread_alerts(held, _READERS)))
 
     assert alerts(_rows(*posts)) == ["alert-0", "alert-2"]

@@ -1,6 +1,6 @@
 """COMMIT-COST-003: incremental validation refuses what the full check refuses.
 
-Over generated chains of changes to a Context's operation history, some valid and
+Over generated chains of changes to a history of Operation records, some valid and
 some not, the replaced-node validator must reach the verdict the whole-state
 round trip reaches, install a state equal to the one it installs, and never
 disagree with its own full-container mode, which the suite-wide cross-check
@@ -10,7 +10,6 @@ compares on every call.
 from __future__ import annotations
 
 import pytest
-from helpers.long_context_history import long_context
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.syscall import (
@@ -24,32 +23,45 @@ from perdura.abi.notice.message import (
     revalidate_closed_frozen_model,
     revalidate_replaced_nodes,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.operation.records import (
-    NativeOperationRecord,
-    NativeOperationState,
-)
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
+    StepId,
 )
 from perdura.primitive.identity_span import (
     CROSS_CHECK_INCREMENTAL_STATE_ENV,
     cross_check_incremental_state,
 )
+from pydantic import BaseModel, ConfigDict, model_validator
 
 
-def _operation(identity: int, *, state: ContextState) -> NativeOperationRecord:
-    step = state.steps[0]
+class _History(BaseModel):
+    """A frozen tree whose one tuple of records grows and changes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: int = 0
+    operations: tuple[NativeOperationRecord, ...] = ()
+
+    @model_validator(mode="after")
+    def _operations_are_distinct(self) -> _History:
+        identities = [record.operation_id for record in self.operations]
+        if len(set(identities)) != len(identities):
+            raise ValueError("operation identities must be distinct")
+        return self
+
+
+def _operation(identity: int) -> NativeOperationRecord:
     return NativeOperationRecord(
         host_handle_source_operation_id=None,
         operation_id=OperationId(f"operation-{identity}"),
-        context_id=state.record.context_id,
-        run_id=step.run_id,
-        origin=StepOperationOrigin(step_id=step.step_id),
+        context_id=ContextId("context"),
+        run_id=RunId("run"),
+        origin=StepOperationOrigin(step_id=StepId("step")),
         request=SyscallRequest(
             name=SyscallName("shell.execute"),
             result_authority=MessageAuthority.RUNTIME,
@@ -80,15 +92,13 @@ _CHANGES = st.one_of(
 def _changed_operations(
     operations: tuple[NativeOperationRecord, ...],
     change: tuple[str, int],
-    *,
-    state: ContextState,
 ) -> tuple[NativeOperationRecord, ...]:
     kind, argument = change
     if kind == "append":
-        return (*operations, _operation(argument, state=state))
+        return (*operations, _operation(argument))
     if kind == "append_invalid":
         invalid = NativeOperationRecord.model_construct(
-            **{**_operation(argument, state=state).__dict__, "phase": "not-a-phase"}
+            **{**_operation(argument).__dict__, "phase": "not-a-phase"}
         )
         return (*operations, invalid)
     if kind == "position_only" or not operations:
@@ -120,34 +130,18 @@ def test_every_incremental_verdict_is_the_full_verdict(
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
         assert cross_check_incremental_state()
-        state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-        installed = ContextState.model_validate(
-            {
-                **state.model_dump(mode="python"),
-                "operations": NativeOperationState(
-                    operations=(
-                        _operation(0, state=state),
-                        _operation(1, state=state),
-                        *state.operations.operations,
-                    )
-                ),
-            }
-        )
-        for step, change in enumerate(changes, start=int(installed.log_position) + 1):
+        installed = _History(operations=(_operation(0), _operation(1)))
+        for step, change in enumerate(changes, start=1):
             candidate = installed.model_copy(
                 update={
-                    "log_position": LogPosition(step),
-                    "operations": NativeOperationState.model_construct(
-                        operations=_changed_operations(
-                            installed.operations.operations, change, state=installed
-                        )
-                    ),
+                    "revision": step,
+                    "operations": _changed_operations(installed.operations, change),
                 }
             )
             oracle_error: ValueError | None = None
             try:
                 oracle = revalidate_closed_frozen_model(
-                    candidate, model_type=ContextState, location="test.oracle"
+                    candidate, model_type=_History, location="test.oracle"
                 )
             except ValueError as error:
                 oracle_error = error
@@ -156,7 +150,7 @@ def test_every_incremental_verdict_is_the_full_verdict(
                 validated = revalidate_replaced_nodes(
                     candidate,
                     previous=installed,
-                    model_type=ContextState,
+                    model_type=_History,
                     location="test.incremental",
                 )
             except ValueError as error:

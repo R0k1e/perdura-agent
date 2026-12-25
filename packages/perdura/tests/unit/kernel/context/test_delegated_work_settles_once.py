@@ -20,7 +20,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.sandbox_policy import RequestFlags
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
@@ -54,7 +53,6 @@ from perdura.kernel.context.delegation import (
     WorkCancelRequested,
     WorkIdleReminded,
 )
-from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     DELEGATION,
     INPUT,
@@ -64,7 +62,6 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.work import delegation_rows
 from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
-from perdura.kernel.context.work.handle_rows import delegation_end
 from perdura.kernel.context.work.records import (
     WorkDelegation,
     WorkParentRef,
@@ -406,26 +403,21 @@ async def test_code_that_awaits_the_work_takes_its_end(tmp_path: Path) -> None:
         "call-wait",
     )
 
-    async def end_for(call_id: str) -> tuple[DelegationOutcome | None, JsonObject]:
-        def ask(rows: ContextRows) -> tuple[DelegationOutcome | None, JsonObject]:
-            record = rows.get(DELEGATION, str(_DELEGATION))
-            assert record is not None
-            return delegation_end(rows, record, OperationId(call_id))
+    async def recorded_end() -> DelegationOutcome | None:
+        record = await store.read(lambda rows: rows.get(DELEGATION, str(_DELEGATION)))
+        assert record is not None
+        return record.outcome
 
-        return await store.read(ask)
+    assert await recorded_end() == _settles("settled").settled.outcome
 
-    first = _settles("settled").settled.outcome
-    assert await end_for("call-wait") == (first, {"claimed_input": "settled"})
-    # Another wait returns the same end, and with it the input it came in.
-    assert await end_for("call-other") == (first, {"claimed_input": "settled"})
-
-    # A second end does not change what the first wait answers.
+    # A second end does not move the claim the first wait holds.
     second = _settles("settled-2", terminal="ended-2")
     await store.run(
         DELEGATION_COMMANDS, SETTLE_DELEGATION, second, command_id="settle-2"
     )
-    assert await end_for("call-wait") == (first, {"claimed_input": "settled"})
-    assert (await end_for("call-other"))[0] == second.settled.outcome
+    assert await recorded_end() == second.settled.outcome
+    first_entry, _ = await _inputs(store)
+    assert first_entry == entry
     await store.log.close()
 
 

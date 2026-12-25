@@ -3,27 +3,71 @@
 from pathlib import Path
 
 from helpers.context_store import open_context_store
-from helpers.long_context_history import personal_run_naming_history
-from helpers.upgraded_history import upgraded
-from perdura.kernel.context.code_run_state import inference_public_id
+from helpers.lived_context import open_lived_context
+from perdura.abi.execution.run_name import RunNameSource
+from perdura.abi.plugin.provider_usage import UsageMetrics
+from perdura.kernel.context.code_run_state import (
+    InferenceTurnRecord,
+    inference_public_id,
+)
 from perdura.kernel.context.request_rows import recorded_requests
-from perdura.primitive.identities import InferenceAddress
+from perdura.kernel.run.name_record import RunNameRecord
+from perdura.primitive.identities import (
+    InferenceAddress,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+)
 
 
 async def test_a_released_run_is_found_by_both_ids_with_what_naming_it_cost(
     tmp_path: Path,
 ) -> None:
-    code_runs = upgraded(personal_run_naming_history(runs=4)).state.code_runs
-    store = await open_context_store(
-        tmp_path / "context.db", *code_runs.admissions, *code_runs.turns
-    )
-    try:
-        everything = await store.read(recorded_requests)
-        named = [item for item in code_runs.admissions if item.name is not None]
-        assert named
-        assert len(everything) == len(code_runs.turns) + len(named)
+    context = await open_lived_context(tmp_path / "answered.db")
+    answered = await context.answers(await context.hears("Name this"))
+    await context.close()
 
-        for admission in code_runs.admissions:
+    naming = RunNameRecord(
+        name="Recorded",
+        source=RunNameSource.AUTO,
+        model_id="naming-model",
+        usage=UsageMetrics(input_tokens=7, output_tokens=3),
+    )
+    # The rows a released Run becomes: its old id beside the Inference's own,
+    # and the recorded name for the Runs that were named.
+    admissions = tuple(
+        answered.model_copy(
+            update={
+                "origin": answered.origin.model_copy(
+                    update={
+                        "operation_id": OperationId(f"inference-{number}"),
+                        "run_id": RunId(f"run-{number}"),
+                    }
+                ),
+                "name": naming if number == 0 else None,
+            }
+        )
+        for number in range(3)
+    )
+    turns = tuple(
+        InferenceTurnRecord(
+            seq=seq,
+            message_id=MessageId(f"turn-{seq}"),
+            run_id=RunId(f"run-{number}"),
+            inference_id=OperationId(f"inference-{number}"),
+            turn=seq,
+            completed_at=OccurredAt(2.0 + seq),
+            finish_reason="stop",
+            usages=(UsageMetrics(input_tokens=seq + 1),),
+        )
+        # The last Run never settled a request, so it has none to count.
+        for seq, number in enumerate((0, 0, 1))
+    )
+    store = await open_context_store(tmp_path / "context.db", *admissions, *turns)
+    try:
+        assert len(await store.read(recorded_requests)) == len(turns) + 1
+        for admission, settled in zip(admissions, (2, 1, 0), strict=True):
             address = inference_public_id(admission.origin)
             own = InferenceAddress(str(admission.origin.operation_id))
             by_run, by_inference = [
@@ -33,14 +77,8 @@ async def test_a_released_run_is_found_by_both_ids_with_what_naming_it_cost(
                 for asked in (address, own)
             ]
             assert by_run == by_inference
-            # A Run whose last request never settled has none to count.
             assert {request.inference_id for request in by_run} <= {address}
-            turns = [
-                turn
-                for turn in code_runs.turns
-                if turn.inference_id == admission.origin.operation_id
-            ]
-            assert len(by_run) == len(turns) + (admission.name is not None)
+            assert len(by_run) == settled + (admission.name is not None)
             if admission.name is not None:
                 (call,) = by_run[-1].calls
                 assert call.model_id == admission.name.model_id

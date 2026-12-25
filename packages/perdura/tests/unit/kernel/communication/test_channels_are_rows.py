@@ -25,15 +25,12 @@ from perdura.kernel.communication.channel_commands import (
     RemoveChannelMember,
     RenameChannel,
 )
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    CommunicationTransitionError,
-)
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import (
     CHANNEL_COMMANDS,
     open_own_channels,
 )
-from perdura.kernel.communication.context_opening import opening_communication_facts
+from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     REMOVE_ENDPOINT,
@@ -42,6 +39,11 @@ from perdura.kernel.communication.endpoint_commands import (
 )
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
+from perdura.kernel.communication.messages import (
+    ChannelCreated,
+    EndpointRegistered,
+    MemberAdded,
+)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -53,6 +55,10 @@ from perdura.kernel.communication.read_cursor_commands import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused, OpenContext
 from perdura.kernel.context.rows import CHANNEL, ENDPOINT, MEMBERSHIP, READ_CURSOR
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
+)
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ChannelId,
@@ -295,6 +301,15 @@ async def test_a_read_cursor_only_moves_forward(tmp_path) -> None:
     await store.log.close()
 
 
+def _subject(fact: object) -> object:
+    if isinstance(fact, EndpointRegistered):
+        return fact.endpoint.endpoint_id
+    if isinstance(fact, ChannelCreated):
+        return (fact.channel.channel_id, fact.channel.name)
+    assert isinstance(fact, MemberAdded)
+    return (fact.channel_id, fact.endpoint_id)
+
+
 async def test_a_new_context_talks_with_its_person_and_its_parent(tmp_path) -> None:
     store = await open_context_store(tmp_path / "domain.db")
     parent = ContextId("context-0")
@@ -327,11 +342,28 @@ async def test_a_new_context_talks_with_its_person_and_its_parent(tmp_path) -> N
     result = await store.run(commands, opens, opening, command_id="open")
     assert result.transaction is not None
     # The facts are the ones a Context has always opened with.
-    assert tuple(result.transaction.facts) == opening_communication_facts(
-        responsible=own,
-        parent_endpoint=above,
-        opening_message_id=opening.message_id,
-        occurred_at=_AT,
-        communication=CommunicationState(),
+    command_id = derive_downstream_command_id(
+        opening.message_id, CommandName("communication.open_context")
     )
+    facts = result.transaction.facts
+    assert [str(fact.meta.id) for fact in facts] == [
+        str(derive_message_id(command_id, ordinal)) for ordinal in range(len(facts))
+    ]
+    said = [
+        (str(fact.meta.name).removeprefix("communication."), _subject(fact.data))
+        for fact in facts
+    ]
+    above_id, person = agent_endpoint(parent).endpoint_id, str(PERSON)
+    upward = parent_context_channel_id(CONTEXT, parent)
+    assert said == [
+        ("endpoint_registered", AGENT),
+        ("endpoint_registered", above_id),
+        ("channel_created", (upward, "Parent conversation")),
+        ("member_added", (upward, AGENT)),
+        ("member_added", (upward, above_id)),
+        ("endpoint_registered", person),
+        ("channel_created", (CONVERSATION, "Conversation")),
+        ("member_added", (CONVERSATION, AGENT)),
+        ("member_added", (CONVERSATION, person)),
+    ]
     await store.log.close()

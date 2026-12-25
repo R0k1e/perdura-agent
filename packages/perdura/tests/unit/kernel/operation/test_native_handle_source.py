@@ -1,38 +1,32 @@
 """Native request producers retain Handle origin without exposing it publicly."""
 
+from pathlib import Path
+
 import pytest
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.records import NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    RecordOperation,
     RecordSyscallRequest,
-    decide_record_request,
 )
-from perdura.kernel.syscall.identity import derive_syscall_command_id
-from perdura.kernel.syscall.messages import SyscallRequested, reduce_syscall_message
-from perdura.primitive.identities import (
-    ContextId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
-)
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
 def _request(
-    operation_id: OperationId, *, source: OperationId | None
+    source: NativeOperationRecord, identity: str, *, names: OperationId
 ) -> RecordSyscallRequest:
-    command_id = derive_syscall_command_id(operation_id, "request")
     return RecordSyscallRequest(
-        operation_id=operation_id,
-        context_id=ContextId("owner"),
-        run_id=RunId("run"),
-        origin=StepOperationOrigin(step_id=StepId("step")),
+        operation_id=OperationId(identity),
+        context_id=source.context_id,
+        run_id=None,
+        origin=source.origin,
         request=SyscallRequest(
             name=SyscallName("mcp.call"),
             result_authority=MessageAuthority.RUNTIME,
@@ -40,34 +34,53 @@ def _request(
             invocation_key=None,
             arguments={},
         ),
-        message_id=derive_message_id(command_id, 0),
-        occurred_at=OccurredAt(1.0),
+        message_id=MessageId(f"{identity}:requested"),
+        occurred_at=OccurredAt(3.0),
         deadline_at=None,
-        host_handle_source_operation_id=source,
+        host_handle_source_operation_id=names,
     )
 
 
-def test_host_handle_source_survives_native_command_message_and_record() -> None:
-    source_id = OperationId("invoking-operation")
-    (source_message,) = decide_record_request(
-        _request(source_id, source=None), origin_is_active=True
+async def _calling(context: LivedContext) -> NativeOperationRecord:
+    return await context.calls(await context.runs("code"), "mcp.call", {})
+
+
+async def test_host_handle_source_survives_native_command_message_and_record(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    source = await _calling(context)
+    assert isinstance(source.origin, CodeRunOperationOrigin)
+
+    request = _request(source, "produced-handle", names=source.operation_id)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=request.operation_id,
+            occurred_at=request.occurred_at,
+            request=request,
+        ),
     )
-    state = reduce_syscall_message(NativeOperationState(), source_message)
-    target_id = OperationId("produced-handle")
-    (target_message,) = decide_record_request(
-        _request(target_id, source=source_id), origin_is_active=True
+
+    fact = await context.message(MessageId("produced-handle:requested"))
+    assert getattr(fact.data, "host_handle_source_operation_id", None) == (
+        source.operation_id
     )
-    payload = SyscallRequested.model_validate(target_message.data)
-    restored = SyscallRequested.model_validate_json(payload.model_dump_json())
-    assert restored.host_handle_source_operation_id == source_id
-    state = reduce_syscall_message(state, target_message)
-    assert state.require(source_id).host_handle_source_operation_id is None
-    target = state.require(target_id)
-    assert target.host_handle_source_operation_id == source_id
+    assert (
+        await context.call(source.operation_id)
+    ).host_handle_source_operation_id is (None)
+    target = await context.call(request.operation_id)
+    assert target.host_handle_source_operation_id == source.operation_id
     assert "host_handle_source_operation_id" not in target.public_record().model_dump()
+    await context.close()
 
 
-def test_a_host_handle_cannot_name_itself_as_its_invoking_source() -> None:
-    operation_id = OperationId("same-operation")
+async def test_a_host_handle_cannot_name_itself_as_its_invoking_source(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    source = await _calling(context)
+
     with pytest.raises(ValueError, match="distinct invoking execution operation"):
-        _request(operation_id, source=operation_id)
+        _request(source, "same-operation", names=OperationId("same-operation"))
+    await context.close()

@@ -1,260 +1,82 @@
-from __future__ import annotations
+"""Which Messages a Channel takes, and whom a posted one is sent to."""
+
+import re
+from pathlib import Path
 
 import pytest
-from helpers.communication_state import context_endpoint, dashboard_endpoint
+from helpers.context_store import CONTEXT, open_context_store
+from helpers.conversation_rows import (
+    AGENT,
+    CONVERSATION,
+    CONVERSATION_ROWS,
+    channel_rows,
+    endpoint_row,
+    post,
+)
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
-from perdura.abi.execution.syscall import MessageOperationOrigin
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from helpers.row_commands import commit, refuse
 from perdura.abi.plugin.email import EmailDeliveryRoute, EmailExecutionOwner
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     ImportedSpeakerRole,
-    context_endpoint_id,
-    dashboard_endpoint_id,
     email_endpoint_id,
 )
-from perdura.abi.plugin.interaction_protocol import (
-    ApprovalDecision,
-    ApprovalResponse,
-    InteractionIntent,
-)
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.communication.channel_commands import (
-    AddChannelMember,
-    CloseChannel,
-    CreateChannel,
-    RenameChannel,
-    decide_add_member,
-    decide_close_channel,
-    decide_create_channel,
-    decide_rename_channel,
-)
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    reduce_communication,
-)
-from perdura.kernel.communication.endpoint_commands import (
-    RegisterEndpoint,
-    RemoveEndpoint,
-    decide_register_endpoint,
-    decide_remove_endpoint,
-)
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.history_import_commands import (
     ImportChannelHistory,
     ImportedHistoryMessage,
-    decide_import_channel_history,
 )
 from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
-    decide_post_message,
 )
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.messages import (
-    CHANNEL_CLOSED,
-    CHANNEL_RENAMED,
-    ENDPOINT_REMOVED,
-    MEMBER_REMOVED,
     DeliveryTargetKind,
     EmailDeliveryTarget,
 )
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
     CommunicationEndpoint,
     EmailEndpointDescriptor,
-    InteractionResponseContent,
-    MessageContentKind,
-    TextMessageContent,
 )
-from perdura.kernel.communication.policy import (
-    requested_sends,
-    validate_registered_context_resources,
-)
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.resource.errors import ResourceNotRegistered
-from perdura.kernel.resource.models import (
-    ByteCount,
-    ResourceRecord,
-    ResourceScope,
-    ResourceState,
-    ResourceStoreLocator,
-)
-from perdura.kernel.syscall.messages import SyscallRequested
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    EndpointId,
     MessageId,
     OccurredAt,
     ResourceId,
     RunId,
 )
 
-_EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
-    context_id=ContextId("context"), run_id=RunId("run")
-)
 
+async def test_a_dashboard_recipient_needs_no_send(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
 
-def _seed() -> tuple[
-    CommunicationState,
-    EndpointId,
-    EndpointId,
-    ChannelId,
-]:
-    sender = context_endpoint_id("context-1")
-    recipient = dashboard_endpoint_id("context-1")
-    channel_id = ChannelId("channel-1")
-    state = CommunicationState()
-    commands = (
-        RegisterEndpoint(
-            endpoint=context_endpoint("context-1").endpoint,
-            message_id=MessageId("e1"),
-            occurred_at=OccurredAt(1.0),
-        ),
-        RegisterEndpoint(
-            endpoint=dashboard_endpoint("context-1").endpoint,
-            message_id=MessageId("e2"),
-            occurred_at=OccurredAt(2.0),
-        ),
-    )
-    for command in commands:
-        state = reduce_communication(state, decide_register_endpoint(command, state)[0])
-    state = reduce_communication(
-        state,
-        decide_create_channel(
-            CreateChannel(
-                channel=ChannelDefinition(
-                    channel_id=channel_id,
-                    name=ChannelName("default"),
-                ),
-                message_id=MessageId("c1"),
-                occurred_at=OccurredAt(3.0),
-            ),
-            state,
-        )[0],
-    )
-    for endpoint_id, message_id in ((sender, "m1"), (recipient, "m2")):
-        state = reduce_communication(
-            state,
-            decide_add_member(
-                AddChannelMember(
-                    channel_id=channel_id,
-                    endpoint_id=endpoint_id,
-                    message_id=MessageId(message_id),
-                    occurred_at=OccurredAt(4.0),
-                ),
-                state,
-            )[0],
-        )
-    return state, sender, recipient, channel_id
-
-
-def _resource_state(*resource_ids: str) -> ResourceState:
-    records: list[ResourceRecord] = []
-    for index, resource_id in enumerate(resource_ids):
-        digest = ResourceDigest(f"{index + 1:064x}")
-        records.append(
-            ResourceRecord(
-                resource_id=ResourceId(resource_id),
-                digest=digest,
-                size=ByteCount(3),
-                media_type=MediaType("image/svg+xml"),
-                locator=ResourceStoreLocator(f"sha256/{str(digest)[:2]}/{digest}"),
-            )
-        )
-    return ResourceState(scope=ResourceScope.CONTEXT, records=tuple(records))
-
-
-def test_a_dashboard_recipient_needs_no_send() -> None:
-    state, sender, _recipient, channel_id = _seed()
-    command = PostCommunicationMessage(
-        origin=None,
-        channel_id=channel_id,
-        sender_endpoint_id=sender,
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="hello"),
-        attachments=(ResourceAttachment(resource_id=ResourceId("r1"), name="r1.txt"),),
-        message_id=MessageId("posted"),
-        occurred_at=OccurredAt(5.0),
-        reply_to=None,
-    )
-
-    posted = decide_post_message(
-        command,
-        state,
-        resources=_resource_state("r1"),
-        resource_validator=validate_registered_context_resources,
-    )
-
-    assert posted.meta.name == MESSAGE_POSTED
-    assert requested_sends(command, state, ContextId("context-1")) == ()
-
-
-def test_import_channel_history_emits_one_atomic_existing_fact_batch() -> None:
-    state, _sender, _recipient, channel_id = _seed()
-    command = ImportChannelHistory(
-        channel_id=channel_id,
-        source="external",
-        conversation="conversation-1",
-        messages=(
-            ImportedHistoryMessage(
-                role=ImportedSpeakerRole.USER,
-                content="remember 7419",
-            ),
-            ImportedHistoryMessage(
-                role=ImportedSpeakerRole.ASSISTANT,
-                content="noted",
-            ),
-        ),
-        fact_message_ids=tuple(
-            MessageId(value)
-            for value in (
-                "import-user",
-                "import-assistant",
-                "member-user",
-                "member-assistant",
-                "history-1",
-                "history-2",
-            )
-        ),
-        occurred_at=OccurredAt(5.0),
-    )
-
-    batch = decide_import_channel_history(command, state)
-
-    assert tuple(message.meta.name for message in batch) == (
-        "communication.endpoint_registered",
-        "communication.endpoint_registered",
-        "communication.member_added",
-        "communication.member_added",
-        MESSAGE_POSTED,
-        MESSAGE_POSTED,
-    )
-    posted = batch[-2:]
-    assert tuple(message.data.content.text for message in posted) == (
-        "remember 7419",
-        "noted",
-    )
-    assert all(message.data.addressing.value == "ambient" for message in posted)
-    assert all(message.meta.reply_to is None for message in posted)
+    assert await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        post("hello", sender=AGENT),
+        command_id="hello",
+    ) == ("communication.message_posted",)
+    await store.log.close()
 
 
 def test_import_channel_history_validates_the_complete_identity_batch_first() -> None:
-    state, _sender, _recipient, channel_id = _seed()
-
     with pytest.raises(ValueError, match="fact_message_ids"):
         ImportChannelHistory(
-            channel_id=channel_id,
+            channel_id=CONVERSATION,
             source="external",
             conversation="conversation-1",
             messages=(
+                ImportedHistoryMessage(role=ImportedSpeakerRole.USER, content="first"),
                 ImportedHistoryMessage(
-                    role=ImportedSpeakerRole.USER,
-                    content="first",
-                ),
-                ImportedHistoryMessage(
-                    role=ImportedSpeakerRole.ASSISTANT,
-                    content="last",
+                    role=ImportedSpeakerRole.ASSISTANT, content="last"
                 ),
             ),
             fact_message_ids=(MessageId("only-one"),),
@@ -262,231 +84,123 @@ def test_import_channel_history_validates_the_complete_identity_batch_first() ->
         )
 
 
-def test_post_rejects_complete_batch_when_any_resource_is_unregistered() -> None:
-    state, sender, _, channel_id = _seed()
-    command = PostCommunicationMessage(
-        channel_id=channel_id,
-        sender_endpoint_id=sender,
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="QR"),
-        attachments=(
-            ResourceAttachment(resource_id=ResourceId("registered"), name="qr.svg"),
-            ResourceAttachment(resource_id=ResourceId("missing"), name="missing.svg"),
-        ),
-        message_id=MessageId("posted"),
-        occurred_at=OccurredAt(5.0),
-        origin=None,
-        reply_to=None,
+async def test_post_rejects_complete_batch_when_any_resource_is_unregistered(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    attachments = tuple(
+        ResourceAttachment(resource_id=ResourceId(name), name=f"{name}.svg")
+        for name in ("absent", "missing")
     )
 
-    with pytest.raises(
-        ResourceNotRegistered,
-        match=(
-            r"resource_id='missing'.*sender_endpoint_id='context:context-1'.*"
-            r"resource_ids=\('registered', 'missing'\)"
+    before = await store.everything()
+
+    with pytest.raises(CommandDecisionRefused) as refused:
+        await store.run(
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            post("qr", sender=AGENT, attachments=attachments),
+            command_id="qr",
+        )
+
+    assert isinstance(refused.value.__cause__, ResourceNotRegistered)
+    assert re.search(
+        r"resource_id='absent'.*sender_endpoint_id='context:context-1'.*"
+        r"resource_ids=\('absent', 'missing'\)",
+        str(refused.value.__cause__),
+    )
+    assert await store.everything() == before
+    await store.log.close()
+
+
+async def test_post_rejects_non_member_and_invalid_reply_parent(
+    tmp_path: Path,
+) -> None:
+    elsewhere = ChannelId("elsewhere")
+    store = await open_context_store(
+        tmp_path / "domain.db", *CONVERSATION_ROWS, *channel_rows(elsewhere, AGENT)
+    )
+    await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        post("aside", sender=AGENT, channel_id=elsewhere),
+        command_id="aside",
+    )
+
+    for data, match in (
+        (
+            post("outsider", channel_id=elsewhere),
+            "sender membership required",
         ),
+        (post("orphan", reply_to="missing"), "reply parent or cursor target"),
+        (post("across", reply_to="aside"), "reply parent must belong to same channel"),
     ):
-        decide_post_message(
-            command,
-            state,
-            resources=_resource_state("registered"),
-            resource_validator=validate_registered_context_resources,
+        await refuse(
+            store,
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            data,
+            error=CommunicationTransitionError,
+            match=match,
         )
+    await store.log.close()
 
 
-def test_one_email_envelope_requests_one_send_and_the_same_one_again() -> None:
-    state, sender, _dashboard, channel_id = _seed()
-    mailbox_ids = tuple(
+async def test_one_email_envelope_requests_one_send(tmp_path: Path) -> None:
+    mailboxes = tuple(
         email_endpoint_id(address)
-        for address in (
-            "ops@example.com",
-            "one@example.com",
-            "two@example.com",
-        )
+        for address in ("ops@example.com", "one@example.com", "two@example.com")
     )
-    for index, endpoint_id in enumerate(mailbox_ids):
-        parsed_address = str(endpoint_id).removeprefix("email:")
-        registered = decide_register_endpoint(
-            RegisterEndpoint(
-                endpoint=CommunicationEndpoint(
+    team = ChannelId("team")
+    store = await open_context_store(
+        tmp_path / "domain.db",
+        *CONVERSATION_ROWS,
+        *(
+            endpoint_row(
+                CommunicationEndpoint(
                     endpoint_id=endpoint_id,
                     descriptor=EmailEndpointDescriptor(
                         kind=EndpointKind.EMAIL,
-                        mailbox_address=parsed_address,
+                        mailbox_address=str(endpoint_id).removeprefix("email:"),
                     ),
-                ),
-                message_id=MessageId(f"email-endpoint-{index}"),
-                occurred_at=OccurredAt(5.0),
-            ),
-            state,
-        )[0]
-        state = reduce_communication(state, registered)
-        member = decide_add_member(
-            AddChannelMember(
-                channel_id=channel_id,
-                endpoint_id=endpoint_id,
-                message_id=MessageId(f"email-member-{index}"),
-                occurred_at=OccurredAt(5.0),
-            ),
-            state,
-        )[0]
-        state = reduce_communication(state, member)
-    command = PostCommunicationMessage(
-        origin=None,
-        channel_id=channel_id,
-        sender_endpoint_id=sender,
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="Ready"),
-        attachments=(),
-        message_id=MessageId("email-posted"),
-        occurred_at=OccurredAt(6.0),
-        reply_to=None,
-        delivery_targets=(
-            DirectDeliveryTarget(
-                endpoint_id=mailbox_ids[0],
-                provider_target=EmailDeliveryTarget(
-                    account=email_delivery_account("sender@example.test"),
-                    credential_selection=email_delivery_credentials(
-                        email_delivery_account("sender@example.test")
-                    ),
-                    kind=DeliveryTargetKind.EMAIL,
-                    route=EmailDeliveryRoute(
-                        owner=IMProfileOwner.instance(),
-                        name="main",
-                        execution=_EMAIL_EXECUTION_OWNER,
-                    ),
-                    subject="Status",
-                    to_endpoint_ids=mailbox_ids[1:],
+                )
+            )
+            for endpoint_id in mailboxes
+        ),
+        *channel_rows(team, AGENT, *mailboxes),
+    )
+    account = email_delivery_account("sender@example.test")
+    envelope = DirectDeliveryTarget(
+        endpoint_id=mailboxes[0],
+        provider_target=EmailDeliveryTarget(
+            account=account,
+            credential_selection=email_delivery_credentials(account),
+            kind=DeliveryTargetKind.EMAIL,
+            route=EmailDeliveryRoute(
+                owner=IMProfileOwner.instance(),
+                name="main",
+                execution=EmailExecutionOwner(
+                    context_id=ContextId(str(CONTEXT)), run_id=RunId("run")
                 ),
             ),
+            subject="Status",
+            to_endpoint_ids=mailboxes[1:],
         ),
     )
 
-    first = requested_sends(command, state, ContextId("context-1"))
-    replay = requested_sends(command, state, ContextId("context-1"))
-
-    assert first == replay
-    (requested,) = first
-    assert isinstance(requested.data, SyscallRequested)
-    assert requested.data.origin == MessageOperationOrigin(
-        message_id=command.message_id
-    )
-    assert requested.data.delivery is not None
-    assert requested.data.delivery.endpoint_id == mailbox_ids[0]
-
-
-def test_post_rejects_non_member_and_invalid_reply_parent() -> None:
-    state, sender, _, channel_id = _seed()
-    outsider = context_endpoint_id("context-2")
-    command = PostCommunicationMessage(
-        origin=None,
-        channel_id=channel_id,
-        sender_endpoint_id=outsider,
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="hello"),
-        attachments=(),
-        message_id=MessageId("posted"),
-        occurred_at=OccurredAt(5.0),
-        reply_to=None,
-    )
-    with pytest.raises(ValueError, match="membership"):
-        decide_post_message(
-            command,
-            state,
-            resources=_resource_state(),
-            resource_validator=validate_registered_context_resources,
-        )
-
-    response = command.model_copy(
-        update={
-            "sender_endpoint_id": sender,
-            "content": InteractionResponseContent(
-                kind=MessageContentKind.INTERACTION_RESPONSE,
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL,
-                    decision=ApprovalDecision.APPROVE,
-                ),
-            ),
-            "reply_to": MessageId("missing"),
-        }
-    )
-    with pytest.raises(ValueError, match="reply parent"):
-        decide_post_message(
-            response,
-            state,
-            resources=_resource_state(),
-            resource_validator=validate_registered_context_resources,
-        )
+    # The retry `commit` makes under the same id states and sends nothing more.
+    assert await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        post("ready", sender=AGENT, channel_id=team, delivery_targets=(envelope,)),
+        command_id="ready",
+    ) == ("communication.message_posted", "syscall.requested")
+    (send,) = await store.read(lambda rows: rows.all(OPERATION))
+    assert send.delivery is not None
+    assert send.delivery.endpoint_id == mailboxes[0]
+    await store.log.close()
 
 
-def test_remove_endpoint_and_close_channel_emit_membership_facts_first() -> None:
-    state, sender, _, channel_id = _seed()
-    endpoint_batch = decide_remove_endpoint(
-        RemoveEndpoint(
-            endpoint_id=sender,
-            message_id=MessageId("endpoint-removed"),
-            membership_message_ids=(MessageId("membership-removed"),),
-            occurred_at=OccurredAt(6.0),
-        ),
-        state,
-    )
-    assert tuple(message.meta.name for message in endpoint_batch) == (
-        MEMBER_REMOVED,
-        ENDPOINT_REMOVED,
-    )
-
-    close_batch = decide_close_channel(
-        CloseChannel(
-            channel_id=channel_id,
-            message_id=MessageId("channel-closed"),
-            membership_message_ids=(MessageId("member-1"), MessageId("member-2")),
-            occurred_at=OccurredAt(7.0),
-        ),
-        state,
-    )
-    assert tuple(message.meta.name for message in close_batch) == (
-        MEMBER_REMOVED,
-        MEMBER_REMOVED,
-        CHANNEL_CLOSED,
-    )
-
-
-def test_rename_channel_emits_one_complete_internal_replacement() -> None:
-    state, _, _, channel_id = _seed()
-
-    [renamed] = decide_rename_channel(
-        RenameChannel(
-            channel_id=channel_id,
-            name=ChannelName("Operations"),
-            message_id=MessageId("channel-renamed"),
-            occurred_at=OccurredAt(8.0),
-        ),
-        state,
-    )
-
-    assert renamed.meta.name == CHANNEL_RENAMED
-    reduced = reduce_communication(state, renamed)
-    assert reduced.channel(channel_id).definition.name == "Operations"
-
-    closed = reduce_communication(
-        state,
-        decide_close_channel(
-            CloseChannel(
-                channel_id=channel_id,
-                message_id=MessageId("closed-before-rename"),
-                membership_message_ids=(
-                    MessageId("closed-member-1"),
-                    MessageId("closed-member-2"),
-                ),
-                occurred_at=OccurredAt(9.0),
-            ),
-            state,
-        )[-1],
-    )
-    with pytest.raises(ValueError, match="open"):
-        decide_rename_channel(
-            RenameChannel(
-                channel_id=channel_id,
-                name=ChannelName("Forbidden"),
-                message_id=MessageId("rename-closed"),
-                occurred_at=OccurredAt(10.0),
-            ),
-            closed,
-        )
+__all__: list[str] = []

@@ -4,12 +4,6 @@ import pytest
 from perdura.kernel.execution.code_history import (
     CodeHistoryEntry,
     CodeHistoryState,
-    append_code_history_entry,
-    apply_code_history_compaction,
-)
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionResult,
-    CodeHistorySourceRange,
 )
 from perdura.kernel.execution.models import (
     StepTerminalKind,
@@ -24,18 +18,6 @@ def _completed(index: int) -> CodeHistoryEntry:
         step_index=StepSeq(index),
         canonical_code=f"value_{index} = {index}",
         terminal_outcome=StepTerminalKind.COMPLETED,
-    )
-
-
-def _failed(index: int) -> CodeHistoryEntry:
-    return CodeHistoryEntry(
-        step_id=StepId(f"step-{index}"),
-        step_index=StepSeq(index),
-        canonical_code=f"value_{index} = {index}\nraise RuntimeError('boom')",
-        terminal_outcome=StepTerminalKind.FAILED,
-        failure_location="generated.py:2",
-        failure_summary="RuntimeError: boom",
-        executed_line_count=1,
     )
 
 
@@ -174,28 +156,6 @@ def test_code_history_entry_intent_summary_defaults_to_absent() -> None:
     assert with_intent.intent_summary == "set up the fixture"
 
 
-def test_append_includes_success_and_failure_once_and_excludes_no_code() -> None:
-    initial = CodeHistoryState()
-    after_success = append_code_history_entry(initial, _completed(0))
-    after_failure = append_code_history_entry(after_success, _failed(1))
-
-    assert after_failure.raw_tail == (_completed(0), _failed(1))
-    assert append_code_history_entry(after_failure, _failed(1)) is after_failure
-    assert append_code_history_entry(after_failure, None) is after_failure
-
-
-def test_append_rejects_conflicting_duplicate_and_non_increasing_step() -> None:
-    state = append_code_history_entry(CodeHistoryState(), _completed(2))
-    conflicting_duplicate = _completed(2).model_copy(
-        update={"canonical_code": "different = True"}
-    )
-
-    with pytest.raises(ValueError, match="conflicting duplicate"):
-        append_code_history_entry(state, conflicting_duplicate)
-    with pytest.raises(ValueError, match="strictly increasing"):
-        append_code_history_entry(state, _completed(1))
-
-
 def test_state_rejects_invalid_order_duplicate_identity_and_cursor_overlap() -> None:
     with pytest.raises(ValidationError, match="strictly increasing"):
         CodeHistoryState(raw_tail=(_completed(1), _completed(0)))
@@ -214,119 +174,3 @@ def test_state_rejects_invalid_order_duplicate_identity_and_cursor_overlap() -> 
         )
     with pytest.raises(ValidationError, match="must both be absent or present"):
         CodeHistoryState(compacted_text="index")
-
-
-def test_compaction_atomically_replaces_prefix_and_preserves_exact_tail() -> None:
-    state = CodeHistoryState(raw_tail=tuple(_completed(index) for index in range(5)))
-    result = CodeHistoryCompactionResult(
-        source_step_range=CodeHistorySourceRange(
-            start_step_index=StepSeq(0),
-            end_step_index=StepSeq(2),
-        ),
-        range_anchored_intent_index="Steps 0-2 initialized the working dataset.",
-    )
-
-    compacted = apply_code_history_compaction(state, result, keep_steps=2)
-
-    assert compacted == CodeHistoryState(
-        compacted_text="Steps 0-2 initialized the working dataset.",
-        compacted_until_step_index=StepSeq(2),
-        raw_tail=(_completed(3), _completed(4)),
-    )
-    assert state.compacted_text == ""
-    assert state.raw_tail == tuple(_completed(index) for index in range(5))
-
-
-def test_compaction_retains_steps_appended_after_its_source_was_selected() -> None:
-    state = CodeHistoryState(raw_tail=tuple(_completed(index) for index in range(6)))
-    result = CodeHistoryCompactionResult(
-        source_step_range=CodeHistorySourceRange(
-            start_step_index=StepSeq(0),
-            end_step_index=StepSeq(2),
-        ),
-        range_anchored_intent_index="Summary of the original source.",
-    )
-
-    compacted = apply_code_history_compaction(state, result, keep_steps=2)
-
-    assert compacted.compacted_until_step_index == StepSeq(2)
-    assert compacted.raw_tail == (_completed(3), _completed(4), _completed(5))
-
-
-def test_subsequent_compaction_range_stays_anchored_at_step_zero() -> None:
-    state = CodeHistoryState(
-        compacted_text="Steps 0-2 initialized the working dataset.",
-        compacted_until_step_index=StepSeq(2),
-        raw_tail=(_completed(3), _completed(4), _completed(5)),
-    )
-    result = CodeHistoryCompactionResult(
-        source_step_range=CodeHistorySourceRange(
-            start_step_index=StepSeq(0),
-            end_step_index=StepSeq(4),
-        ),
-        range_anchored_intent_index=(
-            "Steps 0-4 initialized and transformed the dataset."
-        ),
-    )
-
-    compacted = apply_code_history_compaction(state, result, keep_steps=1)
-
-    assert compacted.compacted_until_step_index == StepSeq(4)
-    assert compacted.raw_tail == (_completed(5),)
-
-
-@pytest.mark.parametrize(
-    ("result", "keep_steps", "message"),
-    [
-        (
-            CodeHistoryCompactionResult(
-                source_step_range=CodeHistorySourceRange(
-                    start_step_index=StepSeq(1),
-                    end_step_index=StepSeq(2),
-                ),
-                range_anchored_intent_index="wrong start",
-            ),
-            2,
-            "start at Step 0",
-        ),
-        (
-            CodeHistoryCompactionResult(
-                source_step_range=CodeHistorySourceRange(
-                    start_step_index=StepSeq(0),
-                    end_step_index=StepSeq(3),
-                ),
-                range_anchored_intent_index="wrong end",
-            ),
-            2,
-            "range end",
-        ),
-    ],
-)
-def test_invalid_compaction_anchor_does_not_mutate_state(
-    result: CodeHistoryCompactionResult,
-    keep_steps: int,
-    message: str,
-) -> None:
-    state = CodeHistoryState(raw_tail=tuple(_completed(index) for index in range(5)))
-    before = state.model_dump_json()
-
-    with pytest.raises(ValueError, match=message):
-        apply_code_history_compaction(state, result, keep_steps=keep_steps)
-
-    assert state.model_dump_json() == before
-
-
-def test_compaction_rejects_empty_prefix_and_negative_tail_size() -> None:
-    state = CodeHistoryState(raw_tail=(_completed(0), _completed(1)))
-    result = CodeHistoryCompactionResult(
-        source_step_range=CodeHistorySourceRange(
-            start_step_index=StepSeq(0),
-            end_step_index=StepSeq(0),
-        ),
-        range_anchored_intent_index="Step 0 initialized state.",
-    )
-
-    with pytest.raises(ValueError, match="keep_steps must be non-negative"):
-        apply_code_history_compaction(state, result, keep_steps=-1)
-    with pytest.raises(ValueError, match="non-empty compactable prefix"):
-        apply_code_history_compaction(state, result, keep_steps=2)

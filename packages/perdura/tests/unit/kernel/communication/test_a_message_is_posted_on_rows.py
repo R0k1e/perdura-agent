@@ -22,7 +22,6 @@ from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.channel_commands import (
     RENAME_CHANNEL,
     RenameChannel,
-    project_rename_channel_fingerprint,
 )
 from perdura.kernel.communication.channel_records import CommunicationTransitionError
 from perdura.kernel.communication.channel_rows import CHANNEL_COMMANDS
@@ -30,18 +29,13 @@ from perdura.kernel.communication.history_import_commands import (
     IMPORT_CHANNEL_HISTORY,
     ImportChannelHistory,
     ImportedHistoryMessage,
-    project_import_channel_history_fingerprint,
 )
-from perdura.kernel.communication.message_commands import (
-    POST_MESSAGE,
-    project_post_message_fingerprint,
-)
+from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.models import ChannelName, MessageAddressing
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
     AdvanceChannelReadCursor,
-    project_channel_cursor_fingerprint,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import (
@@ -259,18 +253,40 @@ def test_a_stored_retry_still_names_the_same_command() -> None:
         message_id=MessageId("read"),
         occurred_at=at,
     )
-    for name, data, stored in (
-        (RENAME_CHANNEL, rename, project_rename_channel_fingerprint),
-        (ADVANCE_READ_CURSOR, cursor, project_channel_cursor_fingerprint),
-        (POST_MESSAGE, post("hello"), project_post_message_fingerprint),
+    # The content v0.1.4 hashed for each, which its stored receipts carry.
+    for name, data, identifying in (
+        (RENAME_CHANNEL, rename, {"channel_id", "name"}),
+        (
+            ADVANCE_READ_CURSOR,
+            cursor,
+            {"channel_id", "reader_endpoint_id", "through_message_id"},
+        ),
+        (
+            POST_MESSAGE,
+            post("hello"),
+            {
+                "channel_id",
+                "sender_endpoint_id",
+                "content",
+                "attachments",
+                "reply_to",
+                "origin",
+                "delivery_targets",
+                "caused_by",
+                "addressing",
+                "alert",
+                "receiving_run_id",
+                "expected_members",
+            },
+        ),
         (
             IMPORT_CHANNEL_HISTORY,
             _history(),
-            project_import_channel_history_fingerprint,
+            {"channel_id", "source", "conversation", "messages"},
         ),
     ):
         assert commands[name].fingerprint(
             Command(command_id=CommandId("retry"), name=name, data=data)
         ) == hash_command_fingerprint(
-            name=name, content=stored(data).model_dump(mode="json")
+            name=name, content=data.model_dump(mode="json", include=identifying)
         )

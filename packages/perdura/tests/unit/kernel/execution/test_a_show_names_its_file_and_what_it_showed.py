@@ -7,14 +7,10 @@ from perdura.abi.notice.message import (
     Message,
     MessageMeta,
 )
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-)
 from perdura.abi.plugin.file_shown import FileShownFact
 from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN, ObservationShownFact
-from perdura.kernel.execution.observation_show_transform import (
-    ObservationShownPresentation,
-)
+from perdura.kernel.context.code_run_shown import shown_item
+from perdura.primitive.identities import OperationId
 
 
 @pytest.mark.parametrize("field", ["source_path", "resource_id", "resource_path"])
@@ -41,13 +37,20 @@ def test_a_committed_file_show_requires_resource_provenance(
         FileShownFact.model_validate(payload)
 
 
-def test_a_value_show_projects_only_the_recorded_character_range() -> None:
+def test_a_value_show_gives_the_model_only_the_recorded_character_range() -> None:
     source = "one\ntwo\nthird"
     fact = ObservationShownFact(
-        text=source, offset=4, limit=6, total=len(source), truncated=True, next_offset=8
+        text=source,
+        offset=4,
+        limit=6,
+        total=len(source),
+        truncated=True,
+        next_offset=8,
+        operation_id=OperationId("show-1"),
     )
     message = Message.model_construct(
         meta=MessageMeta.model_construct(name=OBSERVATION_SHOWN), data=fact
     )
-    projection = ObservationShownPresentation()(message, AgentViewContext())
-    assert projection.data["text"] == source[4:8]
+    shown = shown_item(message)
+    assert shown is not None
+    assert (shown.text, shown.next_offset) == (source[4:8], 8)
