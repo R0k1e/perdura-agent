@@ -1,7 +1,6 @@
 import { Cluster, Grid, Inline, Row, Stack, Text } from "@/primitives/StyleUtilities";
-import type { InteractionContext } from "./InteractionCards";
-import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import type { MessageRowProps } from "./ChannelThread";
+import { Fragment, useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ArrowUp, CaretDown, CaretUp, WarningDiamond } from "@phosphor-icons/react";
 import { ChannelFlow, type FlowNote, type FlowUnread } from "./ChannelFlow";
 import { FlowDensitySwitch } from "./FlowDensitySwitch";
@@ -57,16 +56,10 @@ export function ChannelChatSurface({
   orderKeyByMessageId,
   flowNotes = EMPTY_FLOW_NOTES,
   historyExhausted,
-  interactionContext,
+  rows,
   loading,
   loadingOlder = false,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
   onOpenDestination,
-  onOpenReplyThread,
   onMessageLocated,
   onMessageSeen,
   onSelectReplyAnchor,
@@ -113,19 +106,14 @@ export function ChannelChatSurface({
   // rows (an older page, or no Message is named), a note follows the newest row.
   flowNotes?: readonly FlowNote[];
   historyExhausted: boolean;
-  interactionContext?: InteractionContext;
+  // Whose requests the rows answer and where their controls lead.
+  rows?: MessageRowProps;
   loading: boolean;
   loadingOlder?: boolean;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
   // Reaches whatever an activated row names — one item's detail. Which item
   // comes from `flowRowDestination` (flowRow.ts); this surface only carries
   // the callback through.
   onOpenDestination?: (destination: FlowRowDestination) => void;
-  onOpenReplyThread?: (messageId: string) => void;
   onMessageLocated?: (messageId: string) => void;
   // A Message the reader has had in view for the dwell (`useSeenMessages`).
   // Being mounted, rendered or scrolled past is not seeing it.
@@ -211,20 +199,18 @@ export function ChannelChatSurface({
     textarea.focus();
   }, [composer.disabled, takeStarterPrompt, setDraft, composerTextareaRef]);
 
+  const canReply = composer.target !== null && !composer.disabled;
   // Stable across renders, so a keystroke does not re-render every row the
   // flow holds only to hand them a new copy of the same callback.
-  const handleReplyMessage = useCallback(
-    (event: ChannelChatEventViewModel) => {
-      onSelectReplyAnchor?.(replyQuoteFromEvent(event));
-    },
-    [onSelectReplyAnchor],
+  const messageRowProps = useMemo<MessageRowProps>(
+    () => ({ ...rows, onReplyMessage: canReply ? (event) => onSelectReplyAnchor?.(replyQuoteFromEvent(event)) : undefined }),
+    [canReply, onSelectReplyAnchor, rows],
   );
 
-  function handleReplyFromThreadPanel(event: ChannelChatEventViewModel) {
-    onSelectReplyAnchor?.(replyQuoteFromEvent(event));
-    // This panel replaced the conversation, so binding a parent has to hand the
-    // conversation back.
-    thread?.onClose();
+  async function submitThreadReply(message: string): Promise<void> {
+    const rootEvent = thread?.events[0];
+    if (composer.target === null || rootEvent === undefined) return;
+    await composer.onSend({ attachments: [], message, replyAnchor: replyQuoteFromEvent(rootEvent), target: composer.target });
   }
 
   const anchoredNotes = new Map<string, ReactNode[]>();
@@ -320,21 +306,13 @@ export function ChannelChatSurface({
               {flowRows.length > 0 ? (
                 <ChannelFlow
                   rows={flowRows}
-                  interactionContext={interactionContext}
+                  messageRows={messageRowProps}
                   density={density}
                   onDensityChange={onDensityChange}
                   hideOwnDensitySwitch={onDensityChange === undefined}
                   openGroupIds={openGroupIds}
                   onToggleGroup={toggleGroup}
-                  onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-                  onOpenReceivingInference={onOpenReceivingInference}
-                  onJumpToWorkItem={onJumpToWorkItem}
-                  onJumpToSenderFile={onJumpToSenderFile}
-                  onJumpToSenderContext={onJumpToSenderContext}
                   onOpenDestination={onOpenDestination}
-                  onOpenReplyThread={onOpenReplyThread}
-                  onReplyMessage={handleReplyMessage}
-                  canReply={composer.target !== null && !composer.disabled}
                   processingState="idle"
                   unread={unread}
                   window={flowWindow}
@@ -353,28 +331,13 @@ export function ChannelChatSurface({
         </Stack>
         {thread !== undefined ? (
           <ReplyThreadPanel
-            interactionContext={interactionContext}
-            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-            onOpenReceivingInference={onOpenReceivingInference}
-            onJumpToWorkItem={onJumpToWorkItem}
-            onJumpToSenderFile={onJumpToSenderFile}
-            onJumpToSenderContext={onJumpToSenderContext}
-            onOpenReplyThread={onOpenReplyThread}
-            onReplyMessage={handleReplyFromThreadPanel}
-            onSubmitReply={async (message) => {
-              const target = composer.target;
-              const rootEvent = thread.events[0];
-              if (target === null || rootEvent === undefined) {
-                return;
-              }
-              await composer.onSend({
-                attachments: [],
-                message,
-                replyAnchor: replyQuoteFromEvent(rootEvent),
-                target,
-              });
-            }}
-            canReply={composer.target !== null && !composer.disabled}
+            rows={{ ...messageRowProps, onReplyMessage: canReply ? (event) => {
+              messageRowProps.onReplyMessage?.(event);
+              // This panel replaced the conversation, so binding a parent has to hand the
+              // conversation back.
+              thread.onClose();
+            } : undefined }}
+            onSubmitReply={canReply ? submitThreadReply : undefined}
             state={thread}
           />
         ) : null}

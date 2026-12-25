@@ -275,7 +275,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       composerExamples={invite ? <FirstUseExamples target={target} /> : undefined}
       takeStarterPrompt={takeStarterPrompt}
       conversationOwner={owner} resetKey={owner ?? ""}
-      composer={{ canAttach: context.data?.lifecycle === "open", disabled: !takesMessages(context.data), draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), placeholder: "", sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
+      composer={{ canAttach: context.data?.lifecycle === "open", disabled: !takesMessages(context.data), draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
       density={density}
       onDensityChange={setDensity}
       extraFlowRows={extraFlowRows}
@@ -285,14 +285,17 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       surfaceError={activeFeed.error}
       emptyState={null}
       events={events} loading={activeFeed.isPending} loadingOlder={activeFeed.isFetchingNextPage} historyExhausted={activeFeed.isSuccess && !activeFeed.isPlaceholderData && !activeFeed.hasNextPage} hasOlder={activeFeed.hasNextPage && !activeFeed.isFetchNextPageError} onLoadOlder={() => { void activeFeed.fetchNextPage(); }}
-      interactionContext={{ contextId: target.contextId, api }}
       processingState={send.isPending ? "sending" : processingStateOf(presented)}
       processingLabel={presented?.label}
-      onJumpToOriginatingCodeRun={jumpCodeRun} onOpenReceivingInference={(contextId, inferenceId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId }, "records", { kind: "inference" })}
-      onJumpToSenderContext={(contextId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId: null }, "progress")}
-      onJumpToSenderFile={(origin, path) => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, inferenceId: origin.inference_id }, "files", { kind: "file", root: "workspace", path })}
-      onJumpToWorkItem={(workItemId) => onNavigate(target, "progress", { kind: "work_item", workItemId })}
-      onOpenReplyThread={(messageId) => onNavigate(target, "conversation", { kind: "thread", channelId: channel.channel_id, messageId })}
+      rows={{
+        interactionContext: { contextId: target.contextId, api },
+        onJumpToOriginatingCodeRun: jumpCodeRun,
+        onOpenReceivingInference: (contextId, inferenceId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId }, "records", { kind: "inference" }),
+        onJumpToSenderContext: (contextId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId: null }, "progress"),
+        onJumpToSenderFile: (origin, path) => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, inferenceId: origin.inference_id }, "files", { kind: "file", root: "workspace", path }),
+        onJumpToWorkItem: (workItemId) => onNavigate(target, "progress", { kind: "work_item", workItemId }),
+        onOpenReplyThread: (messageId) => onNavigate(target, "conversation", { kind: "thread", channelId: channel.channel_id, messageId }),
+      }}
       scrollToMessageId={openAtLatest ? null : messageFocus?.messageId ?? historyMessage ?? unreadFocus}
       onScrollToLatest={openAtLatest ? () => {
         setLandedArrival(arrivalKey);

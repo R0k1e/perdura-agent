@@ -403,7 +403,6 @@ describe("ChannelThread", () => {
   it("exposes separate reply-history and Reply actions without raw identifiers", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
-        canReply
         events={[
           eventBase({
             body: "Root",
@@ -440,7 +439,6 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          canReply
           events={[
             eventBase({
               body: "Child",
@@ -477,7 +475,6 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          canReply
           events={[eventBase({ messageId: "parent-1", id: "parent-1", body: "Parent" })]}
           onReplyMessage={onReplyMessage}
         />,

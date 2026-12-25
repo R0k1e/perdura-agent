@@ -1,10 +1,8 @@
 import { Cluster, Grid } from "@/primitives/StyleUtilities";
-import type { InteractionContext } from "./InteractionCards";
-import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { useState, type FormEvent } from "react";
 import { ArrowClockwise, ArrowUp } from "@phosphor-icons/react";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
-import { ChannelThread } from "./ChannelThread";
+import { ChannelThread, type MessageRowProps } from "./ChannelThread";
 import { AsideDismissButton } from "@/primitives/AsideDismissButton";
 import { ComposerControls } from "@/primitives/DashboardLayout";
 import { Button } from "@/primitives/Button";
@@ -24,29 +22,10 @@ export type ReplyThreadPanelState = {
   onLoadMore?: () => void;
 };
 
-export function ReplyThreadPanel({
-  state,
-  interactionContext,
-  canReply,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
-  onOpenReplyThread,
-  onReplyMessage,
-  onSubmitReply,
-}: {
+export function ReplyThreadPanel({ onSubmitReply, rows, state }: {
   state: ReplyThreadPanelState;
-  interactionContext?: InteractionContext;
-  canReply: boolean;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
-  onOpenReplyThread?: (messageId: string) => void;
-  onReplyMessage?: (event: ChannelChatEventViewModel) => void;
+  rows: MessageRowProps;
+  // Absent when the conversation takes no Message, and with it the composer.
   onSubmitReply?: (message: string) => Promise<void> | void;
 }) {
   // The thread arrives root-first, and every descendant after it in the order the
@@ -55,12 +34,11 @@ export function ReplyThreadPanel({
   const [root, ...replies] = state.events;
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const canCompose = canReply && onSubmitReply !== undefined;
 
   async function submitReply(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const message = draft.trim();
-    if (!canCompose || message === "" || sending) {
+    if (onSubmitReply === undefined || message === "" || sending) {
       return;
     }
     setSending(true);
@@ -120,18 +98,7 @@ export function ReplyThreadPanel({
               <Cluster as="span" wrap="nowrap" gap="normal" className="reply-thread-section-label">
                 {t("chat.replyThread.originalMessage")}
               </Cluster>
-              <ChannelThread
-                canReply={canReply}
-                events={[root]}
-                interactionContext={interactionContext}
-                onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-                onOpenReceivingInference={onOpenReceivingInference}
-                onJumpToWorkItem={onJumpToWorkItem}
-                onJumpToSenderFile={onJumpToSenderFile}
-                onJumpToSenderContext={onJumpToSenderContext}
-                onOpenReplyThread={onOpenReplyThread}
-                onReplyMessage={onReplyMessage}
-              />
+              <ChannelThread {...rows} events={[root]} />
             </Grid>
             {replies.length === 0 ? (
               <Grid as="p" columns="implicit" gap="normal" className="perdura-text-supporting reply-thread-empty">{t("chat.replyThread.noReplies")}</Grid>
@@ -140,19 +107,7 @@ export function ReplyThreadPanel({
                 <Cluster as="span" wrap="nowrap" gap="normal" className="reply-thread-section-label">
                   {t("chat.replyThread.repliesInOrder")}
                 </Cluster>
-                <ChannelThread
-                  canReply={canReply}
-                  events={replies}
-                  interactionContext={interactionContext}
-                  onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-                  onOpenReceivingInference={onOpenReceivingInference}
-                  onJumpToWorkItem={onJumpToWorkItem}
-                  onJumpToSenderFile={onJumpToSenderFile}
-                  onJumpToSenderContext={onJumpToSenderContext}
-                  onOpenReplyThread={onOpenReplyThread}
-                  onReplyMessage={onReplyMessage}
-                  threadRootMessageId={root.messageId}
-                />
+                <ChannelThread {...rows} events={replies} threadRootMessageId={root.messageId} />
               </Grid>
             )}
           </>
@@ -166,7 +121,7 @@ export function ReplyThreadPanel({
           <Button variant="ghost" disabled={state.loadingMore} onClick={state.onLoadMore}>{t("chat.replyThread.loadMore")}</Button>
         </div> : null}
       </Grid>
-      {canCompose ? (
+      {onSubmitReply !== undefined ? (
         <ComposerControls className="reply-thread-composer" onSubmit={(event) => void submitReply(event)}>
           <textarea
             aria-label={t("chat.replyThread.title")}

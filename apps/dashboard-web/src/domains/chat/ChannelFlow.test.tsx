@@ -134,7 +134,7 @@ describe("ChannelFlow — conversation-only parity", () => {
     const event = eventBase({ body: "Planner replied." });
     const threadMarkup = renderToStaticMarkup(<ChannelThread interactionContext={interactionContext} events={[event]} />);
     const flowMarkup = renderToStaticMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={[toChannelFlowMessageShapedRow(event)]} />,
+      <ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={[toChannelFlowMessageShapedRow(event)]} />,
     );
     // The message-shaped row delegates to the exact function ChannelThread itself
     // calls (`renderMessageThreadRow`), so the one `chat-thread-row` element the
@@ -168,7 +168,7 @@ describe("ChannelFlow — conversation-only parity", () => {
       },
     });
     const markup = renderToStaticMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={[toChannelFlowMessageShapedRow(event)]} />,
+      <ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={[toChannelFlowMessageShapedRow(event)]} />,
     );
     expect(markup).toContain("chat-bubble--interaction");
     expect(markup).toContain("shell.exec");
@@ -202,7 +202,7 @@ describe("ChannelFlow — conversation-only parity", () => {
     });
     const rows = [request, response].map(toChannelFlowMessageShapedRow);
     expect(rows.map((row) => row.kind)).toEqual(["interaction", "interaction_reply"]);
-    const markup = renderToStaticMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    const markup = renderToStaticMarkup(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     expect(markup).toContain("eu-west");
   });
 
@@ -212,7 +212,7 @@ describe("ChannelFlow — conversation-only parity", () => {
       codeRunFixture({ codeRunId: "cr-hidden", title: "Hidden work" }),
     ];
     const markup = renderToStaticMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+      <ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />,
     );
     expect(markup).toContain("Hello");
     expect(markup).not.toContain('data-flow-row-kind="code_run"');
@@ -221,13 +221,14 @@ describe("ChannelFlow — conversation-only parity", () => {
 
   it("does not regress MessageProvenanceFooter's four jumps plus reply", () => {
     const markup = renderToStaticMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false}
-        canReply
-        onJumpToOriginatingCodeRun={() => {}}
-        onOpenReceivingInference={() => {}}
-        onJumpToWorkItem={() => {}}
-        onOpenReplyThread={() => {}}
-        onReplyMessage={() => {}}
+      <ChannelFlow messageRows={{
+        interactionContext,
+        onJumpToOriginatingCodeRun: () => {},
+        onOpenReceivingInference: () => {},
+        onJumpToWorkItem: () => {},
+        onOpenReplyThread: () => {},
+        onReplyMessage: () => {},
+      }} hideOwnDensitySwitch={false}
         rows={[
           toChannelFlowMessageShapedRow(
             eventBase({
@@ -255,7 +256,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     const head = container.querySelector<HTMLButtonElement>(".step-group.flow-step-cluster .step-group-head");
@@ -274,7 +275,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     const head = container.querySelector<HTMLButtonElement>(".step-group-head");
@@ -291,7 +292,7 @@ describe("ChannelFlow — full activity", () => {
   it("states the execution group's aggregate status distinctly for ok, running, interrupted, and failed", () => {
     const okMarkup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
@@ -304,7 +305,7 @@ describe("ChannelFlow — full activity", () => {
 
     const runningMarkup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
@@ -318,7 +319,7 @@ describe("ChannelFlow — full activity", () => {
 
     const interruptedMarkup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
@@ -332,7 +333,7 @@ describe("ChannelFlow — full activity", () => {
 
     const badMarkup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "running" }),
@@ -351,7 +352,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[
             codeRunFixture({ codeRunId: "cr-ok", sentAt: 1, status: "succeeded", changes: [{ changeClass: "calls", count: 1 }] }),
@@ -394,7 +395,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     openAllExecutionGroups(container);
@@ -416,7 +417,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     openAllExecutionGroups(container);
@@ -437,7 +438,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     const items = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"));
@@ -452,7 +453,7 @@ describe("ChannelFlow — full activity", () => {
   it("states the recorded title, head call and duration on a CodeRun row", () => {
     const markup = fullActivityMarkup(
       <ChannelFlow
-        interactionContext={interactionContext}
+        messageRows={{ interactionContext }}
         hideOwnDensitySwitch={false}
         rows={[
           codeRunFixture({
@@ -474,7 +475,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[codeRunFixture({ title: null, headCallLabel: "work.create()" })]}
         />,
@@ -495,7 +496,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[
             codeRunFixture({
@@ -525,7 +526,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[codeRunFixture({ status: "failed" })]}
         />,
@@ -545,7 +546,7 @@ describe("ChannelFlow — full activity", () => {
       codeRunFixture({ codeRunId: "s-3", sentAt: 3, changes: [] }),
     ];
     const markup = fullActivityMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+      <ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />,
     );
     expect(markup.match(/data-flow-row-kind="code_run"/g)?.length).toBe(1);
     expect(markup).toContain('class="fold"');
@@ -560,7 +561,7 @@ describe("ChannelFlow — full activity", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
     pressDensitySwitch(container);
     openAllExecutionGroups(container);
@@ -576,7 +577,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[codeRunFixture({ changes: [], namespaceChangesRecorded: true })]}
         />,
@@ -595,7 +596,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           onOpenDestination={onOpenDestination}
           rows={[
@@ -633,7 +634,7 @@ describe("ChannelFlow — full activity", () => {
         act(() => {
           root.render(
             <ChannelFlow
-              interactionContext={interactionContext}
+              messageRows={{ interactionContext }}
               hideOwnDensitySwitch={false}
               rows={[
                 codeRunFixture({ codeRunId: "cr-a", sentAt: 1, executionMs: 120_400, groupDurationMs: 452_400 }),
@@ -660,7 +661,7 @@ describe("ChannelFlow — full activity", () => {
     act(() => {
       root.render(
         <ChannelFlow
-          interactionContext={interactionContext}
+          messageRows={{ interactionContext }}
           hideOwnDensitySwitch={false}
           rows={[
             codeRunFixture({ codeRunId: "cr-a", sentAt: 1, sentAtLabel: "10:02", executionMs: 1_500, groupDurationMs: null }),
@@ -683,13 +684,13 @@ describe("ChannelFlow processing status", () => {
     ["decision", "Needs your decision"],
   ] as const)("renders the %s status", (processingState, label) => {
     const host = document.createElement("div");
-    host.innerHTML = renderToStaticMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
+    host.innerHTML = renderToStaticMarkup(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
     expect(host.querySelector('[role="status"]')?.textContent).toContain(label);
     if (processingState === "decision") expect(host.querySelectorAll('[role="status"] .loading-indicator')).toHaveLength(0);
   });
   it.each(["sending", "working"] as const)("keeps %s activity in the shell instead of adding a conversation status row", (processingState) => {
     const host = document.createElement("div");
-    host.innerHTML = renderToStaticMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
+    host.innerHTML = renderToStaticMarkup(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
     expect(host.querySelector(".agent-processing-indicator")).toBeNull();
   });
 });
@@ -705,7 +706,7 @@ describe("FlowDensitySwitch", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => {
-      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+      root.render(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} rows={rows} />);
     });
 
     const switches = container.querySelectorAll('[role="switch"]');
@@ -737,7 +738,7 @@ describe("ChannelFlow — a row opens what it names", () => {
     const root = createRoot(container);
     act(() => {
       root.render(
-        <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} onOpenDestination={onOpenDestination} rows={rows} />,
+        <ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch={false} onOpenDestination={onOpenDestination} rows={rows} />,
       );
     });
     pressDensitySwitch(container);
@@ -820,7 +821,7 @@ describe("ChannelFlow — a row opens what it names", () => {
 it("gives a waiting phase no capsule and a decision its capsule", () => {
   const render = (processingState: "waiting" | "decision") => {
     const host = document.createElement("div");
-    host.innerHTML = renderToStaticMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
+    host.innerHTML = renderToStaticMarkup(<ChannelFlow messageRows={{ interactionContext }} hideOwnDensitySwitch processingState={processingState} rows={[]} />);
     return host.querySelectorAll(".agent-processing-indicator").length;
   };
   expect(render("waiting")).toBe(0);

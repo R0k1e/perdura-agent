@@ -1,4 +1,5 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
+import { useState } from "react";
 import { ArrowUp, File, ListPlus, Paperclip, Plus, UploadSimple, X } from "@phosphor-icons/react";
 import { ReplyQuote, type ReplyQuoteView } from "./ReplyQuote";
 import type { ChannelComposerModel } from "./channelComposerModel";
@@ -11,6 +12,8 @@ import { AttachmentName, ComposerControls } from "@/primitives/DashboardLayout";
 import { Button } from "@/primitives/Button";
 import { t } from "@/infra/i18n/t";
 import { FailureNote } from "@/infra/platform/failurePresentation";
+
+const EMPTY_DELEGATION = { args: "", goal: "" };
 
 export function ChannelComposer({
   composer,
@@ -29,11 +32,8 @@ export function ChannelComposer({
   const {
     attachmentMenuAnchorRef,
     attachmentMenuOpen,
-    closeAttachmentPreview,
     composerTextareaRef,
-    delegationArgs,
     delegationFormOpen,
-    delegationGoal,
     dispatching,
     draft,
     dropActive,
@@ -44,18 +44,18 @@ export function ChannelComposer({
     handleDragOver,
     handleDrop,
     handleSend,
-    handleSubmitDelegationForm,
     handleTextareaPaste,
-    openAttachmentPreview,
     pendingAttachments,
     previewAttachment,
     removePendingAttachment,
     setAttachmentMenuOpen,
-    setDelegationArgs,
     setDelegationFormOpen,
-    setDelegationGoal,
+    sendDelegationRequest,
     setDraft,
+    setPreviewId,
   } = controller;
+  // Kept while the menu is dismissed, so a half-written request is there again.
+  const [delegation, setDelegation] = useState(EMPTY_DELEGATION);
   return (
     <>
       <Grid columns="implicit" gap="normal"
@@ -89,10 +89,10 @@ export function ChannelComposer({
                 <Button
                   variant="row"
                   className={`chat-composer-attachment-preview${
-                    attachment.isPreviewable ? " is-previewable" : ""
+                    attachment.previewUrl !== null ? " is-previewable" : ""
                   }`}
-                  disabled={!attachment.isPreviewable}
-                  onClick={() => openAttachmentPreview(attachment.id)}
+                  disabled={attachment.previewUrl === null}
+                  onClick={() => setPreviewId(attachment.id)}
                 >
                   {attachment.previewUrl !== null ? (
                     <img alt={attachment.name} src={attachment.previewUrl} />
@@ -153,46 +153,14 @@ export function ChannelComposer({
               role={delegationFormOpen ? undefined : "menu"}
             >
               {delegationFormOpen ? (
-                <Grid columns="single" gap="normal" className="task-chat-delegation-form">
-                  <Grid as="label" columns="single" gap="tight" className="perdura-text-metadata task-chat-delegation-field">
-                    <span>{t("chat.channelChatSurface.delegateWorkGoalLabel")}</span>
-                      <textarea
-                        onChange={(event) => setDelegationGoal(event.target.value)}
-                        placeholder={t("chat.channelChatSurface.delegateWorkGoalPlaceholder")}
-                        rows={2}
-                        value={delegationGoal}
-                      />
-                    </Grid>
-                    <Grid as="label" columns="single" gap="tight" className="perdura-text-metadata task-chat-delegation-field">
-                      <span>{t("chat.channelChatSurface.delegateWorkArgsLabel")}</span>
-                      <input
-                        onChange={(event) => setDelegationArgs(event.target.value)}
-                        placeholder={t("chat.channelChatSurface.delegateWorkArgsPlaceholder")}
-                        type="text"
-                        value={delegationArgs}
-                      />
-                    </Grid>
-                    <Row gap="normal" className="task-chat-delegation-form-actions">
-                      <Button
-                        onClick={() => {
-                          setDelegationFormOpen(false);
-                          setDelegationGoal("");
-                          setDelegationArgs("");
-                        }}
-                        variant="secondary"
-                      >
-                        {t("chat.channelChatSurface.delegateWorkCancelButton")}
-                      </Button>
-                      <Button
-                        disabled={delegationGoal.trim() === "" || composer.disabled}
-                        onClick={handleSubmitDelegationForm}
-                        variant="primary"
-                      >
-                        {t("chat.channelChatSurface.delegateWorkSubmitButton")}
-                      </Button>
-                    </Row>
-                  </Grid>
-                ) : (
+                <DelegationForm
+                  disabled={composer.disabled}
+                  draft={delegation}
+                  onCancel={() => { setDelegationFormOpen(false); setDelegation(EMPTY_DELEGATION); }}
+                  onChange={setDelegation}
+                  onSubmit={(message) => { if (sendDelegationRequest(message)) setDelegation(EMPTY_DELEGATION); }}
+                />
+              ) : (
                   <>
                     <Button
                       disabled={!composer.canAttach || composer.disabled}
@@ -262,11 +230,7 @@ export function ChannelComposer({
         bodyClassName="task-chat-preview-dialog-body"
         kicker="dialog.attachment-preview"
         className="task-chat-preview-modal"
-        onClose={() => {
-          if (previewAttachment !== null) {
-            closeAttachmentPreview(previewAttachment.id);
-          }
-        }}
+        onClose={() => setPreviewId(null)}
         open={previewAttachment !== null}
         title={previewAttachment?.name ?? t("chat.channelChatSurface.attachmentPreviewDefault")}
       >
@@ -281,5 +245,55 @@ export function ChannelComposer({
         ) : null}
       </AppDialog>
     </>
+  );
+}
+
+/**
+ * A structured way to write one readable request: the text it assembles is what
+ * a person typing the request by hand would have written.
+ */
+function DelegationForm({ disabled, draft, onCancel, onChange, onSubmit }: {
+  disabled: boolean;
+  draft: typeof EMPTY_DELEGATION;
+  onCancel: () => void;
+  onChange: (draft: typeof EMPTY_DELEGATION) => void;
+  onSubmit: (message: string) => void;
+}) {
+  const request = { args: draft.args.trim(), goal: draft.goal.trim() };
+  return (
+    <Grid columns="single" gap="normal" className="task-chat-delegation-form">
+      <Grid as="label" columns="single" gap="tight" className="perdura-text-metadata task-chat-delegation-field">
+        <span>{t("chat.channelChatSurface.delegateWorkGoalLabel")}</span>
+        <textarea
+          onChange={(event) => onChange({ ...draft, goal: event.target.value })}
+          placeholder={t("chat.channelChatSurface.delegateWorkGoalPlaceholder")}
+          rows={2}
+          value={draft.goal}
+        />
+      </Grid>
+      <Grid as="label" columns="single" gap="tight" className="perdura-text-metadata task-chat-delegation-field">
+        <span>{t("chat.channelChatSurface.delegateWorkArgsLabel")}</span>
+        <input
+          onChange={(event) => onChange({ ...draft, args: event.target.value })}
+          placeholder={t("chat.channelChatSurface.delegateWorkArgsPlaceholder")}
+          type="text"
+          value={draft.args}
+        />
+      </Grid>
+      <Row gap="normal" className="task-chat-delegation-form-actions">
+        <Button onClick={onCancel} variant="secondary">
+          {t("chat.channelChatSurface.delegateWorkCancelButton")}
+        </Button>
+        <Button
+          disabled={request.goal === "" || disabled}
+          onClick={() => onSubmit(request.args === ""
+            ? t("chat.channelChatSurface.delegationRequestTemplate", { goal: request.goal })
+            : t("chat.channelChatSurface.delegationRequestWithArgsTemplate", request))}
+          variant="primary"
+        >
+          {t("chat.channelChatSurface.delegateWorkSubmitButton")}
+        </Button>
+      </Row>
+    </Grid>
   );
 }

@@ -1,5 +1,4 @@
 import { Inline, Text } from "@/primitives/StyleUtilities";
-import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import {
   ArrowBendUpLeft,
   ArrowElbowDownRight,
@@ -10,32 +9,22 @@ import {
   HourglassMedium,
 } from "@phosphor-icons/react";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
+import type { MessageActions } from "./ChannelThread";
+import { messageCopyText } from "./messageCopyText";
 import { Button } from "@/primitives/Button";
 import { tooltip } from "@/primitives/tooltip";
 import { useCopyToClipboard } from "@/primitives/useCopyToClipboard";
 import { t } from "@/infra/i18n/t";
 
-export function MessageProvenanceFooter({
-  copyText,
-  event,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onOpenReplyThread,
-  onReplyMessage,
-  canReply = false,
-}: {
-  copyText: string | null;
-  event: ChannelChatEventViewModel;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onOpenReplyThread?: (messageId: string) => void;
-  // The whole event, not its id: whoever binds it needs the sender and body to
-  // state what is being answered, and only this renderer has them in hand.
-  onReplyMessage?: (event: ChannelChatEventViewModel) => void;
+export function MessageProvenanceFooter({ actions, canReply = false, event, parent }: {
+  actions: MessageActions;
+  // A request or a recorded answer is not itself replied to.
   canReply?: boolean;
+  event: ChannelChatEventViewModel;
+  parent?: ChannelChatEventViewModel | null;
 }) {
+  const { onJumpToOriginatingCodeRun, onOpenReceivingInference, onJumpToWorkItem, onOpenReplyThread, onReplyMessage } = actions;
+  const copyText = messageCopyText(event, parent);
   const { copied, copy } = useCopyToClipboard();
   const canJumpToOriginatingCodeRun =
     event.originatingCodeRun !== null && onJumpToOriginatingCodeRun !== undefined;

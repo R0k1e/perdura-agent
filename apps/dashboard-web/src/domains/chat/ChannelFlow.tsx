@@ -1,16 +1,14 @@
 import { Cluster, Grid, Inline, Row, Stack } from "@/primitives/StyleUtilities";
-import type { InteractionContext } from "./InteractionCards";
-import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import {
   buildThreadRowIndex,
   isFoldedMessage,
-  type ApprovalChecklists,
+  type MessageRowProps,
   renderMessageThreadRow,
   type ThreadRowContext,
+  type ThreadRowIndex,
 } from "./ChannelThread";
-import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 import { processingIndicatorLabel, type ChannelProcessingState } from "./channelProcessingState";
 import { ExecutionGroupHead, executionGroupStatus } from "./ExecutionGroup";
 import { FlowCodeRunRow } from "./FlowCodeRunRow";
@@ -72,9 +70,7 @@ export type FlowModel = Readonly<{
   items: readonly FlowItem[];
   indexByKey: ReadonlyMap<string, number>;
   indexByMessageId: ReadonlyMap<string, number>;
-  requests: Map<string, ChannelChatEventViewModel>;
-  responsesByRequest: Map<string, ChannelChatEventViewModel[]>;
-  approvalChecklists: ApprovalChecklists;
+  rowIndex: ThreadRowIndex;
 }>;
 
 /**
@@ -93,7 +89,7 @@ export function buildFlowModel(
       ? [row.event]
       : [],
   );
-  const { requests, responsesByRequest, approvalChecklists } = buildThreadRowIndex(messageEvents);
+  const rowIndex = buildThreadRowIndex(messageEvents);
   const items: FlowItem[] = [];
   for (const group of groupAdjacentCodeRunRows(filterFlowRowsByDensity(rows, density))) {
     if (group.kind === "row") {
@@ -101,7 +97,7 @@ export function buildFlowModel(
         (group.row.kind === "message" ||
           group.row.kind === "interaction" ||
           group.row.kind === "interaction_reply") &&
-        isFoldedMessage(group.row.event, responsesByRequest, approvalChecklists)
+        isFoldedMessage(group.row.event, rowIndex)
       ) {
         continue;
       }
@@ -137,7 +133,7 @@ export function buildFlowModel(
       if (answered !== null) indexByMessageId.set(answered, index);
     }
   });
-  return { items, indexByKey, indexByMessageId, requests, responsesByRequest, approvalChecklists };
+  return { items, indexByKey, indexByMessageId, rowIndex };
 }
 
 /**
@@ -170,42 +166,27 @@ export function toggledGroupIds(
 
 export const ChannelFlow = memo(function ChannelFlow({
   rows,
-  interactionContext,
+  messageRows,
   density: controlledDensity,
   onDensityChange,
   hideOwnDensitySwitch,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
-  onOpenReplyThread,
-  onReplyMessage,
   onOpenDestination,
   onToggleGroup: controlledToggleGroup,
   openGroupIds: controlledOpenGroupIds,
-  canReply = false,
   processingState = "idle",
   unread,
   window: flowWindow,
   afterMessages,
 }: {
   rows: ChannelFlowRow[];
-  interactionContext?: InteractionContext;
+  // Kept by the host while only its composer changes, or every row is drawn again.
+  messageRows: MessageRowProps;
   density?: FlowDensity;
   onDensityChange?: (next: FlowDensity) => void;
   hideOwnDensitySwitch: boolean;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
-  onOpenReplyThread?: (messageId: string) => void;
-  onReplyMessage?: (event: ChannelChatEventViewModel) => void;
   onOpenDestination?: (destination: FlowRowDestination) => void;
   onToggleGroup?: (groupId: string) => void;
   openGroupIds?: ReadonlySet<string>;
-  canReply?: boolean;
   processingState?: ChannelProcessingState;
   unread?: FlowUnread;
   window?: FlowWindow;
@@ -237,35 +218,8 @@ export const ChannelFlow = memo(function ChannelFlow({
   const model = flowWindow?.model ?? ownModel;
   const processingCopy = processingIndicatorLabel(processingState);
   const context = useMemo<ThreadRowContext | null>(
-    () =>
-      model === null
-        ? null
-        : {
-            interactionContext,
-            onJumpToOriginatingCodeRun,
-            onOpenReceivingInference,
-            onJumpToWorkItem,
-            onJumpToSenderFile,
-            onJumpToSenderContext,
-            onOpenReplyThread,
-            onReplyMessage,
-            canReply,
-            requests: model.requests,
-            responsesByRequest: model.responsesByRequest,
-            approvalChecklists: model.approvalChecklists,
-          },
-    [
-      canReply,
-      interactionContext,
-      model,
-      onJumpToOriginatingCodeRun,
-      onOpenReceivingInference,
-      onJumpToSenderFile,
-      onJumpToSenderContext,
-      onJumpToWorkItem,
-      onOpenReplyThread,
-      onReplyMessage,
-    ],
+    () => (model === null ? null : { ...messageRows, ...model.rowIndex }),
+    [messageRows, model],
   );
   const showDensityControl = !hideOwnDensitySwitch || processingCopy !== null;
   if (model === null || context === null) {

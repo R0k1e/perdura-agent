@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 const interactionContext = { contextId: "job-1", api: { rootUrl: () => "https://backend.example", url: (path: string) => path, fetch: globalThis.fetch } };
+const rows = { interactionContext };
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -464,7 +465,6 @@ function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
       draftScope: "conversation-1",
       error: null,
       onSend: vi.fn().mockResolvedValue(undefined),
-      placeholder: "Type a message",
       sending: false,
       target: { connectionId: "connection-1", contextId: "job-1", channelId: "channel-1" },
     },
@@ -473,7 +473,7 @@ function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
     emptyState: <p>Empty thread.</p>,
     events: [],
     historyExhausted: false,
-    interactionContext,
+    rows,
     loading: false,
     resetKey: "job-1:task-1",
     ...overrides,
@@ -485,7 +485,7 @@ async function mount(props: SurfaceProps): Promise<Harness> {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<ChannelChatSurface interactionContext={interactionContext} {...props} />);
+    root.render(<ChannelChatSurface {...props} />);
   });
   await settle(container);
   return { container, root };
@@ -493,7 +493,7 @@ async function mount(props: SurfaceProps): Promise<Harness> {
 
 async function rerender(harness: Harness, props: SurfaceProps): Promise<void> {
   await act(async () => {
-    harness.root.render(<ChannelChatSurface interactionContext={interactionContext} {...props} />);
+    harness.root.render(<ChannelChatSurface {...props} />);
   });
   await settle(harness.container);
 }

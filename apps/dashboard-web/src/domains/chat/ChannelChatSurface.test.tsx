@@ -172,7 +172,7 @@ function ControlledChatSurface(
 ) {
   const [replyAnchor, setReplyAnchor] = useState<ReplyQuoteView | null>(null);
   return (
-    <ChannelChatSurface interactionContext={interactionContext}
+    <ChannelChatSurface rows={{ interactionContext }}
       {...props}
       onSelectReplyAnchor={setReplyAnchor}
       replyAnchor={replyAnchor}
@@ -187,7 +187,6 @@ function buildComposer(overrides?: Partial<Parameters<typeof ChannelChatSurface>
     draftScope: "conversation-1",
     error: null,
     onSend: vi.fn().mockResolvedValue(undefined),
-    placeholder: "Type a message",
     sending: false,
     target: { connectionId: "connection-1", contextId: "job-1", channelId: "channel-1" },
     ...overrides,
@@ -987,7 +986,7 @@ describe("ChannelChatSurface", () => {
           events={[messageEvent("parent-1")]}
           historyExhausted={false}
           loading={false}
-          onOpenReplyThread={onOpenReplyThread}
+          rows={{ interactionContext, onOpenReplyThread }}
           processingState="idle"
           resetKey="job-1:task-1"
         />,
@@ -1076,7 +1075,7 @@ describe("ChannelChatSurface", () => {
           events={[{ ...messageEvent("root-1"), replySummaryCount: 3 }]}
           historyExhausted={false}
           loading={false}
-          onOpenReplyThread={onOpenReplyThread}
+          rows={{ interactionContext, onOpenReplyThread }}
           processingState="idle"
           resetKey="job-1:task-1"
         />,
@@ -1110,7 +1109,7 @@ describe("ChannelChatSurface", () => {
           events={[messageEvent("conversation-1")]}
           historyExhausted={false}
           loading={false}
-          onOpenReplyThread={onOpenReplyThread}
+          rows={{ interactionContext, onOpenReplyThread }}
           processingState="idle"
           resetKey="job-1:task-1"
           thread={{
@@ -1158,7 +1157,7 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[pendingApprovalEvent()]}
           historyExhausted={false}
-          interactionContext={interactionContext}
+          rows={{ interactionContext }}
           loading={false}
           processingState="idle"
           resetKey="job-1:task-1"
@@ -1214,7 +1213,7 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={events}
           historyExhausted={false}
-          interactionContext={{ ...interactionContext, api: { ...interactionContext.api, fetch } }}
+          rows={{ interactionContext: { ...interactionContext, api: { ...interactionContext.api, fetch } } }}
           loading={false}
           processingState="idle"
           resetKey="job-1:task-1"
@@ -1310,7 +1309,7 @@ describe("ChannelChatSurface", () => {
             emptyState={<p>Empty thread.</p>}
             events={events}
             historyExhausted={false}
-            interactionContext={liveContext}
+            rows={{ interactionContext: liveContext }}
             loading={false}
             processingState="idle"
             resetKey="job-1:task-1"

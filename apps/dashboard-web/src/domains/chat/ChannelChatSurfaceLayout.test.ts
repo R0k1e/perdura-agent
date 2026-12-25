@@ -176,8 +176,8 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
 const labels: WorkPageLabels = { progress: "Progress", applications: "Applications", files: "Files", triggers: "Triggers", settings: "Settings" };
 function conversationMarkup(reply: boolean) {
   const chat = createElement(ChannelChatSurface, {
-    composer: { target: { connectionId: "remote", contextId: "owner", channelId: "channel" }, canAttach: true, disabled: false, draftScope: "owner/channel", error: null, onSend: async () => undefined, placeholder: "Send a message", sending: false },
-    events: THREAD_EVENTS, emptyState: "No messages", historyExhausted: true, loading: false, resetKey: "native-layout", interactionContext: { contextId: "job-1", api: createApiClient("http://localhost") },
+    composer: { target: { connectionId: "remote", contextId: "owner", channelId: "channel" }, canAttach: true, disabled: false, draftScope: "owner/channel", error: null, onSend: async () => undefined, sending: false },
+    events: THREAD_EVENTS, emptyState: "No messages", historyExhausted: true, loading: false, resetKey: "native-layout", rows: { interactionContext: { contextId: "job-1", api: createApiClient("http://localhost") } },
     ...(reply ? { thread: { anchorMessageId: "message", events: THREAD_EVENTS, loading: false, error: null, onClose: () => undefined, onRetry: () => undefined } } : {}),
   });
   // The conversation in the chat column docked beside a workspace page.

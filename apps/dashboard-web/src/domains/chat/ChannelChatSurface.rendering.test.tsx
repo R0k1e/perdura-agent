@@ -89,14 +89,13 @@ describe("ChannelChatSurface rendering", () => {
     const onSelectReplyAnchor = vi.fn();
     await act(async () => {
       root.render(
-        <ChannelChatSurface interactionContext={interactionContext}
+        <ChannelChatSurface rows={{ interactionContext }}
           composer={{
             canAttach: false,
             disabled: false,
             draftScope: "conversation-1",
             error: null,
             onSend: vi.fn(),
-            placeholder: "Type a message",
             sending: false,
             target: { connectionId: "connection-1", contextId: "job-1", channelId: "channel-1" },
           }}

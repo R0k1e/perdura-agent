@@ -102,7 +102,7 @@ async function renderPanel(events: ChannelChatEventViewModel[]) {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<ReplyThreadPanel interactionContext={interactionContext} canReply state={panelState(events)} />);
+    root.render(<ReplyThreadPanel rows={{ interactionContext }} state={panelState(events)} />);
   });
   return { container, root };
 }

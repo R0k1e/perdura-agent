@@ -1,9 +1,6 @@
 export type ComposerPendingAttachment = {
   id: string;
   file: File;
-  isPreviewOpen: boolean;
-  isPreviewable: boolean;
-  mimeType: string;
   name: string;
   previewUrl: string | null;
   size: number;
@@ -29,9 +26,6 @@ export function createPendingAttachments(
   return files.map((file) => ({
     id: createAttachmentId(),
     file,
-    isPreviewOpen: false,
-    isPreviewable: file.type.startsWith("image/"),
-    mimeType: file.type,
     name: file.name,
     previewUrl: createPreviewUrl(file),
     size: file.size,

@@ -14,26 +14,12 @@ import { isSandboxApproval } from "./SandboxApprovalCard";
 import { ChatBubble } from "./ChatBubble";
 import { ReplyQuote } from "./ReplyQuote";
 import { MessageProvenanceFooter } from "./MessageProvenanceFooter";
-import { messageCopyText } from "./messageCopyText";
 import { MessageFileBody } from "./MessageFileBody";
 import { ChannelAttachment } from "./ChannelAttachment";
 import { senderAvatar } from "./senderAvatar";
 
-export function ChannelThread({
-  events,
-  interactionContext,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
-  onOpenReplyThread,
-  onReplyMessage,
-  canReply = false,
-  threadRootMessageId,
-}: {
-  events: ChannelChatEventViewModel[];
-  interactionContext?: InteractionContext;
+/** Where a Message's own controls lead; a control whose action is absent is not offered. */
+export type MessageActions = Readonly<{
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
   onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
@@ -42,28 +28,21 @@ export function ChannelThread({
   onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
+  // The whole event, not its id: whoever binds it needs the sender and body to
+  // state what is being answered, and only the row has them in hand.
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
-  canReply?: boolean;
+}>;
+
+/** What every row of one conversation is drawn with. */
+export type MessageRowProps = MessageActions & Readonly<{ interactionContext?: InteractionContext }>;
+
+export function ChannelThread({ events, ...rows }: MessageRowProps & {
+  events: ChannelChatEventViewModel[];
   // In a thread view the root is the subject, so a reply that answers it does not
   // restate it. Absent in a conversation, where nothing is the subject.
   threadRootMessageId?: string;
 }) {
-  const { requests, responsesByRequest, approvalChecklists } = buildThreadRowIndex(events);
-  const context: ThreadRowContext = {
-    interactionContext,
-    onJumpToOriginatingCodeRun,
-    onOpenReceivingInference,
-    onJumpToWorkItem,
-    onJumpToSenderFile,
-    onJumpToSenderContext,
-    onOpenReplyThread,
-    onReplyMessage,
-    threadRootMessageId,
-    canReply,
-    requests,
-    responsesByRequest,
-    approvalChecklists,
-  };
+  const context: ThreadRowContext = { ...rows, ...buildThreadRowIndex(events) };
   // The wrapper carries the DOM anchor a cross-surface jump locates. Anchoring
   // the row rather than the bubble is what makes it structural: a new row kind
   // cannot render without one. A folded duplicate response renders nothing, and
@@ -80,11 +59,13 @@ export function ChannelThread({
 // this same index feeds) computes it over the identical message-only slice of
 // its rows, so a request and its replies resolve through one authority
 // whichever density is showing.
-export function buildThreadRowIndex(events: readonly ChannelChatEventViewModel[]): {
-  requests: Map<string, ChannelChatEventViewModel>;
-  responsesByRequest: Map<string, ChannelChatEventViewModel[]>;
+export type ThreadRowIndex = Readonly<{
+  requests: ReadonlyMap<string, ChannelChatEventViewModel>;
+  responsesByRequest: ReadonlyMap<string, readonly ChannelChatEventViewModel[]>;
   approvalChecklists: ApprovalChecklists;
-} {
+}>;
+
+export function buildThreadRowIndex(events: readonly ChannelChatEventViewModel[]): ThreadRowIndex {
   const requests = new Map(
     events.flatMap((event) =>
       event.interactionRequest === null ? [] : [[event.messageId, event] as const],
@@ -106,7 +87,7 @@ export function buildThreadRowIndex(events: readonly ChannelChatEventViewModel[]
  * `members` holds each first card's later requests; `joined` names those
  * later requests, which draw nothing of their own.
  */
-export type ApprovalChecklists = Readonly<{
+type ApprovalChecklists = Readonly<{
   members: ReadonlyMap<string, readonly ChannelChatEventViewModel[]>;
   joined: ReadonlySet<string>;
 }>;
@@ -148,11 +129,10 @@ function approvalChecklistsOf(
 // neither draws anything of its own.
 export function isFoldedMessage(
   event: ChannelChatEventViewModel,
-  responsesByRequest: ReadonlyMap<string, readonly ChannelChatEventViewModel[]>,
-  approvalChecklists?: ApprovalChecklists,
+  { responsesByRequest, approvalChecklists }: ThreadRowIndex,
 ): boolean {
   if (event.interactionRequest?.intent === "approval") {
-    return (responsesByRequest.get(event.messageId)?.length ?? 0) > 0 || (approvalChecklists?.joined.has(event.messageId) ?? false);
+    return (responsesByRequest.get(event.messageId)?.length ?? 0) > 0 || approvalChecklists.joined.has(event.messageId);
   }
   if (event.interactionRequest !== null || event.interactionResponse === null) {
     return false;
@@ -171,7 +151,7 @@ export function renderMessageThreadRow(
   event: ChannelChatEventViewModel,
   context: ThreadRowContext,
 ): ReactNode {
-  const row = isFoldedMessage(event, context.responsesByRequest, context.approvalChecklists) ? null : renderThreadRow(event, context);
+  const row = isFoldedMessage(event, context) ? null : renderThreadRow(event, context);
   if (row === null) {
     return null;
   }
@@ -182,60 +162,23 @@ export function renderMessageThreadRow(
   );
 }
 
-export type ThreadRowContext = {
-  interactionContext?: InteractionContext;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
-  onOpenReplyThread?: (messageId: string) => void;
-  onReplyMessage?: (event: ChannelChatEventViewModel) => void;
-  canReply: boolean;
-  threadRootMessageId?: string;
-  requests: Map<string, ChannelChatEventViewModel>;
-  responsesByRequest: Map<string, ChannelChatEventViewModel[]>;
-  approvalChecklists?: ApprovalChecklists;
-};
+export type ThreadRowContext = MessageRowProps & ThreadRowIndex & Readonly<{ threadRootMessageId?: string }>;
 
-export function renderThreadRow(
+function renderThreadRow(
   event: ChannelChatEventViewModel,
   context: ThreadRowContext,
 ): ReactNode {
-  const {
-    interactionContext,
-    onJumpToOriginatingCodeRun,
-    onOpenReceivingInference,
-    onJumpToWorkItem,
-    onJumpToSenderFile,
-    onJumpToSenderContext,
-    onOpenReplyThread,
-    onReplyMessage,
-    canReply,
-    threadRootMessageId,
-    requests,
-    responsesByRequest,
-    approvalChecklists,
-  } = context;
+  const { interactionContext, requests, responsesByRequest, approvalChecklists } = context;
   // A request message is message-native: it renders as an interaction card
   // from its own projection data, with no task id or channel-name lookup.
   if (event.interactionRequest !== null) {
     if (interactionContext === undefined) throw new Error("An interactive Channel message requires its explicit owner and API capability");
     return (
       <InteractionCard
-        checklist={approvalChecklists?.members.get(event.messageId) ?? []}
+        checklist={approvalChecklists.members.get(event.messageId) ?? []}
         context={interactionContext}
         event={event}
-        footer={(
-          <MessageProvenanceFooter
-            copyText={messageCopyText(event)}
-            event={event}
-            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-            onOpenReceivingInference={onOpenReceivingInference}
-            onJumpToWorkItem={onJumpToWorkItem}
-            onOpenReplyThread={onOpenReplyThread}
-          />
-        )}
+        footer={<MessageProvenanceFooter actions={context} event={event} />}
       />
     );
   }
@@ -251,63 +194,17 @@ export function renderThreadRow(
         context={interactionContext ?? null}
         duplicateResponseIds={siblings.length > 1 ? siblings.map((item) => item.messageId) : []}
         event={event}
-        footer={(
-          <MessageProvenanceFooter
-            copyText={messageCopyText(event, parent)}
-            event={event}
-            onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-            onOpenReceivingInference={onOpenReceivingInference}
-            onJumpToWorkItem={onJumpToWorkItem}
-            onOpenReplyThread={onOpenReplyThread}
-          />
-        )}
-        onOpenReplyThread={onOpenReplyThread}
+        footer={<MessageProvenanceFooter actions={context} event={event} parent={parent} />}
+        onOpenReplyThread={context.onOpenReplyThread}
         parent={parent}
       />
     );
   }
-  return (
-    <MessageEventRow
-      api={interactionContext?.api}
-      event={event}
-      onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-      onOpenReceivingInference={onOpenReceivingInference}
-      onJumpToWorkItem={onJumpToWorkItem}
-      onJumpToSenderFile={onJumpToSenderFile}
-      onJumpToSenderContext={onJumpToSenderContext}
-      onOpenReplyThread={onOpenReplyThread}
-      onReplyMessage={onReplyMessage}
-      canReply={canReply && event.interactionRequest === null && event.interactionResponse === null}
-      threadRootMessageId={threadRootMessageId}
-    />
-  );
+  return <MessageEventRow context={context} event={event} />;
 }
 
-function MessageEventRow({
-  api,
-  event,
-  onJumpToOriginatingCodeRun,
-  onOpenReceivingInference,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
-  onOpenReplyThread,
-  onReplyMessage,
-  canReply = false,
-  threadRootMessageId,
-}: {
-  api: ApiClient | undefined;
-  event: ChannelChatEventViewModel;
-  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
-  onOpenReplyThread?: (messageId: string) => void;
-  onReplyMessage?: (event: ChannelChatEventViewModel) => void;
-  canReply?: boolean;
-  threadRootMessageId?: string;
-}) {
+function MessageEventRow({ context, event }: { context: ThreadRowContext; event: ChannelChatEventViewModel }) {
+  const { interactionContext, onJumpToSenderContext, threadRootMessageId } = context;
   const senderAvatarLabel = senderAvatar(event);
   const senderContextId = event.senderContextId ?? null;
   const quotedParent =
@@ -317,23 +214,12 @@ function MessageEventRow({
 
   return (
     <ChatBubble
-      footer={
-        <MessageProvenanceFooter
-          copyText={messageCopyText(event)}
-          event={event}
-          onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
-          onOpenReceivingInference={onOpenReceivingInference}
-          onJumpToWorkItem={onJumpToWorkItem}
-          onOpenReplyThread={onOpenReplyThread}
-          onReplyMessage={onReplyMessage}
-          canReply={canReply && event.interactionRequest === null && event.interactionResponse === null}
-        />
-      }
+      footer={<MessageProvenanceFooter actions={context} canReply event={event} />}
       kind={event.kind}
       quote={
         quotedParent === null ? undefined : (
           <ReplyQuote
-            onOpenReplyThread={onOpenReplyThread}
+            onOpenReplyThread={context.onOpenReplyThread}
             quote={{
               messageId: quotedParent.message_id,
               preview: interactionTitle(quotedParent.preview),
@@ -361,14 +247,14 @@ function MessageEventRow({
             }
           : undefined
       }
-      attachments={<AttachmentList api={api} attachments={event.attachments} />}
+      attachments={<AttachmentList api={interactionContext?.api} attachments={event.attachments} />}
     >
       {event.body === "" && !event.tagLabel ? null : (
         <Grid columns="single" gap="tight" className="chat-message-copy">
           <MessageBody
             body={event.body}
             kind={event.kind}
-            onJumpToSenderFile={onJumpToSenderFile}
+            onJumpToSenderFile={context.onJumpToSenderFile}
             fileOrigin={event.originatingCodeRun}
           />
           {event.tagLabel ? <Inline as="span" align="center" className="perdura-text-tag perdura-text-regular ch-req">{event.tagLabel}</Inline> : null}
@@ -390,7 +276,7 @@ function MessageBody({
 }: {
   body: string;
   kind: ChannelChatEventViewModel["kind"];
-  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile: MessageActions["onJumpToSenderFile"];
   fileOrigin: DashboardCodeRunRefOutput | null;
 }) {
   if (body === "") {
