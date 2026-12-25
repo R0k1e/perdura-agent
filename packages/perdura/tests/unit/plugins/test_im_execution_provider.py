@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, builtin_registry
 from helpers.direct_tool_invoker import direct_tool_invoker
@@ -15,10 +17,15 @@ from helpers.plugin_acquisition_context import (
     CurrentPermissionOperations,
 )
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.current_context import set_sandbox_ctx
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
+    RecordedSyscallOutcome,
+    RecordedSyscallOutcomeUnknown,
+    RecordedSyscallSuccess,
     SyscallName,
     SyscallRequest,
 )
@@ -74,6 +81,7 @@ from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
 )
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
@@ -93,6 +101,7 @@ from perdura.kernel.plugin_configuration import (
     ValidatedPluginConfig,
     validate_plugin_config_payload,
 )
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
@@ -449,13 +458,13 @@ def test_only_im_calls_that_reach_the_provider_keep_a_wall_clock_ceiling() -> No
     ceilings = {
         registration.name: registration.ceiling for registration in _provider().ops()
     }
-    reaching = {IMOperation.ACTIVATE_FOR_CONTEXT.value, IMOperation.DISCONNECT.value}
-    assert {
-        name for name, ceiling in ceilings.items() if ceiling is SyscallCeiling.INLINE
-    } == reaching
-    assert {
-        name for name, ceiling in ceilings.items() if ceiling is SyscallCeiling.LOCAL
-    } == set(ceilings) - reaching
+    assert ceilings == {
+        IMOperation.ACTIVATE_FOR_CONTEXT.value: SyscallCeiling.EXTERNAL,
+        IMOperation.DISCONNECT.value: SyscallCeiling.INLINE,
+        IMOperation.LIST_CONFIGURED.value: SyscallCeiling.LOCAL,
+        IMOperation.LIST_SESSIONS.value: SyscallCeiling.LOCAL,
+        IMOperation.ACTIVATION_CANCEL.value: SyscallCeiling.LOCAL,
+    }
 
 
 def _runtime_with_session() -> _Runtime:
@@ -1068,6 +1077,97 @@ async def test_im_activation_attaches_and_posts_one_pending_greeting(
     ]
     assert run_operations.calls[0][1]["title"] == "Room A"
     assert run_operations.calls[0][1]["display_name"] == "Alice Chen"
+
+
+@dataclass
+class _RecordedCtx(_Ctx):
+    """What the dispatcher reads of the execution a recorded call runs in."""
+
+    settings: ExecutionSettings = field(default_factory=ExecutionSettings)
+    context_lineage: tuple[ContextId, ...] = (ContextId("context-1"),)
+    deadline: LocalDeadline = field(
+        default_factory=lambda: LocalDeadline(anyio.current_time() + 300)
+    )
+
+    async def require_permissions(
+        self, requirements, *, reason="", ownership=(), **presentation
+    ):
+        del presentation
+        await super().require_permissions(
+            requirements, reason=reason, ownership=ownership
+        )
+
+
+@dataclass
+class _SlowRunOperations(_RunOperations):
+    """An IM service that answers a greeting after `seconds`, or never."""
+
+    seconds: float = math.inf
+    committed_message_ids: tuple[MessageId, ...] = ()
+
+    async def secret_replacements(
+        self, arguments: JsonObject
+    ) -> tuple[tuple[str, str], ...]:
+        del arguments
+        return ()
+
+    async def post_owned_message(self, **greeting) -> SentMessageDelivery:
+        await anyio.sleep(self.seconds)
+        return await super().post_owned_message(**greeting)
+
+
+async def _activate_through_the_dispatcher(
+    operations: _SlowRunOperations, settings: ExecutionSettings
+) -> RecordedSyscallOutcome:
+    request = _request("im.activate_for_context").model_copy(
+        update={
+            "arguments": {
+                "platform": "telegram",
+                "name": "main",
+                "chat_id": "chat-1",
+                "greeting": "Ready to chat.",
+            }
+        }
+    )
+    dispatcher = VFSDispatcher()
+    for registration in _provider().ops():
+        dispatcher.register_kernel_op(
+            registration, owner=(OwnerScopeKind.CONTEXT, "context-1")
+        )
+    context = _RecordedCtx(
+        request,
+        GatewaySessionUseCases(_runtime_with_session()),
+        _Operations(),
+        run_owned_operations=operations,
+        runtime_configs={"telegram": _admitted_main_profile()},
+        settings=settings,
+    )
+    return await DriverCall(dispatcher, context).run(
+        request, operation_id=OperationId("op-im")
+    )
+
+
+@pytest.mark.anyio
+async def test_an_activation_waits_for_a_service_slower_than_a_second() -> None:
+    operations = _SlowRunOperations(seconds=1.3)
+
+    outcome = await _activate_through_the_dispatcher(operations, ExecutionSettings())
+
+    assert isinstance(outcome, RecordedSyscallSuccess), outcome
+    assert operations.greeting_texts == ["Ready to chat."]
+    assert len(operations.submissions) == 1
+
+
+@pytest.mark.anyio
+async def test_an_activation_the_service_never_answers_has_an_unknown_outcome() -> None:
+    """The greeting may have gone out, so the Agent reads no plain failure."""
+
+    outcome = await _activate_through_the_dispatcher(
+        _SlowRunOperations(), ExecutionSettings(operation_timeout=1.0)
+    )
+
+    assert isinstance(outcome, RecordedSyscallOutcomeUnknown), outcome
+    assert "may or may not have taken effect" in outcome.error.agent_sentence
 
 
 @pytest.mark.anyio

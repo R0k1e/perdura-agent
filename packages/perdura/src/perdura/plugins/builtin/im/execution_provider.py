@@ -81,9 +81,6 @@ from perdura.primitive.identities import ChannelId, MessageId
 from pydantic import BaseModel, ConfigDict, Field
 
 _ACTIVATION_ID_BYTES = 6
-_PROVIDER_REACHING_OPERATIONS = frozenset(
-    {IMOperation.ACTIVATE_FOR_CONTEXT, IMOperation.DISCONNECT}
-)
 
 
 class IMProfileRequest(BaseModel):
@@ -143,23 +140,38 @@ class IMExecutionProvider:
                 provider,
                 prepare=KernelPreparationBinding(prepare, owner_type=cls),
                 module=IM_MODULE_ROOT,
-                ceiling=SyscallCeiling.INLINE
-                if operation in _PROVIDER_REACHING_OPERATIONS
-                else SyscallCeiling.LOCAL,
+                ceiling=ceiling,
             )
-            for operation, provider, prepare in (
+            for operation, provider, prepare, ceiling in (
                 (
                     IMOperation.ACTIVATE_FOR_CONTEXT,
                     cls._activate_for_context,
                     cls._prepare_activation,
+                    SyscallCeiling.EXTERNAL,
                 ),
-                (IMOperation.LIST_CONFIGURED, cls._profile_rows, cls._prepare_profiles),
-                (IMOperation.LIST_SESSIONS, cls._session_rows, cls._prepare_sessions),
-                (IMOperation.DISCONNECT, cls._disconnect, cls._prepare_disconnect),
+                (
+                    IMOperation.LIST_CONFIGURED,
+                    cls._profile_rows,
+                    cls._prepare_profiles,
+                    SyscallCeiling.LOCAL,
+                ),
+                (
+                    IMOperation.LIST_SESSIONS,
+                    cls._session_rows,
+                    cls._prepare_sessions,
+                    SyscallCeiling.LOCAL,
+                ),
+                (
+                    IMOperation.DISCONNECT,
+                    cls._disconnect,
+                    cls._prepare_disconnect,
+                    SyscallCeiling.INLINE,
+                ),
                 (
                     IMOperation.ACTIVATION_CANCEL,
                     cls._cancel_activation,
                     cls._prepare_cancel,
+                    SyscallCeiling.LOCAL,
                 ),
             )
         )
