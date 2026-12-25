@@ -33,17 +33,17 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
+    INFERENCE,
     INPUT,
     MESSAGE,
     OPERATION,
     SUBSCRIPTION,
-    addressed_inference,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    InferenceAddress,
+    OperationId,
     SubscriptionId,
 )
 
@@ -116,7 +116,7 @@ def decode_activity_cursor(cursor: str | None) -> tuple[int | None, int | None]:
 
 def _carried_on_inference_id(
     rows: RowReader, input_name: str, input_body: object
-) -> tuple[ChannelId | None, InferenceAddress | None]:
+) -> tuple[ChannelId | None, OperationId | None]:
     if input_name == CODE_RUN_SETTLED:
         settled = CodeRunSettlement.model_validate(input_body)
         reply_channel: ChannelId | None = None
@@ -143,9 +143,9 @@ def _carried_on_inference_id(
 
 def _inference_direct_channels_and_parents(
     rows: RowReader, admission: InferenceAdmission
-) -> tuple[set[ChannelId], list[InferenceAddress]]:
+) -> tuple[set[ChannelId], list[OperationId]]:
     direct: set[ChannelId] = set()
-    parents: list[InferenceAddress] = []
+    parents: list[OperationId] = []
     if admission.communication_origin is not None:
         direct.add(admission.communication_origin.channel_id)
     if admission.continued_from is not None:
@@ -178,8 +178,8 @@ def _inference_direct_channels_and_parents(
 
 def _inference_channels(
     rows: RowReader,
-    inference_id: InferenceAddress,
-    cache: dict[InferenceAddress, frozenset[ChannelId]],
+    inference_id: OperationId,
+    cache: dict[OperationId, frozenset[ChannelId]],
 ) -> frozenset[ChannelId]:
     """Channels an Inference belongs to, reusing and filling `cache` for its chain.
 
@@ -193,10 +193,10 @@ def _inference_channels(
     cached = cache.get(inference_id)
     if cached is not None:
         return cached
-    active: set[InferenceAddress] = set()
-    direct_by_id: dict[InferenceAddress, set[ChannelId]] = {}
-    parents_by_id: dict[InferenceAddress, list[InferenceAddress]] = {}
-    stack: list[tuple[InferenceAddress, bool]] = [(inference_id, False)]
+    active: set[OperationId] = set()
+    direct_by_id: dict[OperationId, set[ChannelId]] = {}
+    parents_by_id: dict[OperationId, list[OperationId]] = {}
+    stack: list[tuple[OperationId, bool]] = [(inference_id, False)]
     while stack:
         current_id, expanded = stack.pop()
         if current_id in cache:
@@ -210,7 +210,7 @@ def _inference_channels(
             continue
         if current_id in active:
             continue
-        admission = addressed_inference(rows, current_id)
+        admission = rows.get(INFERENCE, str(current_id))
         if admission is None or admission.maintenance:
             cache[current_id] = frozenset()
             continue
@@ -274,7 +274,7 @@ def _code_run_belongs_to_channel(
     rows: RowReader,
     record: CodeRunRecord,
     channel_id: ChannelId,
-    inference_cache: dict[InferenceAddress, frozenset[ChannelId]],
+    inference_cache: dict[OperationId, frozenset[ChannelId]],
     subscription_cache: dict[SubscriptionId, ChannelId | None],
     posted_run_ids: frozenset[str],
     prev_msg_at: float | None,
@@ -333,7 +333,7 @@ def _channel_code_runs(
     last_scanned_number: int | None = None
     min_scanned_key: tuple[float, int] | None = None
     exhausted_table = False
-    inference_cache: dict[InferenceAddress, frozenset[ChannelId]] = {}
+    inference_cache: dict[OperationId, frozenset[ChannelId]] = {}
     subscription_cache: dict[SubscriptionId, ChannelId | None] = {}
     while len(found) <= limit and scanned < scan_budget:
         remaining = scan_budget - scanned
