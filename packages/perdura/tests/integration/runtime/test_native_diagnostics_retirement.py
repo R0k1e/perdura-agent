@@ -39,8 +39,17 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
 async def _inference_configurations(
     host: LaneHost, context_id: ContextId
 ) -> tuple[ResolvedContext, ...]:
-    view = await view_context(application_services(host).runtime, context_id)
-    return tuple(view.configuration_of(inference) for inference in view.inferences)
+    runtime = application_services(host).runtime
+    view = await view_context(runtime, context_id)
+    # A reopened Host reads an ended Inference's configuration only when asked.
+    return tuple(
+        [
+            await runtime.contexts.read_inference_configuration(
+                context_id, inference.origin.operation_id
+            )
+            for inference in view.inferences
+        ]
+    )
 
 
 async def test_release_retired_builtin_before_reopen_preserves_personal_history(

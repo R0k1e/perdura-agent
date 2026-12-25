@@ -78,7 +78,10 @@ class _Conversation:
                 lambda current: (
                     len(current.code_run_ends) > count
                     and not current.open_code_runs
-                    and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
+                    and all(
+                        fact.phase in SETTLED_RUN_PHASES
+                        for fact in current.inference_facts
+                    )
                 )
                 or bool(_asking(current).keys() - answered),
                 f"the code of {marker} to ask or to end with its request",

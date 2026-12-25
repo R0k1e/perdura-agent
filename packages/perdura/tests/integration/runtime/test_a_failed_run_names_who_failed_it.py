@@ -139,4 +139,4 @@ async def test_the_consecutive_failure_ceiling_reports_limit_killed(
         True,
         False,
     ]
-    assert result.status is RunOutcomeStatus.RETURNED, result
+    assert result.after_failed_program().status is RunOutcomeStatus.RETURNED, result

@@ -3246,7 +3246,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                 for item in current.code_run_ends
                             )
                             if not native_child:
-                                return current.code_runs.running_claim(
+                                return current.running_code_run(
                                     claim_id
                                 ) is not None and any(
                                     item.phase is OperationPhase.EXECUTING
