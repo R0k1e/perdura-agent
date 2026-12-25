@@ -74,6 +74,9 @@ CREATE TABLE message_log (
 )
 """
 
+# The position of the latest fact.
+HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
+
 ACTOR_STATE_ROOT_TABLE_SQL = """
 CREATE TABLE actor_state_root (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

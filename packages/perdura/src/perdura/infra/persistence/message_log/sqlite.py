@@ -159,7 +159,6 @@ from .codec import (
     stored_row,
 )
 from .current_state_record import (
-    HIGH_WATER_QUERY,
     read_current_state_on,
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
@@ -180,6 +179,7 @@ from .result_bodies import compacted_result_payload, publish_result_body
 from .run_configuration import read_run_configuration
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
+    HIGH_WATER_QUERY,
     NAMED_TIME_INDEX,
     initialize_auxiliary_storage,
     initialize_store,

@@ -27,7 +27,7 @@ from perdura.infra.persistence.message_log.schema import (
     validate_existing_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.registration import cancelled_commands_program
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 
@@ -37,12 +37,20 @@ from tools.perdura_development.scripts.generation.capture_current_message_log_fi
     TIMER_SUBSCRIPTION,
     capture_fixture,
     current_definitions,
+    stored_rows,
     write_current_fixture,
 )
 
 REPOSITORY = Path(__file__).resolve().parents[5]
 PERSISTED_FIXTURES = Path(__file__).parents[2] / "fixtures/persisted"
 MESSAGE_LOG_FIXTURE = PERSISTED_FIXTURES / "message_log_generation_1"
+
+
+def _subscriptions(rows) -> dict[str, EventSubscriptionRecord]:
+    return {
+        str(record.subscription.subscription_id): record
+        for record in rows["subscription"]
+    }
 
 
 @pytest.mark.anyio
@@ -64,20 +72,22 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
         existing_only=True,
     )
     try:
-        restored = assemble_context_state(await log.read_complete_state())
-        assert restored.record.context_id == CONTEXT_ID
-        assert restored.work.items == ()
+        restored = await stored_rows(log)
+        (context,) = restored["context"]
+        assert context.context_id == CONTEXT_ID
+        assert "work_item" not in restored
+        subscriptions = _subscriptions(restored)
         assert isinstance(
-            restored.events.require(FILE_SUBSCRIPTION).subscription.source,
+            subscriptions[FILE_SUBSCRIPTION].subscription.source,
             FileEventSource,
         )
         assert isinstance(
-            restored.events.require(TIMER_SUBSCRIPTION).subscription.source,
+            subscriptions[TIMER_SUBSCRIPTION].subscription.source,
             TimerAtSource,
         )
         # Their retained message actions still hand the model a text.
         for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
-            record = restored.events.require(subscription_id)
+            record = subscriptions[subscription_id]
             assert record.subscription.action is not None
             assert "raise NeedsDecision(" in record.subscription.action.code
             assert record.status is EventSubscriptionStatus.ACTIVE
@@ -86,7 +96,9 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
+async def test_a_retained_command_still_runs_and_a_retained_program_is_cancelled(
+    tmp_path,
+):
     root = tmp_path / "checkpoint"
     shutil.copytree(MESSAGE_LOG_FIXTURE, root)
     context_path = context_store_root(root / "instance", CONTEXT_ID) / "domain.db"
@@ -94,7 +106,7 @@ async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
     _set_retained_action(
         context_path,
         TIMER_SUBSCRIPTION,
-        {"kind": "spawn", "call": {"command": "date"}},
+        {"kind": "spawn", "call": {"command": ["date"]}},
     )
     _set_retained_action(
         context_path,
@@ -112,16 +124,19 @@ async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
         existing_only=True,
     )
     try:
-        restored = assemble_context_state(await log.read_complete_state())
+        restored = await stored_rows(log)
     finally:
         await log.close()
-    for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
-        record = restored.events.require(subscription_id)
-        assert record.status is EventSubscriptionStatus.CANCELLED
-    named = cancelled_commands_program(restored.events.subscriptions)
+    subscriptions = _subscriptions(restored)
+    timer = subscriptions[TIMER_SUBSCRIPTION]
+    assert timer.status is EventSubscriptionStatus.ACTIVE
+    assert timer.subscription.action is not None
+    assert "shell.spawn(['date']" in timer.subscription.action.code
+    assert subscriptions[FILE_SUBSCRIPTION].status is EventSubscriptionStatus.CANCELLED
+    named = cancelled_commands_program(tuple(subscriptions.values()))
     assert named is not None
     subscription_ids, program = named
-    assert set(subscription_ids) == {FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION}
+    assert subscription_ids == (FILE_SUBSCRIPTION,)
     assert "print(1)" in program
 
 
@@ -166,28 +181,34 @@ async def test_current_writer_roundtrip_and_reopen_keep_file_timer_and_actual_ca
         existing_only=True,
     )
     try:
-        restored = assemble_context_state(await log.read_complete_state())
-        assert restored == captured.state
+        restored = await stored_rows(log)
+        assert restored == captured.rows
     finally:
         await log.close()
-    file = restored.events.require(FILE_SUBSCRIPTION).subscription
-    timer = restored.events.require(TIMER_SUBSCRIPTION).subscription
+    subscriptions = _subscriptions(restored)
+    file = subscriptions[FILE_SUBSCRIPTION].subscription
+    timer = subscriptions[TIMER_SUBSCRIPTION].subscription
     assert isinstance(file.source, FileEventSource)
     assert file.filesystem_source is not None
     assert file.filesystem_source.identity.namespace is FilesystemNamespace.TASK
     assert file.filesystem_source.identity.owner_context_id == CONTEXT_ID
     assert file.filesystem_source.identity.path == "/workspace/watched"
     assert file.filesystem_source.requested_identity == file.filesystem_source.identity
-    assert restored.runs == ()
+    assert "inference" not in restored
+    assert "code_run" not in restored
     assert file.registered_by_run_id is None
     assert isinstance(timer.source, TimerAtSource)
     assert timer.filesystem_source is None
-    [rule] = restored.record.declarations.permissions.rules
+    [rule] = restored["permission_rule"]
     assert rule.object.identity == file.filesystem_source.identity
     assert rule.level is PermissionLevel.READ
     assert rule.lifetime is PermissionRuleLifetime.CONTINUING
     assert rule.owner_context_id == CONTEXT_ID
-    assert str(tmp_path) not in restored.model_dump_json()
+    assert not any(
+        str(tmp_path) in row.model_dump_json()
+        for held in restored.values()
+        for row in held
+    )
 
 
 @pytest.mark.anyio
@@ -238,7 +259,7 @@ async def _upgrade_and_open(
         existing_only=True,
     )
     try:
-        assemble_context_state(await log.read_complete_state())
+        assert "context" in await stored_rows(log)
     finally:
         await log.close()
 

@@ -23,9 +23,6 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
-from perdura.infra.persistence.message_log.partition_rewrite import (
-    reseal_partition_root,
-)
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.record_payload import pack_record_payload
 from perdura.infra.persistence.message_log.released_upgrade.retired import (
@@ -250,7 +247,6 @@ async def _upgraded(tmp_path: Path) -> ContextState:
                 }
             },
         )
-        reseal_partition_root(connection)
     await run_message_log_generation_upgrades(
         root, (root / "_instance/db/domain.db", store)
     )

@@ -7,10 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.infra.persistence.message_log.current_state_record import HIGH_WATER_QUERY
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.operation import translate_sqlite_errors
-from perdura.infra.persistence.message_log.schema import readonly_uri, row_owner_on
+from perdura.infra.persistence.message_log.schema import (
+    HIGH_WATER_QUERY,
+    readonly_uri,
+    row_owner_on,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.message_log import ActorCurrentStateInvalid

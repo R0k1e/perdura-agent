@@ -17,11 +17,13 @@ import json
 import sqlite3
 from hashlib import sha256
 
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    record_key,
+)
 from perdura.kernel.legacy.stored_execution import (
     STORED_PENDING_DELIVERY_PHASE,
     STORED_SETTLED_RUN_PHASES,
 )
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.primitive.json import canonical_json
 
 from .payload_bytes import decode_payload_bytes
@@ -67,7 +69,7 @@ def _reference_prompts(connection: sqlite3.Connection) -> None:
         prompt = payload.get("prompt") if isinstance(payload, dict) else None
         if not isinstance(prompt, dict):
             continue
-        key = actor_state_record_key(str(prompt.get("step_id")))
+        key = record_key(str(prompt.get("step_id")))
         digest = held.get(key)
         if digest is None:
             continue

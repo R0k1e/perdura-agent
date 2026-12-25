@@ -71,7 +71,7 @@ from .prompt_reference import is_prompt_reference, resolve_prompt_reference
 from .record_payload import unpack_record_payload
 from .result_blobs import RESULT_BODY_PARTITIONS
 from .result_bodies import hydrate_result_payload
-from .schema import readonly_uri, validate_existing_store
+from .schema import HIGH_WATER_QUERY, readonly_uri, validate_existing_store
 
 CURRENT_STATE_ROOT_QUERY = """
 SELECT scope, owner_id, position, root_sha256
@@ -106,7 +106,6 @@ FROM actor_state_record
 WHERE partition = ? AND record_key = ?
 """
 RUN_CONFIGURATION_PARTITIONS = (CONTEXT_RUN_CONFIGURATION.partition,)
-HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
 
 
 def current_state_root(
@@ -716,7 +715,6 @@ __all__ = [
     "CURRENT_STATE_RECORDS_QUERY",
     "CURRENT_STATE_RECORD_QUERY",
     "CURRENT_STATE_ROOT_QUERY",
-    "HIGH_WATER_QUERY",
     "current_state_root",
     "read_current_state_on",
     "read_current_state_record",

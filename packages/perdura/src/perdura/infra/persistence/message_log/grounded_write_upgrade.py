@@ -7,12 +7,14 @@ from collections.abc import Iterator
 from hashlib import sha256
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    record_key,
+)
 from perdura.kernel.execution.grounded_write_gate import (
     GroundedWriteVersion,
     merge_grounded_write_versions,
     operation_grounded_write_versions,
 )
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.json_codec import canonical_model_json, parse_json_value
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.json import canonical_json
@@ -38,7 +40,7 @@ def _observed_versions(
         operation = _OPERATION.validate_python(
             parse_json_value(payload_json), context=INTERNAL_REVALIDATION_CONTEXT
         )
-        if key != actor_state_record_key(str(operation.operation_id)):
+        if key != record_key(str(operation.operation_id)):
             raise ValueError("A stored Operation record is keyed by another id")
         if str(operation.context_id) != owner_id:
             raise ValueError("Grounded write Operation belongs to another Context")
@@ -46,7 +48,7 @@ def _observed_versions(
 
 
 def _version_key(version: GroundedWriteVersion) -> str:
-    return actor_state_record_key(
+    return record_key(
         sha256(
             canonical_json([version.path, version.sha256]).encode("utf-8")
         ).hexdigest()

@@ -14,11 +14,9 @@ from perdura.infra.persistence.message_log.codec import (
     decode_history_record,
     stored_row,
 )
-from perdura.infra.persistence.message_log.current_state_record import (
-    HIGH_WATER_QUERY,
-)
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
+    HIGH_WATER_QUERY,
     readonly_uri,
     validate_existing_store,
 )
