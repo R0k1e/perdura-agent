@@ -11,19 +11,24 @@ import path through `activate_plugin_python_site`.
 
 from __future__ import annotations
 
+import fcntl
 import importlib
 import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.plugin.manifest import PluginManifest, PluginPythonDependency
 from perdura.infra.persistence.instance.store_layout import (
+    instance_cache_root,
     instance_plugin_python_root,
+    instance_replaced_plugin_python_root,
 )
+from perdura.infra.runtime.instance_cache import hold_staging_directory
 
 #: The command that provisions what a package needs beyond its Python files,
 #: keyed by distribution name. Playwright downloads its Chromium separately.
@@ -73,6 +78,11 @@ def activate_plugin_python_site(instance_dir: Path) -> Path:
     """
 
     root = instance_plugin_python_root(instance_dir)
+    if instance_replaced_plugin_python_root(instance_dir).is_dir():
+        # A killed installation left replaced packages behind; a running one
+        # is mid-swap and finishes or removes them itself.
+        with suppress(PluginDependencyInstallError), _one_installation(instance_dir):
+            pass
     if not root.is_dir():
         return root
     text = str(root)
@@ -84,6 +94,81 @@ def activate_plugin_python_site(instance_dir: Path) -> Path:
         os.environ["PYTHONPATH"] = os.pathsep.join([*entries, text])
     importlib.invalidate_caches()
     return root
+
+
+@contextmanager
+def _one_installation(instance_dir: Path) -> Iterator[None]:
+    """Keep every other installer of this Instance out, in any process.
+
+    The lock is the operating system's, so a process that dies gives it back.
+    Packages such a process had moved aside to publish a copy are restored if
+    the replacement never landed, or removed if it did.
+    """
+
+    root = instance_plugin_python_root(instance_dir)
+    replaced = instance_replaced_plugin_python_root(instance_dir)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with root.with_name(f"{root.name}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise PluginDependencyInstallError(
+                "another installation of Plugin dependencies is running in this "
+                "Instance; start this one when that one has finished"
+            ) from error
+        if replaced.is_dir():
+            if root.is_dir():
+                shutil.rmtree(replaced)
+            else:
+                replaced.rename(root)
+        yield
+
+
+@contextmanager
+def _published_whole(instance_dir: Path) -> Iterator[Path]:
+    """Give a copy of the installed packages that replaces them once it is whole.
+
+    An installer that is killed leaves its staging copy under the Instance cache
+    area `plugin-python`, which the next Host start reclaims, and `root` intact.
+    """
+
+    root = instance_plugin_python_root(instance_dir)
+    replaced = instance_replaced_plugin_python_root(instance_dir)
+    try:
+        staging = hold_staging_directory(
+            instance_cache_root(instance_dir), "plugin-python", "install"
+        )
+        with staging as copy:
+            try:
+                try:
+                    if root.is_dir():
+                        shutil.copytree(root, copy, symlinks=True)
+                    else:
+                        copy.mkdir(parents=True)
+                except (OSError, shutil.Error) as error:
+                    raise PluginDependencyInstallError(
+                        f"preparing a copy of Plugin dependencies failed: {error}"
+                    ) from error
+                yield copy
+                moved_aside = False
+                try:
+                    if root.is_dir():
+                        root.rename(replaced)
+                        moved_aside = True
+                    copy.rename(root)
+                except OSError as error:
+                    if moved_aside and not root.exists() and replaced.is_dir():
+                        replaced.rename(root)
+                    raise PluginDependencyInstallError(
+                        f"publishing installed Plugin dependencies failed: {error}"
+                    ) from error
+            finally:
+                shutil.rmtree(copy, ignore_errors=True)
+    except OSError as error:
+        raise PluginDependencyInstallError(
+            f"preparing a copy of Plugin dependencies failed: {error}"
+        ) from error
+    shutil.rmtree(replaced, ignore_errors=True)
 
 
 def install_plugin_python_dependencies(
@@ -98,8 +183,8 @@ def install_plugin_python_dependencies(
     Uses the uv the Host already requires, targeting the running interpreter so
     the wheels match it. `on_provisioning` hears that the packages are in place
     and what they need beyond them is being fetched. Raises
-    `PluginDependencyInstallError` naming what failed; the Instance directory
-    holds only what uv completed.
+    `PluginDependencyInstallError` naming what failed or that another
+    installation is running; the Instance directory holds only what uv completed.
     """
 
     dependencies = plugin.python_dependencies
@@ -114,40 +199,42 @@ def install_plugin_python_dependencies(
             f"`{install_command_for(plugin.name)}` again"
         )
     root = instance_plugin_python_root(instance_dir)
-    root.mkdir(parents=True, exist_ok=True)
     requirements = tuple(requirement_spec(dependency) for dependency in dependencies)
-    _run_checked(
-        run,
-        (
-            uv,
-            "--no-config",
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--target",
-            str(root),
-            "--",
-            *requirements,
-        ),
-        what=f"installing {', '.join(requirements)}",
-        env=None,
-    )
-    activate_plugin_python_site(instance_dir)
     provisioned: list[str] = []
-    for dependency in dependencies:
-        provisioning = _PROVISIONING_COMMANDS.get(dependency.package)
-        if provisioning is None:
-            continue
-        if on_provisioning is not None:
-            on_provisioning()
-        _run_checked(
-            run,
-            (sys.executable, *provisioning),
-            what=f"provisioning {dependency.package} ({' '.join(provisioning[2:])})",
-            env=dict(os.environ),
-        )
-        provisioned.append(dependency.package)
+    with _one_installation(instance_dir):
+        with _published_whole(instance_dir) as target:
+            _run_checked(
+                run,
+                (
+                    uv,
+                    "--no-config",
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    "--target",
+                    str(target),
+                    "--",
+                    *requirements,
+                ),
+                what=f"installing {', '.join(requirements)}",
+                env=None,
+            )
+        activate_plugin_python_site(instance_dir)
+        for dependency in dependencies:
+            provisioning = _PROVISIONING_COMMANDS.get(dependency.package)
+            if provisioning is None:
+                continue
+            if on_provisioning is not None:
+                on_provisioning()
+            _run_checked(
+                run,
+                (sys.executable, *provisioning),
+                what=f"provisioning {dependency.package} "
+                f"({' '.join(provisioning[2:])})",
+                env=dict(os.environ),
+            )
+            provisioned.append(dependency.package)
     return PluginDependencyInstallResult(
         root=root,
         requirements=requirements,

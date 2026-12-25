@@ -458,6 +458,26 @@ def _empty(target: Path) -> None:
 
 
 @contextmanager
+def hold_staging_directory(cache_root: Path, area: str, key: str) -> Iterator[Path]:
+    """Yield a fresh staging path in `area` protected from concurrent reclaim.
+
+    Holds `key`'s shared lease lock while the path is in use so a concurrent
+    `InstanceCache.open` leaves it untouched; if the process is killed, the
+    kernel releases the lock and the next `InstanceCache.open` reclaims the
+    abandoned staging directory.
+    """
+
+    area_root = cache_root / _require_name(area)
+    area_root.mkdir(parents=True, exist_ok=True)
+    lock_path = area_root / f"{_require_name(key)}{_LOCK_SUFFIX}"
+    stream = _acquire_shared(lock_path, create=True)
+    try:
+        yield area_root / f"{_STAGING_PREFIX}{key}-{uuid.uuid4().hex}"
+    finally:
+        _release(stream)
+
+
+@contextmanager
 def hold_existing_cache_entry(entry: Path, lock_path: Path) -> Iterator[Path]:
     """Retain a verified entry beyond the lifetime of its originating cache."""
 
@@ -550,4 +570,5 @@ __all__ = [
     "EntryVerifier",
     "InstanceCache",
     "hold_existing_cache_entry",
+    "hold_staging_directory",
 ]

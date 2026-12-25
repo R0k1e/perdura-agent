@@ -197,6 +197,7 @@ from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
     PluginPackageRootStore,
 )
+from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.open_file_limit import raise_open_file_limit
 from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
@@ -727,6 +728,7 @@ async def _open_host_processes(
     opening = validated.opening
     clock = opening.shutdown_clock
     instance_root = validated.paths.instance_dir
+    await to_thread.run_sync(activate_plugin_python_site, instance_root)
     builtin_sources = await to_thread.run_sync(shipped_builtin_plugin_packages)
 
     def instance_root_lost(failure: InstanceRootUnavailableError) -> None:

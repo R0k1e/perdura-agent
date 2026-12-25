@@ -194,6 +194,16 @@ def instance_plugin_python_root(instance_root: Path) -> Path:
     return instance_private_root(instance_root) / _PLUGIN_PYTHON
 
 
+def instance_replaced_plugin_python_root(instance_root: Path) -> Path:
+    """Return where an installation keeps the packages it is replacing.
+
+    It exists only between the two renames that publish a new copy, so when
+    it is there without the packages' own directory, it holds them.
+    """
+
+    return instance_private_root(instance_root) / f"{_PLUGIN_PYTHON}-replaced"
+
+
 def instance_shared_blob_owners_root(instance_root: Path) -> Path:
     """Return allocation ownership retained until POSIX segments are released."""
     return instance_private_root(instance_root) / "shared-blob-owners"
@@ -290,6 +300,7 @@ __all__ = [
     "instance_plugin_python_root",
     "instance_private_root",
     "instance_remote_access_path",
+    "instance_replaced_plugin_python_root",
     "instance_resources_root",
     "instance_shared_blob_owners_root",
     "instance_superseded_root",
