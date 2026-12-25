@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -22,7 +23,6 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.abi.context import ContextLifecycle
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextCreated
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -79,10 +79,10 @@ async def test_a_finished_run_keeps_its_workspace_until_operator_archives_it(
             async with serve_http_app(app) as base_url:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     stdout = await _run(store_root, base_url, token_file)
-                created = ContextCreated.model_validate_json(stdout)
+                result = json.loads(stdout)
                 state = host_server_state(app)
                 directory = state.services.runtime.state.contexts
-                workspace_id = ContextId(str(created.context_id))
+                workspace_id = ContextId(result["context_id"])
                 assert (
                     directory.entry(workspace_id).intent.parent_context_id
                     == directory.personal_context_id

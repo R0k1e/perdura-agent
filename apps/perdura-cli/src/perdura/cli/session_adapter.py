@@ -5,32 +5,21 @@ from __future__ import annotations
 import json
 import signal
 import sys
-from abc import ABC, abstractmethod
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import anyio
 import anyio.to_thread
 from anyio.abc import TaskGroup
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from loguru import logger
-from perdura.abi.context import ContextControlAction
 from perdura.abi.json import JsonObject
-from perdura.app.application_boundary import (
-    BoundaryError,
-    BoundaryProblem,
-    ValidationBoundaryError,
-)
 from perdura.cli.context import RemoteClientFactory
 from perdura.cli.local_call import (
     boundary_error_message,
-    local_call_context,
-    local_mutation_context,
 )
-from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
 from perdura.cli.session_protocol import (
@@ -52,16 +41,11 @@ from perdura.cli.session_protocol import (
     SessionRequestId,
     SessionStartedOutput,
     SessionStartInput,
-    context_creation_request,
     encode_session_output,
 )
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     decode_message_log_cursor,
-)
-from perdura.contracts.public.channels.commands import MessageRequest
-from perdura.contracts.public.context_creation import (
-    ContextCreated,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -70,30 +54,7 @@ from perdura.primitive.identities import (
     MessageId,
 )
 from perdura.sdk import (
-    ChannelId as RemoteChannelId,
-)
-from perdura.sdk import (
-    Client,
-    RemoteFailure,
     RemoteProblem,
-)
-from perdura.sdk import (
-    ContextCreateRequest as RemoteContextCreateRequest,
-)
-from perdura.sdk import (
-    ContextId as RemoteContextId,
-)
-from perdura.sdk import (
-    IdempotencyKey as RemoteIdempotencyKey,
-)
-from perdura.sdk import (
-    MessageLogCursor as RemoteMessageLogCursor,
-)
-from perdura.sdk import (
-    MessageRequest as RemoteMessageRequest,
-)
-from perdura.sdk import (
-    PublicContextControlRequest as RemoteContextControlRequest,
 )
 from perdura.sdk.errors import (
     ClientClosedTransportFailure,
@@ -103,16 +64,22 @@ from perdura.sdk.errors import (
     UnavailableTransportFailure,
 )
 from pydantic import TypeAdapter, ValidationError
-from returns.result import Failure, Result, Success
+from returns.result import Failure
 
 if TYPE_CHECKING:
     from perdura.app.application_services import (
-        ApplicationServices,
         ApplicationServicesFactory,
     )
     from perdura.app.backend_dashboard import BackendServerState
 
-type SessionFailure = BoundaryError | RemoteFailure
+
+from perdura.cli.session_client import (
+    JsonView,
+    LocalSessionClient,
+    RemoteSessionClient,
+    SessionClient,
+    SessionFailure,
+)
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 
@@ -155,312 +122,8 @@ def _failure_description(error: SessionFailure) -> str:
     return f"{error.kind.value}: {boundary_error_message(error)}"
 
 
-def _refused(message: str) -> Failure[ValidationBoundaryError]:
-    return Failure(ValidationBoundaryError(problem=BoundaryProblem(message=message)))
-
-
-class _JsonView(Protocol):
-    def model_dump(self) -> dict[str, object]: ...
-
-
-class _ContextStateView(_JsonView, Protocol):
-    @property
-    def control_revision(self) -> int: ...
-
-
-class _ContextStartedView(Protocol):
-    @property
-    def context_id(self) -> str: ...
-    @property
-    def channel_id(self) -> str: ...
-    @property
-    def message_cursor(self) -> str: ...
-
-
-class _ChannelView(Protocol):
-    @property
-    def channel_id(self) -> str: ...
-    @property
-    def is_default(self) -> bool: ...
-
-
-class _MessageReceiptView(Protocol):
-    @property
-    def message_id(self) -> str: ...
-
-
-class _ChannelEventView(_JsonView, Protocol):
-    @property
-    def kind(self) -> StrEnum: ...
-    @property
-    def cursor(self) -> str | None: ...
-
-
-def _json_object(view: _JsonView) -> JsonObject:
+def _json_object(view: JsonView) -> JsonObject:
     return _JSON_OBJECT_ADAPTER.validate_python(view.model_dump())
-
-
-class SessionClient(ABC):
-    """The calls one session makes; a transport states each, the session joins them."""
-
-    @abstractmethod
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]: ...
-
-    @abstractmethod
-    async def state(
-        self, context_id: ContextId
-    ) -> Result[_ContextStateView, SessionFailure]: ...
-
-    @abstractmethod
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]: ...
-
-    @abstractmethod
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]: ...
-
-    @abstractmethod
-    async def _channels(
-        self, context_id: ContextId
-    ) -> Result[Sequence[_ChannelView], SessionFailure]: ...
-
-    @abstractmethod
-    async def _stream_cursor(
-        self, context_id: ContextId, channel_id: ChannelId
-    ) -> Result[str, SessionFailure]: ...
-
-    @abstractmethod
-    async def _cancel_revision(
-        self, context_id: ContextId, revision: int, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]: ...
-
-    async def attach(
-        self, context_id: ContextId
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        listed = await self._channels(context_id)
-        if isinstance(listed, Failure):
-            return Failure(listed.failure())
-        default = [channel for channel in listed.unwrap() if channel.is_default]
-        if len(default) != 1:
-            return _refused("Context has no unique default operator Channel")
-        channel_id = ChannelId(default[0].channel_id)
-        cursor = await self._stream_cursor(context_id, channel_id)
-        if isinstance(cursor, Failure):
-            return Failure(cursor.failure())
-        return Success(
-            ContextCreated(
-                context_id=context_id,
-                channel_id=channel_id,
-                message_cursor=MessageLogCursor(cursor.unwrap()),
-            )
-        )
-
-    async def cancel(
-        self, context_id: ContextId, *, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]:
-        state = await self.state(context_id)
-        if isinstance(state, Failure):
-            return Failure(state.failure())
-        return await self._cancel_revision(
-            context_id, state.unwrap().control_revision, idempotency_key
-        )
-
-
-class _LocalSessionClient(SessionClient):
-    def __init__(self, services: ApplicationServices) -> None:
-        self._services = services
-
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        profile = None
-        if im_profile is not None:
-            loaded = load_local_im_profile(im_profile)
-            if isinstance(loaded, Failure):
-                return Failure(loaded.failure())
-            profile = loaded.unwrap()
-        return await self._services.context_creation.create(
-            local_mutation_context(idempotency_key),
-            context_creation_request(task, spec),
-            im_profile=profile,
-        )
-
-    async def state(
-        self, context_id: ContextId
-    ) -> Result[_ContextStateView, SessionFailure]:
-        return await self._services.contexts.scheduling(
-            local_call_context(), context_id
-        )
-
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]:
-        return await self._services.channels.send_message(
-            context_id,
-            channel_id,
-            MessageRequest(message=message),
-            call_context=local_mutation_context(idempotency_key),
-        )
-
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]:
-        return await self._services.channels.open_stream(
-            context_id,
-            channel_id,
-            after_cursor=after_cursor,
-            call_context=local_call_context(),
-        )
-
-    async def _channels(
-        self, context_id: ContextId
-    ) -> Result[Sequence[_ChannelView], SessionFailure]:
-        return await self._services.channels.list_channels(
-            context_id, call_context=local_call_context()
-        )
-
-    async def _stream_cursor(
-        self, context_id: ContextId, channel_id: ChannelId
-    ) -> Result[str, SessionFailure]:
-        page = await self._services.channels.list_messages(
-            context_id,
-            channel_id,
-            limit=1,
-            cursor=None,
-            call_context=local_call_context(),
-        )
-        return page.map(lambda messages: messages.stream_cursor)
-
-    async def _cancel_revision(
-        self, context_id: ContextId, revision: int, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]:
-        return await self._services.contexts.control(
-            local_mutation_context(idempotency_key),
-            context_id,
-            action=ContextControlAction.CANCEL,
-            expected_revision=revision,
-        )
-
-
-class _RemoteSessionClient(SessionClient):
-    def __init__(self, client: Client) -> None:
-        self._client = client
-
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        if im_profile is not None:
-            return _refused(
-                "Local IM descriptor paths cannot cross a remote session boundary"
-            )
-        # An unset sandbox or approval is not a declaration on this run.
-        wire = context_creation_request(task, spec).model_dump(mode="json")
-        declared = wire.get("spec")
-        if isinstance(declared, dict):
-            for field_name in ("sandbox", "approval"):
-                if declared.get(field_name) is None:
-                    declared.pop(field_name, None)
-        return await self._client.contexts.create(
-            RemoteContextCreateRequest.model_validate(wire),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
-
-    async def state(
-        self, context_id: ContextId
-    ) -> Result[_ContextStateView, SessionFailure]:
-        return await self._client.contexts.state(RemoteContextId(str(context_id)))
-
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]:
-        return await self._client.channels.send_message(
-            RemoteContextId(str(context_id)),
-            RemoteChannelId(str(channel_id)),
-            RemoteMessageRequest(message=message),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
-
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]:
-        return await self._client.channels.open_stream(
-            RemoteContextId(str(context_id)),
-            RemoteChannelId(str(channel_id)),
-            after_cursor=None
-            if after_cursor is None
-            else RemoteMessageLogCursor(str(after_cursor)),
-        )
-
-    async def _channels(
-        self, context_id: ContextId
-    ) -> Result[Sequence[_ChannelView], SessionFailure]:
-        listed = await self._client.channels.list_channels(
-            RemoteContextId(str(context_id))
-        )
-        return listed.map(lambda channels: channels.root)
-
-    async def _stream_cursor(
-        self, context_id: ContextId, channel_id: ChannelId
-    ) -> Result[str, SessionFailure]:
-        page = await self._client.channels.list_messages(
-            RemoteContextId(str(context_id)), RemoteChannelId(str(channel_id)), limit=1
-        )
-        return page.map(lambda messages: messages.stream_cursor)
-
-    async def _cancel_revision(
-        self, context_id: ContextId, revision: int, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]:
-        return await self._client.contexts.cancel(
-            RemoteContextId(str(context_id)),
-            RemoteContextControlRequest(expected_revision=revision),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
 
 
 # The phases a binding may leave to enter each phase.
@@ -1064,7 +727,7 @@ async def run_session_command(
                 backend_server_state=backend_server_state,
             ) as services:
                 return await run_session_adapter(
-                    client=_LocalSessionClient(services),
+                    client=LocalSessionClient(services),
                     input_lines=_stdin_lines(),
                     write_line=_write_stdout,
                 )
@@ -1078,7 +741,7 @@ async def run_session_command(
             )
         async with connection as client:
             return await run_session_adapter(
-                client=_RemoteSessionClient(client),
+                client=RemoteSessionClient(client),
                 input_lines=_stdin_lines(),
                 write_line=_write_stdout,
             )

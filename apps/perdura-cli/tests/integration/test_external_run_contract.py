@@ -4,7 +4,7 @@ Drives ``perdura run`` exactly as an external eval framework would — a
 subprocess with no perdura imports on the consumer side — against a scripted
 local OpenAI-compatible inference server. The golden test configures its
 Instance through a `perdura provider set` process and reads the setting back.
-Asserts the stdout JSON contract (the created workspace's creation receipt),
+Asserts the stdout JSON contract (the one result of the ended run),
 then proves ``perdura start`` + ``perdura run --connect`` yields the identical
 contract and that two workspaces under one kernel share no observable workdir
 state.
@@ -39,6 +39,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -56,8 +57,10 @@ from returns.result import Success
 pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 
-# The locked stdout contract fields: the creation receipt.
-_CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"})
+# The locked stdout contract fields: the one result.
+_CONTRACT_RESULT_KEYS = frozenset(
+    {"context_id", "outcome", "answer", "error", "question"}
+)
 
 
 # The scripted model reply: one code call that writes its report and returns.
@@ -102,12 +105,14 @@ def _configure_scripted_provider(
 
 
 def _assert_contract_payload(stdout: str) -> dict[str, object]:
-    """The one creation receipt `perdura run` prints, parsed whole."""
+    """The one result `perdura run` prints, parsed whole."""
 
     payload = json.loads(stdout)
     assert isinstance(payload, dict)
-    assert set(payload.keys()) == _CONTRACT_RECEIPT_KEYS
-    assert all(isinstance(value, str) and value for value in payload.values()), payload
+    assert set(payload.keys()) == _CONTRACT_RESULT_KEYS
+    assert (payload["outcome"], payload["answer"]) == ("completed", "4"), payload
+    assert payload["error"] is None
+    assert payload["question"] is None
     return payload
 
 
@@ -267,11 +272,14 @@ def test_external_run_contract_golden_subprocess(
     seed_dir.mkdir()
     (seed_dir / "marker.txt").write_text("seed marker\n", encoding="utf-8")
 
-    answer_return = execute_python_turn("Returning the arithmetic answer.", "return 4")
+    answer_return = execute_python_turn(
+        "Sending the arithmetic answer.",
+        "await me.dashboard.send('4')\n" + return_expression("None"),
+    )
     with QueuedInferenceServer(
         (answer_return, answer_return, answer_return)
     ) as inference:
-        # ── One-shot golden run: the creation receipt and Context mount. ──
+        # ── One-shot golden run: the result and Context mount. ──
         # The provider is configured by a `perdura provider set` process, the
         # way an external consumer does it, and read back from the Instance.
         one_shot_store = tmp_path / "store-one-shot"
