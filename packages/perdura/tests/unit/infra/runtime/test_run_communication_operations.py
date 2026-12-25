@@ -49,6 +49,7 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import ImEndpointDescriptor
+from perdura.kernel.delivery.sends import sends
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ChannelId, ContextId, RunId
@@ -220,7 +221,8 @@ async def test_send_history_reply_thread_and_exact_origin(tmp_path) -> None:
         ChannelOperation.SEND,
         {"channel_id": channel_id, "text": "First"},
     )
-    assert first["delivery_state"] == "queued"
+    # The Dashboard shows a posted Message itself: no provider has to send it.
+    assert first["delivery_state"] == "delivered"
     context.operation_id = type(context.operation_id)("second-send")
     second = await _channel(
         communication,
@@ -322,9 +324,9 @@ async def test_email_intent_retains_recipient_roles_and_exact_origin(tmp_path):
     posted = context.state.communication.posted_message(receipt.message_id)
     assert posted.origin == communication.origin
     delivery = next(
-        record
-        for record in context.state.delivery.deliveries
-        if record.delivery_id == receipt.delivery_id
+        send.delivery
+        for send in sends(context.state.operations).values()
+        if send.operation.operation_id == receipt.delivery_id
     )
     target = delivery.provider_target
     assert target.to_endpoint_ids == (email_endpoint_id("to@example.test"),)

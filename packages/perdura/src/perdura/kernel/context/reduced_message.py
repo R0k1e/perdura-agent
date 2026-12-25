@@ -17,7 +17,7 @@ from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_commands import record_message_values
 from perdura.kernel.context.work.waits import clear_ended_work_waits
-from perdura.kernel.delivery.attention import mark_failed_send_notices
+from perdura.kernel.delivery.notices import mark_failed_sends_read
 from perdura.kernel.inbox.settling import settle_ended_inputs
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -88,7 +88,7 @@ def finish_context_message(
             definitions=definitions,
         )
     return settle_ended_inputs(
-        mark_failed_send_notices(
+        mark_failed_sends_read(
             require_closed_frozen_model_instance(
                 current, model_type=ContextState, location="context.reduced_message"
             )

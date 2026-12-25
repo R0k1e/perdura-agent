@@ -7,7 +7,6 @@ from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.im_activation_completion import has_im_activation_delivery
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -19,11 +18,7 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    FireDeliveryRetry,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-)
+from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -58,11 +53,9 @@ class ContextCommandAdmission:
         *,
         actors: ContextCommandActorPort,
         coordinator: ContextAdmissionCoordinator,
-        transports: ContextTransportPreparation,
     ) -> None:
         self._actors = actors
         self._coordinator = coordinator
-        self._transports = transports
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -74,20 +67,6 @@ class ContextCommandAdmission:
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         self._coordinator.require_held()
-        # Durable receipt reads and recovering the owner are runtime admission.
-        with outside_the_syscall_ceiling():
-            receipt = await self._actors.read_command_receipt(
-                context_id, command.command_id
-            )
-        if receipt is None and isinstance(
-            command.data,
-            (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
-        ):
-            # Only a delivery's transport is prepared before its Command; the
-            # target is a current partition, so no history is read.
-            await self._transports.prepare_delivery_held(
-                context_id, command.data.delivery_id
-            )
         return await self._actors.submit(context_id, command, deadline=deadline)
 
     async def submit_if_operation_pending(
@@ -180,25 +159,19 @@ class ContextCommandAdmission:
             return None
         endpoint = current.communication.endpoint(data.sender_endpoint_id).endpoint
         descriptor = endpoint.descriptor
-        delivery = next(
-            (
-                record
-                for record in current.delivery.deliveries
-                if record.message_id == identity.delivery.message_id
-            ),
+        greeting = next(
+            iter(sends_of(current.current_operations, identity.delivery.message_id)),
             None,
         )
+        target = None if greeting is None else greeting.delivery.provider_target
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
             or descriptor.session is None
             or (descriptor.platform, descriptor.connection)
             != (identity.platform, identity.name)
-            or delivery is None
-            or not isinstance(delivery.provider_target, ImDeliveryTarget)
-            or not isinstance(
-                delivery.provider_target.binding, PreparedAccountDeliveryBinding
-            )
-            or descriptor.setup_account != delivery.provider_target.binding.account
+            or not isinstance(target, ImDeliveryTarget)
+            or not isinstance(target.binding, PreparedAccountDeliveryBinding)
+            or descriptor.setup_account != target.binding.account
             or not current.communication.is_member(
                 data.channel_id, data.sender_endpoint_id
             )

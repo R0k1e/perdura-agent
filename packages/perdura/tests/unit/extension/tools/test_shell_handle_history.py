@@ -7,6 +7,7 @@ import pytest
 from helpers.json_narrowing import as_dict, as_list
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -19,6 +20,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.infra.runtime.sandbox.shell_runtime_ports import (
     detect_boundary_violation,
@@ -46,8 +48,10 @@ _RECORDED_ORDER = [
 ]
 
 
+_CALL = OperationId("call-1")
+
+
 def _terminal_record(*, output_order: object = _RECORDED_ORDER) -> OperationRecord:
-    operation_id = OperationId("handle:shell:context-1:invocation-1")
     committed: dict[str, object] = {
         "exit_code": 0,
         "stdout": "first\nsecond",
@@ -56,20 +60,16 @@ def _terminal_record(*, output_order: object = _RECORDED_ORDER) -> OperationReco
     if output_order is not None:
         committed["output_order"] = output_order
     return OperationRecord(
-        operation_id=operation_id,
+        operation_id=_CALL,
         context_id=ContextId("context-1"),
         run_id=RunId("run-1"),
         origin=StepOperationOrigin(step_id=StepId("step-1")),
         request=SyscallRequest(
-            name=SyscallName("shell.invocation"),
+            name=SyscallName("shell.spawn"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={
-                "identity": {
-                    "kind": "shell_invocation",
-                    "invocation_id": "invocation-1",
-                    "session_id": "session-1",
-                    "command": ["bash", "-lc", "printf hello"],
-                }
+                "session_id": "session-1",
+                "command": ["bash", "-lc", "printf hello"],
             },
         ),
         request_message_id=MessageId("request-1"),
@@ -100,7 +100,6 @@ class _Operations:
 
 def _driver() -> ShellDriver:
     return ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=open_persistent_shell_session,
         boundary_violation_detector=detect_boundary_violation,
@@ -109,6 +108,7 @@ def _driver() -> ShellDriver:
 
 def _context(record: OperationRecord) -> SimpleNamespace:
     return SimpleNamespace(
+        instance_id="instance-1",
         context_id="context-1",
         run_id="run-1",
         run_owned_operations=_Operations(record),
@@ -116,19 +116,23 @@ def _context(record: OperationRecord) -> SimpleNamespace:
 
 
 _HISTORY_REQUEST = {
-    "operation_id": "handle:shell:context-1:invocation-1",
+    "operation_id": str(_CALL),
     "session_id": "session-1",
-    "invocation_id": "invocation-1",
+    "invocation_id": handle_token(_CALL),
 }
+
+
+async def _read(prepare, arguments: JsonObject, record: OperationRecord):
+    context = _context(record)
+    return await (await prepare(arguments, context)).invoke(context)
 
 
 @pytest.mark.asyncio
 async def test_terminal_invocation_history_follows_the_order_its_result_keeps() -> None:
     record = _terminal_record()
 
-    result = await _driver().shell_invocation_history(
-        {**_HISTORY_REQUEST, "limit": 2},
-        _context(record),
+    result = await _read(
+        _driver().prepare_invocation_history, {**_HISTORY_REQUEST, "limit": 2}, record
     )
 
     assert result["items"] == [
@@ -153,9 +157,10 @@ async def test_a_result_that_keeps_no_order_is_refused_rather_than_given_one() -
     record = _terminal_record(output_order=None)
 
     with pytest.raises(ShellOutputOrderNotRecorded):
-        await _driver().shell_invocation_history(
+        await _read(
+            _driver().prepare_invocation_history,
             {**_HISTORY_REQUEST, "limit": 50},
-            _context(record),
+            record,
         )
 
 
@@ -174,14 +179,15 @@ def test_get_returns_the_outcome_without_the_order_history_reads() -> None:
 async def test_session_history_is_derived_from_run_owned_operations() -> None:
     record = _terminal_record()
 
-    result = await _driver().shell_session_history(
+    result = await _read(
+        _driver().prepare_session_history,
         {"session_id": "session-1", "limit": 50},
-        _context(record),
+        record,
     )
 
     assert result["items"] == [
         {
-            "invocation_id": "invocation-1",
+            "invocation_id": handle_token(_CALL),
             "command": ["bash", "-lc", "printf hello"],
             "status": "succeeded",
             "exit_code": 0,
@@ -193,11 +199,11 @@ async def test_session_history_is_derived_from_run_owned_operations() -> None:
 async def test_invocation_history_reads_a_prior_execution_of_the_same_context() -> None:
     record = _terminal_record()
     historical = record.model_copy(update={"run_id": RunId("run-2")})
-    current_history = await _driver().shell_invocation_history(
-        _HISTORY_REQUEST, _context(record)
+    current_history = await _read(
+        _driver().prepare_invocation_history, _HISTORY_REQUEST, record
     )
-    historical_history = await _driver().shell_invocation_history(
-        _HISTORY_REQUEST, _context(historical)
+    historical_history = await _read(
+        _driver().prepare_invocation_history, _HISTORY_REQUEST, historical
     )
     assert historical_history == current_history
 
@@ -206,14 +212,15 @@ async def test_invocation_history_reads_a_prior_execution_of_the_same_context() 
 async def test_invocation_history_rejects_another_context_operation() -> None:
     record = _terminal_record().model_copy(update={"context_id": ContextId("foreign")})
 
-    with pytest.raises(RuntimeError, match="operation access denied"):
-        await _driver().shell_invocation_history(
+    with pytest.raises(PermissionError, match="another Context"):
+        await _read(
+            _driver().prepare_invocation_history,
             {
                 "operation_id": str(record.operation_id),
                 "session_id": "session-1",
-                "invocation_id": "invocation-1",
+                "invocation_id": handle_token(_CALL),
             },
-            _context(record),
+            record,
         )
 
 
@@ -247,11 +254,13 @@ async def test_invocation_history_returns_the_most_recent_lines_up_to_its_limit(
         }
     )
 
-    windowed = await _driver().shell_invocation_history(
-        dict(_HISTORY_REQUEST), _context(record)
+    windowed = await _read(
+        _driver().prepare_invocation_history, dict(_HISTORY_REQUEST), record
     )
-    whole = await _driver().shell_invocation_history(
-        {**_HISTORY_REQUEST, "limit": len(lines)}, _context(record)
+    whole = await _read(
+        _driver().prepare_invocation_history,
+        {**_HISTORY_REQUEST, "limit": len(lines)},
+        record,
     )
 
     assert [
@@ -273,8 +282,8 @@ def test_both_history_methods_declare_one_default_limit() -> None:
 
 @pytest.mark.asyncio
 async def test_settled_observation_reads_only_the_result_the_record_retains() -> None:
-    observation = await _driver().shell_invocation_observe(
-        _HISTORY_REQUEST, _context(_terminal_record())
+    observation = await _read(
+        _driver().prepare_invocation_observe, _HISTORY_REQUEST, _terminal_record()
     )
     assert observation["status"] == "completed"
     assert observation["stdout_tail"] == "first\nsecond"
@@ -306,8 +315,8 @@ async def test_a_settled_error_states_its_outcome_without_an_invented_tail(
             ),
         }
     )
-    observation = await _driver().shell_invocation_observe(
-        _HISTORY_REQUEST, _context(record)
+    observation = await _read(
+        _driver().prepare_invocation_observe, _HISTORY_REQUEST, record
     )
     assert observation["status"] == status
     assert observation["outcome"] == outcome.value
@@ -334,8 +343,8 @@ async def test_a_timeout_observation_uses_the_streams_its_error_already_retains(
             ),
         }
     )
-    observation = await _driver().shell_invocation_observe(
-        _HISTORY_REQUEST, _context(record)
+    observation = await _read(
+        _driver().prepare_invocation_observe, _HISTORY_REQUEST, record
     )
     assert (observation["status"], observation["outcome"]) == ("cancelled", "timed_out")
     assert (observation["stdout_tail"], observation["stderr_tail"]) == (

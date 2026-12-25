@@ -63,7 +63,6 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
-from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -351,60 +350,63 @@ async def _run(
                     )
                     deliveries = [
                         delivery
-                        for delivery in verified.deliveries
+                        for delivery in verified.sends
                         if delivery.message_id == verification_message_id
                     ]
                     assert len(deliveries) <= 1, deliveries
                     if deliveries:
                         verification = deliveries[0]
-                        assert verification.phase is not DeliveryPhase.ABANDONED, (
-                            verification.model_dump_json()
+                        assert verification.progress != "abandoned", (
+                            verification.operation.model_dump_json()
                         )
-                        if verification.phase is DeliveryPhase.SUCCEEDED:
+                        if verification.delivered:
                             break
                     await subscription.receive()
             finally:
                 with anyio.CancelScope(shield=True):
                     await subscription.aclose()
             if not bot_first:
-                assert verification.endpoint_id == destination.endpoint_id
-            assert isinstance(verification.provider_target, ImDeliveryTarget)
+                assert verification.delivery.endpoint_id == destination.endpoint_id
+            assert isinstance(verification.delivery.provider_target, ImDeliveryTarget)
             if bot_first:
-                assert verification.provider_target.chat_id is None
-                assert verification.provider_target.setup_person == SCANNER_OPEN_ID
+                assert verification.delivery.provider_target.chat_id is None
+                assert (
+                    verification.delivery.provider_target.setup_person
+                    == SCANNER_OPEN_ID
+                )
             else:
-                assert verification.provider_target.chat_id == discovery.chat_id
+                assert (
+                    verification.delivery.provider_target.chat_id == discovery.chat_id
+                )
             assert (
-                verification.provider_target.profile_id
+                verification.delivery.provider_target.profile_id
                 == destination.descriptor.profile_id
             )
-            assert verification.provider_target.profile_owner == account.owner
+            assert verification.delivery.provider_target.profile_owner == account.owner
             assert isinstance(
-                verification.provider_target.binding, PreparedAccountDeliveryBinding
+                verification.delivery.provider_target.binding,
+                PreparedAccountDeliveryBinding,
             )
-            assert verification.provider_target.binding.account == account
-            assert verification.completed_attempts == 1
-            assert verification.provider_receipt is not None
+            assert verification.delivery.provider_target.binding.account == account
+            assert verification.delivery.attempts == 1
+            assert verification.receipt is not None
             if bot_first:
                 assert work.sent == []
                 assert work.greeted == [SCANNER_OPEN_ID]
                 assert len(work.greeting_receipts) == 1
                 assert (
-                    verification.provider_receipt.receipt_id
+                    verification.receipt.receipt_id
                     == work.greeting_receipts[0].message_id
                 )
-                assert (
-                    verification.provider_receipt.im_conversation_id
-                    == discovery.chat_id
-                )
+                assert verification.receipt.im_conversation_id == discovery.chat_id
             else:
                 assert len(work.sent) == len(work.receipts) == 1
                 assert work.receipts[0].status is IMSendStatus.SENT
                 assert (
-                    verification.provider_receipt.receipt_id
+                    verification.receipt.receipt_id
                     == work.receipts[0].message_ref.message_id
                 )
-            assert verification.provider_receipt.refused_recipients == ()
+            assert verification.receipt.refused_recipients == ()
             (greeting,) = [
                 message
                 for message in verified.messages

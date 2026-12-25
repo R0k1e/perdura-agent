@@ -42,7 +42,6 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.interaction_support import AcceptingInteractionSupport
 from helpers.native_active_run import native_active_run, start_native_code
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
@@ -92,6 +91,9 @@ class NativeIMRuntime:
     @property
     def context(self):
         return self.opened.contexts.resident_state(self.context_id)
+
+    def resident_state(self, context_id):
+        return self.opened.contexts.resident_state(context_id)
 
     def context_ids(self):
         return tuple(entry.intent.context_id for entry in self.state.contexts.entries)
@@ -241,8 +243,8 @@ class NativeIMRuntime:
 
 
 @asynccontextmanager
-async def native_im_run(tmp_path, *, delivery_policies=fixture_delivery_policy):
-    async with native_active_run(tmp_path, delivery_policies=delivery_policies) as (
+async def native_im_run(tmp_path):
+    async with native_active_run(tmp_path) as (
         opened,
         context_id,
         admission,

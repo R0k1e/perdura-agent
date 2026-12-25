@@ -10,7 +10,6 @@ from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
@@ -54,7 +53,6 @@ from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
 )
 from perdura.infra.plugin.external_catalog.github_marketplace_source import (
@@ -71,11 +69,8 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    FilesystemPermissionObject,
     IdempotencyKey,
     MessageRequest,
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
     PermissionLevel,
     ServicePermissionObject,
 )
@@ -119,18 +114,6 @@ async def _grant_context_bindings(
 ):
     rules = (
         *_catalog_permissions().rules,
-        *(
-            ObjectPermissionRuleDraft(
-                object=PluginBindingPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    context_id=context_id,
-                    package_name=name,
-                ),
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            )
-            for name in names
-        ),
         *extra,
     )
     path = f"/ui-api/v1/contexts/{context_id}/permissions"
@@ -138,15 +121,15 @@ async def _grant_context_bindings(
     assert current.status_code == 200, current.text
     patched = await operator.patch(
         path,
-        headers={"Idempotency-Key": "grant-catalog-and-exact-bindings"},
+        headers={"Idempotency-Key": "grant-catalog"},
         json={
             "expected_revision": current.json()["revision"],
             "permissions": PermissionRulesDraft(rules=rules).model_dump(mode="json"),
         },
     )
     assert patched.status_code == 200, patched.text
-    # The binding rule stays stored. Installing or enabling the package is a
-    # sandbox leaving, so always-allow of that package admits it.
+    # Installing or enabling the package is a sandbox leaving, so always-allow
+    # of that package admits it.
     leavings = [("plugin-change", name) for name in names]
     leavings.extend(also_allow)
     await allow_instance_leavings(
@@ -227,7 +210,6 @@ async def _grant_remote_sources(operator, created, *, executors):
     executor, cli_endpoint = _scenario_cli_executor(
         executors, executable_name=executable_name
     )
-    context_id = ContextId(str(created.context_id))
     repository = _codex_repository()
     source_identity = (
         "plugin-marketplace:"
@@ -254,23 +236,6 @@ async def _grant_remote_sources(operator, created, *, executors):
             "read",
         )
     ]
-    # An endpoint is its host and port, so both URLs may name one object.
-    endpoints = {
-        (parsed.hostname, parsed.port or 443)
-        for parsed in map(urlsplit, (repository.manifest_url, repository.archive_url))
-    }
-    for host, port in sorted(endpoints):
-        rules.append(
-            rule(
-                NetworkEndpointPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    namespace=NetworkNamespace.HOST,
-                    host=host,
-                    port=port,
-                ),
-                "read",
-            )
-        )
     resources = HostFilesystemResources(None, instance_id=LOCAL_INSTANCE_ID)
     host_execution = False
     try:
@@ -295,21 +260,6 @@ async def _grant_remote_sources(operator, created, *, executors):
                 rules.extend(
                     (
                         rule(
-                            FilesystemPermissionObject.model_validate(
-                                {
-                                    **target.identity.model_dump(mode="json"),
-                                    "extent": "exact",
-                                }
-                            ),
-                            "read",
-                        ),
-                        rule(
-                            executor.execution_environment(
-                                instance_id=LOCAL_INSTANCE_ID, context_id=context_id
-                            ),
-                            "read_write",
-                        ),
-                        rule(
                             ServicePermissionObject(
                                 instance_id=str(LOCAL_INSTANCE_ID),
                                 owner=IMProfileOwner.instance().model_dump(mode="json"),
@@ -328,10 +278,8 @@ async def _grant_remote_sources(operator, created, *, executors):
     finally:
         resources.close()
     # Search and capture already hold the marketplace service and network
-    # endpoints. install_remote is a plugin-change leaving. The binding rule
-    # stays stored; always-allow of that package admits the install. A host
-    # CLI launch is shell.external, which the stored execution rule does not
-    # admit.
+    # endpoints. install_remote is a plugin-change leaving, and a host CLI
+    # launch is shell.external: always-allow admits both.
     leavings = (("shell-external", "host"),) if host_execution else ()
     await _grant_bindings(
         operator,
@@ -696,6 +644,13 @@ _WEATHER_RETURN_PROGRAM = execute_python_turn(
 )
 
 
+def _allows_weather(entries) -> bool:
+    return any(
+        entry.kind is EscalationKind.PLUGIN_CHANGE and entry.target == "weather"
+        for entry in entries
+    )
+
+
 @pytest.mark.anyio
 async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -743,6 +698,7 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                     what="the installation execution to park",
                 )
                 first_inferences = parked.inference_facts
+                first_allowed = first_state.services.runtime.state.settings.always_allow
         second_app = create_test_http_app(store_root)
         async with second_app.router.lifespan_context(second_app):
             second_state = host_server_state(second_app)
@@ -754,30 +710,12 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 # Disable before restarting so the removing Run does not select
                 # the package it is about to remove from the shared Catalog.
                 assert "weather" in parked.record.declarations.disabled_plugins
-                expected_binding = PluginBindingPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    context_id=str(owner),
-                    package_name="weather",
-                ).model_dump(mode="json")
-                [binding_rule] = [
-                    rule
-                    for rule in parked.record.declarations.permissions.rules
-                    if rule.object.model_dump(mode="json") == expected_binding
-                ]
-                assert binding_rule.level.value == "read_write"
-                assert binding_rule.lifetime.value == "continuing"
                 restored = await view_context(second_state.services.runtime, owner)
-                # Startup copies a leaving rule into always-allow and does not
-                # keep that rule as a second authority. Removal still uses the
-                # stored plugin-change grant.
-                assert all(
-                    rule.object.model_dump(mode="json") != expected_binding
-                    for rule in restored.record.declarations.permissions.rules
-                )
-                assert any(
-                    entry.kind is EscalationKind.PLUGIN_CHANGE
-                    and entry.target == "weather"
-                    for entry in second_state.services.runtime.state.settings.always_allow
+                # The person allowed changing this Plugin once, as an
+                # always-allow entry of Settings; a restart keeps it.
+                assert _allows_weather(first_allowed)
+                assert _allows_weather(
+                    second_state.services.runtime.state.settings.always_allow
                 )
                 assert "weather" in restored.record.declarations.disabled_plugins
                 sent = await client.channels.send_message(

@@ -21,13 +21,18 @@ from helpers.direct_tool_invoker import (
     direct_tool_invoker,
 )
 from helpers.granted_objects import granted
+from helpers.handle_work import HandleWorkHost
 from helpers.mcp_sessions import FakeMcpSessionModule, invoke_prepared_mcp
 from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+)
 from perdura.abi.execution.tool_invocation import ToolInvoker, set_tool_invoker
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
@@ -48,12 +53,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.runtime_settings import MCPServerConfig, McpTransport
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-)
 from perdura.abi.tool.handle_status import SessionState
 from perdura.abi.tool.specification import ToolGist
 from perdura.app.context_live_permissions import ContextLivePermissions
@@ -423,45 +422,6 @@ async def test_agent_close_releases_handle_at_public_boundary() -> None:
     assert handle.session is SessionState.CLOSED
 
 
-class _RecordedHandleOperations:
-    """Protocol stand-in for the Task-owned operation port.
-
-    Only the durable Handle submissions and completions are retained; nothing
-    about the driver's internal call order is observed.
-    """
-
-    def __init__(self) -> None:
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.started: list[OperationId] = []
-        self.completions: list[HandleCompletion] = []
-        self._changed = asyncio.Condition()
-
-    async def submit_handle_operation(
-        self, submission: HandleOperationSubmission
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-
-    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
-        self.started.append(operation_id)
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        async with self._changed:
-            self.completions.append(completion)
-            self._changed.notify_all()
-
-    async def wait_for_completions(self, count: int) -> None:
-        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            async with self._changed:
-                await self._changed.wait_for(lambda: len(self.completions) >= count)
-
-    def handle_operation_record(self, operation_id: OperationId) -> None:
-        del operation_id
-        return None
-
-    def handle_operation_records(self) -> tuple[()]:
-        return ()
-
-
 class _StalledMCPServer:
     """An MCP server that accepts a tool call and never answers it."""
 
@@ -516,7 +476,7 @@ class _EnteredAsyncContext:
 
 class _PendingAtCrash(SimpleNamespace):
     server: _StalledMCPServer
-    operations: _RecordedHandleOperations
+    operations: HandleWorkHost
     driver: MCPDriver
     context: StepKernelCtx
     session_id: str
@@ -544,7 +504,7 @@ class _ScopedMcpConfiguration:
 
 
 def _mcp_kernel_context(
-    operations: _RecordedHandleOperations,
+    operations: HandleWorkHost,
     private_root: Path,
 ) -> StepKernelCtx:
     values = {
@@ -628,7 +588,7 @@ def _mcp_kernel_context(
     context.resolve_package_mcp_servers = AsyncMock(return_value=())
     context.run_owned_operations = operations
     # A call left pending writes no file under this root; a real Path is
-    # required because MCPDriver.write validates it before enqueueing the call.
+    # required because a result with media writes there.
     context.private_root = private_root
     return context
 
@@ -641,7 +601,7 @@ async def _crash_the_live_mcp_session(arranged: _PendingAtCrash) -> None:
     worker.cancel()
     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         await asyncio.gather(worker, return_exceptions=True)
-    await arranged.operations.wait_for_completions(1)
+    await arranged.operations.ended(arranged.pending_operation_id)
 
 
 async def _call_pending_at_crash_time(
@@ -659,7 +619,7 @@ async def _call_pending_at_crash_time(
         "open_external_tool_session",
         lambda _config: _EnteredAsyncContext(server),
     )
-    operations = _RecordedHandleOperations()
+    operations = HandleWorkHost()
     context = _mcp_kernel_context(operations, Path(tempfile.gettempdir()))
     driver = MCPDriver(
         implementations=_SESSION_MODULE.implementations(),
@@ -723,35 +683,24 @@ async def _call_pending_at_crash_time(
     )
 
 
-def _completion_status(
-    arranged: _PendingAtCrash, operation_id: str
-) -> OperationOutcome:
-    (completion,) = (
-        completion
-        for completion in arranged.operations.completions
-        if completion.operation_id == OperationId(operation_id)
-    )
-    assert isinstance(completion, HandleCompletionWithError)
-    return completion.status
-
-
 @pytest.mark.asyncio
-async def test_a_queued_call_is_recorded_as_started_only_when_it_is_sent(
+async def test_a_queued_call_has_not_started_until_the_session_sends_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arranged = await _call_pending_at_crash_time(monkeypatch)
 
-    # Both calls are admitted and recorded, but only the one the session worker
-    # took off the queue has left: the other has no started fact yet.
-    assert set(arranged.operations.submissions) == {
-        OperationId(arranged.occupying_operation_id),
-        OperationId(arranged.pending_operation_id),
+    # A restart reads the phase: a call that never left may be made again.
+    phases = {
+        operation_id: arranged.operations.records[OperationId(operation_id)].phase
+        for operation_id in (
+            arranged.occupying_operation_id,
+            arranged.pending_operation_id,
+        )
     }
-    assert all(
-        submission.defer_start
-        for submission in arranged.operations.submissions.values()
-    )
-    assert arranged.operations.started == [OperationId(arranged.occupying_operation_id)]
+    assert phases == {
+        arranged.occupying_operation_id: OperationPhase.EXECUTING,
+        arranged.pending_operation_id: OperationPhase.REQUEST_COMMITTED,
+    }
     assert arranged.server.tool_calls == [MCP_TOOL_NAME]
 
 
@@ -763,14 +712,9 @@ async def test_a_session_lost_with_a_queued_call_settles_the_unsent_call_as_not_
 
     await _crash_the_live_mcp_session(arranged)
 
-    # The queued call provably never ran; the sent one has no completion here
-    # because its request was in flight when the worker died, and its Operation
-    # stays executing, which a restart reads as outcome_unknown.
-    assert (
-        _completion_status(arranged, arranged.pending_operation_id)
-        is OperationOutcome.FAILED
-    )
-    assert arranged.operations.started == [OperationId(arranged.occupying_operation_id)]
+    # The queued call provably never ran.
+    pending = await arranged.operations.ended(arranged.pending_operation_id)
+    assert pending.outcome is OperationOutcome.FAILED
     assert arranged.server.tool_calls == [MCP_TOOL_NAME]
 
 
@@ -799,12 +743,8 @@ async def test_pending_at_crash_call_is_never_repeated_for_an_idempotent_hint(
 
     assert reconnected["session_id"] == arranged.session_id
     assert arranged.server.tool_calls == [MCP_TOOL_NAME]
-    statuses = [
-        completion.status
-        for completion in arranged.operations.completions
-        if completion.operation_id == OperationId(arranged.pending_operation_id)
-    ]
-    assert statuses == [OperationOutcome.FAILED]
+    pending = await arranged.operations.ended(arranged.pending_operation_id)
+    assert pending.outcome is OperationOutcome.FAILED
 
 
 def test_a_handle_method_called_outside_a_sandbox_context_is_a_coroutine() -> None:
@@ -832,7 +772,13 @@ async def test_calls_a_server_never_answers_time_out_and_the_session_still_lists
     monkeypatch.setattr(mcp_driver, "MCP_CALL_TIMEOUT_SECONDS", _SHORTENED_SECONDS)
     arranged = await _call_pending_at_crash_time(monkeypatch)
 
-    await arranged.operations.wait_for_completions(2)
+    ended = [
+        await arranged.operations.ended(operation_id)
+        for operation_id in (
+            arranged.occupying_operation_id,
+            arranged.pending_operation_id,
+        )
+    ]
     still_listed = await _invoke_mcp(
         arranged.driver,
         "mcp.list",
@@ -840,20 +786,13 @@ async def test_calls_a_server_never_answers_time_out_and_the_session_still_lists
         arranged.context,
     )
 
-    completions = arranged.operations.completions
-    assert {completion.operation_id for completion in completions} == set(
-        arranged.operations.submissions
-    )
-    assert [completion.status for completion in completions] == [
+    assert [record.outcome for record in ended] == [
         OperationOutcome.TIMED_OUT,
         OperationOutcome.TIMED_OUT,
     ]
-    errors = [
-        completion.error
-        for completion in completions
-        if isinstance(completion, HandleCompletionWithError)
-    ]
-    assert [(error.category.value, str(error.code)) for error in errors] == [
+    assert [
+        (record.error.category.value, str(record.error.code)) for record in ended
+    ] == [
         ("timeout", "mcp_call_timed_out"),
         ("timeout", "mcp_call_timed_out"),
     ]
@@ -908,7 +847,7 @@ async def test_a_listing_a_server_never_answers_does_not_hold_the_session(
         "open_external_tool_session",
         lambda _config: _EnteredAsyncContext(server),
     )
-    operations = _RecordedHandleOperations()
+    operations = HandleWorkHost()
     context = _mcp_kernel_context(operations, tmp_path)
     driver = MCPDriver(implementations=_SESSION_MODULE.implementations())
     connected = await _invoke_mcp(
@@ -922,17 +861,15 @@ async def test_a_listing_a_server_never_answers_does_not_hold_the_session(
 
     with pytest.raises(TimeoutError):
         await _invoke_mcp(driver, "mcp.list", list_payload, context)
-    await _invoke_mcp(
+    call = await _invoke_mcp(
         driver,
         "mcp.call",
         {**list_payload, "tool": MCP_TOOL_NAME, "arguments": {}},
         context,
     )
-    await operations.wait_for_completions(1)
 
-    assert [completion.status for completion in operations.completions] == [
-        OperationOutcome.SUCCEEDED
-    ]
+    ended = await operations.ended(call["operation_id"])
+    assert ended.outcome is OperationOutcome.SUCCEEDED
 
 
 class _AnsweringMCPServer:
@@ -964,8 +901,8 @@ async def _settled_call(
     monkeypatch: pytest.MonkeyPatch,
     private_root: Path,
     answer: ExternalToolCallResult,
-) -> HandleCompletion:
-    """Connect, list, and call through the driver; return the recorded completion."""
+) -> OperationRecord:
+    """Connect, list, and call through the driver; return the ended Operation."""
 
     server = _AnsweringMCPServer(answer)
     monkeypatch.setattr(
@@ -973,7 +910,7 @@ async def _settled_call(
         "open_external_tool_session",
         lambda _config: _EnteredAsyncContext(server),
     )
-    operations = _RecordedHandleOperations()
+    operations = HandleWorkHost()
     context = _mcp_kernel_context(operations, private_root)
     driver = MCPDriver(implementations=_SESSION_MODULE.implementations())
     connected = await _invoke_mcp(
@@ -986,7 +923,7 @@ async def _settled_call(
         {"server_name": MCP_SERVER_NAME, "session_id": session_id},
         context,
     )
-    await _invoke_mcp(
+    call = await _invoke_mcp(
         driver,
         "mcp.call",
         {
@@ -997,15 +934,14 @@ async def _settled_call(
         },
         context,
     )
-    await operations.wait_for_completions(1)
+    ended = await operations.ended(call["operation_id"])
     await _invoke_mcp(
         driver,
         "mcp.close",
         {"server_name": "release", "session_id": session_id},
         context,
     )
-    (completion,) = operations.completions
-    return completion
+    return ended
 
 
 async def _get_through_the_driver(
@@ -1017,17 +953,17 @@ async def _get_through_the_driver(
 ) -> object:
     """What awaiting an MCPCallHandle returns for one real driver call."""
 
-    completion = await _settled_call(monkeypatch, private_root, answer)
-    assert isinstance(completion, HandleCompletionWithResult)
+    ended = await _settled_call(monkeypatch, private_root, answer)
+    assert ended.result is not None
     context = MagicMock()
     context.sys_call = AsyncMock(
         return_value={
             "kind": "succeeded",
-            "result": completion.result.model_dump(mode="json"),
+            "result": ended.result.model_dump(mode="json"),
         }
     )
     call_handle = MCPCallHandle(
-        operation_id=str(completion.operation_id),
+        operation_id=str(ended.operation_id),
         server_name=MCP_SERVER_NAME,
         session_id="session-1",
         tool_name=MCP_TOOL_NAME,
@@ -1195,30 +1131,53 @@ async def test_a_tool_error_is_raised_not_returned(
         is_error=True,
     )
 
-    completion = await _settled_call(monkeypatch, tmp_path, answer)
+    ended = await _settled_call(monkeypatch, tmp_path, answer)
 
-    assert isinstance(completion, HandleCompletionWithError)
-    assert completion.status is OperationOutcome.FAILED
-    assert completion.error.agent_sentence == (
+    assert ended.outcome is OperationOutcome.FAILED
+    assert ended.error is not None
+    assert ended.error.agent_sentence == (
         f"{MCP_TOOL_NAME} returned an error: Cache Unavailable"
     )
 
 
 @pytest.mark.asyncio
-async def test_a_queued_call_is_recorded_as_started_when_the_session_reaches_it(
+async def test_a_queued_call_runs_when_the_session_reaches_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arranged = await _call_pending_at_crash_time(monkeypatch)
-    assert arranged.operations.started == [OperationId(arranged.occupying_operation_id)]
+    assert arranged.server.tool_calls == [MCP_TOOL_NAME]
 
     arranged.server.release()
-    await arranged.operations.wait_for_completions(2)
-
-    assert arranged.operations.started == [
-        OperationId(arranged.occupying_operation_id),
-        OperationId(arranged.pending_operation_id),
-    ]
-    assert arranged.server.tool_calls == [MCP_TOOL_NAME, MCP_TOOL_NAME]
-    assert {completion.status for completion in arranged.operations.completions} == {
-        OperationOutcome.SUCCEEDED
+    outcomes = {
+        (await arranged.operations.ended(operation_id)).outcome
+        for operation_id in (
+            arranged.occupying_operation_id,
+            arranged.pending_operation_id,
+        )
     }
+
+    assert outcomes == {OperationOutcome.SUCCEEDED}
+    assert arranged.server.tool_calls == [MCP_TOOL_NAME, MCP_TOOL_NAME]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_queued_call_is_never_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arranged = await _call_pending_at_crash_time(monkeypatch)
+
+    assert await arranged.operations.cancel_handle_work(
+        OperationId(arranged.pending_operation_id)
+    )
+    arranged.server.release()
+    sent = await arranged.operations.ended(arranged.occupying_operation_id)
+
+    assert sent.outcome is OperationOutcome.SUCCEEDED
+    # A listing the session answers after both calls: the queue is empty.
+    await _invoke_mcp(
+        arranged.driver,
+        "mcp.list",
+        {"server_name": MCP_SERVER_NAME, "session_id": arranged.session_id},
+        arranged.context,
+    )
+    assert arranged.server.tool_calls == [MCP_TOOL_NAME]

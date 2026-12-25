@@ -132,6 +132,7 @@ from perdura.kernel.context.operation_source import (
     calling_code,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -140,6 +141,7 @@ from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
+    DeliveryId,
     EndpointId,
     MessageId,
     OccurredAt,
@@ -717,14 +719,9 @@ class RunCommunicationOperations:
             else ""
         )
         state = self.context.snapshot()
-        snapshot_delivery = state.delivery
-        deliveries = tuple(
-            record
-            for record in snapshot_delivery.deliveries
-            if record.message_id == posted.message_id
-        )
+        found = sends_of(state.current_operations, posted.message_id)
         delivery_state = _SEND_RECEIPT_DELIVERY_STATE[
-            sent_message_delivery(snapshot_delivery, posted.message_id).state
+            sent_message_delivery(state, posted.message_id).state
         ]
         return {
             "channel_id": str(posted.channel_id),
@@ -745,7 +742,7 @@ class RunCommunicationOperations:
             ),
             "delivery_state": delivery_state,
             "provider_delivery_state": delivery_state,
-            "delivery_id": str(deliveries[0].delivery_id) if deliveries else "",
+            "delivery_id": str(found[0].operation.operation_id) if found else "",
             "provider_message_id": "",
         }
 
@@ -834,7 +831,7 @@ class RunCommunicationOperations:
         if not owns:
             raise PermissionError("Owned Message belongs to another execution")
         self.require_member(ChannelId(channel_id))
-        return sent_message_delivery(snapshot.delivery, message_id)
+        return sent_message_delivery(snapshot, message_id)
 
     def setup_conversations(
         self, account: MessagingAccountPermissionObject
@@ -1032,9 +1029,7 @@ class RunCommunicationOperations:
                 channel_id=owned_channel_id, identity=identity
             ),
         )
-        return sent_message_delivery(
-            self.context.snapshot().delivery, posted.message_id
-        )
+        return sent_message_delivery(self.context.snapshot(), posted.message_id)
 
     async def _ensure_member(
         self,
@@ -1172,20 +1167,16 @@ class RunCommunicationOperations:
                 ),
             ),
         )
-        deliveries = tuple(
-            record
-            for record in self.context.snapshot().delivery.deliveries
-            if record.message_id == message_id
-        )
-        if len(deliveries) != 1:
+        found = sends_of(self.context.snapshot().current_operations, message_id)
+        if len(found) != 1:
             raise RuntimeError(
                 "Run-owned outbound communication requires exactly one durable delivery; "
-                f"message_id={message_id!r} delivery_count={len(deliveries)}"
+                f"message_id={message_id!r} delivery_count={len(found)}"
             )
         return EmailOutboundQueuedReceipt(
             status=EmailOutboundStatus.QUEUED,
             message_id=message_id,
-            delivery_id=deliveries[0].delivery_id,
+            delivery_id=DeliveryId(found[0].operation.operation_id),
         )
 
 

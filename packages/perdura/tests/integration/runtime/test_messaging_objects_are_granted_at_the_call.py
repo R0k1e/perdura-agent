@@ -41,7 +41,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
-    AllPermissionObjects,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
     PermissionLevel,
@@ -53,7 +52,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -376,7 +374,7 @@ def _once_script():
     }
 
 
-async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_lasts(
+async def test_the_account_is_asked_for_and_a_recipient_grant_lasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with (
@@ -387,17 +385,6 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Keep the mailbox.", tmp_path / "materials"
-                )
-                await _rules(
-                    host,
-                    owner,
-                    [
-                        _rule(
-                            AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
-                            "read_write",
-                        )
-                    ],
-                    "object-all-objects",
                 )
                 await _continue(host, owner, "object-kickoff")
                 asked = await _asked(

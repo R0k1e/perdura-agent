@@ -29,8 +29,6 @@ from typing import (
     ClassVar,
     Literal,
     NamedTuple,
-    Protocol,
-    runtime_checkable,
 )
 
 from loguru import logger
@@ -54,11 +52,16 @@ from perdura.abi.execution.expected_failure import (
     build_syscall_error,
     expected_syscall_error,
 )
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    HandleWork,
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
+)
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
-from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationContext,
-    RunOwnedOperationPort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.syscall import (
@@ -66,7 +69,6 @@ from perdura.abi.execution.syscall import (
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.verified_route import (
@@ -146,12 +148,6 @@ from perdura.abi.plugin.security import (
     contains_secret_reference,
     secret_mask,
 )
-from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-    McpCallIdentity,
-)
 from perdura.abi.tool.handle_status import SessionState
 from perdura.abi.tool.resource_closed import ResourceClosed
 from perdura.abi.tool.results import KernelError
@@ -177,15 +173,9 @@ from perdura.plugins.builtin.mcp.sessions import (
     ExternalToolSessionOpener,
 )
 from perdura.plugins.gateway.common.ingress_queue import enqueue_with_policy
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
-)
 from perdura.plugins.tool.private_files import save_bytes_to_private
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from returns.result import Failure
@@ -200,10 +190,6 @@ MCP_CALL_TIMEOUT_SECONDS = 300.0
 
 _MCP_LIST_CEILING = SyscallCeiling.SETTLE
 """One round trip to a server the runtime does not own."""
-
-
-class MCPCallNotFound(KernelError):
-    """MCP call lookup by call_id returned no pending call."""
 
 
 class MCPSessionClosed(ResourceClosed):
@@ -364,16 +350,31 @@ class _MCPRequestOperation(StrEnum):
     CLOSE = "close"
 
 
+class MCPToolCall:
+    """One call in its session's queue, and whether it has left it."""
+
+    def __init__(
+        self,
+        tool_name: str,
+        arguments: JsonObject,
+        private_root: Path,
+        depart: EffectDeparture,
+    ) -> None:
+        self.tool_name = tool_name
+        self.arguments = arguments
+        self.private_root = private_root
+        # Commits that the call leaves the queue, right before it is sent.
+        self.depart = depart
+        self.sent = False
+
+
 class _MCPRequest(NamedTuple):
     op: _MCPRequestOperation
-    payload: dict[str, Any]
+    call: MCPToolCall | None
     future: asyncio.Future[Any]
     # When the session stops waiting for the server's answer to this request.
     deadline: LocalDeadline
     authorize: Callable[[], Awaitable[None]] | None = None
-    # Awaited by the worker once it has taken a call off the queue and is about
-    # to send it; the Operation is recorded as executing only from here.
-    dispatch: Callable[[], Awaitable[None]] | None = None
 
 
 def _list_deadline() -> LocalDeadline:
@@ -906,23 +907,6 @@ def _type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _required_nonempty_str(
-    args: dict[str, Any],
-    key: str,
-    *,
-    context: str,
-) -> str:
-    value = args.get(key)
-    if not isinstance(value, str):
-        raise TypeError(
-            f"{context} {key} must be a non-empty str, got {_type_name(value)}"
-        )
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{context} {key} must be a non-empty str")
-    return normalized
-
-
 async def _mcp_session_worker(
     *,
     config: ExternalToolRuntimeConfig,
@@ -1005,29 +989,24 @@ async def _mcp_session_worker(
             try:
                 if request.authorize is not None:
                     await request.authorize()
-                if request.dispatch is not None:
-                    await request.dispatch()
+                if request.future.cancelled():
+                    continue
                 if request.op is _MCPRequestOperation.LIST:
                     async with asyncio.timeout_at(request.deadline.monotonic_at):
                         tools = await until_revoked(session.list_tools())
                     request.future.set_result(tools)
-                elif request.op is _MCPRequestOperation.CALL:
+                elif (call := request.call) is not None:
+                    await call.depart()
+                    if request.future.cancelled():
+                        continue
+                    call.sent = True
                     async with asyncio.timeout_at(request.deadline.monotonic_at):
                         result = await until_revoked(
-                            session.call_tool(
-                                str(request.payload["tool_name"]),
-                                dict(request.payload["arguments"]),
-                            )
-                        )
-                    private_root = request.payload["private_root"]
-                    if not isinstance(private_root, Path):
-                        raise TypeError(
-                            "[mcp] call request missing a private_root Path; "
-                            f"actual_type={type(private_root).__name__}"
+                            session.call_tool(call.tool_name, dict(call.arguments))
                         )
                     payload = _normalize_call_result_payload(
                         result,
-                        private_root=private_root,
+                        private_root=call.private_root,
                         server_name=config.name,
                     )
                     if result.is_error:
@@ -1043,7 +1022,7 @@ async def _mcp_session_worker(
                                     )
                         raise MCPToolReturnedError(
                             f"MCP tool error: {blocks}",
-                            tool_name=str(request.payload["tool_name"]),
+                            tool_name=call.tool_name,
                             payload=blocks,
                         )
                     request.future.set_result(payload)
@@ -1101,37 +1080,6 @@ def _is_remote_mcp(config: ExternalToolRuntimeConfig) -> bool:
     )
 
 
-@runtime_checkable
-class MCPSessionIdentity(FDResource, Protocol):
-    """Structural contract for resources returned by `MCPDriver.open`.
-
-    The kernel-op layer above the `open`/`read`/`write`/`close` seam needs
-    only the durable session identity; behavior tests substitute the seam
-    with fixture resources, so the layer must not demand the concrete
-    `MCPSessionResource`.
-    """
-
-    @property
-    def session_id(self) -> MCPSessionId: ...
-
-
-def _require_mcp_session_resource(
-    session: MCPSessionIdentity, *, context: str
-) -> MCPSessionResource:
-    """Narrow a session resource to the stdio-backed implementation.
-
-    The concrete resource owns the transport-independent queue and session
-    lifecycle; the seam above it stays structural so tests can substitute
-    fixture resources.
-    """
-    if not isinstance(session, MCPSessionResource):
-        raise TypeError(
-            f"{context}: expected MCPSessionResource, got "
-            f"resource_type={getattr(session, 'resource_type', None)!r}"
-        )
-    return session
-
-
 class MCPSessionResource(FDResource):
     """One open MCP server connection, held in the driver _sessions registry."""
 
@@ -1160,7 +1108,6 @@ class MCPSessionResource(FDResource):
         self.shared_resource_identity = shared_resource_identity
         self._on_close = on_close
         self._closed = False
-        self._pending_calls: dict[str, asyncio.Future[Any]] = {}
         self._queue_config = queue_config
 
     @property
@@ -1250,7 +1197,6 @@ class MCPSessionResource(FDResource):
     ) -> list[dict[str, Any]]:
         result = await self._request(
             _MCPRequestOperation.LIST,
-            {},
             deadline=_list_deadline(),
             authorize=authorize,
         )
@@ -1271,15 +1217,21 @@ class MCPSessionResource(FDResource):
 
     async def start_tool_call(
         self,
-        tool_name: str,
-        arguments: dict[str, Any],
-        ctx: StepKernelCtx,
+        call: MCPToolCall,
         *,
-        private_root: Path,
         deadline: LocalDeadline,
         authorize: Callable[[], Awaitable[None]] | None = None,
-        dispatch: Callable[[str], Awaitable[None]] | None = None,
-    ) -> str:
+    ) -> asyncio.Future[Any]:
+        """Queue one call; the worker proves its authority again before it sends."""
+
+        self._require_running()
+        if authorize is not None:
+            await authorize()
+        return await self._enqueue(
+            _MCPRequestOperation.CALL, call, deadline=deadline, authorize=authorize
+        )
+
+    def _require_running(self) -> None:
         if self._closed:
             raise MCPSessionClosed(f"MCP session {self.server_name!r} is closed")
         if self._worker_task.done():
@@ -1292,67 +1244,35 @@ class MCPSessionResource(FDResource):
             raise MCPSessionNotRunning(
                 f"MCP session {self.server_name!r} is not running"
             ) from exc
-        if authorize is not None:
-            await authorize()
-        call_id = uuid.uuid4().hex
-        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        self._pending_calls[call_id] = future
-        await enqueue_with_policy(
-            self._queue,
-            _MCPRequest(
-                _MCPRequestOperation.CALL,
-                {
-                    "tool_name": tool_name,
-                    "arguments": arguments,
-                    "call_id": call_id,
-                    "private_root": private_root,
-                },
-                future,
-                deadline,
-                authorize,
-                None if dispatch is None else partial(dispatch, call_id),
-            ),
-            policy=self._queue_config.backpressure_policy,
-            adapter=f"mcp:{self.server_name}",
-        )
-        return call_id
-
-    def tool_call_future(self, call_id: str) -> asyncio.Future[Any]:
-        future = self._pending_calls.get(call_id)
-        if future is None:
-            raise MCPCallNotFound(
-                f"MCP session {self.server_name!r} has no pending call {call_id!r}"
-            )
-        return future
 
     async def _request(
         self,
         op: _MCPRequestOperation,
-        payload: dict[str, Any],
         *,
         deadline: LocalDeadline,
         authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> object:
-        if self._closed:
-            raise MCPSessionClosed(f"MCP session {self.server_name!r} is closed")
-        if self._worker_task.done():
-            if self._worker_task.cancelled():
-                raise MCPSessionNotRunning(
-                    f"MCP session {self.server_name!r} was cancelled"
-                )
-            self.raise_background_refusal()
-            exc = self._worker_task.exception()
-            raise MCPSessionNotRunning(
-                f"MCP session {self.server_name!r} is not running"
-            ) from exc
+        self._require_running()
+        return await (
+            await self._enqueue(op, None, deadline=deadline, authorize=authorize)
+        )
+
+    async def _enqueue(
+        self,
+        op: _MCPRequestOperation,
+        call: MCPToolCall | None,
+        *,
+        deadline: LocalDeadline,
+        authorize: Callable[[], Awaitable[None]] | None,
+    ) -> asyncio.Future[Any]:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         await enqueue_with_policy(
             self._queue,
-            _MCPRequest(op, payload, future, deadline, authorize),
+            _MCPRequest(op, call, future, deadline, authorize),
             policy=self._queue_config.backpressure_policy,
             adapter=f"mcp:{self.server_name}",
         )
-        return await future
+        return future
 
     async def close(self) -> None:
         if self._closed:
@@ -1367,7 +1287,7 @@ class MCPSessionResource(FDResource):
                 await self._queue.put(
                     _MCPRequest(
                         _MCPRequestOperation.CLOSE,
-                        {},
+                        None,
                         close_future,
                         LocalDeadline.idle_only(),
                     )
@@ -1429,8 +1349,7 @@ class PreparedMCPSession(BaseModel):
     server_name: str = Field(min_length=1)
     session_id: MCPSessionId
     target: McpServerPermissionObject
-    connection: PreparedMCPConnection | None = None
-    acquisition: PreparedMCPConnection | None = None
+    acquisition: PreparedMCPConnection
 
 
 class PreparedMCPCall(BaseModel):
@@ -1465,7 +1384,6 @@ class MCPDriver(ResourceDriver):
         self._session_acquisitions: dict[MCPSessionId, PreparedMCPConnection] = {}
         self._queue_config = queue_config
         self._host_cli_executor = host_cli_executor
-        self._completions = HandleCompletionTasks()
 
     async def _run_secret_bindings(
         self, ctx: StepKernelCtx
@@ -1566,7 +1484,7 @@ class MCPDriver(ResourceDriver):
             ),
             kernel_op(
                 "mcp.call",
-                cls.mcp_call,
+                cls.prepare_call,
                 prepare=KernelPreparationBinding(cls.prepare_call, owner_type=cls),
                 module=MCP_TOOL_MODULE,
                 ceiling=SyscallCeiling.LOCAL,
@@ -1826,13 +1744,13 @@ class MCPDriver(ResourceDriver):
             ctx,
         )
         requirements = self._session_requirements(session, PermissionLevel.READ_WRITE)
-        return PreparedEffect(
-            provider_input=PreparedMCPCall(
-                session=session,
-                tool=request.tool,
-                arguments=request.arguments,
-            ),
-            _execute=self.mcp_call,
+        call = PreparedMCPCall(
+            session=session, tool=request.tool, arguments=request.arguments
+        )
+        return PreparedHandleWork(
+            provider_input=call,
+            queue=partial(self._queue_call, call, requirements),
+            timeout_seconds=MCP_CALL_TIMEOUT_SECONDS,
             requirements=requirements,
             ownership=self._ownership(requirements, ctx),
         )
@@ -1867,14 +1785,9 @@ class MCPDriver(ResourceDriver):
     def _session_requirements(
         intent: PreparedMCPSession, level: PermissionLevel
     ) -> tuple[PermissionRequirement, ...]:
-        if intent.connection is not None:
-            return MCPDriver._connection_requirements(intent.connection)
-        acquisition = intent.acquisition
-        if acquisition is None:
-            raise PermissionError("Held MCP session has no frozen acquisition proof")
         return (
             PermissionRequirement(object=intent.target, level=level),
-            *MCPDriver._credential_requirements(acquisition),
+            *MCPDriver._credential_requirements(intent.acquisition),
         )
 
     async def _prepare_session(
@@ -1900,24 +1813,12 @@ class MCPDriver(ResourceDriver):
         self._held_prepared_resource(intent, ctx)
         return intent
 
-    async def _prepared_resource(
-        self, intent: PreparedMCPSession, ctx: StepKernelCtx
-    ) -> MCPSessionResource:
-        if intent.connection is not None:
-            return await self._open_prepared(
-                intent.connection,
-                ctx,
-                await self._grant_connection(intent.connection, ctx),
-            )
-        return self._held_prepared_resource(intent, ctx)
-
     def _held_prepared_resource(
         self, intent: PreparedMCPSession, ctx: StepKernelCtx
     ) -> MCPSessionResource:
         resource = self._grant_session(intent.session_id, ctx)
         if (
             self._session_targets.get(intent.session_id) != intent.target
-            or intent.acquisition is None
             or self._session_acquisitions.get(intent.session_id) != intent.acquisition
             or resource.server_name != intent.server_name
         ):
@@ -1982,9 +1883,7 @@ class MCPDriver(ResourceDriver):
         async def authorize() -> None:
             def require_resource() -> None:
                 resource.raise_background_refusal()
-                acquisition = intent.connection or intent.acquisition
-                if acquisition is not None:
-                    acquisition = self._acquisition(acquisition)
+                acquisition = self._acquisition(intent.acquisition)
                 self._grant_session(resource.session_id, ctx)
                 if (
                     self._sessions.get(resource.session_id) is not resource
@@ -2358,7 +2257,7 @@ class MCPDriver(ResourceDriver):
     ) -> JsonValue:
         requirements = self._session_requirements(intent, PermissionLevel.READ)
         await self._admitted_or_granted(requirements, ctx)
-        resource = await self._prepared_resource(intent, ctx)
+        resource = self._held_prepared_resource(intent, ctx)
         authorize = self._session_authorizer(intent, resource, ctx, requirements)
         return resource.secret_mask.json(
             validate_json_value(
@@ -2367,122 +2266,60 @@ class MCPDriver(ResourceDriver):
             )
         )
 
-    async def mcp_call(self, intent: PreparedMCPCall, ctx: StepKernelCtx) -> JsonObject:
-        requirements = self._session_requirements(
-            intent.session, PermissionLevel.READ_WRITE
-        )
+    async def _queue_call(
+        self,
+        intent: PreparedMCPCall,
+        requirements: tuple[PermissionRequirement, ...],
+        ctx: StepKernelCtx,
+        depart: EffectDeparture,
+    ) -> HandleWork:
         await self._admitted_or_granted(requirements, ctx)
-        session_id = intent.session.session_id
-        server_name = intent.session.server_name
-        tool_name = intent.tool
         filled = filled_arguments()
-        arguments = (
-            intent.arguments
+        call = MCPToolCall(
+            tool_name=intent.tool,
+            arguments=intent.arguments
             if filled is None
             else validate_json_object_projection(
                 filled["arguments"], location="mcp.call filled arguments"
-            )
+            ),
+            private_root=ctx.private_root,
+            depart=depart,
         )
-        resource = await self._prepared_resource(intent.session, ctx)
-        authorize = self._session_authorizer(
-            intent.session, resource, ctx, requirements
+        resource = self._held_prepared_resource(intent.session, ctx)
+        mask = secret_mask(
+            (*resource.credentials, *boundary_credentials()),
+            derived=resource.derived_credentials,
         )
-        credentials = (*resource.credentials, *boundary_credentials())
-        private_root = ctx.private_root
-        deadline = LocalDeadline(
-            asyncio.get_running_loop().time() + MCP_CALL_TIMEOUT_SECONDS
-        )
-        operations = require_run_owned_operations(ctx)
-        # The call is queued behind the session worker. Its Operation stays
-        # pre-effect until the worker takes it off the queue: a restart before
-        # that point reads a call that was never sent, not an unknown outcome.
-        recorded: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        sent = False
-
-        async def dispatch(dispatched_call_id: str) -> None:
-            nonlocal sent
-            await recorded
-            await operations.record_handle_operation_started(
-                OperationId(f"handle:mcp:{ctx.context_id}:{dispatched_call_id}")
-            )
-            sent = True
-
-        result = await self.write(
-            resource,
-            {
-                "tool": tool_name,
-                "arguments": arguments,
-                "private_root": private_root,
-                "deadline": deadline,
-                "dispatch": dispatch,
-            },
-            ctx,
-            authorize=authorize,
-        )
-        if not isinstance(result, dict):
-            raise RuntimeError("MCPDriver.mcp_call: expected dict result")
-        call_id = str(result.get("call_id") or "")
-        operation_id = OperationId(f"handle:mcp:{ctx.context_id}:{call_id}")
-        identity = McpCallIdentity(
-            call_id=call_id,
-            session_id=str(session_id),
-            server_name=server_name,
-            tool_name=tool_name,
-        )
-        try:
-            await operations.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="mcp.call",
-                    timeout_seconds=MCP_CALL_TIMEOUT_SECONDS,
-                    defer_start=True,
-                )
-            )
-        except BaseException as error:
-            # Nothing was recorded, so the queued request must never be sent.
-            recorded.set_exception(error)
-            recorded.exception()
-            raise
-        recorded.set_result(None)
-        live_resource = _require_mcp_session_resource(
-            resource,
-            context="MCPDriver.mcp_call",
-        )
-        owning_context_id = ContextId(str(ctx.context_id))
-        self._completions.register_context_work(
-            operation_id,
-            run_id=ctx.run_id,
-            context_id=owning_context_id,
-            close=partial(
-                self._cancel_live_call,
-                live_resource.tool_call_future(call_id),
+        call_id = handle_token(ctx.operation_id)
+        label = call_label(call.tool_name, mask.json(call.arguments)) or call.tool_name
+        answered = await resource.start_tool_call(
+            call,
+            deadline=LocalDeadline(
+                asyncio.get_running_loop().time() + MCP_CALL_TIMEOUT_SECONDS
+            ),
+            authorize=self._session_authorizer(
+                intent.session, resource, ctx, requirements
             ),
         )
-        live_resource.tool_call_future(call_id).add_done_callback(
-            lambda future: self._schedule_call_completion(
-                future,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                context_id=owning_context_id,
-                credentials=credentials,
-                derived_credentials=live_resource.derived_credentials,
-                was_sent=lambda: sent,
-                call=call_label(
-                    tool_name,
-                    secret_mask(
-                        credentials, derived=live_resource.derived_credentials
-                    ).json(arguments),
-                ),
-            )
+        stopped = partial(_stopped_call, call, call_id=call_id, label=label)
+
+        async def run() -> JsonValue:
+            # Cancelling this wait cancels the request: one still in the queue
+            # is then never sent, and the answer to a sent one is not kept.
+            try:
+                return _mask_mcp_call_result(await answered, mask)
+            except TimeoutError:
+                raise
+            except Exception as error:
+                raise _failed_call(
+                    call, error, call_id=call_id, label=label, mask=mask
+                ) from None
+
+        return HandleWork(
+            handle={"call_id": call_id, "tool": call.tool_name},
+            run=run,
+            stopped=stopped,
         )
-        return {
-            "call_id": call_id,
-            "tool": tool_name,
-            "operation_id": str(operation_id),
-        }
 
     async def mcp_close(
         self, intent: MCPSessionRequest, ctx: StepKernelCtx
@@ -2499,190 +2336,28 @@ class MCPDriver(ResourceDriver):
         )
         return {"ok": True, "closed": True, "session_id": session_id}
 
-    @staticmethod
-    async def _cancel_live_call(future: asyncio.Future[object]) -> None:
-        """Stop one in-flight tool call.
-
-        The pending call's future is the whole of it: cancelling it is what
-        `mcp_call_cancel` already does, and the session's own dispatch stops
-        waiting on a cancelled call.
-        """
-
-        if not future.done():
-            future.cancel()
-
     async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
+        """A Context opens no session until its code connects one."""
 
     async def release_context(self, context_id: ContextId) -> None:
-        try:
-            await self._completions.release_context(context_id)
-        finally:
-            for session_id, owner in tuple(self._session_owners.items()):
-                if owner == context_id:
-                    resource = self._sessions.get(session_id)
-                    if resource is not None:
-                        await resource.close()
+        for session_id, owner in tuple(self._session_owners.items()):
+            if owner == context_id and session_id in self._sessions:
+                await self._sessions[session_id].close()
 
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
         for resource in tuple(self._sessions.values()):
             await resource.close()
         self._sessions.clear()
         self._session_owners.clear()
 
-    def _schedule_call_completion(
-        self,
-        future: asyncio.Future[Any],
-        *,
-        run_id: RunId | None,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: McpCallIdentity,
-        context_id: ContextId,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
-        was_sent: Callable[[], bool] = lambda: True,
-        call: str | None = None,
-    ) -> None:
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete_call_operation(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                credentials=credentials,
-                derived_credentials=derived_credentials,
-                was_sent=was_sent,
-                call=call,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations, identity=identity, operation="mcp.call"
-            ),
-        )
-
-    @staticmethod
-    async def _complete_call_operation(
-        future: asyncio.Future[Any],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: McpCallIdentity,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
-        was_sent: Callable[[], bool] = lambda: True,
-        call: str | None = None,
-    ) -> None:
-        mask = secret_mask(credentials, derived=derived_credentials)
-        label = call or call_label(identity.tool_name) or identity.tool_name
-        try:
-            result = await await_operation_outcome(future)
-        except HandleOperationCancelled:
-            error = SyscallError(
-                category=SyscallErrorCategory.EXTERNAL,
-                code=SyscallErrorCode("mcp_call_cancelled"),
-                developer=DeveloperDiagnostic(
-                    summary=f"MCP call {identity.call_id!r} was cancelled"
-                ),
-                agent_sentence=call_outcome_sentence(
-                    label,
-                    CallOutcome.CANCELLED,
-                    "it was cancelled after it was sent" if was_sent() else None,
-                ),
-                details={"call_id": identity.call_id},
-            )
-            status = OperationOutcome.CANCELLED
-        except TimeoutError:
-            error = SyscallError(
-                category=SyscallErrorCategory.TIMEOUT,
-                code=SyscallErrorCode("mcp_call_timed_out"),
-                developer=DeveloperDiagnostic(
-                    summary=f"MCP call {identity.call_id!r} ran out of time"
-                ),
-                agent_sentence=(
-                    call_outcome_sentence(
-                        label,
-                        CallOutcome.OUTCOME_UNKNOWN,
-                        "it ran out of time after it was sent",
-                    )
-                    if was_sent()
-                    else call_outcome_sentence(
-                        label, CallOutcome.NOT_STARTED, "it ran out of time"
-                    )
-                ),
-                details={"call_id": identity.call_id},
-            )
-            status = OperationOutcome.TIMED_OUT
-        except Exception as exception:
-            safe_exception = _masked_mcp_exception(exception, mask)
-            unknown = isinstance(exception, MCPSessionClosed) and was_sent()
-            summary = mask.text(
-                f"MCP call {identity.call_id!r} failed: "
-                f"{type(exception).__name__}: {exception}"
-            )
-            details: JsonObject = {"exception_type": type(exception).__name__}
-            if unknown:
-                # The closed-session text says no call ran, but the request was
-                # sent: the recorded outcome and the sentence agree.
-                error = expected_syscall_error(
-                    call_outcome_sentence(
-                        label,
-                        CallOutcome.OUTCOME_UNKNOWN,
-                        "its session closed after it was sent and no result "
-                        "was recorded",
-                    ),
-                    category=SyscallErrorCategory.EXTERNAL,
-                    code=SyscallErrorCode("mcp_call_failed"),
-                    summary=summary,
-                    details=details,
-                )
-            else:
-                error = build_syscall_error(
-                    safe_exception,
-                    category=SyscallErrorCategory.EXTERNAL,
-                    code=SyscallErrorCode("mcp_call_failed"),
-                    summary=summary,
-                    agent_sentence=call_failure_sentence(
-                        label, str(safe_exception), failure_clause(safe_exception)
-                    ),
-                    details=details,
-                )
-            status = (
-                OperationOutcome.OUTCOME_UNKNOWN if unknown else OperationOutcome.FAILED
-            )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="mcp.call",
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=_mask_mcp_call_result(result, mask)),
-                )
-            )
-            return
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation="mcp.call",
-                status=status,
-                error=error,
-            )
-        )
-
     async def read(
         self,
-        session: MCPSessionIdentity,
+        resource: MCPSessionResource,
         args: dict[str, Any],
         ctx: StepKernelCtx,
         *,
         authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> list[dict[str, object]]:
-        resource = _require_mcp_session_resource(session, context="MCPDriver.read")
         tools = await resource.list_tools(authorize=authorize)
         normalized: list[dict[str, object]] = []
         for tool in tools:
@@ -2691,54 +2366,83 @@ class MCPDriver(ResourceDriver):
             normalized.append(_project_listed_tool(tool))
         return normalized
 
-    async def write(
-        self,
-        session: MCPSessionIdentity,
-        args: dict[str, Any],
-        ctx: StepKernelCtx,
-        *,
-        authorize: Callable[[], Awaitable[None]] | None = None,
-    ) -> object:
-        """Start one MCP tool call. This is the driver's only write mode.
 
-        The terminal result is read back through the async Operation
-        mechanism (``operation.result.read``, `mcp_call`), not through a
-        second write mode: an unresolved call has no separate poll path here.
-        """
-        resource = _require_mcp_session_resource(session, context="MCPDriver.write")
-        tool = _required_nonempty_str(args, "tool", context="MCPDriver.write")
-        arguments: dict[str, Any] = args.get("arguments") or {}
-        private_root = args.get("private_root")
-        if not isinstance(private_root, Path):
-            raise TypeError(
-                "MCPDriver.write: call requires a private_root Path; "
-                f"got {type(private_root).__name__}"
-            )
-        deadline = args.get("deadline")
-        if not isinstance(deadline, LocalDeadline):
-            raise TypeError(
-                "MCPDriver.write: call requires a LocalDeadline; "
-                f"got {type(deadline).__name__}"
-            )
-        try:
-            call_id = await resource.start_tool_call(
-                tool,
-                arguments,
-                ctx,
-                private_root=private_root,
-                deadline=deadline,
-                authorize=authorize,
-                dispatch=args.get("dispatch"),
-            )
-            return {"call_id": call_id}
-        except Exception as exc:
-            logger.warning(
-                f"[mcp] tool call start failed name={resource.server_name!r} tool={tool!r}: {type(exc).__name__}: {exc}"
-            )
-            raise
+def _stopped_call(
+    call: MCPToolCall, outcome: OperationOutcome, *, call_id: str, label: str
+) -> SyscallError:
+    """What a call that was cancelled or ran out of time tells the Agent."""
 
-    async def close(self, session: MCPSessionIdentity, ctx: StepKernelCtx) -> None:
-        resource = _require_mcp_session_resource(session, context="MCPDriver.close")
-        await self._release_shared_session(
-            context_id=ctx.context_id, session_id=resource.session_id
+    if outcome is OperationOutcome.CANCELLED:
+        category, code = SyscallErrorCategory.EXTERNAL, "mcp_call_cancelled"
+        summary = f"MCP call {call_id!r} was cancelled"
+        sentence = call_outcome_sentence(
+            label,
+            CallOutcome.CANCELLED,
+            "it was cancelled after it was sent" if call.sent else None,
         )
+    else:
+        category, code = SyscallErrorCategory.TIMEOUT, "mcp_call_timed_out"
+        summary = f"MCP call {call_id!r} ran out of time"
+        sentence = (
+            call_outcome_sentence(
+                label,
+                CallOutcome.OUTCOME_UNKNOWN,
+                "it ran out of time after it was sent",
+            )
+            if call.sent
+            else call_outcome_sentence(
+                label, CallOutcome.NOT_STARTED, "it ran out of time"
+            )
+        )
+    return SyscallError(
+        category=category,
+        code=SyscallErrorCode(code),
+        developer=DeveloperDiagnostic(summary=summary),
+        agent_sentence=sentence,
+        details={"call_id": call_id},
+    )
+
+
+def _failed_call(
+    call: MCPToolCall,
+    error: Exception,
+    *,
+    call_id: str,
+    label: str,
+    mask: SecretMask,
+) -> HandleWorkFailed:
+    """What went wrong with a call, or that nobody can know what it did."""
+
+    code = SyscallErrorCode("mcp_call_failed")
+    summary = mask.text(f"MCP call {call_id!r} failed: {type(error).__name__}: {error}")
+    details: JsonObject = {"exception_type": type(error).__name__}
+    if isinstance(error, MCPSessionClosed) and call.sent:
+        # The closed-session text says no call ran, but the request was sent:
+        # the recorded outcome and the sentence agree.
+        return HandleWorkFailed(
+            expected_syscall_error(
+                call_outcome_sentence(
+                    label,
+                    CallOutcome.OUTCOME_UNKNOWN,
+                    "its session closed after it was sent and no result was recorded",
+                ),
+                category=SyscallErrorCategory.EXTERNAL,
+                code=code,
+                summary=summary,
+                details=details,
+            ),
+            outcome=OperationOutcome.OUTCOME_UNKNOWN,
+        )
+    safe = _masked_mcp_exception(error, mask)
+    return HandleWorkFailed(
+        build_syscall_error(
+            safe,
+            category=SyscallErrorCategory.EXTERNAL,
+            code=code,
+            summary=summary,
+            agent_sentence=call_failure_sentence(
+                label, str(safe), failure_clause(safe)
+            ),
+            details=details,
+        )
+    )

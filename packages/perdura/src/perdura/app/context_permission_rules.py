@@ -1,14 +1,57 @@
 """Materialize operator drafts into canonical Context-owned permission rules."""
 
 from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
+    ExecutionEnvironmentPermissionObject,
+    FilesystemPermissionObject,
+    NetworkEndpointPermissionObject,
     ObjectPermissionRule,
     PermissionConfiguration,
+    PermissionLevel,
+    PermissionObject,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
+    PluginBindingPermissionObject,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import CommandId, ContextId
+
+# What the sandbox mode, the approval policy and always-allow decide.
+_SANDBOX_OBJECTS = {
+    FilesystemPermissionObject: ("a file", "the path"),
+    NetworkEndpointPermissionObject: ("a network address", "the address"),
+    PluginBindingPermissionObject: ("a change to a Plugin", "the Plugin"),
+    ExecutionEnvironmentPermissionObject: ("a command", "the command"),
+}
+
+
+def rule_can_name(target: PermissionObject) -> bool:
+    """Whether any rule of this object decides something."""
+
+    return type(target) not in _SANDBOX_OBJECTS
+
+
+def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
+    """Why a rule of this edit would decide nothing, and what does instead."""
+
+    for item in draft.rules:
+        sandboxed = _SANDBOX_OBJECTS.get(type(item.object))
+        if sandboxed is not None:
+            named, entry = sandboxed
+            return (
+                f"A rule cannot block or allow {named}. "
+                f"Set the sandbox mode, or remove {entry} from always-allow."
+            )
+        if (
+            isinstance(item.object, AllPermissionObjects)
+            and item.level is not PermissionLevel.NONE
+        ):
+            return (
+                "A rule cannot allow everything. "
+                "Allow each account or conversation itself, or set the sandbox mode."
+            )
+    return None
 
 
 def materialize_permission_rules(

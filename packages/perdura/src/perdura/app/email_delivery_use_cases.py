@@ -30,7 +30,7 @@ from perdura.abi.plugin.secret_materialization import SecretMaterializationReque
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_certificates import EmailCertificateSourcePort
 from perdura.app.gateway_session_use_cases import BackendGatewayCommandAccess
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.app.secret_materialization import (
     authorize_current_secrets,
     materialize_current_secrets,
@@ -58,7 +58,7 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> MaterializedEmailTransport:
         async with self._admission(
             native_delivery=native_delivery,
@@ -76,7 +76,7 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> None:
         async with self._admission(
             native_delivery=native_delivery,
@@ -95,7 +95,7 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> AsyncIterator[
         tuple[
             PreparedEmailTransport, Callable[[], Awaitable[MaterializedEmailTransport]]
@@ -120,10 +120,10 @@ class EmailDeliveryUseCases:
                     configurations.current_lineage(route.execution.context_id)
                 )
             else:
-                record, lineage = await files.enter_async_context(
+                lineage = await files.enter_async_context(
                     configurations.current_delivery(native_delivery)
                 )
-                target = record.provider_target
+                target = native_delivery.provider_target
                 if (
                     native_delivery.context_id != route.execution.context_id
                     or not isinstance(target, EmailDeliveryTarget)

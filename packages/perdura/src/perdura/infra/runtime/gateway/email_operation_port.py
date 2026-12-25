@@ -49,7 +49,7 @@ from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import SecretMask, SecretMaskedError, secret_mask
 from perdura.abi.plugin.upstream_error import upstream_error_text
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.app.source_supervision import (
     SourceFailureRuntime,
     state_source_failure,
@@ -235,7 +235,7 @@ class EmailDeliveryTransportResolver(Protocol):
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> MaterializedEmailTransport: ...
 
     async def authorize(
@@ -245,7 +245,7 @@ class EmailDeliveryTransportResolver(Protocol):
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> None: ...
 
 
@@ -762,7 +762,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
         attachments: tuple[ResolvedMessageAttachment, ...],
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> EmailSendConfirmation:
         if self._delivery_configuration is None or self._stopped:
             raise RuntimeError("Email delivery configuration is unavailable")

@@ -48,7 +48,7 @@ from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     RETIRED_SCHEDULE_PURPOSES,
-    is_retired_fact,
+    is_retired_wait_or_action,
     without_retired_boundary,
 )
 from perdura.primitive.identities import SchemaVersion
@@ -444,7 +444,7 @@ def _retired_inputs(
         (RetiredPartition.RUN_INBOX_FRAME.value,),
     ):
         frame = json.loads(unpack_record_payload(payload_json))
-        if is_retired_fact(frame["meta"]["name"], frame["payload"]):
+        if is_retired_wait_or_action(frame["meta"]["name"], frame["payload"]):
             retired.add(frame["message_id"])
         elif frame["payload"].get("spawn_notice") is not None:
             spawned.add(frame["message_id"])
@@ -469,7 +469,7 @@ def _inbox_frame(record: _Payload) -> _Payload | None:
         and isinstance(version, int)
     ):
         return record
-    if is_retired_fact(name, payload):
+    if is_retired_wait_or_action(name, payload):
         return None
     chain = CONTEXT_MESSAGE_MIGRATIONS.get(parse_message_name(name))
     if chain is None or version == chain.current:

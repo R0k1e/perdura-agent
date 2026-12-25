@@ -16,7 +16,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.inbox.wake_table import InboxInputKind
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from pydantic import JsonValue
@@ -35,8 +34,6 @@ def logged_input_kind(name: MessageName, body: Mapping[str, JsonValue]) -> str:
         ).value
     if name in {CODE_RUN_STILL_RUNNING, _IDLE_REMINDED}:
         return InboxInputKind.PROGRESS_REMINDER.value
-    if name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        return InboxInputKind.DELIVERY_SETTLED.value
     if name in CALL_END_MESSAGE_NAMES:
         return InboxInputKind.UNAWAITED_RESULT.value
     if name == INFERENCE_CONTEXT_FULL:
