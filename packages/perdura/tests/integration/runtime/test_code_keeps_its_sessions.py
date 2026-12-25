@@ -7,6 +7,7 @@ real code on a real Host.
 
 import json
 import os
+import sys
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -45,6 +46,13 @@ from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.infra.runtime.sandbox.task_namespace_entry import (
+    ORDINARY_UID,
+    NamespaceCredential,
+)
+from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
+    shell_execution_credential,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -73,6 +81,22 @@ def _write_outside(path: str) -> str:
     command = f"echo command-$(echo started)-as-$(id -u); echo x > {path}"
     asked = f"await shell.sudo(['/bin/sh', '-c', {command!r}], 'Write a file')"
     return f"({asked})['stdout']"
+
+
+def _runs_as(sandbox: str) -> int:
+    """The user id a `shell.sudo` command reads for itself under `sandbox`.
+
+    It is the Host's account, which a Linux sandbox of a Host that is not root
+    numbers `ORDINARY_UID` inside its user namespace.
+    """
+
+    if (
+        sys.platform == "linux"
+        and sandbox != "full-access"
+        and shell_execution_credential(persistent=False) is NamespaceCredential.ORDINARY
+    ):
+        return ORDINARY_UID
+    return os.getuid()
 
 
 @dataclass(frozen=True)
@@ -459,7 +483,7 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 "the command to end",
             )
             # The card is answered once; whether the sandbox let the command
-            # write or not, it ran once and as the Host's own account.
+            # write or not, it ran once, as the sandbox of that moment runs it.
             assert _asking(ended) == {}
             commands = [
                 operation.model_dump_json()
@@ -473,7 +497,7 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 for item in (*ended.operations.operations, *ended.code_runs.settled)
             )
             assert len(commands) == 1, told
-            started = f"command-started-as-{os.getuid()}" in commands[0]
+            started = f"command-started-as-{_runs_as(after)}" in commands[0]
             assert started, told
             assert written.exists() is (after == "full-access"), told
 

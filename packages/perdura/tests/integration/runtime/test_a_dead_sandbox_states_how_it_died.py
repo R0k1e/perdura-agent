@@ -252,11 +252,16 @@ async def test_code_after_a_death_never_reaches_the_dead_process(
         tmp_path / "instance",
         monkeypatch,
         (
-            execute_python_turn("Binding a value.", "import os\nkept = os.getpid()"),
+            # A process leaves its mark in its own memory. Process ids cannot tell
+            # two apart: a Linux sandbox numbers each fresh one the same.
+            execute_python_turn(
+                "Binding a value.", "import sys\nkept = 1\nsys.perdura_probe = kept"
+            ),
             _dies_by("SIGKILL"),
             execute_python_turn(
                 "Reading the committed value in a fresh process.",
-                "import os\nkept != os.getpid()  # perdura-test: report returned",
+                "import sys\nkept == 1 and not hasattr(sys, 'perdura_probe')"
+                "  # perdura-test: report returned",
             ),
         ),
         task="continue in a fresh process",

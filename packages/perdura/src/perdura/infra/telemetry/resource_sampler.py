@@ -144,8 +144,13 @@ def _store_bytes(database: Path | str) -> int:
 
 def _record_count(database: Path) -> int | None:
     try:
+        # One statement on a connection that closes at once: no statement cache
+        # to build, and SQLite resolves the path's links itself.
         connection = sqlite3.connect(
-            f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0.1
+            f"{database.absolute().as_uri()}?mode=ro",
+            uri=True,
+            timeout=0.1,
+            cached_statements=0,
         )
         try:
             row = connection.execute(
