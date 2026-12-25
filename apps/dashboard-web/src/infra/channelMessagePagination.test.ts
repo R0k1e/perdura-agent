@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  flattenChannelActivityPages,
   flattenChannelMessagePages,
   indexChannelMessages,
   liveChannelMessagesNotServed,
   overlayChannelMessages,
   receiveLiveChannelMessage,
 } from "./channelMessagePagination";
-import type { ChannelMessageViewOutput, DashboardChannelMessagePageOutput } from "@/generated/ui/schemas";
+import type {
+  ChannelMessageViewOutput,
+  DashboardChannelActivityItemOutput,
+  ChannelMessagePageOutput,
+} from "@/generated/ui/schemas";
 
 const DEMO_CURSOR_PREFIX = "demo:";
 
@@ -17,7 +22,7 @@ function paginateDemoChannelMessages(
   messages: readonly ChannelMessageViewOutput[],
   cursor: string | null,
   limit: number,
-): DashboardChannelMessagePageOutput {
+): ChannelMessagePageOutput {
   const start = decodeDemoCursor(cursor);
   const end = Math.max(messages.length - start, 0);
   const begin = Math.max(end - limit, 0);
@@ -222,5 +227,64 @@ describe("channel message pagination", () => {
     } finally {
       indexed.mockRestore();
     }
+  });
+
+  it("flattens newest-first activity pages oldest-first and updates settled CodeRuns in place without doubling", () => {
+    const codeRunItem = (
+      id: string,
+      orderKey: number,
+      recordedAt: number,
+      status: "running" | "succeeded",
+      executionMs: number | null,
+    ): DashboardChannelActivityItemOutput => ({
+      kind: "code_run",
+      order_key: orderKey,
+      recorded_at: recordedAt,
+      group_duration_ms: null,
+      code_run: {
+        context_id: "ctx-1",
+        code_run_id: id,
+        inference_id: "inf-1",
+        number: orderKey,
+        origin: "inference",
+        wake_kind: "code",
+        status,
+        title: `Run ${id}`,
+        submitted_at: recordedAt,
+        started_at: recordedAt,
+        settled_at: status === "succeeded" ? recordedAt + 1 : null,
+        execution_ms: executionMs,
+        operations: [],
+        work_item_transitions: [],
+        namespace_change_counts:
+          status === "succeeded" ? { variables: 1, functions: 0, handles: 0 } : null,
+      },
+    });
+    const head = {
+      items: [
+        codeRunItem("cr-3", 30, 30, "succeeded", 120),
+        codeRunItem("cr-2", 20, 20, "succeeded", 250),
+      ],
+      has_more: true,
+      next_cursor: "c2",
+      stream_cursor: "s3",
+    };
+    const history = [
+      {
+        items: [
+          codeRunItem("cr-2", 20, 20, "running", null),
+          { kind: "message" as const, order_key: 10, recorded_at: 10, message: message("m-1", 10) },
+        ],
+        has_more: false,
+        next_cursor: null,
+        stream_cursor: "s2",
+      },
+    ];
+    const flattened = flattenChannelActivityPages([head, ...history]);
+    expect(flattened.servedMessages.messages.map((m) => m.message_id)).toEqual(["m-1"]);
+    expect(flattened.orderKeyByMessageId.get("m-1")).toBe(10);
+    expect(flattened.codeRunItems.map((item) => item.code_run?.code_run_id)).toEqual(["cr-2", "cr-3"]);
+    expect(flattened.codeRunItems[0]?.code_run?.status).toBe("succeeded");
+    expect(flattened.codeRunItems[0]?.code_run?.execution_ms).toBe(250);
   });
 });

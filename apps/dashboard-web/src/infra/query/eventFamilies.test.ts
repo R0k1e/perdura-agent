@@ -26,6 +26,7 @@ const contextReads = {
   namespace: queryKeys.contextNamespace("c", "x"),
   channels: queryKeys.contextChannels("c", "x"),
   channelMessages: queryKeys.channelMessages("c", "x", "ch"),
+  channelActivity: queryKeys.channelActivity("c", "x", "ch"),
   plugins: queryKeys.contextPlugins("c", "x", null),
   pluginConfiguration: queryKeys.contextPluginConfiguration("c", "x", null, "p"),
   activity: queryKeys.contextActivity("c", "x", "all", "all"),
@@ -57,6 +58,9 @@ describe("the event family table", () => {
     expect(readIsChangedBy(contextReads.files, "c", files)).toBe(true);
     expect(readIsChangedBy(contextReads.progress, "c", files)).toBe(false);
     expect(readIsChangedBy(contextReads.directory, "c", files)).toBe(false);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", readsOfFamilies(["code_runs"]))).toBe(true);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", readsOfFamilies(["conversation"]))).toBe(true);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", files)).toBe(false);
   });
 
   it("treats a family the table lacks, or none, as every read", () => {

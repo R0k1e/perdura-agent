@@ -6,20 +6,21 @@ import { Clock, Code, EnvelopeSimple } from "@phosphor-icons/react";
 import { FlowRowAffordance } from "./FlowRowAffordance";
 import type { ChannelFlowCodeRunRow, CodeRunChangeClass } from "./flowRow";
 
-const FAILED_CODE_RUN_STATUSES: ReadonlySet<string> = new Set(["failed", "interrupted"]);
 const ACTIVE_CODE_RUN_STATUSES: ReadonlySet<string> = new Set(["queued", "running"]);
 
 const CHANGE_CLASS_TRANSLATION_KEY: Readonly<Record<CodeRunChangeClass, TranslationKey>> = {
   variables: "chat.flow.codeRun.changeClass.variables",
   functions: "chat.flow.codeRun.changeClass.functions",
   handles: "chat.flow.codeRun.changeClass.handles",
+  calls: "chat.flow.codeRun.changeClass.calls",
   operations: "chat.flow.codeRun.changeClass.operations",
 };
 
-const CHANGE_CLASS_CHIP_KIND: Readonly<Record<CodeRunChangeClass, "add" | "hnd" | "op">> = {
+const CHANGE_CLASS_CHIP_KIND: Readonly<Record<CodeRunChangeClass, "add" | "hnd" | "call" | "op">> = {
   variables: "add",
   functions: "add",
   handles: "hnd",
+  calls: "call",
   operations: "op",
 };
 
@@ -41,7 +42,7 @@ function wakeOriginInfo(row: Extract<ChannelFlowCodeRunRow, { folded: false }>):
   if (row.wakeKind === "message") {
     return { key: "message", label: t("chat.flow.codeRun.wake.message") };
   }
-  if (row.wakeKind === "subscription" || (row.wakeKind == null && row.origin === "subscription")) {
+  if (row.wakeKind === "subscription") {
     return { key: "subscription", label: t("chat.flow.codeRun.wake.subscription") };
   }
   return { key: "code", label: t("chat.flow.codeRun.wake.code") };
@@ -56,11 +57,17 @@ function CodeRunDetailRow({
   onOpenDetail?: () => void;
   connectsToNextRow: boolean;
 }) {
-  const failed = FAILED_CODE_RUN_STATUSES.has(row.status);
+  const failed = row.status === "failed";
+  const interrupted = row.status === "interrupted";
   const running = ACTIVE_CODE_RUN_STATUSES.has(row.status);
-  const markClass = failed ? "fail" : running ? "now" : "done";
-  const markGlyph = markClass === "fail" ? "✕" : markClass === "now" ? "◐" : "✓";
+  const markClass = failed ? "fail" : interrupted ? "interrupted" : running ? "now" : "done";
+  const markGlyph =
+    markClass === "fail" ? "✕" : markClass === "interrupted" ? "!" : markClass === "now" ? "◐" : "✓";
   const sideEffect = row.changes.some((change) => change.changeClass === "operations");
+  const errorLine =
+    (failed || interrupted) && row.errorSummary != null && row.errorSummary !== ""
+      ? row.errorSummary
+      : null;
   const wake = wakeOriginInfo(row);
   // Recorded title or explicit absence — never promote headCallLabel into the headline.
   const headline = row.title ?? t("chat.flow.codeRun.notRecorded");
@@ -93,6 +100,11 @@ function CodeRunDetailRow({
           </span>
           {row.headCallLabel === null ? null : <code className="fcall">{row.headCallLabel}</code>}
         </span>
+        {errorLine === null ? null : (
+          <span className="ferr" data-code-run-error="true">
+            {errorLine}
+          </span>
+        )}
         {row.changes.length === 0 && row.namespaceChangesRecorded ? null : (
           <span className="dl">
             {row.changes.map((change) => (
@@ -133,6 +145,8 @@ function CodeRunDetailRow({
         data-flow-row-kind="code_run"
         data-code-run-connects-to-next={connectsToNextRow ? "true" : undefined}
         data-code-run-failed={failed ? "true" : undefined}
+        data-code-run-interrupted={interrupted ? "true" : undefined}
+        data-code-run-running={running ? "true" : undefined}
       >
         {body}
       </div>
@@ -144,6 +158,8 @@ function CodeRunDetailRow({
       data-flow-row-kind="code_run"
       data-code-run-connects-to-next={connectsToNextRow ? "true" : undefined}
       data-code-run-failed={failed ? "true" : undefined}
+      data-code-run-interrupted={interrupted ? "true" : undefined}
+      data-code-run-running={running ? "true" : undefined}
       onClick={onOpenDetail}
       variant="row"
     >

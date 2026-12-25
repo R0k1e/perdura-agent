@@ -356,6 +356,7 @@ describe("foldSilentFlowCodeRuns", () => {
       context_id: "job-1",
       inference_id: "inf-1",
       origin: "inference" as const,
+      wake_kind: "code" as const,
       status: "succeeded" as const,
       title: null,
       submitted_at: 10,
@@ -409,6 +410,56 @@ describe("foldSilentFlowCodeRuns", () => {
       folded: false,
       codeRun: { context_id: "job-1", inference_id: "inf-1", code_run_id: "cr-unrecorded" },
     });
+  });
+
+  it("splits internal calls from external-effect operations and keeps the first error line", () => {
+    const row = codeRunActivityToFlowRow({
+      kind: "code_run",
+      order_key: 4,
+      recorded_at: 20,
+      code_run: {
+        context_id: "job-1",
+        inference_id: "inf-1",
+        code_run_id: "cr-ops",
+        number: 4,
+        origin: "inference",
+        wake_kind: "code",
+        status: "failed",
+        title: "Update work and send reply",
+        submitted_at: 20,
+        started_at: 20,
+        settled_at: 20.5,
+        execution_ms: 500,
+        error: "\n  KeyError: 'missing_secret'  \nTraceback line 2",
+        operations: [
+          {
+            operation_id: "op-1",
+            name: "work.create",
+            args_excerpt: "goal='Check ledger'",
+            certainty: "terminal_result",
+            committed_message_ids: [],
+            outcome: "succeeded",
+            external_effect: false,
+          },
+          {
+            operation_id: "op-2",
+            name: "communication.post_message",
+            args_excerpt: "text='Done'",
+            certainty: "terminal_result",
+            committed_message_ids: ["m-1"],
+            outcome: "succeeded",
+            external_effect: true,
+          },
+        ],
+        work_item_transitions: [],
+        namespace_change_counts: { variables: 0, functions: 0, handles: 0 },
+      },
+    });
+    expect(row?.changes).toEqual([
+      { changeClass: "calls", count: 1 },
+      { changeClass: "operations", count: 1 },
+    ]);
+    expect(row?.errorSummary).toBe("KeyError: 'missing_secret'");
   });
 });
 

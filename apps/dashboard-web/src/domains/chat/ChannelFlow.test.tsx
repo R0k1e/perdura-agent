@@ -402,15 +402,100 @@ describe("ChannelFlow — full activity", () => {
     act(() => root.unmount());
   });
 
-  it("states the execution group's aggregate status as bad when any CodeRun in the group failed", () => {
-    const rows: ChannelFlowRow[] = [
-      codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
-      codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "failed" }),
-    ];
-    const markup = fullActivityMarkup(
-      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+  it("states the execution group's aggregate status distinctly for ok, running, interrupted, and failed", () => {
+    const okMarkup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
+          codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "succeeded" }),
+        ]}
+      />,
     );
-    expect(markup).toContain("step-group-status is-bad");
+    expect(okMarkup).toContain('data-group-status="ok"');
+    expect(okMarkup).toContain("step-group-status is-ok");
+
+    const runningMarkup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
+          codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "running" }),
+        ]}
+      />,
+    );
+    expect(runningMarkup).toContain('data-group-status="running"');
+    expect(runningMarkup).toContain("step-group-status is-running");
+    expect(runningMarkup).toContain("◐");
+
+    const interruptedMarkup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
+          codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "interrupted" }),
+        ]}
+      />,
+    );
+    expect(interruptedMarkup).toContain('data-group-status="interrupted"');
+    expect(interruptedMarkup).toContain("step-group-status is-interrupted");
+    expect(interruptedMarkup).toContain("!");
+
+    const badMarkup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "running" }),
+          codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "failed" }),
+        ]}
+      />,
+    );
+    expect(badMarkup).toContain('data-group-status="bad"');
+    expect(badMarkup).toContain("step-group-status is-bad");
+    expect(badMarkup).toContain("✕");
+  });
+
+  it("renders distinct marks for done, running, interrupted, and failed rows and shows the first error line", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[
+            codeRunFixture({ codeRunId: "cr-ok", sentAt: 1, status: "succeeded", changes: [{ changeClass: "calls", count: 1 }] }),
+            codeRunFixture({ codeRunId: "cr-run", sentAt: 2, status: "running", changes: [] }),
+            codeRunFixture({ codeRunId: "cr-int", sentAt: 3, status: "interrupted", errorSummary: "Cancelled by operator", changes: [] }),
+            codeRunFixture({ codeRunId: "cr-fail", sentAt: 4, status: "failed", errorSummary: "KeyError: 'missing_secret'", changes: [] }),
+          ]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    openAllExecutionGroups(container);
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-flow-row-kind="code_run"]'));
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.querySelector(".fm.done")?.textContent).toBe("✓");
+    expect(rows[0]?.classList.contains("sideeffect")).toBe(false);
+    expect(rows[0]?.querySelector('[data-change-class="calls"]')?.getAttribute("data-external-effect")).toBeNull();
+    expect(rows[0]?.querySelector('[data-code-run-error="true"]')).toBeNull();
+
+    expect(rows[1]?.getAttribute("data-code-run-running")).toBe("true");
+    expect(rows[1]?.querySelector(".fm.now")?.textContent).toBe("◐");
+
+    expect(rows[2]?.getAttribute("data-code-run-interrupted")).toBe("true");
+    expect(rows[2]?.querySelector(".fm.interrupted")?.textContent).toBe("!");
+    expect(rows[2]?.querySelector('[data-code-run-error="true"]')?.textContent).toBe("Cancelled by operator");
+
+    expect(rows[3]?.getAttribute("data-code-run-failed")).toBe("true");
+    expect(rows[3]?.querySelector(".fm.fail")?.textContent).toBe("✕");
+    expect(rows[3]?.querySelector('[data-code-run-error="true"]')?.textContent).toBe("KeyError: 'missing_secret'");
+    act(() => root.unmount());
   });
 
   it("marks every row but a group's last with the trailing connector, and marks a standalone CodeRun with none", () => {

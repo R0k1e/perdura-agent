@@ -61,6 +61,12 @@ export function toChannelFlowMessageShapedRow(
   return orderKey === undefined ? { kind: "message", event } : { kind: "message", event, orderKey };
 }
 
+// Three separate types, not one type with a three-way `kind` union: TypeScript's
+// control-flow narrowing eliminates a whole union member on a discriminant
+// equality check only when that member's own discriminant is a single literal.
+// A shared three-way literal here would narrow correctly on the matching branch
+// but never narrow *away* on the non-matching one, which is exactly the branch
+// `filterFlowRowsByDensity` and every row dispatcher relies on.
 export type ChannelFlowMessageRow = {
   kind: "message";
   event: ChannelChatEventViewModel;
@@ -84,6 +90,8 @@ export type ChannelFlowMessageShapedRow =
   | ChannelFlowInteractionRow
   | ChannelFlowInteractionReplyRow;
 
+// A Context spawning another Context. `originatingCodeRun` is the CodeRun that
+// issued the spawn, when one is known.
 export type ChannelFlowSpawnRow = {
   kind: "spawn";
   id: string;
@@ -95,10 +103,16 @@ export type ChannelFlowSpawnRow = {
   originatingCodeRun: DashboardCodeRunRefOutput | null;
 };
 
+// A single recorded event firing, not yet folded into a recurring
+// subscription's run.
 export type ChannelFlowEventFiringDetailRow = {
   kind: "event_firing";
   folded: false;
   id: string;
+  // This one fire's own identity, and the id its detail focus is addressed by.
+  // Its own field rather than a substring of `id`: the row id is a rendering
+  // key this domain composes, and re-parsing an identity back out of a composed
+  // key is how the two come apart.
   activityId: string;
   sentAt: number;
   sentAtLabel: string;
@@ -108,19 +122,29 @@ export type ChannelFlowEventFiringDetailRow = {
   sourceLabel?: string;
   actionLabel?: string;
   outcome: OperationOutcomeOutput | null;
+  // Whether this firing is one occurrence of a fixed-interval subscription.
   cadence: boolean;
 };
 
+// `foldCadenceFlowEventFirings` replaces every group of two or more
+// `ChannelFlowEventFiringDetailRow`s sharing one `cadence` subscription with
+// exactly one of these, carrying the group's real count and span. `kind` stays
+// "event_firing": folding is a rendering state of the row, not a separate row
+// kind.
 export type ChannelFlowFoldedEventFiringsRow = {
   kind: "event_firing";
   folded: true;
   id: string;
+  // The group's most recent fire — where the folded row sits in the flow's
+  // recorded-time order.
   sentAt: number;
   sentAtLabel: string;
   orderKey?: number;
   subscriptionId: string;
   subscriptionLabel: string;
   foldedFiringCount: number;
+  // The group's earliest fire, so the folded row can state the span it stands
+  // in for ("N times, <start> – <end>") rather than only its own instant.
   spanStartAt: number;
   spanStartAtLabel: string;
 };
@@ -129,12 +153,21 @@ export type ChannelFlowEventFiringRow =
   | ChannelFlowEventFiringDetailRow
   | ChannelFlowFoldedEventFiringsRow;
 
-// The four classes a CodeRun's own change can fall into: namespace additions or
-// changes (variables, functions, handles) plus external operations.
-export type CodeRunChangeClass = "variables" | "functions" | "handles" | "operations";
+// The five classes a CodeRun's own change can fall into: namespace additions or
+// changes (variables, functions, handles), internal/read-only operation calls
+// (`calls`), and mutating calls whose effect reaches outside the Context
+// (`operations`, marked distinctly with warning styling).
+export type CodeRunChangeClass =
+  | "variables"
+  | "functions"
+  | "handles"
+  | "calls"
+  | "operations";
 
 export type ChannelFlowCodeRunChange = {
   changeClass: CodeRunChangeClass;
+  // How many of that class this CodeRun touched — the row states a count,
+  // never a recomputed list.
   count: number;
 };
 
@@ -148,24 +181,36 @@ export type ChannelFlowCodeRunDetailRow = {
   sentAt: number;
   sentAtLabel: string;
   orderKey?: number;
-  // Recorded title, or null when absent — never substituted with headCallLabel.
+  // Recorded title, or null when absent — rendered as an explicit absence,
+  // never substituted with headCallLabel.
   title: string | null;
+  // The `canonical_code` head call, already reduced to one display line by the
+  // server — this component parses no code.
   headCallLabel: string | null;
+  // First non-empty line of the recorded failure or interruption cause, if any.
+  errorSummary?: string | null;
   executionMs: number | null;
   // Server-computed total measured execution duration for a complete contiguous
   // execution group containing this row; never computed in the browser.
   groupDurationMs?: number | null;
   status: DashboardCodeRunStatus;
   origin: DashboardCodeRunOrigin;
-  wakeKind?: DashboardCodeRunWakeKind | null;
+  wakeKind: DashboardCodeRunWakeKind;
   changes: readonly ChannelFlowCodeRunChange[];
-  // False when the CodeRun carries no recorded namespace change counts —
-  // distinct from recorded all-zero counts so unknown changes never fold.
+  // Whether the runtime recorded per-class namespace counts for this CodeRun at
+  // all (`namespace_change_counts`). False for a CodeRun whose record carries
+  // no such counts — those CodeRuns have no Variables/Functions/Handles counts
+  // to read, which is a different fact from having recorded all-zero counts.
+  // This field names the recording fact, not the content: a caller reads it to
+  // decide whether an empty `changes` array means "recorded as changing
+  // nothing" or "not known", never by inspecting `changes.length` alone.
   namespaceChangesRecorded: boolean;
 };
 
-// Replaces a run of two or more consecutive silent `ChannelFlowCodeRunDetailRow`s
-// with one row stating their count.
+// `foldSilentFlowCodeRuns` replaces a run of two or more consecutive
+// `ChannelFlowCodeRunDetailRow`s recording no change with exactly one of these.
+// `kind` stays "code_run" — folding is a rendering state of the row, not a
+// separate row kind.
 export type ChannelFlowFoldedCodeRunsRow = {
   kind: "code_run";
   folded: true;
@@ -183,6 +228,9 @@ export type ChannelFlowCodeRunRow =
   | ChannelFlowCodeRunDetailRow
   | ChannelFlowFoldedCodeRunsRow;
 
+// The single row-prop contract every consumer of the merged flow renders from.
+// Rows arrive already built and already ordered by recorded time — this domain
+// takes them as props and never fetches.
 export type ChannelFlowRow =
   | ChannelFlowMessageShapedRow
   | ChannelFlowSpawnRow
@@ -207,14 +255,40 @@ export function flowRowId(row: ChannelFlowRow): string {
   return row.id;
 }
 
+// Where a row goes when it is activated. Two shapes, because a flow row names
+// two kinds of thing and only one of them is an item:
+//
+//  - `focus` is one item's own detail, carried in the single overlay layer. A
+//    CodeRun and a committed event firing are items.
+//  - `context` is a Context, which is a scope rather than an item: it has no
+//    detail kind and never gets one. Arriving means moving there — that
+//    Context's own overview — not opening a layer over where the reader already
+//    was.
+//
+// Both are URL-addressable, so an activated row is linkable, survives a reload
+// and is reached by Back.
 export type FlowRowDestination =
   | { kind: "focus"; focus: ContextFocus; codeRun?: DashboardCodeRunRefOutput }
   | { kind: "context"; contextId: string };
 
+// The single mapping from a row to a destination. No renderer decides it and no
+// host re-derives it: a row is activatable exactly when this returns a
+// destination, and the `null` return IS the "this row goes nowhere" state — it
+// is what makes a row render as not-a-control rather than as a control that
+// does nothing.
+//
+// The three message-shaped kinds return null because the card already renders
+// its whole recorded payload — an interaction's permissions and execution
+// boundary included — and no read returns more about one than the row holds. A
+// folded row returns null because it names no single entity: it stands in for N
+// of them, which is the whole point of folding.
 export function flowRowDestination(row: ChannelFlowRow): FlowRowDestination | null {
   if (row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply") {
     return null;
   }
+  // "Created Context X" names Context X, so that is where activating it goes.
+  // Nothing is substituted for the Context, and no focus kind is invented to
+  // hold a scope.
   if (row.kind === "spawn") {
     return { kind: "context", contextId: row.spawnedContextId };
   }
@@ -232,9 +306,13 @@ export function flowRowDestination(row: ChannelFlowRow): FlowRowDestination | nu
       };
 }
 
-// A CodeRun recorded as genuinely changing nothing visible: namespace counts
-// were recorded and all zero, no operations ran, and it did not fail, interrupt
-// or remain in progress.
+// "Silent" means *recorded* as having changed nothing — an empty `changes`
+// array only counts once `namespaceChangesRecorded` confirms the Variables /
+// Functions / Handles classes were actually read, not merely that operations
+// happened to be empty too. A CodeRun whose namespace counts were never
+// recorded is not silent; it is unknown, and folding it in would assert a fact
+// ("changed nothing") the runtime never recorded. Failed, interrupted, or
+// active CodeRuns are also never silent.
 export function isSilentCodeRunDetailRow(row: ChannelFlowCodeRunDetailRow): boolean {
   return (
     row.namespaceChangesRecorded &&
@@ -246,10 +324,9 @@ export function isSilentCodeRunDetailRow(row: ChannelFlowCodeRunDetailRow): bool
   );
 }
 
-// Collapses every run of two or more consecutive silent CodeRuns into one
-// folded row stating their count. A lone silent CodeRun, a CodeRun with any
-// change, a failed/running CodeRun, or one whose namespace counts were not
-// recorded stays rendered on its own.
+// Folds only a genuine run — two or more consecutive silent CodeRuns. A single
+// isolated silent CodeRun is not consecutive, so it keeps rendering on its own
+// row, still stating that nothing changed.
 export function foldSilentFlowCodeRuns(
   rows: readonly ChannelFlowRow[],
 ): ChannelFlowRow[] {
@@ -287,6 +364,21 @@ export function foldSilentFlowCodeRuns(
   return result;
 }
 
+// Groups every `event_firing` row whose own subscription is a bare
+// fixed-interval timer (`ChannelFlowEventFiringDetailRow.cadence`) by
+// `subscriptionId` and collapses each group of two or more into one
+// `ChannelFlowFoldedEventFiringsRow` stating the group's real count and span.
+// A lone fire of a cadence subscription, and every fire of a `cron`, `webhook`
+// or `file` subscription (`cadence: false`) — each a distinct real occurrence a
+// reader may be hunting for, never a restatement of the same interval — is left
+// exactly as it arrived, still its own row.
+//
+// Unlike `foldSilentFlowCodeRuns`, a group's members do not need to be
+// consecutive: an unrelated message or spawn row landing between two fires of
+// the same heartbeat subscription must not let the second fire escape folding
+// just because something else happened to interleave. The rows this function
+// returns are re-sorted by recorded time afterwards, since a folded row
+// replaces several original positions with one.
 export function foldCadenceFlowEventFirings(
   rows: readonly ChannelFlowRow[],
 ): ChannelFlowRow[] {
@@ -337,6 +429,19 @@ export function foldCadenceFlowEventFirings(
   });
 }
 
+function firstErrorLine(error: string | null | undefined): string | null {
+  if (error == null) {
+    return null;
+  }
+  for (const line of error.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed !== "") {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
 // Projects one server channel-activity CodeRun item into a flow row without
 // performing any arithmetic on server facts.
 export function codeRunActivityToFlowRow(
@@ -353,8 +458,13 @@ export function codeRunActivityToFlowRow(
     if (counts.functions > 0) changes.push({ changeClass: "functions", count: counts.functions });
     if (counts.handles > 0) changes.push({ changeClass: "handles", count: counts.handles });
   }
-  if (codeRun.operations.length > 0) {
-    changes.push({ changeClass: "operations", count: codeRun.operations.length });
+  const externalOperations = codeRun.operations.filter((operation) => operation.external_effect).length;
+  const internalOperations = codeRun.operations.length - externalOperations;
+  if (internalOperations > 0) {
+    changes.push({ changeClass: "calls", count: internalOperations });
+  }
+  if (externalOperations > 0) {
+    changes.push({ changeClass: "operations", count: externalOperations });
   }
   return {
     kind: "code_run",
@@ -371,11 +481,12 @@ export function codeRunActivityToFlowRow(
     orderKey: item.order_key,
     title: codeRun.title,
     headCallLabel: codeRun.head_call ?? null,
+    errorSummary: firstErrorLine(codeRun.error),
     executionMs: codeRun.execution_ms ?? null,
     groupDurationMs: item.group_duration_ms ?? null,
     status: codeRun.status,
     origin: codeRun.origin,
-    wakeKind: codeRun.wake_kind ?? null,
+    wakeKind: codeRun.wake_kind,
     changes,
     namespaceChangesRecorded: counts !== null,
   };
@@ -383,9 +494,16 @@ export function codeRunActivityToFlowRow(
 
 // The one place density decides what is visible.
 //
-// `conversation_only` keeps only the exchange (messages, interactions, spawns).
-// `full_activity` interleaves executions (excluding maintenance) and event
-// firings, folding runs of silent CodeRuns and repeated cadence firings.
+// `conversation_only` is the exchange: what was said, what needs a decision,
+// and the Contexts this one spawned. Nothing the system did on its own belongs
+// here — neither a CodeRun, which is execution, nor a subscription firing,
+// which is the clock or an inbox, not a correspondent. A firing that genuinely
+// needs a reader arrives as a decision, and a decision is already in this
+// density on its own account.
+//
+// `full_activity` states everything (excluding maintenance CodeRuns), folding
+// only what would repeat: a run of CodeRuns that changed nothing, and a
+// fixed-interval subscription's repeated fires.
 export function filterFlowRowsByDensity(
   rows: readonly ChannelFlowRow[],
   density: FlowDensity,

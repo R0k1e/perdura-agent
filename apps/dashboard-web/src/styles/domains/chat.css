@@ -1107,12 +1107,22 @@
 }
 
 .step-group-status.is-ok {
-  background: color-mix(in srgb, var(--status-done) 15%, transparent);
-  color: var(--text-tertiary);
+  background: color-mix(in srgb, var(--status-ok) 15%, transparent);
+  color: var(--status-ok);
+}
+
+.step-group-status.is-running {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}
+
+.step-group-status.is-interrupted {
+  background: color-mix(in srgb, var(--status-warn) 15%, transparent);
+  color: var(--status-warn);
 }
 
 .step-group-status.is-bad {
-  background: color-mix(in srgb, var(--rust) 15%, transparent);
+  background: color-mix(in srgb, var(--status-error) 15%, transparent);
   color: var(--status-error);
 }
 
@@ -1259,6 +1269,10 @@
   background: color-mix(in srgb, var(--rust) 6%, transparent);
 }
 
+.fs.interrupted {
+  background: color-mix(in srgb, var(--status-warn) 7%, transparent);
+}
+
 .fs .fm {
   position: relative;
   z-index: 1;
@@ -1275,11 +1289,15 @@
 }
 
 .fs .fm.done {
-  color: var(--text-tertiary);
+  color: var(--status-ok);
 }
 
 .fs .fm.now {
   color: var(--accent);
+}
+
+.fs .fm.interrupted {
+  color: var(--status-warn);
 }
 
 .fs .fm.fail {
@@ -1329,6 +1347,19 @@
   white-space: nowrap;
 }
 
+.fs .ferr {
+  overflow: hidden;
+  color: var(--status-error);
+  font-family: var(--font-mono);
+  font-size: var(--role-meta-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs.interrupted .ferr {
+  color: var(--status-warn);
+}
+
 .dl b {
   border-radius: var(--radius-xs);
   padding: var(--space-hairline) var(--spacing-normal);
@@ -1349,6 +1380,11 @@
   color: var(--accent);
 }
 
+.dl b.call {
+  background: var(--neutral-wash);
+  color: var(--text-secondary);
+}
+
 .dl b.op {
   background: color-mix(in srgb, var(--rust) 14%, transparent);
   color: var(--status-error);
@@ -1359,10 +1395,6 @@
   color: var(--text-tertiary);
   font-weight: var(--weight-regular);
   font-style: italic;
-}
-
-.fs.sideeffect .fm {
-  color: var(--status-error);
 }
 
 .fs.sideeffect .dl b.op {

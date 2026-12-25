@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   item: { work_item_id: "review", goal: "Compare evidence", context_id: "work", phase: "active", availability: "ready", origin: "agent", cancellation_outcome: null, created_by_inference_id: "plan-run", done_when: ["Cite sources"], result_ids: ["report"], wait: null, refs: [], evidence: [], created_from: null,
-    code_runs: [{ context_id: "work", inference_id: "plan-run", code_run_id: "opaque", number: 3, origin: "inference", title: "Compare recorded sources", status: "succeeded", submitted_at: 1793173200, started_at: 1793173200, settled_at: 1793173201, operations: [], work_item_transitions: [{ work_item_id: "review", transition: "created" }, { work_item_id: "review", transition: "started" }] }] } as DashboardContextWorkItemDetailViewOutput,
+    code_runs: [{ context_id: "work", inference_id: "plan-run", code_run_id: "opaque", number: 3, origin: "inference", wake_kind: "code", title: "Compare recorded sources", status: "succeeded", submitted_at: 1793173200, started_at: 1793173200, settled_at: 1793173201, operations: [], work_item_transitions: [{ work_item_id: "review", transition: "created" }, { work_item_id: "review", transition: "started" }] }] } as DashboardContextWorkItemDetailViewOutput,
 }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: {} }) }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ isPending: false, isError: false, isSuccess: true, data: state.item }) }));

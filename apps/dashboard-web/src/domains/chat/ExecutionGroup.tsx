@@ -3,16 +3,40 @@ import { t } from "@/infra/i18n/t";
 import { Button } from "@/primitives/Button";
 import { DisclosureCaret } from "@/primitives/DisclosureCaret";
 
-export type ExecutionGroupStatus = "ok" | "bad";
+export type ExecutionGroupStatus = "ok" | "running" | "interrupted" | "bad";
 
-export function executionGroupStatus(anyFailed: boolean): ExecutionGroupStatus {
-  return anyFailed ? "bad" : "ok";
+const GROUP_STATUS_GLYPH: Readonly<Record<ExecutionGroupStatus, string>> = {
+  ok: "✓",
+  running: "◐",
+  interrupted: "!",
+  bad: "✕",
+};
+
+export function executionGroupStatus({
+  anyFailed,
+  anyRunning,
+  anyInterrupted,
+}: {
+  anyFailed: boolean;
+  anyRunning: boolean;
+  anyInterrupted: boolean;
+}): ExecutionGroupStatus {
+  if (anyFailed) return "bad";
+  if (anyRunning) return "running";
+  if (anyInterrupted) return "interrupted";
+  return "ok";
 }
 
 export function ExecutionGroupStatusIcon({ status }: { status: ExecutionGroupStatus }) {
   return (
-    <Row as="span" align="center" aria-hidden="true" className={`step-group-status is-${status}`}>
-      {status === "bad" ? "✗" : "✓"}
+    <Row
+      as="span"
+      align="center"
+      aria-hidden="true"
+      className={`step-group-status is-${status}`}
+      data-group-status={status}
+    >
+      {GROUP_STATUS_GLYPH[status]}
     </Row>
   );
 }

@@ -34,7 +34,15 @@ import { t } from "@/infra/i18n/t";
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
 
 function isFailedFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
-  return !row.folded && (row.status === "failed" || row.status === "interrupted");
+  return !row.folded && row.status === "failed";
+}
+
+function isRunningFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
+  return !row.folded && (row.status === "queued" || row.status === "running");
+}
+
+function isInterruptedFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
+  return !row.folded && row.status === "interrupted";
 }
 
 /**
@@ -495,7 +503,11 @@ function groupAdjacentCodeRunRows(rows: readonly ChannelFlowRow[]): GroupedFlowR
 }
 
 function codeRunClusterStatus(rows: readonly ChannelFlowCodeRunRow[]) {
-  return executionGroupStatus(rows.some(isFailedFlowCodeRun));
+  return executionGroupStatus({
+    anyFailed: rows.some(isFailedFlowCodeRun),
+    anyRunning: rows.some(isRunningFlowCodeRun),
+    anyInterrupted: rows.some(isInterruptedFlowCodeRun),
+  });
 }
 
 // Header meta uses server-computed `groupDurationMs` when present and never

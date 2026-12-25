@@ -1,8 +1,17 @@
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { requireApiClient } from "@/infra/platform/apiClient";
-import { dashboardChannelsList, dashboardChannelsMessages, dashboardChannelsReplyThread } from "@/generated/ui/client";
-import type { DashboardChannelMessagePageOutput } from "@/generated/ui/schemas";
+import {
+  dashboardChannelsActivity,
+  dashboardChannelsList,
+  dashboardChannelsMessages,
+  dashboardChannelsReplyThread,
+} from "@/generated/ui/client";
+import type {
+  ChannelMessagePageOutput,
+  DashboardChannelActivityPageOutput,
+} from "@/generated/ui/schemas";
+import { activityItemKey } from "@/infra/channelMessagePagination";
 import { queryKeys } from "@/infra/query/keys";
 
 export function useContextChannelsQuery(api: ApiClient | null, connectionId: string, contextId: string, options?: { enabled?: boolean }) {
@@ -23,39 +32,32 @@ export function useContextHasUnread(api: ApiClient | null, connectionId: string 
   return connectionId !== undefined && contextId !== undefined && (channels.data?.some((channel) => channel.unread_count > 0) ?? false);
 }
 
-export function useChannelMessagesQuery(api: ApiClient | null, connectionId: string, contextId: string, channelId: string | null, options?: { includeActivity?: boolean; enabled?: boolean }) {
+export function useChannelMessagesQuery(api: ApiClient | null, connectionId: string, contextId: string, channelId: string | null, options?: { enabled?: boolean }) {
   const client = useQueryClient();
-  const includeActivity = options?.includeActivity === true;
-  const baseHeadKey = queryKeys.channelMessages(connectionId, contextId, channelId ?? "none");
-  const headKey = includeActivity ? ([...baseHeadKey, "activity"] as const) : baseHeadKey;
-  const baseHistoryKey = queryKeys.channelMessageHistory(connectionId, contextId, channelId ?? "none");
-  const historyKey = includeActivity ? ([...baseHistoryKey, "activity"] as const) : baseHistoryKey;
-  const baseArchiveKey = queryKeys.channelMessageArchive(connectionId, contextId, channelId ?? "none");
-  const archiveKey = includeActivity ? ([...baseArchiveKey, "activity"] as const) : baseArchiveKey;
-  const archive = useQuery<DashboardChannelMessagePageOutput[]>({ queryKey: archiveKey, queryFn: () => [], initialData: [], enabled: false });
+  const headKey = queryKeys.channelMessages(connectionId, contextId, channelId ?? "none");
+  const historyKey = queryKeys.channelMessageHistory(connectionId, contextId, channelId ?? "none");
+  const archiveKey = queryKeys.channelMessageArchive(connectionId, contextId, channelId ?? "none");
+  const archive = useQuery<ChannelMessagePageOutput[]>({ queryKey: archiveKey, queryFn: () => [], initialData: [], enabled: false });
   const enabled = api !== null && channelId !== null && (options?.enabled ?? true);
   const head = useQuery({
     queryKey: headKey,
     queryFn: async ({ signal }) => {
       if (channelId === null) throw new Error("A channel is required to read messages");
-      const previous = client.getQueryData<DashboardChannelMessagePageOutput>(headKey);
-      const read = (cursor: string | null) => dashboardChannelsMessages(contextId, channelId, { cursor, limit: 50, ...(includeActivity ? { include_activity: true } : {}) }, { signal }, requireApiClient(api, "channel messages").fetch);
+      const previous = client.getQueryData<ChannelMessagePageOutput>(headKey);
+      const read = (cursor: string | null) => dashboardChannelsMessages(contextId, channelId, { cursor, limit: 50 }, { signal }, requireApiClient(api, "channel messages").fetch);
       const newest = await read(null);
-      if (includeActivity) {
-        return newest;
-      }
       const pages = [newest];
       const boundary = previous?.messages[0]?.message_id;
       let page = newest;
       // Reconnect may have missed more than one head page. Stop at known history.
-      while (previous !== undefined && page.has_more && page.next_cursor != null && !page.messages.some((message) => message.message_id === boundary)) {
+      while (previous !== undefined && boundary !== undefined && page.has_more && page.next_cursor != null && !page.messages.some((message) => message.message_id === boundary)) {
         page = await read(page.next_cursor);
         pages.push(page);
       }
       const messages = pages.flatMap((entry) => entry.messages);
       if (previous !== undefined) {
-        const history = client.getQueryData<InfiniteData<DashboardChannelMessagePageOutput, string | null>>(historyKey);
-        client.setQueryData<DashboardChannelMessagePageOutput[]>(archiveKey, (archivedPages = []) => {
+        const history = client.getQueryData<InfiniteData<ChannelMessagePageOutput, string | null>>(historyKey);
+        client.setQueryData<ChannelMessagePageOutput[]>(archiveKey, (archivedPages = []) => {
           const known = new Set([...messages, ...(history?.pages[0]?.messages ?? [])].map((message) => message.message_id));
           const archived = previous.messages.filter((message) => !known.has(message.message_id));
           return archived.length === 0 ? archivedPages : [{ ...previous, messages: archived }, ...archivedPages];
@@ -72,7 +74,7 @@ export function useChannelMessagesQuery(api: ApiClient | null, connectionId: str
     refetchOnMount: false,
     queryFn: ({ pageParam, signal }) => {
       if (channelId === null || head.data === undefined) throw new Error("A channel head is required to read history");
-      return pageParam === null ? head.data : dashboardChannelsMessages(contextId, channelId, { cursor: pageParam, limit: 50, ...(includeActivity ? { include_activity: true } : {}) }, { signal }, requireApiClient(api, "channel messages").fetch);
+      return pageParam === null ? head.data : dashboardChannelsMessages(contextId, channelId, { cursor: pageParam, limit: 50 }, { signal }, requireApiClient(api, "channel messages").fetch);
     },
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
     enabled: enabled && head.data !== undefined,
@@ -80,6 +82,112 @@ export function useChannelMessagesQuery(api: ApiClient | null, connectionId: str
   return {
     ...history,
     data: head.data === undefined ? undefined : { pages: [head.data, ...archive.data, ...(history.data?.pages ?? [])], pageParams: [null, ...archive.data.map(() => null), ...(history.data?.pageParams ?? [])] },
+    isPending: head.isPending,
+    isSuccess: head.isSuccess && history.isSuccess,
+    isError: head.isError || history.isError,
+    error: head.error ?? history.error,
+    refetch: head.refetch,
+  };
+}
+
+export function useChannelActivityQuery(
+  api: ApiClient | null,
+  connectionId: string,
+  contextId: string,
+  channelId: string | null,
+  options?: { enabled?: boolean },
+) {
+  const client = useQueryClient();
+  const headKey = queryKeys.channelActivity(connectionId, contextId, channelId ?? "none");
+  const historyKey = queryKeys.channelActivityHistory(connectionId, contextId, channelId ?? "none");
+  const archiveKey = queryKeys.channelActivityArchive(connectionId, contextId, channelId ?? "none");
+  const archive = useQuery<DashboardChannelActivityPageOutput[]>({
+    queryKey: archiveKey,
+    queryFn: () => [],
+    initialData: [],
+    enabled: false,
+  });
+  const enabled = api !== null && channelId !== null && (options?.enabled ?? true);
+  const head = useQuery({
+    queryKey: headKey,
+    queryFn: async ({ signal }) => {
+      if (channelId === null) throw new Error("A channel is required to read activity");
+      const previous = client.getQueryData<DashboardChannelActivityPageOutput>(headKey);
+      const read = (cursor: string | null) =>
+        dashboardChannelsActivity(
+          contextId,
+          channelId,
+          { cursor, limit: 50 },
+          { signal },
+          requireApiClient(api, "channel activity").fetch,
+        );
+      const newest = await read(null);
+      const pages = [newest];
+      const boundary = previous?.items[0] === undefined ? null : activityItemKey(previous.items[0]);
+      let page = newest;
+      // Catch up across pages when new messages or CodeRuns displace the previous head,
+      // stopping as soon as the previous head boundary is reached.
+      while (
+        previous !== undefined &&
+        boundary !== null &&
+        page.has_more &&
+        page.next_cursor != null &&
+        !page.items.some((item) => activityItemKey(item) === boundary)
+      ) {
+        page = await read(page.next_cursor);
+        pages.push(page);
+      }
+      const items = pages.flatMap((entry) => entry.items);
+      if (previous !== undefined) {
+        const history = client.getQueryData<InfiniteData<DashboardChannelActivityPageOutput, string | null>>(historyKey);
+        client.setQueryData<DashboardChannelActivityPageOutput[]>(archiveKey, (archivedPages = []) => {
+          const known = new Set(
+            [...items, ...(history?.pages[0]?.items ?? [])]
+              .map(activityItemKey)
+              .filter((key): key is string => key !== null),
+          );
+          const archived = previous.items.filter((item) => {
+            const key = activityItemKey(item);
+            return key !== null && !known.has(key);
+          });
+          return archived.length === 0 ? archivedPages : [{ ...previous, items: archived }, ...archivedPages];
+        });
+      }
+      return { ...newest, items };
+    },
+    enabled,
+  });
+  const history = useInfiniteQuery({
+    queryKey: historyKey,
+    initialPageParam: null as string | null,
+    staleTime: Infinity,
+    refetchOnMount: false,
+    queryFn: ({ pageParam, signal }) => {
+      if (channelId === null || head.data === undefined) {
+        throw new Error("A channel activity head is required to read history");
+      }
+      return pageParam === null
+        ? head.data
+        : dashboardChannelsActivity(
+            contextId,
+            channelId,
+            { cursor: pageParam, limit: 50 },
+            { signal },
+            requireApiClient(api, "channel activity").fetch,
+          );
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    enabled: enabled && head.data !== undefined,
+  });
+  return {
+    ...history,
+    data:
+      head.data === undefined
+        ? undefined
+        : {
+            pages: [head.data, ...archive.data, ...(history.data?.pages ?? [])],
+            pageParams: [null, ...archive.data.map(() => null), ...(history.data?.pageParams ?? [])],
+          },
     isPending: head.isPending,
     isSuccess: head.isSuccess && history.isSuccess,
     isError: head.isError || history.isError,

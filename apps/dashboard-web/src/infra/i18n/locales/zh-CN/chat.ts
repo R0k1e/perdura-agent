@@ -25,7 +25,8 @@ export const zhCNChat = {
         "variables": "变量",
         "functions": "函数",
         "handles": "Handle",
-        "operations": "操作",
+        "calls": "调用",
+        "operations": "外部影响",
         "unrecorded": "未记录"
       }
     },

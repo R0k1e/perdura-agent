@@ -27,8 +27,8 @@ import type { ChannelSendSnapshot } from "@/domains/chat/channelComposerModel";
 import { parseSerializedChannelMessage, type ChannelChatEventViewModel } from "@/domains/chat/channelChatViewModel";
 import { useChannelChatEvents, useLiveChannelMessages } from "@/domains/chat/useLiveChannelMessages";
 import { useAcknowledgeChannelRead } from "@/domains/chat/useAcknowledgeChannelRead";
-import { useContextChannelsQuery, useChannelMessagesQuery, useChannelReplyThreadQuery } from "@/domains/channels/channelQueries";
-import { flattenChannelMessagePages } from "@/infra/channelMessagePagination";
+import { useChannelActivityQuery, useChannelMessagesQuery, useChannelReplyThreadQuery, useContextChannelsQuery } from "@/domains/channels/channelQueries";
+import { flattenChannelActivityPages, flattenChannelMessagePages } from "@/infra/channelMessagePagination";
 import { openManagedEventSource } from "@/infra/eventSourceLifecycle";
 import { createMutationIntent, mutationRequestOptions, type MutationIntent } from "@/infra/platform/mutationIntent";
 import { requireApiClient } from "@/infra/platform/apiClient";
@@ -84,37 +84,28 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const channelId = channel?.channel_id ?? null;
   const [density, setDensity] = useState<FlowDensity>(FLOW_DENSITY_CONVERSATION_ONLY);
   const fullActivity = density === FLOW_DENSITY_FULL_ACTIVITY;
-  const messages = useChannelMessagesQuery(api, target.connectionId, target.contextId, channelId, { includeActivity: fullActivity });
+  const messages = useChannelMessagesQuery(api, target.connectionId, target.contextId, channelId);
+  const activity = useChannelActivityQuery(api, target.connectionId, target.contextId, channelId, { enabled: fullActivity });
   const anchor = focus?.kind === "thread" ? focus.messageId : null;
   const thread = useChannelReplyThreadQuery(api, target.connectionId, target.contextId, channelId, anchor);
   const owner = channelId === null ? null : JSON.stringify([target.connectionId, target.contextId, channelId]);
-  const served = useMemo(() => flattenChannelMessagePages(messages.data?.pages), [messages.data]);
-  const { extraFlowRows, orderKeyByMessageId } = useMemo(() => {
-    if (!fullActivity || messages.data === undefined) {
-      return {
-        extraFlowRows: [] as readonly ChannelFlowCodeRunDetailRow[],
-        orderKeyByMessageId: undefined as ReadonlyMap<string, number> | undefined,
-      };
-    }
-    const codeRunsById = new Map<string, ChannelFlowCodeRunDetailRow>();
-    const messageOrders = new Map<string, number>();
-    for (const page of [...messages.data.pages].reverse()) {
-      for (const entry of [...(page.activity ?? [])].reverse()) {
-        if (entry.kind === "message" && entry.message != null) {
-          messageOrders.set(entry.message.message_id, entry.order_key);
-        } else if (entry.kind === "code_run") {
-          const row = codeRunActivityToFlowRow(entry);
-          if (row !== null) {
-            codeRunsById.set(row.id, row);
-          }
-        }
-      }
-    }
-    return {
-      extraFlowRows: [...codeRunsById.values()],
-      orderKeyByMessageId: messageOrders,
-    };
-  }, [fullActivity, messages.data]);
+  const servedMessages = useMemo(() => flattenChannelMessagePages(messages.data?.pages), [messages.data]);
+  const flattenedActivity = useMemo(
+    () => (fullActivity && activity.data !== undefined ? flattenChannelActivityPages(activity.data.pages) : null),
+    [fullActivity, activity.data],
+  );
+  const served = flattenedActivity?.servedMessages ?? servedMessages;
+  const extraFlowRows = useMemo(
+    () =>
+      flattenedActivity === null
+        ? ([] as readonly ChannelFlowCodeRunDetailRow[])
+        : flattenedActivity.codeRunItems
+            .map(codeRunActivityToFlowRow)
+            .filter((row): row is ChannelFlowCodeRunDetailRow => row !== null),
+    [flattenedActivity],
+  );
+  const orderKeyByMessageId = flattenedActivity?.orderKeyByMessageId;
+  const activeFeed = fullActivity ? activity : messages;
   const live = useLiveChannelMessages(served, owner);
   const personalId = personal.data?.context_id;
   const personalTitle = personal.data?.title ?? undefined;
@@ -194,6 +185,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       reconnectOnError: true,
       onOpen: () => {
         void queryClient.invalidateQueries({ queryKey: queryKeys.channelMessages(target.connectionId, target.contextId, channelId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.channelActivity(target.connectionId, target.contextId, channelId) });
       },
       onMessage: (event) => {
         const message = parseSerializedChannelMessage(event.data);
@@ -223,6 +215,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
     }));
     const receipt = await sendChannelMessage(api, snapshot.target, { message: snapshot.message, attachments, reply_to_message_id: snapshot.replyAnchor?.messageId ?? null }, intent);
     void queryClient.invalidateQueries({ queryKey: queryKeys.channelMessages(snapshot.target.connectionId, snapshot.target.contextId, snapshot.target.channelId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.channelActivity(snapshot.target.connectionId, snapshot.target.contextId, snapshot.target.channelId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.contextChannels(snapshot.target.connectionId, snapshot.target.contextId) });
     return receipt;
   } });
@@ -294,9 +287,9 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       orderKeyByMessageId={orderKeyByMessageId}
       onOpenDestination={openFlowDestination}
       flowNotes={flowNotes}
-      surfaceError={messages.error}
+      surfaceError={activeFeed.error}
       emptyState={null}
-      events={events} loading={messages.isPending} loadingOlder={messages.isFetchingNextPage} historyExhausted={messages.isSuccess && !messages.isPlaceholderData && !messages.hasNextPage} hasOlder={messages.hasNextPage} onLoadOlder={() => { void messages.fetchNextPage(); }}
+      events={events} loading={activeFeed.isPending} loadingOlder={activeFeed.isFetchingNextPage} historyExhausted={activeFeed.isSuccess && !activeFeed.isPlaceholderData && !activeFeed.hasNextPage} hasOlder={activeFeed.hasNextPage} onLoadOlder={() => { void activeFeed.fetchNextPage(); }}
       interactionContext={{ contextId: target.contextId, api }}
       processingState={send.isPending ? "sending" : processingStateOf(presented)}
       processingLabel={presented?.label}

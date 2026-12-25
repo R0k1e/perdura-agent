@@ -17,6 +17,7 @@ import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
 import { InlineAgentPresentation } from "./agentPresentation";
 import { t } from "@/infra/i18n/t";
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
+import { readIsChangedBy, readsOfFamilies } from "@/infra/query/eventFamilies";
 
 vi.mock("@/app/useConnectionApi", async () => { const { createApiClient } = await import("@/infra/platform/apiClient"); const api = createApiClient("https://conversation"); return { useConnectionApi: () => ({ api }) }; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -716,13 +717,11 @@ it("defaults to conversation-only and switches to full activity with paged CodeR
     if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
     if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (url.pathname.endsWith("/messages")) {
-      const includeActivity = url.searchParams.get("include_activity") === "true";
-      if (!includeActivity) {
-        return Response.json({ messages: [m2, m1], has_more: false, next_cursor: null, stream_cursor: "live" });
-      }
+      return Response.json({ messages: [m2, m1], has_more: false, next_cursor: null, stream_cursor: "live" });
+    }
+    if (url.pathname.endsWith("/activity")) {
       return Response.json({
-        messages: [m2, m1],
-        activity: [
+        items: [
           { kind: "message", order_key: 30, recorded_at: 30, message: m2 },
           codeRunItem,
           { kind: "message", order_key: 10, recorded_at: 10, message: m1 },
@@ -747,11 +746,7 @@ it("defaults to conversation-only and switches to full activity with paged CodeR
     expect(densitySwitch).not.toBeNull();
     expect(densitySwitch?.getAttribute("aria-checked")).toBe("false");
     expect(container.querySelector('[data-flow-row-kind="code_run"]')).toBeNull();
-    expect(
-      requests
-        .filter((url) => url.pathname.endsWith("/messages"))
-        .every((url) => url.searchParams.get("include_activity") !== "true"),
-    ).toBe(true);
+    expect(requests.some((url) => url.pathname.endsWith("/activity"))).toBe(false);
 
     await act(async () => { densitySwitch?.click(); });
     await act(async () => {
@@ -760,11 +755,8 @@ it("defaults to conversation-only and switches to full activity with paged CodeR
         untilObserved,
       );
     });
-    expect(
-      requests.some(
-        (url) => url.pathname.endsWith("/messages") && url.searchParams.get("include_activity") === "true",
-      ),
-    ).toBe(true);
+    expect(requests.some((url) => url.pathname.endsWith("/activity"))).toBe(true);
+    expect(requests.filter((url) => url.pathname.endsWith("/messages")).every((url) => !url.searchParams.has("include_activity"))).toBe(true);
     const items = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"));
     expect(items.map((el) => el.dataset.chatMessageId ?? el.dataset.flowRowKind)).toEqual([
       "m-1",
@@ -847,23 +839,20 @@ it("pages older full-activity CodeRuns with equal timestamps in server order", a
     if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
     if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (url.pathname.endsWith("/messages")) {
-      const includeActivity = url.searchParams.get("include_activity") === "true";
+      return Response.json({ messages: [mNew], has_more: true, next_cursor: "msg-page-2", stream_cursor: "live" });
+    }
+    if (url.pathname.endsWith("/activity")) {
       const cursor = url.searchParams.get("cursor");
-      if (!includeActivity) {
-        return Response.json({ messages: [mNew], has_more: true, next_cursor: "msg-page-2", stream_cursor: "live" });
-      }
       if (cursor === "activity:v1:20:20") {
         return Response.json({
-          messages: [mOld],
-          activity: [olderRun, { kind: "message", order_key: 10, recorded_at: 10, message: mOld }],
+          items: [olderRun, { kind: "message", order_key: 10, recorded_at: 10, message: mOld }],
           has_more: false,
           next_cursor: null,
           stream_cursor: "live",
         });
       }
       return Response.json({
-        messages: [mNew],
-        activity: [{ kind: "message", order_key: 20, recorded_at: 10, message: mNew }],
+        items: [{ kind: "message", order_key: 20, recorded_at: 10, message: mNew }],
         has_more: true,
         next_cursor: "activity:v1:20:20",
         stream_cursor: "live",
@@ -902,10 +891,181 @@ it("pages older full-activity CodeRuns with equal timestamps in server order", a
     expect(
       requests.some(
         (url) =>
-          url.pathname.endsWith("/messages") &&
-          url.searchParams.get("include_activity") === "true" &&
+          url.pathname.endsWith("/activity") &&
           url.searchParams.get("cursor") === "activity:v1:20:20",
       ),
     ).toBe(true);
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});
+
+it("updates live when a CodeRun starts and settles without posting a message, and keeps older pages gap-free and duplicate-free when new runs arrive", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  const intersectionObservers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
+  class IntersectionObserverStub {
+    readonly targets = new Set<Element>();
+    constructor(callback: IntersectionObserverCallback) { intersectionObservers.push({ callback, targets: this.targets }); }
+    observe(target: Element) { this.targets.add(target); }
+    unobserve(target: Element) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+
+  const msg = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+  const makeRun = (
+    id: string,
+    orderKey: number,
+    recordedAt: number,
+    title: string,
+    status: "running" | "succeeded",
+  ) => ({
+    kind: "code_run" as const,
+    order_key: orderKey,
+    recorded_at: recordedAt,
+    group_duration_ms: null,
+    code_run: {
+      context_id: "owner",
+      code_run_id: id,
+      inference_id: "inf-live",
+      number: orderKey,
+      origin: "inference" as const,
+      wake_kind: "code" as const,
+      status,
+      title,
+      head_call: `${id}()`,
+      submitted_at: recordedAt,
+      started_at: recordedAt,
+      settled_at: status === "succeeded" ? recordedAt + 0.2 : null,
+      execution_ms: status === "succeeded" ? 200 : null,
+      operations: [],
+      work_item_transitions: [],
+      namespace_change_counts:
+        status === "succeeded" ? { variables: 1, functions: 0, handles: 0 } : null,
+    },
+  });
+
+  const m1 = msg("m-1", "Start work", 10);
+  const m2 = msg("m-2", "First answer", 20);
+  // Newest-first server log, paged at 2 items per page.
+  let serverActivity: unknown[] = [
+    { kind: "message", order_key: 20, recorded_at: 20, message: m2 },
+    makeRun("cr-1", 15, 15, "Initial check", "succeeded"),
+    { kind: "message", order_key: 10, recorded_at: 10, message: m1 },
+  ];
+
+  const pageSlice = (cursor: string | null) => {
+    const start = cursor === null ? 0 : Number(cursor.replace("offset:", ""));
+    const items = serverActivity.slice(start, start + 2);
+    const nextOffset = start + items.length;
+    const hasMore = nextOffset < serverActivity.length;
+    return {
+      items,
+      has_more: hasMore,
+      next_cursor: hasMore ? `offset:${nextOffset}` : null,
+      stream_cursor: String(serverActivity.length),
+    };
+  };
+
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [m2, m1], has_more: false, next_cursor: null, stream_cursor: "2" });
+    }
+    if (url.pathname.endsWith("/activity")) {
+      return Response.json(pageSlice(url.searchParams.get("cursor")));
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 20, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Live test", lifecycle: "open", revision: 1, cursor: "1", observed_at: 20, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  const invalidateCodeRuns = async () => {
+    const reads = readsOfFamilies(["code_runs"]);
+    await client.invalidateQueries({
+      predicate: (query) => readIsChangedBy(query.queryKey, "native", reads),
+    });
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("First answer"), untilObserved); });
+    // Switch to full detail.
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Initial check"), untilObserved); });
+
+    // Load older page (contains m-1).
+    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
+    await act(async () => {
+      for (const observer of intersectionObservers) {
+        if (observer.targets.has(sentinel)) {
+          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
+      }
+    });
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Start work"), untilObserved); });
+
+    // 1) A silent-to-chat CodeRun starts (posts NO message); code_runs family refreshes full activity live.
+    serverActivity = [
+      makeRun("cr-live-1", 30, 30, "Background inspection", "running"),
+      ...serverActivity,
+    ];
+    await act(async () => { await invalidateCodeRuns(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.querySelector('[data-code-run-running="true"]')).not.toBeNull(), untilObserved);
+    });
+    expect(container.textContent).toContain("Background inspection");
+
+    // 2) The same CodeRun settles (still posts NO message) AND two more runs arrive,
+    // displacing the previous head off page 1 (page size 2).
+    serverActivity = [
+      makeRun("cr-live-3", 50, 50, "Third background pass", "succeeded"),
+      makeRun("cr-live-2", 40, 40, "Second background pass", "succeeded"),
+      makeRun("cr-live-1", 30, 30, "Background inspection", "succeeded"),
+      { kind: "message", order_key: 20, recorded_at: 20, message: m2 },
+      makeRun("cr-1", 15, 15, "Initial check", "succeeded"),
+      { kind: "message", order_key: 10, recorded_at: 10, message: m1 },
+    ];
+    await act(async () => { await invalidateCodeRuns(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.querySelector(".step-group-head")).not.toBeNull(), untilObserved);
+    });
+    // Open the 3-run group and confirm zero running marks, zero gaps, zero duplicates.
+    await act(async () => { container.querySelector<HTMLButtonElement>(".step-group-head")?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Third background pass"), untilObserved);
+    });
+    expect(container.querySelector('[data-code-run-running="true"]')).toBeNull();
+    const titles = Array.from(container.querySelectorAll<HTMLElement>(".fint")).map((el) => el.textContent);
+    expect(titles).toEqual([
+      "Initial check",
+      "Background inspection",
+      "Second background pass",
+      "Third background pass",
+    ]);
+    const messageIds = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id]")).map(
+      (el) => el.dataset.chatMessageId,
+    );
+    expect(messageIds).toEqual(["m-1", "m-2"]);
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
 });

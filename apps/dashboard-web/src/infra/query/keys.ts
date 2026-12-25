@@ -124,6 +124,12 @@ export const queryKeys = {
     ["channel-history", connectionId, contextId, channelId, "pages"] as const,
   channelMessageArchive: (connectionId: string, contextId: string, channelId: string) =>
     ["channel-history", connectionId, contextId, channelId, "heads"] as const,
+  channelActivity: (connectionId: string, contextId: string, channelId: string) =>
+    [...contextScopeKey(connectionId, contextId), "channel-activity", channelId] as const,
+  channelActivityHistory: (connectionId: string, contextId: string, channelId: string) =>
+    ["channel-activity-history", connectionId, contextId, channelId, "pages"] as const,
+  channelActivityArchive: (connectionId: string, contextId: string, channelId: string) =>
+    ["channel-activity-history", connectionId, contextId, channelId, "heads"] as const,
   channelReplyThread: (
     connectionId: string,
     contextId: string,
