@@ -38,6 +38,7 @@ from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
 )
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.memory_runtimes import (
@@ -50,7 +51,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.models import (
     ContextRecord,
 )
-from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -94,6 +95,7 @@ class _MemoryCode:
     configuration: ResolvedContext
     claim: CodeRunClaim
     call: NativeOperationRecord
+    permission_goal_epoch: int
 
 
 class MemorySnapshots:
@@ -123,6 +125,7 @@ class MemorySnapshots:
             configuration=resolve_context(lineage),
             claim=claim,
             call=await context.calls(claim, "shell.execute", {}),
+            permission_goal_epoch=lineage.nodes[-1].permission_goal_epoch,
         )
 
     async def read[AnswerT](
@@ -133,8 +136,15 @@ class MemorySnapshots:
     async def now(self, context_id: ContextId) -> ContextNow:
         return await self.contexts[context_id].now(context_id)
 
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
+        path = self.contexts[context_id].store.log.path
+        return read_context_rows(path, context_id, context_now)
+
     def resident_state(self, context_id: ContextId) -> ContextNow:
         raise ContextRuntimeUnavailableError(context_id)
+
+    def running_code(self, context_id: ContextId) -> CodeRunClaim:
+        return self._code[context_id].claim
 
     def caller(self, context_id: ContextId) -> NativeMemoryCaller:
         """The running code of one caller Context, during its call."""
@@ -143,7 +153,7 @@ class MemorySnapshots:
         return NativeMemoryCaller(
             context_id=context_id,
             configuration=code.configuration,
-            permission_goal_epoch=code.configuration.lineage[-1].permission_goal_epoch,
+            permission_goal_epoch=code.permission_goal_epoch,
             security=RequestFlags(),
             inference=None,
             operation_id=code.call.operation_id,

@@ -9,17 +9,17 @@ from unittest.mock import MagicMock
 
 import anyio
 import pytest
+from helpers.code_call_operations import CodeCallContext
 from helpers.config_service import build_test_secret_backend
 from helpers.live_step_contexts import live_step_contexts
 from helpers.memory_authority import (
-    MEMORY_CLAIM,
     MEMORY_OWNER,
     MEMORY_SHARED,
     MemorySnapshots,
+    memory_contexts,
     memory_registry,
 )
 from helpers.native_filesystem_views import HeldViewLookup
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.unused_execution import reject_unused_execution_profile
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import ContextOperationPort
@@ -31,9 +31,7 @@ from perdura.abi.execution.process_boundary import (
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
     OperationOrigin,
-    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
@@ -85,15 +83,13 @@ from perdura.kernel.context.filesystem import build_context_filesystem_projectio
 from perdura.kernel.context.resolution import (
     ResolvedContext,
 )
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
-    OccurredAt,
     OperationId,
     RunId,
     StepId,
@@ -138,9 +134,18 @@ async def _unexpected_config(name: str) -> ToolRuntimeConfigServicePort:
 @asynccontextmanager
 async def _binding(root: Path, *, enabled: bool):
     registry = memory_registry() if enabled else PluginRegistry()
-    snapshots = MemorySnapshots(registry)
-    boundary = NativeRunOperationBoundary(root)
-    coordinator = boundary.coordinator
+    async with (
+        memory_contexts(registry) as snapshots,
+        _bound(root, registry, snapshots) as bound,
+    ):
+        yield bound
+
+
+@asynccontextmanager
+async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshots):
+    claim = snapshots.running_code(OWNER)
+    code = CodeCallContext(root, snapshots.contexts[OWNER], None, claim)
+    coordinator = code.coordinator
     materializer = _SelectedRegistry(registry)
     queries = ContextRuntimeQueries(
         snapshots,
@@ -163,22 +168,6 @@ async def _binding(root: Path, *, enabled: bool):
         directories=directories,
     )
     caller = snapshots.caller(OWNER)
-    boundary.state = snapshots.states[OWNER]
-    boundary.template = replace(
-        boundary.template,
-        context_id=OWNER,
-        origin_run_id=None,
-        origin_step_id=None,
-        operation_origin=CodeRunOperationOrigin(claim_message_id=MEMORY_CLAIM),
-        contexts=boundary,
-        access=boundary,
-        commands=boundary,
-        services=replace(
-            boundary.template.services,
-            configurations=queries,
-            live_permissions=ContextLivePermissions(OWNER, queries),
-        ),
-    )
     async with MemoryRuntimes(
         materializer=materializer,
         access=access,
@@ -223,14 +212,19 @@ async def _binding(root: Path, *, enabled: bool):
             deadline: LocalDeadline,
             mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationExecutor:
-            return replace(
-                boundary.template,
-                operation_id=operation_id,
-                operation_origin=operation_origin,
-                origin_step_id=step_id,
-                deadline_factory=lambda: deadline,
-                mailbox_handle_bindings=mailbox_handle_bindings,
+            del step_id, mailbox_handle_bindings
+            call = code.read_at_once(
+                OWNER, lambda rows: rows.get(OPERATION, str(operation_id))
             )
+            assert call is not None and call.origin == operation_origin
+            built = code.executor(
+                call,
+                services={
+                    "configurations": queries,
+                    "live_permissions": ContextLivePermissions(OWNER, queries),
+                },
+            )
+            return replace(built, deadline_factory=lambda: deadline)
 
         unused_ports = (
             MagicMock(spec=ContextOperationPort),
@@ -283,7 +277,7 @@ async def _binding(root: Path, *, enabled: bool):
             bound,
             resolver,
             dispatcher,
-            _MemoryExecution(dispatcher, factory, boundary, snapshots),
+            _MemoryExecution(dispatcher, factory, snapshots),
         )
         for unused in unused_ports:
             assert isinstance(unused, MagicMock)
@@ -308,60 +302,35 @@ def _arguments(owner: ContextId = OWNER):
 class _MemoryExecution:
     dispatcher: VFSDispatcher
     contexts: Callable[..., LiveStepKernelContext]
-    boundary: NativeRunOperationBoundary
     snapshots: MemorySnapshots
 
     async def execute(
-        self,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        deadline: LocalDeadline,
+        self, request: SyscallRequest, *, deadline: LocalDeadline
     ) -> RecordedSyscallOutcome:
-        state = self.snapshots.states[OWNER]
-        self.boundary.state = state.model_copy(
-            update={
-                "operations": state.operations.append(
-                    NativeOperationRecord(
-                        host_handle_source_operation_id=None,
-                        context_id=OWNER,
-                        run_id=None,
-                        operation_id=operation_id,
-                        origin=origin,
-                        request=request,
-                        request_message_id=MessageId(f"{operation_id}:requested"),
-                        requested_at=OccurredAt(4),
-                        phase=OperationPhase.EXECUTING,
-                        deadline_at=None,
-                    )
-                )
-            }
+        call = await self.snapshots.contexts[OWNER].calls(
+            self.snapshots.running_code(OWNER),
+            str(request.name),
+            dict(request.arguments),
         )
-        self.snapshots.states[OWNER] = self.boundary.state
         context = self.contexts(
             request=request,
-            operation_id=operation_id,
-            operation_origin=origin,
+            operation_id=call.operation_id,
+            operation_origin=call.origin,
             step_id=None,
             deadline=deadline,
         )
         return await DriverCall(self.dispatcher, context).run(
-            request, operation_id=operation_id
+            request, operation_id=call.operation_id
         )
 
 
-async def _call(
-    executor: _MemoryExecution, name: str, arguments: dict[str, object], ordinal: int
-):
+async def _call(executor: _MemoryExecution, name: str, arguments: dict[str, object]):
     return await executor.execute(
         SyscallRequest(
             name=SyscallName(name),
             result_authority=MessageAuthority.RUNTIME,
             arguments=arguments,
         ),
-        operation_id=OperationId(f"memory-{ordinal}"),
-        origin=CodeRunOperationOrigin(claim_message_id=MEMORY_CLAIM),
         deadline=LocalDeadline(anyio.current_time() + 30),
     )
 
@@ -445,7 +414,7 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
         assert await provider(request) is None
         # Each read lists every store once and keeps nothing for the next.
         assert len(walks) == 2 * loaded_walks
-        written = await _call(executor, "memory.write_entry", _arguments(), 1)
+        written = await _call(executor, "memory.write_entry", _arguments())
         assert isinstance(written, RecordedSyscallSuccess), written
         searched = await _call(
             executor,
@@ -456,12 +425,11 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
                 "limit": 10,
                 "offset": 0,
             },
-            2,
         )
         assert isinstance(searched, RecordedSyscallSuccess), searched
-        shared = await _call(executor, "memory.write_entry", _arguments(SHARED), 3)
+        shared = await _call(executor, "memory.write_entry", _arguments(SHARED))
         assert isinstance(shared, RecordedSyscallSuccess), shared
-        observed = await _call(executor, "test.observe_runtime", {}, 4)
+        observed = await _call(executor, "test.observe_runtime", {})
         assert isinstance(observed, RecordedSyscallSuccess), observed
         assert seen[0] is bound.runtimes[OWNER]
         assert seen[1] is bound.runtimes[SHARED]
@@ -488,7 +456,7 @@ async def test_context_holding_no_memory_runtime_is_refused_by_name(tmp_path: Pa
     ):
         assert bound is None
         assert resolver(OWNER) is None
-        result = await _call(executor, "memory.write_entry", _arguments(), 1)
+        result = await _call(executor, "memory.write_entry", _arguments())
         assert isinstance(result, RecordedSyscallFailure), result
         assert result.error.details["exception_type"] == "MemoryOwnerUnknown"
         assert str(OWNER) in result.error.developer.summary
