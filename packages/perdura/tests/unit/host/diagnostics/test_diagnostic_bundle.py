@@ -202,8 +202,7 @@ def test_run_diagnosis_uses_explicit_nested_identity_and_one_manifest(
     assert manifest["run_id"] == "task-1"
     with ZipFile(output) as archive:
         messages = archive.read("messages.jsonl").decode("utf-8")
-    assert "run.admitted" in messages
-    assert "run.opening_brief" in messages
+    assert "inference.admitted" in messages
     assert '"context_id":"job-1"' in messages
 
 

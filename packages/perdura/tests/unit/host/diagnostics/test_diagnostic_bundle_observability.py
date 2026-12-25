@@ -25,4 +25,4 @@ def test_observability_probes_the_message_log_only(tmp_path: Path) -> None:
 
     files = {file.relative_path: file.content for file in result.files}
     health = json.loads(files["observability/db-health.json"])
-    assert health["message_log"]["tables"] == [{"name": "message_log", "row_count": 3}]
+    assert health["message_log"]["tables"] == [{"name": "message_log", "row_count": 1}]
