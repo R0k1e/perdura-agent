@@ -6,10 +6,14 @@ import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.conversation_rows import code_claim, running_code, state_facts
 from helpers.row_commands import commit, refuse
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -56,6 +60,12 @@ from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+)
+from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -737,7 +747,6 @@ async def test_im_setup_continuation_only_writes_its_admitted_profile(
         "lifecycle-operation",
         "context",
         "code",
-        "cancelled-code",
         "source-operation",
         "session",
         "provider-tool",
@@ -747,7 +756,6 @@ async def test_im_setup_continuation_rejects_identity_mismatch(
     tmp_path: Path, identity_mismatch: str
 ):
     record, (source, lifecycle), request = _im_setup_continuation("main", "main")
-    cancel_reason = None
 
     if identity_mismatch == "lifecycle-operation":
         request = request.model_copy(
@@ -763,8 +771,6 @@ async def test_im_setup_continuation_rejects_identity_mismatch(
                 )
             }
         )
-    elif identity_mismatch == "cancelled-code":
-        cancel_reason = "Stop it"
     elif identity_mismatch == "source-operation":
         arguments = dict(lifecycle.request.arguments)
         arguments["source_operation_id"] = "another-source"
@@ -778,12 +784,7 @@ async def test_im_setup_continuation_rejects_identity_mismatch(
         )
         lifecycle = lifecycle.model_copy(update={"request": changed_request})
 
-    store = await _setup_store(
-        tmp_path / "domain.db",
-        record,
-        (source, lifecycle),
-        cancel_reason=cancel_reason,
-    )
+    store = await _setup_store(tmp_path / "domain.db", record, (source, lifecycle))
     held = await store.everything()
     with pytest.raises(ContextCommandRefused):
         await store.run(
@@ -791,6 +792,49 @@ async def test_im_setup_continuation_rejects_identity_mismatch(
         )
     assert await store.everything() == held
     await store.log.close()
+
+
+async def test_an_account_setup_outlives_its_cancelled_code_until_its_own_cancel(
+    tmp_path: Path,
+):
+    """A setup that gave its Handle goes on; the person stops it by itself."""
+
+    record, operations, request = _im_setup_continuation("main", "main")
+    going_on = await _setup_store(
+        tmp_path / "going-on.db", record, operations, cancel_reason="Stop it"
+    )
+    await _committed(going_on, CONFIGURE_PLUGIN, request)
+    await going_on.log.close()
+
+    stopped = await _setup_store(
+        tmp_path / "stopped.db", record, operations, cancel_reason="Stop it"
+    )
+    setup_id = operations[1].operation_id
+    cancelled_at = OccurredAt(4.5)
+    await stopped.run(
+        OPERATION_COMMANDS,
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=setup_id,
+            occurred_at=cancelled_at,
+            end=OperationEnd(
+                outcome=OperationOutcome.CANCELLED,
+                error=SyscallError(
+                    category=SyscallErrorCategory.POLICY,
+                    code=SyscallErrorCode("setup.cancelled"),
+                    developer=DeveloperDiagnostic(summary="setup cancelled"),
+                    agent_sentence="The person stopped the setup.",
+                    details=None,
+                ),
+            ),
+            end_message_id=MessageId("im-setup-cancelled"),
+        ),
+        command_id="cancel-setup",
+    )
+    await _refused(
+        stopped, CONFIGURE_PLUGIN, request, match="exact executing setup lifecycle"
+    )
+    await stopped.log.close()
 
 
 async def test_plugin_configuration_and_prepared_credentials_share_one_fact_and_revision(
