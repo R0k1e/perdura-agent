@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "released-stores-open-with-their-result-bodies"
+
+[change.source]
+kind = "agent_direction"
+summary = "The upgrade to revision 6 reads the result bodies of a Context under the working directory of the Host, so no Context of a released store that keeps a body outside its database opens."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of the upgrade, a lasting proof with stores a release wrote, and a check that a failed upgrade leaves the store untouched. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "37fcac2b69b15844a3b630cfb165fc652a381015" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Context of a released store opens with the results it keeps outside its database."
+acceptance = ["Stores the released v0.1.4 wrote open on a Host started in another directory, and their outside results read as written.", "Each reader of a result body states the store that keeps it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A failed upgrade leaves the store as the release left it."
+acceptance = ["The files of the Context have the same bytes after the failure, and a later start upgrades it once the body is there."]
+
+[change.contract.autonomy]
+allowed = ["Change the signature of an upgrade step", "Add stores a release wrote as fixtures"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Open the released stores in a test, then give each reader the location of the bodies."
