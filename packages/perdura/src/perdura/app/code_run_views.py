@@ -128,6 +128,7 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
         location=SANDBOX_DEATH_STEP_ERROR_LOCATION
         if settlement.outcome is CodeRunOutcome.INTERRUPTED
         and settlement.exception_type is not None
+        and not settlement.stopped_by_host
         else None,
         traceback=settlement.traceback,
     )

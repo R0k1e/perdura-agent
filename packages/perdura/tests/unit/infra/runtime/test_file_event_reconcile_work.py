@@ -79,6 +79,12 @@ def _watch_bindings(*, runtime, settle_seconds=0.0, clock=time.monotonic):
     )
 
 
+def _run_folder(root: Path, run_id: str) -> Path:
+    """A watched folder: everything an Agent may watch here is in its workspace."""
+
+    return root / "workspace" / run_id / "workdir"
+
+
 def _subscription(
     run_id: RunId,
     *,
@@ -86,7 +92,7 @@ def _subscription(
     changes: tuple[FileChangeKind, ...] = (FileChangeKind.MODIFIED,),
     origin: EventSubscriptionOrigin = EventSubscriptionOrigin.AGENT,
 ) -> EventSubscription:
-    directory = root / str(run_id) / "workdir"
+    directory = _run_folder(root, run_id)
     directory.mkdir(parents=True, exist_ok=True)
     return EventSubscription(
         filesystem_source=prepared_host_watch_source(directory),
@@ -222,7 +228,7 @@ async def _measure(
     root = (tmp_path / f"context-{run_count}").resolve()
     runtime = await _context_with_history(root, run_count)
     live_run = RunId(f"run-{run_count - 1}")
-    changed = root / str(live_run) / "workdir" / "AGENTS.md"
+    changed = _run_folder(root, live_run) / "AGENTS.md"
     changed.write_text("one\n")
     watchers = _Watchers()
     monkeypatch.setattr(
@@ -282,11 +288,11 @@ async def test_a_retained_default_instruction_watch_stays_retired(
 ) -> None:
     root = tmp_path.resolve()
     run_id = RunId("run-live")
-    runtime, workdir = await _agent_context(root)
+    runtime, _ = await _agent_context(root)
     retained = await runtime.watches(
         _subscription(run_id, root=root, origin=EventSubscriptionOrigin.RUNTIME)
     )
-    instructions = workdir / "AGENTS.md"
+    instructions = _run_folder(root, run_id) / "AGENTS.md"
     instructions.write_text("Original instructions.\n")
     watchers = _Watchers()
     monkeypatch.setattr(
@@ -328,7 +334,7 @@ async def test_context_agent_watches_outlive_the_code_that_registered_them(
 ) -> None:
     root = tmp_path.resolve()
     runtime = await _context_with_history(root, 4, retain_active_history=True)
-    changed = root / "run-0" / "workdir" / "AGENTS.md"
+    changed = _run_folder(root, "run-0") / "AGENTS.md"
     changed.write_text("one\n")
     watchers = _Watchers()
     monkeypatch.setattr(
@@ -341,7 +347,7 @@ async def test_context_agent_watches_outlive_the_code_that_registered_them(
         await watchers.started(1)
         await anyio.wait_all_tasks_blocked()
         assert watchers.asked == [
-            tuple(str(root / f"run-{index}" / "workdir") for index in range(4))
+            tuple(str(_run_folder(root, f"run-{index}")) for index in range(4))
         ]
         changed.write_text("two, longer\n")
         await watchers.deliver(watchers.batch({(Change.modified, str(changed))}))
@@ -365,7 +371,7 @@ async def test_a_workspace_created_after_its_subscription_is_watched_at_the_next
     run_id = RunId("run-late")
     runtime = await open_watched_context(root, _CONTEXT)
     await runtime.watches(_subscription(run_id, root=root))
-    workspace = root / str(run_id) / "workdir"
+    workspace = _run_folder(root, run_id)
     withdrawn = root / "withdrawn-workdir"
     workspace.rename(withdrawn)
     watchers = _Watchers()
@@ -409,8 +415,8 @@ async def test_a_new_subscription_replaces_the_watcher_with_every_asked_root(
         await watchers.started(2)
         await anyio.wait_all_tasks_blocked()
         assert watchers.asked == [
-            (str(root / "run-a" / "workdir"),),
-            (str(root / "run-a" / "workdir"), str(root / "run-b" / "workdir")),
+            (str(_run_folder(root, "run-a")),),
+            (str(_run_folder(root, "run-a")), str(_run_folder(root, "run-b"))),
         ]
         await _closed(bindings, runtime)
 
