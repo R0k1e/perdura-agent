@@ -42,7 +42,6 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
@@ -100,26 +99,6 @@ def context_secret_revisions(state: ContextNow) -> dict[str, SecretRevision]:
         str(item.name): item.revision
         for item in state.record.declarations.secret_bindings
     }
-
-
-def setup_person_for_conversation(
-    state: ContextState, account: MessagingAccountPermissionObject, chat_id: str
-) -> str | None:
-    """The person whose sign-in opened this conversation of the Context, if any."""
-
-    for row in state.communication.endpoints:
-        descriptor = row.endpoint.descriptor
-        if (
-            isinstance(descriptor, ImEndpointDescriptor)
-            and descriptor.session == chat_id
-            and descriptor.setup_account == account
-            and descriptor.setup_person
-            and descriptor.owner_context_id == state.record.context_id
-            and descriptor.profile_id
-            == gateway_profile_id(account.owner, account.platform, account.profile_name)
-        ):
-            return descriptor.setup_person
-    return None
 
 
 async def channel_target_requirements(

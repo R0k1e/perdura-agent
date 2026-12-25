@@ -1,4 +1,4 @@
-"""Read the value index of a Context stored in partitions."""
+"""Read the value index of a Context store beside its owner."""
 
 import sqlite3
 from contextlib import closing
@@ -6,14 +6,10 @@ from pathlib import Path
 
 from perdura.abi.execution.python_value import PythonValueId
 from perdura.abi.plugin.resource import ResourceDigest
-from perdura.kernel.context.partitions.value import CONTEXT_VALUE
+from perdura.kernel.context.rows import VALUE
 from perdura.kernel.context.value_index import VALUE_KEY
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateRecordKey,
-    actor_state_record_key,
-    parse_actor_state_record_key,
-)
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.messaging.rows import key_parts, row_key
 
 from .schema import readonly_uri
 
@@ -37,17 +33,12 @@ def read_indexed_value_digest(
 
     if not database.is_file():
         return None
-    prefix = f"{actor_state_record_key(VALUE_KEY, str(python_value_id))}\0"
+    # An entry's key is this identity, a separator and the digest.
+    prefix = row_key(VALUE_KEY, str(python_value_id))
     with closing(sqlite3.connect(readonly_uri(database), uri=True)) as connection:
-        try:
-            row = connection.execute(
-                "SELECT record_key FROM actor_state_record "
-                "WHERE partition = ? AND record_key > ? AND record_key < ? "
-                "ORDER BY ordinal LIMIT 1",
-                (CONTEXT_VALUE.partition.value, prefix, f"{prefix[:-1]}\x01"),
-            ).fetchone()
-        except sqlite3.OperationalError:
-            return None
-    if row is None:
-        return None
-    return ResourceDigest(parse_actor_state_record_key(ActorStateRecordKey(row[0]))[-1])
+        row = connection.execute(
+            "SELECT key FROM object WHERE kind = ? AND key > ? AND key < ? "
+            "ORDER BY number LIMIT 1",
+            (VALUE.name, f"{prefix}\0", f"{prefix}\x01"),
+        ).fetchone()
+    return None if row is None else ResourceDigest(key_parts(row[0])[-1])
