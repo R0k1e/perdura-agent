@@ -14,6 +14,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import view_context
 from helpers.conversation_runs import answered, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -28,7 +29,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -83,11 +83,11 @@ async def _park(host: LaneHost, key: str) -> str:
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda state: any(
-            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
+            fact.phase is RunPhase.SUCCEEDED for fact in state.inference_facts
         ),
         what="the first inference to end with its page open",
     )
-    (opened,) = idle.code_runs.settled
+    (opened,) = idle.code_run_ends
     assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
     return context_id
 
@@ -213,12 +213,12 @@ async def test_a_refused_background_request_is_not_the_next_actions_failure(
             async with open_lane_host(tmp_path) as host:
                 context_id = await _park(host, "watched-page-own-failure")
                 await anyio.sleep(3.5)
-                state = host_server_state(host.app).services.runtime.resident_state(
-                    context_id
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
                 asked = [
                     message
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]

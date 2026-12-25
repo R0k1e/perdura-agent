@@ -846,14 +846,14 @@ async def test_a_compaction_request_redirected_to_another_host_is_not_followed(
                     item.maintenance
                     and item.lifecycle is not None
                     and item.lifecycle.phase is not InferencePhase.QUEUED
-                    for item in current.code_runs.admissions
+                    for item in current.inferences
                 ),
                 what="the compaction request to end",
             )
 
     assert [
         item.lifecycle.phase
-        for item in state.code_runs.admissions
+        for item in state.inferences
         if item.maintenance and item.lifecycle is not None
     ] == [InferencePhase.FAILED]
     assert inference.redirected == 1

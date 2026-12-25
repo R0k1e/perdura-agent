@@ -1,21 +1,15 @@
-"""Capture Message declarations in admission and bind inert runtime adapters."""
+"""Capture the Message declarations of a package during its admission."""
 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
-from dataclasses import dataclass
 from types import ModuleType
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.json_migration import (
     JsonFieldPath,
-    JsonMigrationChain,
-    JsonMigrationStep,
     SequenceWalk,
 )
-from perdura.abi.notice.message import Message, require_closed_frozen_model_type
 from perdura.abi.notice.message_declaration import (
     StoredJsonFieldPath,
     StoredJsonMigrationChain,
@@ -27,21 +21,13 @@ from perdura.abi.notice.message_declaration import (
 )
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
-    MessageReducer,
     MessageScope,
 )
 from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessageProjection,
-    MessagePresentation,
     MessagePresentationRegistration,
-    MessageProjector,
 )
 from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
     MessageVisibilityCondition,
-    MessageVisibilityContext,
-    MessageVisibilityPredicate,
     WakeWhen,
 )
 from perdura.abi.plugin.module_reference import (
@@ -56,32 +42,12 @@ from pydantic import BaseModel, TypeAdapter
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-@runtime_checkable
-class _JsonMigrationImplementation(Protocol):
-    def __call__(self, payload: JsonObject) -> JsonObject: ...
-
-
-@runtime_checkable
-class _JsonLossImplementation(Protocol):
-    def __call__(self, payload: JsonObject) -> tuple[str, ...]: ...
-
-
 def _stored_paths(paths: frozenset[JsonFieldPath]) -> frozenset[StoredJsonFieldPath]:
     return frozenset(
         tuple(
             StoredJsonSequenceWalk(walk=segment)
             if isinstance(segment, SequenceWalk)
             else segment
-            for segment in path
-        )
-        for path in paths
-    )
-
-
-def _runtime_paths(paths: frozenset[StoredJsonFieldPath]) -> frozenset[JsonFieldPath]:
-    return frozenset(
-        tuple(
-            segment.walk if isinstance(segment, StoredJsonSequenceWalk) else segment
             for segment in path
         )
         for path in paths
@@ -239,178 +205,4 @@ def _stored_condition(
     )
 
 
-@dataclass(frozen=True)
-class _Payload:
-    package: PluginModulePackage
-    declaration: StoredMessageDefinition
-
-    def json_schema(self) -> JsonObject:
-        return self.declaration.payload_schema
-
-    def resolve(self) -> type[BaseModel]:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.declaration.payload)
-        if not isinstance(value, type) or not issubclass(value, BaseModel):
-            raise TypeError("Stored Message payload reference must resolve to a model")
-        require_closed_frozen_model_type(value, location=str(self.declaration.name))
-        return value
-
-
-@dataclass(frozen=True)
-class _Reducer:
-    package: PluginModulePackage
-    reference: PluginCallableReference
-
-    def __call__(self, state: BaseModel, message: Message) -> BaseModel:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.reference)
-        if not isinstance(value, MessageReducer) or not callable(value):
-            raise TypeError(
-                "Stored Message reducer reference must resolve to a callable"
-            )
-        return value(state, message)
-
-
-@dataclass(frozen=True)
-class _Projector:
-    package: PluginModulePackage
-    reference: PluginCallableReference
-
-    def __call__(
-        self, message: Message, context: AgentViewContext
-    ) -> AgentVisibleMessageProjection | None:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.reference)
-        if not isinstance(value, MessageProjector) or not callable(value):
-            raise TypeError(
-                "Stored Message projector reference must resolve to a callable"
-            )
-        return value(message, context)
-
-
-@dataclass(frozen=True)
-class _Predicate:
-    package: PluginModulePackage
-    reference: PluginCallableReference
-
-    def __call__(self, message: Message, context: MessageVisibilityContext) -> bool:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.reference)
-        if not isinstance(value, MessageVisibilityPredicate) or not callable(value):
-            raise TypeError("Stored visibility predicate must resolve to a callable")
-        return value(message, context)
-
-
-@dataclass(frozen=True)
-class _Migration:
-    package: PluginModulePackage
-    reference: PluginCallableReference
-
-    def __call__(self, payload: JsonObject) -> JsonObject:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.reference)
-        if not isinstance(value, _JsonMigrationImplementation):
-            raise TypeError("Stored migration must resolve to a callable")
-        return _JSON_OBJECT.validate_python(value(payload))
-
-
-@dataclass(frozen=True)
-class _LossDescription:
-    package: PluginModulePackage
-    reference: PluginCallableReference
-
-    def __call__(self, payload: JsonObject) -> tuple[str, ...]:
-        value = PLUGIN_MODULE_LOADER.resolve(self.package, self.reference)
-        if not isinstance(value, _JsonLossImplementation):
-            raise TypeError("Stored loss description must resolve to a callable")
-        return TypeAdapter(tuple[str, ...]).validate_python(value(payload))
-
-
-def bind_message_definition(
-    declaration: StoredMessageDefinition,
-    *,
-    package: PluginModulePackage,
-    scope: MessageScope,
-) -> MessageDefinition:
-    chain = declaration.migration_chain
-    migration_chain = (
-        None
-        if chain is None
-        else JsonMigrationChain(
-            owner=chain.owner,
-            version_field=chain.version_field,
-            baseline=chain.baseline,
-            current=chain.current,
-            steps=tuple(
-                JsonMigrationStep(
-                    from_version=step.from_version,
-                    to_version=step.to_version,
-                    removes=_runtime_paths(step.removes),
-                    introduces=_runtime_paths(step.introduces),
-                    migrate=None
-                    if step.migrate is None
-                    else _Migration(package, step.migrate),
-                    describe_loss=None
-                    if step.describe_loss is None
-                    else _LossDescription(package, step.describe_loss),
-                )
-                for step in chain.steps
-            ),
-        )
-    )
-    return MessageDefinition(
-        name=declaration.name,
-        scope=scope,
-        schema_version=declaration.schema_version,
-        payload=_Payload(package, declaration),
-        reducer=_Reducer(package, declaration.reducer),
-        migration_chain=migration_chain,
-    )
-
-
-# The audiences a declaration stored before visibility named only whether a
-# Message is an input of its Context's Inbox. Each of these made it one.
-_INBOX_AUDIENCES = frozenset(
-    ("context_broadcast", "delivery_origin_run", "channel_members")
-)
-
-
-def stored_visibility(stored: Mapping[str, object]) -> dict[str, object]:
-    """A stored visibility in the current shape.
-
-    A declaration stored earlier names an audience and a lane. The audience
-    becomes whether the Message is an Inbox input; the lane is dropped.
-    """
-
-    visibility = dict(stored)
-    visibility.pop("lane", None)
-    audience = visibility.pop("audience", None)
-    if "inbox" not in visibility:
-        kind = audience.get("kind") if isinstance(audience, dict) else None
-        visibility["inbox"] = kind in _INBOX_AUDIENCES
-    return visibility
-
-
-def bind_message_presentation(
-    declaration: StoredMessagePresentation, *, package: PluginModulePackage
-) -> MessagePresentationRegistration:
-    visibility = stored_visibility(declaration.visibility)
-    if declaration.admit is not None:
-        visibility["admit"] = MessageVisibilityCondition(
-            predicate=_Predicate(package, declaration.admit.predicate),
-            rule=declaration.admit.rule,
-        )
-    if declaration.wake_condition is not None:
-        wake = declaration.visibility["wake"]
-        if not isinstance(wake, dict):
-            raise ValueError("Stored wake policy must be an object")
-        visibility["wake"] = {
-            **wake,
-            "condition": MessageVisibilityCondition(
-                predicate=_Predicate(package, declaration.wake_condition.predicate),
-                rule=declaration.wake_condition.rule,
-            ),
-        }
-    return MessagePresentationRegistration(
-        target=declaration.target,
-        tool_result_plugin=declaration.tool_result_plugin,
-        presentation=MessagePresentation(
-            projector=_Projector(package, declaration.projector)
-        ),
-        visibility=MessageVisibility.model_validate(visibility),
-    )
+__all__ = ["capture_message_declarations"]

@@ -28,6 +28,7 @@ import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
 from helpers.computing_step import COMPUTE_UNTIL_RELEASED, release_computing_step
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     parked,
@@ -65,8 +66,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     InferenceAdmission,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextHistoryNotLoaded, ContextState
+from perdura.kernel.context.state import ContextHistoryNotLoaded
 from perdura.plugins.builtin.weixin.adapter import (
     EP_GET_UPDATES,
     WeixinAdapter,
@@ -377,7 +377,7 @@ def _cancel_snapshot(
     context_id: str,
     inference: QueuedInferenceServer,
 ) -> None:
-    snapshot = host.services.runtime.resident_state(ContextId(context_id))
+    snapshot = ContextView(host.services.runtime.resident_state(ContextId(context_id)))
     names = {
         SyscallName(f"im.setup.{name}")
         for name in ("begin", "lifecycle", "settle", "cancel")
@@ -414,11 +414,11 @@ def _cancel_snapshot(
                 "requests": inference.request_count,
                 "inferences": [
                     {"id": str(fact.inference_id), "phase": fact.phase.value}
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ],
                 "code_runs": [
                     {"id": str(record.code_run_id), "settled": record.settled_at}
-                    for record in snapshot.code_runs.records
+                    for record in snapshot.code_runs
                 ],
                 "operations": operations,
                 "cancel_report": report,
@@ -464,7 +464,7 @@ def _confirm(signals: _LoginSignals) -> None:
     signals.credentials_ready.set()
 
 
-def _known_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _known_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     """Every Operation when the history is loaded, else the current ones.
 
     A Context whose inference ended may drop its history from residency; its
@@ -472,12 +472,12 @@ def _known_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
     """
 
     try:
-        return tuple(snapshot.operations.operations)
+        return tuple(snapshot.operations)
     except ContextHistoryNotLoaded:
-        return tuple(snapshot.current_operations.operations)
+        return tuple(snapshot.recent_operations)
 
 
-def _lifecycle_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _lifecycle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     return tuple(
         operation
         for operation in _known_operations(snapshot)
@@ -486,7 +486,7 @@ def _lifecycle_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]
     )
 
 
-def _lifecycle(snapshot: ContextState) -> OperationRecord:
+def _lifecycle(snapshot: ContextView) -> OperationRecord:
     matches = _lifecycle_operations(snapshot)
     if len(matches) != 1:
         raise AssertionError(
@@ -497,7 +497,7 @@ def _lifecycle(snapshot: ContextState) -> OperationRecord:
 
 
 def _code_run_claim(
-    snapshot: ContextState, operation: OperationRecord
+    snapshot: ContextView, operation: OperationRecord
 ) -> MessageId | None:
     """The claim of the CodeRun whose code started this Operation, if any."""
 
@@ -507,7 +507,7 @@ def _code_run_claim(
         if origin.code_operation_id in seen:
             return None
         seen.add(origin.code_operation_id)
-        parent = snapshot.operations.get(origin.code_operation_id)
+        parent = snapshot.find_operation(origin.code_operation_id)
         if parent is None:
             return None
         origin = parent.origin
@@ -516,18 +516,18 @@ def _code_run_claim(
     return None
 
 
-def _noted(snapshot: ContextState, text: str) -> int:
-    return sum(1 for note in snapshot.code_runs.notes if note.text == text)
+def _noted(snapshot: ContextView, text: str) -> int:
+    return sum(1 for note in snapshot.notes if note.text == text)
 
 
-def _setup_code_run(snapshot: ContextState) -> CodeRunRecord:
+def _setup_code_run(snapshot: ContextView) -> CodeRunRecord:
     """The CodeRun that began the setup: the Context's first one."""
 
-    if not snapshot.code_runs.records:
+    if not snapshot.code_runs:
         raise AssertionError(
             f"expected the setup CodeRun; {describe_context_progress(snapshot)}"
         )
-    return snapshot.code_runs.records[0]
+    return snapshot.code_runs[0]
 
 
 async def _create_context(client: Client, *, task: str, key: str) -> ContextCreated:
@@ -548,7 +548,7 @@ async def _create_context(client: Client, *, task: str, key: str) -> ContextCrea
 
 async def _wait_until_setup_waits(
     state: HostServerState, context_id: str
-) -> ContextState:
+) -> ContextView:
     """The setup's code awaits in the background after its inference ended."""
 
     return await wait_for_context_state(
@@ -556,8 +556,8 @@ async def _wait_until_setup_waits(
         context_id=context_id,
         predicate=lambda observed: bool(
             _lifecycle_operations(observed)
-            and observed.code_runs.running
-            and observed.code_runs.active_inference() is None
+            and observed.running_code
+            and observed.active_inference is None
             and _noted(observed, _SETUP_WAITS) == 1
             and any(
                 _is_settlement_handle(operation)
@@ -568,7 +568,7 @@ async def _wait_until_setup_waits(
     )
 
 
-async def _wait_until_parked(state: HostServerState, context_id: str) -> ContextState:
+async def _wait_until_parked(state: HostServerState, context_id: str) -> ContextView:
     """The code that keeps the settlement Handle ended, and so did its inference."""
 
     return await wait_for_context_state(
@@ -633,10 +633,10 @@ def _is_settlement_handle(operation: OperationRecord) -> bool:
     )
 
 
-def _settle_operation(snapshot: ContextState) -> OperationRecord:
+def _settle_operation(snapshot: ContextView) -> OperationRecord:
     matches = tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if _is_settlement_handle(operation)
     )
     if len(matches) != 1:
@@ -648,20 +648,20 @@ def _settle_operation(snapshot: ContextState) -> OperationRecord:
 
 
 def _wakes_reading(
-    snapshot: ContextState, record: CodeRunRecord
+    snapshot: ContextView, record: CodeRunRecord
 ) -> tuple[InferenceAdmission, ...]:
     """The inferences that read this CodeRun's settlement."""
 
     if record.settled_message_id is None:
         return ()
-    return snapshot.code_runs.admissions_reading(record.settled_message_id)
+    return snapshot.inferences_reading(record.settled_message_id)
 
 
-def _wake_committed(snapshot: ContextState) -> bool:
+def _wake_committed(snapshot: ContextView) -> bool:
     lifecycle = _lifecycle_operations(snapshot)
     if not lifecycle or lifecycle[0].phase is not OperationPhase.SETTLED:
         return False
-    if not snapshot.code_runs.records:
+    if not snapshot.code_runs:
         return False
     return any(
         admission.lifecycle is not None and admission.lifecycle.settled_at is not None
@@ -670,7 +670,7 @@ def _wake_committed(snapshot: ContextState) -> bool:
 
 
 def _assert_prompt_wake(
-    snapshot: ContextState,
+    snapshot: ContextView,
     *,
     context_id: str,
     confirmed_at: float,
@@ -683,7 +683,7 @@ def _assert_prompt_wake(
     assert final_lifecycle.terminal_at >= confirmed_at
     assert final_lifecycle.context_id == ContextId(context_id)
     record = _setup_code_run(snapshot)
-    settlement = snapshot.code_runs.settlement(record.code_run_id)
+    settlement = snapshot.code_run_end(record.code_run_id)
     assert settlement is not None
     assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback
     assert settlement.wakes
@@ -700,7 +700,7 @@ def _assert_prompt_wake(
         )
     (woken,) = wakes
     # One inference started the setup, and one more woke on its settlement.
-    assert len(snapshot.code_runs.admissions) == 2
+    assert len(snapshot.inferences) == 2
     assert woken.context_id == ContextId(context_id)
     assert woken.origin.operation_id != record.inference_id
     assert woken.admitted_at >= record.settled_at
@@ -753,7 +753,7 @@ async def _wait_for_session_state(
         predicate=lambda observed: any(
             _is_settlement_handle(operation)
             and operation.phase is OperationPhase.SETTLED
-            for operation in observed.operations.operations
+            for operation in observed.operations
         ),
         what="the setup settlement Handle to commit the terminal session state",
     )
@@ -762,10 +762,10 @@ async def _wait_for_session_state(
     return session
 
 
-def _code_settled_and_parked(snapshot: ContextState, code_runs: int) -> bool:
+def _code_settled_and_parked(snapshot: ContextView, code_runs: int) -> bool:
     """The cancelling code awaited both cancels, settled, and its inference ended."""
 
-    return len(snapshot.code_runs.settled) >= code_runs and parked(snapshot)
+    return len(snapshot.code_run_ends) >= code_runs and parked(snapshot)
 
 
 @pytest.mark.anyio
@@ -1171,7 +1171,7 @@ async def test_a_later_inference_cancel_joins_the_source_startup(
                     store_root, ContextId(context_id)
                 )
                 assert not startup_timeout.is_set()
-                source, canceller = cancelled.code_runs.records[:2]
+                source, canceller = cancelled.code_runs[:2]
                 assert source.inference_id != canceller.inference_id
                 settlement = _settle_operation(cancelled)
                 assert _code_run_claim(cancelled, settlement) == source.claim_id
@@ -1179,7 +1179,7 @@ async def test_a_later_inference_cancel_joins_the_source_startup(
                 assert settlement.outcome is OperationOutcome.CANCELLED
                 cancel_operations = tuple(
                     operation
-                    for operation in cancelled.operations.operations
+                    for operation in cancelled.operations
                     if operation.request.name == SyscallName("im.setup.cancel")
                 )
                 assert len(cancel_operations) == 2
@@ -1255,8 +1255,8 @@ async def test_context_close_joins_startup_after_qr_authentication(
                 _confirm(signals)
                 async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await held.entered.wait()
-                authenticated = state.services.runtime.resident_state(
-                    ContextId(context_id)
+                authenticated = await view_context(
+                    state.services.runtime, ContextId(context_id)
                 )
                 assert _lifecycle(authenticated).outcome is OperationOutcome.SUCCEEDED
                 closed = await client.workspaces.archive(
@@ -1333,8 +1333,8 @@ async def test_a_setup_whose_startup_fails_because_its_context_closed_ends_cance
                 _confirm(signals)
                 async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await entered.wait()
-                authenticated = state.services.runtime.resident_state(
-                    ContextId(context_id)
+                authenticated = await view_context(
+                    state.services.runtime, ContextId(context_id)
                 )
                 closed = await client.workspaces.archive(
                     PublicContextId(context_id),

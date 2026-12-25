@@ -1,7 +1,6 @@
 """Conversation admission durably commits eager Skills before any Run can start."""
 
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -10,13 +9,11 @@ from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import read_responsible, responsible_descriptor
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import ImportedSpeakerRole, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
@@ -39,7 +36,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
@@ -74,7 +70,7 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
@@ -94,7 +90,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
 )
-from pydantic import BaseModel
 
 OWNER = ContextId("atomic/skills")
 PLUGIN = PluginName("research-skills")
@@ -111,22 +106,6 @@ SOURCE = RuntimeMessageSource(
 )
 
 
-@dataclass(frozen=True)
-class _Publication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class _SkillsOnlyPackage:
-    """This pinned fixture package declares Skills and no Message definitions."""
-
-    async def load(self, message: Message, state: BaseModel) -> _Publication:
-        assert isinstance(state, ContextState)
-        assert state.definition_pins == retain_definition_pins((), (BINDING,))
-        return _Publication(message)
-
-
 def _available(configuration: ResolvedContext, plugin: PluginName, name: str) -> bool:
     return (
         plugin == PLUGIN
@@ -141,10 +120,9 @@ async def _actor(root: Path, *, current_only: bool = False):
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=30),
         message_definitions=definitions,
         skill_is_effective=_available,
         delivery_policies=fixture_delivery_policy,
@@ -191,8 +169,6 @@ async def _actor(root: Path, *, current_only: bool = False):
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=_SkillsOnlyPackage(),
-        publication_installer=installer,
         observer=LogAdvanceHub(location="Atomic skill test"),
         on_fault=faults.append,
         mailbox_capacity=8,

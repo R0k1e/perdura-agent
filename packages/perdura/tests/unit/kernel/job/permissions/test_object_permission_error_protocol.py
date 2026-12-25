@@ -13,7 +13,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     PermissionUnavailableError,
 )
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OperationId

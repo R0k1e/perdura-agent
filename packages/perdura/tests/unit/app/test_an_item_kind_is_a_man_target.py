@@ -35,7 +35,7 @@ def _snapshot(depth: int):
                 instructions="Work",
             )
         )
-    return builtin_registry().build_context_tool_docs_snapshot(
+    return builtin_registry().context_tool_docs(
         resolve_context(ContextLineage(nodes=tuple(nodes)))
     )
 

@@ -81,7 +81,7 @@ def test_settings_group_kind_has_closed_renderer_wire_values() -> None:
 
 def test_settings_document_serializes_scope_and_inherited_source() -> None:
     field = DashboardScopedSettingsFieldView(
-        key=DashboardSettingsFieldKey.PROFILE_USER_TIMEZONE,
+        key=DashboardSettingsFieldKey("profile.user_timezone"),
         section="profile",
         control_kind="timezone",
         editable=True,
@@ -99,7 +99,9 @@ def test_settings_document_serializes_scope_and_inherited_source() -> None:
                     DashboardSettingsGroupView(
                         id=DashboardSettingsGroupId.PROFILE,
                         kind=DashboardSettingsGroupKind.SCOPED_FIELDS,
-                        field_keys=(DashboardSettingsFieldKey.PROFILE_USER_TIMEZONE,),
+                        field_keys=(
+                            DashboardSettingsFieldKey("profile.user_timezone"),
+                        ),
                     ),
                 ),
             ),

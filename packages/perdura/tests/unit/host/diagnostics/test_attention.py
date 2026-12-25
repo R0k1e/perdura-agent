@@ -376,15 +376,55 @@ async def test_a_failed_inference_states_why_it_stopped() -> None:
         ),
     )
 
-    (group,) = await build_attention_view(
+    # A released build never listed the Run itself.
+    assert not await build_attention_view(
         _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+    )
+
+    (admission,) = state.code_runs.admissions
+    native = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={
+                    "admissions": (
+                        admission.model_copy(
+                            update={
+                                "origin": admission.origin.model_copy(
+                                    update={"run_id": None}
+                                )
+                            }
+                        ),
+                    )
+                }
+            )
+        }
+    )
+    (group,) = await build_attention_view(
+        _Runtime(native), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
     )
 
     assert group.kind is AttentionKind.INFERENCE_ERROR
     assert group.subject == "provider refused"
     assert group.error_category == ErrorCategory.EXECUTION_FAILED.value
-    assert group.inference_id == _RUN_ID
+    assert group.inference_id == admission.origin.operation_id
     assert group.last_occurred_at == 2.0
+
+
+@pytest.mark.anyio
+async def test_a_released_step_without_a_failed_call_states_its_own_error() -> None:
+    state = _state(
+        (_step(0, terminal=_failed_step_terminal("raised")),),
+        runs=(_run(_RUN_ID, phase=RunPhase.FAILED),),
+    )
+
+    (group,) = await build_attention_view(
+        _Runtime(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
+    )
+
+    assert group.kind is AttentionKind.CODE_RUN_ERROR
+    assert (group.subject, group.summary) == ("raised", "raised")
+    assert group.error_category == ErrorCategory.EXECUTION_FAILED.value
+    assert (group.latest_code_run_id, group.last_occurred_at) == ("step-0", 1.0)
 
 
 @pytest.mark.anyio

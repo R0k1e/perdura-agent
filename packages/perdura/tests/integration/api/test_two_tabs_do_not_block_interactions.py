@@ -7,6 +7,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -23,8 +24,6 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -61,8 +60,8 @@ _DONE_PROGRAM = execute_python_turn(
 )
 
 
-def _failed(snapshot: ContextState) -> bool:
-    return any(fact.phase is RunPhase.FAILED for fact in inference_read_facts(snapshot))
+def _failed(snapshot: ContextView) -> bool:
+    return any(fact.phase is RunPhase.FAILED for fact in snapshot.inference_facts)
 
 
 class _BrowserObservation(BaseModel):
@@ -234,8 +233,8 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
                 # raises, and settle both effects accepted by those UI actions.
                 print(observation.model_dump_json())
                 for context_id in (choice_context_id, send_context_id):
-                    before = state.services.runtime.resident_state(
-                        ContextId(context_id)
+                    before = await view_context(
+                        state.services.runtime, ContextId(context_id)
                     )
                     print(describe_context_progress(before))
                     # An Inference before the action already returned None;

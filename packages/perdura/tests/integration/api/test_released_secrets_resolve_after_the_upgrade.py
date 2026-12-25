@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -61,10 +62,10 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
         services = host_server_state(host.app).services
         runtime = services.runtime
         with pytest.raises(ContextRuntimeUnavailableError):
-            runtime.contexts.resident_state(context_id)
+            await view_context(runtime.contexts, context_id)
         assert stored() == {"fixture-context", "fixture-instance"}
 
-        state = await runtime.contexts.current(context_id)
+        state = await view_context(runtime.contexts, context_id)
         (bound,) = state.record.declarations.secret_bindings
         assert await runtime.contexts.read_secret_bindings(context_id) == (bound,)
         assert (

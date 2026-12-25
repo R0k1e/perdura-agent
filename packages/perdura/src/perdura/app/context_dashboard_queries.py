@@ -20,14 +20,12 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.observability import (
     ContextUnavailableCause,
-    FailedModelCallsView,
-    MeasuredCostView,
 )
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.provider import CostBasis
+from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticRecord,
@@ -65,6 +63,7 @@ from perdura.app.context_receipt_period import (
     ReceiptMeasures,
     ReceiptPeriodFacts,
     receipt_period,
+    spend_fields,
 )
 from perdura.app.context_receipt_projection import (
     ReceiptCodeRunIndex,
@@ -79,7 +78,6 @@ from perdura.app.context_result_queries import (
 )
 from perdura.app.model_failure_view import dashboard_model_failure
 from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_code_run_facts import receipt_code_run_facts
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
 from perdura.app.stored_message_views import (
@@ -120,7 +118,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextSummaryView,
     DashboardContextWorkItemView,
     DashboardContextWorkPhase,
-    DashboardJobCostBasis,
     DashboardOriginatingRequestView,
     DashboardPersonalContextView,
     DashboardProviderRetryView,
@@ -225,7 +222,6 @@ from perdura.kernel.execution.usage import (
     JobSpend,
     ModelPrices,
     UsageTally,
-    job_spend,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -350,32 +346,6 @@ def _latest_unread_excerpt(
     )
 
 
-def _active_seconds(
-    state: ContextState,
-    now: float,
-    elapsed: float | None,
-) -> float:
-    """Time the Context spent executing, never beyond the job's elapsed time.
-
-    A settled CodeRun counts its measured inference and execution, a running
-    one the time since it started, and CodeRuns side by side count once. The
-    elapsed bound only matters if recorded clocks disagree.
-    """
-
-    total = _union_length(
-        [
-            (
-                fact.started_at,
-                max(fact.started_at, now)
-                if fact.active_until is None
-                else fact.active_until,
-            )
-            for fact in receipt_code_run_facts(state)
-        ]
-    )
-    return total if elapsed is None else min(total, elapsed)
-
-
 def _union_length(spans: list[tuple[float, float]]) -> float:
     """Total length covered by the spans, counting overlaps once."""
 
@@ -442,6 +412,25 @@ class ContextDashboardReadPort(Protocol):
         None when the store cannot be read either.
         """
         ...
+
+    async def read_receipt_work(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> ReceiptWorkHistory | None:
+        """The work history up to this state; None once the store is past it."""
+        ...
+
+    async def read_receipt_buckets(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> ReceiptBuckets | None:
+        """The totals up to this state; None once the store is past it."""
+        ...
+
+    async def receipt_message_positions(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        identities: tuple[MessageId, ...],
+    ) -> dict[MessageId, int]: ...
 
 
 @dataclass(frozen=True)
@@ -520,28 +509,7 @@ def _receipt_question_seconds(
     return _union_length(spans)
 
 
-def _cost_basis(spend: JobSpend) -> DashboardJobCostBasis:
-    if spend.total_cost is None:
-        return DashboardJobCostBasis.UNKNOWN
-    if spend.includes_subscription:
-        return DashboardJobCostBasis.SUBSCRIPTION
-    if spend.cost_basis is CostBasis.ESTIMATED:
-        return DashboardJobCostBasis.ESTIMATED
-    return DashboardJobCostBasis.BILLED
-
-
-def _spend_fields(spend: JobSpend) -> dict[str, object]:
-    """What a receipt states of a spend, by the names its views share."""
-
-    return {
-        "input_tokens": spend.usage.input_tokens or 0,
-        "output_tokens": spend.usage.output_tokens or 0,
-        "cost_basis": _cost_basis(spend),
-        "cost": spend.total_cost,
-        "failed_calls": spend.failed,
-        "measured_cost": spend.measured_cost,
-        "unmeasured_call_count": spend.unmeasured_calls,
-    }
+_NO_SPEND = JobSpend(UsageMetrics(), None, CostBasis.NONE)
 
 
 def _bucket_summary(
@@ -571,15 +539,7 @@ def _bucket_summary(
         code_run_count=code_runs,
         request_count=asked,
         open_request_count=pending,
-        input_tokens=0 if spend is None else spend.usage.input_tokens or 0,
-        output_tokens=0 if spend is None else spend.usage.output_tokens or 0,
-        cost_basis=DashboardJobCostBasis.UNKNOWN
-        if spend is None
-        else _cost_basis(spend),
-        cost=None if spend is None else spend.total_cost,
-        failed_calls=FailedModelCallsView() if spend is None else spend.failed,
-        measured_cost=MeasuredCostView() if spend is None else spend.measured_cost,
-        unmeasured_call_count=0 if spend is None else spend.unmeasured_calls,
+        **spend_fields(spend or _NO_SPEND),
     )
 
 
@@ -640,29 +600,15 @@ class ContextDashboardQueries:
         *,
         clock: Callable[[], OccurredAt],
         result_queries: ContextResultQueries,
+        activity_queries: ContextActivityQueries,
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
             Awaitable[tuple[PersonalRequestDelegation, ...]],
         ]
         | None = None,
-        activity_queries: ContextActivityQueries | None = None,
         read_operation: Callable[
             [BoundaryCallContext, ContextId, OperationId],
             Awaitable[NativeOperationRecord | None],
-        ]
-        | None = None,
-        receipt_work: Callable[
-            [BoundaryCallContext, ContextState], Awaitable[ReceiptWorkHistory | None]
-        ]
-        | None = None,
-        receipt_buckets: Callable[
-            [BoundaryCallContext, ContextState],
-            Awaitable[ReceiptBuckets | None],
-        ]
-        | None = None,
-        receipt_positions: Callable[
-            [BoundaryCallContext, ContextState, tuple[MessageId, ...]],
-            Awaitable[dict[MessageId, int]],
         ]
         | None = None,
         observers_stopped: Callable[[ContextId], str | None] = lambda _context: None,
@@ -686,9 +632,6 @@ class ContextDashboardQueries:
         self._work_handoffs = work_handoffs
         self._receipt_activity = activity_queries
         self._read_operation = read_operation
-        self._receipt_work = receipt_work
-        self._receipt_buckets = receipt_buckets
-        self._receipt_positions = receipt_positions
         self._receipt_lock = Lock()
         self._receipt_rows: dict[ContextId, _ReceiptDirectory] = {}
         self._observers_stopped = observers_stopped
@@ -854,11 +797,12 @@ class ContextDashboardQueries:
             and cached[1].work_item_id == item.work_item_id
         ):
             return cached[1]
-        activity: tuple[DashboardWorkActivityItem, ...] = ()
-        if self._receipt_activity is not None:
-            work_history = await self._read_receipt_work(call, state)
-            if work_history is not None:
-                activity = await self._home_activity(call, state, item, work_history)
+        work_history = await self._port.read_receipt_work(call, state)
+        activity = (
+            ()
+            if work_history is None
+            else await self._home_activity(call, state, item, work_history)
+        )
         work = DashboardHomeWork(
             context_id=owner,
             work_item_id=item.work_item_id,
@@ -963,7 +907,7 @@ class ContextDashboardQueries:
         )
         if result is not None:
             identities.append(result.ref.version_id)
-        return await self._receipt_activity_queries().receipt_facts(
+        return await self._receipt_activity.receipt_facts(
             call,
             source,
             tuple(identities),
@@ -1039,11 +983,7 @@ class ContextDashboardQueries:
             if entry.phase is ContextProvisioningPhase.DELETING:
                 continue
             try:
-                # Kept receipt totals let a row read current state only;
-                # without them the row rebuilds its totals from history.
-                state = await (
-                    self._snapshot if self._receipt_buckets is None else self._current
-                )(call, owner)
+                state = await self._current(call, owner)
                 requests = await self._port.pending_requests(call, state)
                 cached = self._rows.get(owner)
                 if (
@@ -1163,15 +1103,11 @@ class ContextDashboardQueries:
         submissions = (await self._results.list_snapshot(call, state)).items
         kept_work = (
             None
-            if self._receipt_work is None or state.record.opened_message_id is None
-            else await self._receipt_work(call, state)
+            if state.record.opened_message_id is None
+            else await self._port.read_receipt_work(call, state)
         )
         created_at = await self._created_at(call, state, kept=kept_work)
-        kept_buckets = (
-            None
-            if self._receipt_buckets is None
-            else await self._receipt_buckets(call, state)
-        )
+        kept_buckets = await self._port.read_receipt_buckets(call, state)
         # The reclaim receipt commits before the workspace closes, so a row
         # cached at the same log position keeps this answer.
         reclaimed = (
@@ -1278,7 +1214,7 @@ class ContextDashboardQueries:
         owner = state.record.context_id
         period = (
             None
-            if self._receipt_buckets is not None and kept_buckets is None
+            if kept_buckets is None
             else ReceiptPeriodFacts.from_state(
                 state, kept_buckets, None if stored is None else stored.exchange
             )
@@ -1660,16 +1596,19 @@ class ContextDashboardQueries:
     async def summary(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextSummaryView:
-        state = await self._snapshot(call, context_id)
         prices = await to_thread.run_sync(self._read_model_prices)
-        return await self._read_summary(call, state, prices)
+        while True:
+            state = await self._snapshot(call, context_id)
+            period = await self._read_receipt_period(call, state)
+            if period is not None:
+                return await self._read_summary(call, state, prices, period)
 
     async def _read_summary(
         self,
         call: BoundaryCallContext,
         state: ContextState,
         prices: ModelPrices,
-        period: ReceiptPeriodFacts | None = None,
+        period: ReceiptPeriodFacts,
         *,
         work: ReceiptWorkHistory | None = None,
         requests: tuple[PostedCommunicationMessage, ...] | None = None,
@@ -1700,7 +1639,7 @@ class ContextDashboardQueries:
         open_ids: frozenset[MessageId],
         originating_requests: tuple[DashboardOriginatingRequestView, ...],
         prices: ModelPrices,
-        period: ReceiptPeriodFacts | None,
+        period: ReceiptPeriodFacts,
         requests: tuple[PostedCommunicationMessage, ...] | None = None,
     ) -> DashboardContextSummaryView:
         context_id = state.record.context_id
@@ -1724,11 +1663,7 @@ class ContextDashboardQueries:
             start = message.occurred_at
             if min(end, ended_at) > start:
                 spans.append((start, min(end, ended_at)))
-        spend = (
-            job_spend(state, prices)
-            if period is None
-            else period.measures.spend(prices, 0.0, float("inf"))
-        )
+        spend = period.measures.spend(prices, 0.0, float("inf"))
         elapsed = None if created_at is None else max(0.0, ended_at - created_at)
         return DashboardContextSummaryView(
             context_id=context_id,
@@ -1739,25 +1674,11 @@ class ContextDashboardQueries:
             outcome_at=None,
             elapsed_seconds=elapsed,
             waiting_on_person_seconds=_union_length(spans),
-            active_seconds=(
-                _active_seconds(state, now, elapsed)
-                if period is None
-                else period.measures.seconds(0.0, float(now))
-            ),
-            code_run_count=(
-                sum(fact.settled for fact in code_run_facts(state))
-                if period is None
-                else period.measures.code_run_count(0.0, float("inf"))
-            ),
+            active_seconds=period.measures.seconds(0.0, float(now)),
+            code_run_count=period.measures.code_run_count(0.0, float("inf")),
             request_count=len(asked),
             open_request_count=len(open_ids),
-            input_tokens=spend.usage.input_tokens or 0,
-            output_tokens=spend.usage.output_tokens or 0,
-            cost_basis=_cost_basis(spend),
-            cost=spend.total_cost,
-            failed_calls=spend.failed,
-            measured_cost=spend.measured_cost,
-            unmeasured_call_count=spend.unmeasured_calls,
+            **spend_fields(spend),
         )
 
     async def workspace_receipts(
@@ -1862,7 +1783,7 @@ class ContextDashboardQueries:
                 "code_run_count": 0
                 if unowned is None
                 else unowned.code_run_count(start, end),
-                **_spend_fields(spend),
+                **spend_fields(spend),
             }
         )
 
@@ -1908,7 +1829,7 @@ class ContextDashboardQueries:
             code_run_count=0
             if measures is None
             else measures.code_run_count(start, end),
-            **_spend_fields(spend),
+            **spend_fields(spend),
         )
         return row.model_copy(
             update={"summary": row.summary.model_copy(update=updates)}
@@ -2008,7 +1929,7 @@ class ContextDashboardQueries:
             None if stopped is None or latest is None else latest.settled_message_id
         )
         ids = directory.messages.get(item_id, ())
-        queries = self._receipt_activity_queries()
+        queries = self._receipt_activity
         activity = await queries.receipt_facts(
             call,
             state,
@@ -2025,11 +1946,6 @@ class ContextDashboardQueries:
             stopped,
         )
 
-    def _receipt_activity_queries(self) -> ContextActivityQueries:
-        if self._receipt_activity is None:
-            raise RuntimeError("Receipt queries require the Context activity reader")
-        return self._receipt_activity
-
     async def _receipt_directory(
         self,
         call: BoundaryCallContext,
@@ -2040,13 +1956,7 @@ class ContextDashboardQueries:
         async with self._receipt_lock:
             while True:
                 state = (
-                    await (
-                        # Kept receipt totals and the current CodeRuns answer the
-                        # rows; without kept totals they come from history.
-                        self._snapshot
-                        if self._receipt_buckets is None
-                        else self._current
-                    )(call, context_id)
+                    await self._current(call, context_id)
                     if snapshot is None
                     else snapshot
                 )
@@ -2058,7 +1968,7 @@ class ContextDashboardQueries:
                     and cached.prices == prices
                 ):
                     return cached
-                work = await self._read_receipt_work(call, state)
+                work = await self._port.read_receipt_work(call, state)
                 if work is not None:
                     period = await self._read_receipt_period(call, state)
                     if period is not None:
@@ -2072,36 +1982,6 @@ class ContextDashboardQueries:
             self._receipt_rows[context_id] = updated
             return updated
 
-    async def _read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None:
-        if self._receipt_work is not None:
-            return await self._receipt_work(call, state)
-        if not state.work.items:
-            return ReceiptWorkHistory()
-        facts = await self._receipt_activity_queries().receipt_work_facts(call, state)
-        return ReceiptWorkHistory().with_facts(
-            (position, message) for position, _, message in facts
-        )
-
-    async def _receipt_fact_positions(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        identities: tuple[MessageId, ...],
-    ) -> dict[MessageId, int]:
-        if self._receipt_positions is not None:
-            return await self._receipt_positions(call, state, identities)
-        queries = self._receipt_activity_queries()
-        positions = {}
-        for identity in identities:
-            position = await queries.receipt_fact_position(
-                call, state.record.context_id, identity
-            )
-            if position is not None:
-                positions[identity] = int(position)
-        return positions
-
     async def _read_receipt_period(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptPeriodFacts | None:
@@ -2109,11 +1989,7 @@ class ContextDashboardQueries:
         if cached is not None and cached.state is state and cached.period is not None:
             return cached.period
         exchange = await self._exchange(call, state)
-        if self._receipt_buckets is None:
-            return await to_thread.run_sync(
-                ReceiptPeriodFacts.from_state, state, None, exchange
-            )
-        buckets = await self._receipt_buckets(call, state)
+        buckets = await self._port.read_receipt_buckets(call, state)
         return (
             None
             if buckets is None
@@ -2498,7 +2374,7 @@ class ContextDashboardQueries:
                 results=results,
             )
 
-        fact_positions = await self._receipt_fact_positions(
+        fact_positions = await self._port.receipt_message_positions(
             call,
             state,
             tuple(

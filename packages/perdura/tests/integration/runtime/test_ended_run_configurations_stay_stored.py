@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from helpers.aging_context import CONTEXT_ID, AgingContext, open_aging_context
 from helpers.conversation_runs import converse, personal_context_id
+from helpers.dashboard_queries import dashboard_queries
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.long_context_history import LongContext
@@ -99,7 +100,7 @@ async def _queries(context: AgingContext) -> ContextDashboardQueries:
     def clock() -> OccurredAt:
         return OccurredAt(1000)
 
-    return ContextDashboardQueries(
+    return dashboard_queries(
         reads,
         clock=clock,
         result_queries=ContextResultQueries(reads, clock=clock),

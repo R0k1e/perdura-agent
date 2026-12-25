@@ -32,61 +32,45 @@ _TESTS_ROOT = Path(__file__).resolve().parents[3]
 # Seeds under which a Python set of these names iterates in different orders.
 _HASH_SEEDS = (0, 1, 5, 7, 14)
 
-_STEP_EXIT_FINGERPRINT = """
+_REGISTRATION_FINGERPRINT = """
 import sys
 
 sys.path.insert(0, sys.argv[1])
 
-from helpers.context_definitions import historical_context_commands as context_commands
-from perdura.abi.notice.message import MessageAuthority, MessageSourceKind, RuntimeMessageSource
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.execution.models import AttemptOrdinal, StepOutput, StepTerminal, StepTerminalKind
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
-from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from helpers.historical_step_commands import RECORD_STEP_EXIT
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OccurredAt, RunId, RuntimeComponentId, StepId
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
+from perdura.kernel.instance.webhook_delivery_commands import WebhookEndpointConfig
+from perdura.kernel.instance.webhooks import REGISTER_WEBHOOK_ENDPOINT, RegisterWebhookEndpoint
+from perdura.kernel.messaging.command import Command
+from perdura.primitive.identities import CommandId, MessageId, OccurredAt
 
-registry = CommandDefinitionRegistry()
-for definition in context_commands(ExecutionConfig(runtime_operation_timeout_seconds=5)):
-    registry.register(definition)
-registry.close()
-step_exit = RecordStepExit(
-    context_id=ContextId("context-fingerprint"),
-    run_id=RunId("run-fingerprint"),
-    step_id=StepId("step-fingerprint"),
-    attempt=AttemptOrdinal(1),
-    terminal=StepTerminal(kind=StepTerminalKind.COMPLETED, output=StepOutput(value=None), error=None),
-    transition=RunContinue(),
-    namespace_handle_types=sys.argv[2:],
-    message_id=MessageId("step-terminal"),
-    occurred_at=OccurredAt(5),
-    source=RuntimeMessageSource(kind=MessageSourceKind.RUNTIME, component_id=RuntimeComponentId("test:fingerprint"), content_authority=MessageAuthority.RUNTIME),
-)
 command = Command(
-    command_id=CommandId("step-exit"), name=RECORD_STEP_EXIT, data=step_exit
+    command_id=CommandId("register"),
+    name=REGISTER_WEBHOOK_ENDPOINT,
+    data=RegisterWebhookEndpoint(
+        config=WebhookEndpointConfig(
+            endpoint_id="endpoint-1",
+            provider="github",
+            enabled_mechanisms=sys.argv[2:],
+        ),
+        message_id=MessageId("registered"),
+        occurred_at=OccurredAt(5),
+    ),
 )
-print(registry.fingerprint(command))
+print(INSTANCE_COMMANDS[command.name].fingerprint(command))
 """
 
-_HANDLE_TYPES = (
-    "AgentHandle",
-    "WorkItemHandle",
-    "CommunicationMessageHandle",
-    "BrowserSession",
-    "PageHandle",
-    "EmailHandle",
-)
+_MECHANISMS = tuple(mechanism.value for mechanism in IMIngressMechanism)
 
 
-def _step_exit_fingerprints(handle_types: tuple[str, ...]) -> set[str]:
+def _registration_fingerprints(mechanisms: tuple[str, ...]) -> set[str]:
     processes = [
         subprocess.Popen(
             [
                 sys.executable,
                 "-c",
-                _STEP_EXIT_FINGERPRINT,
+                _REGISTRATION_FINGERPRINT,
                 str(_TESTS_ROOT),
-                *handle_types,
+                *mechanisms,
             ],
             env=subprocess_environment(
                 PYTHONHASHSEED=str(seed),
@@ -106,12 +90,12 @@ def _step_exit_fingerprints(handle_types: tuple[str, ...]) -> set[str]:
     return fingerprints
 
 
-def test_a_step_exit_naming_several_handle_types_fingerprints_alike_in_every_process() -> (
+def test_a_registration_naming_several_mechanisms_fingerprints_alike_in_every_process() -> (
     None
 ):
-    forward = _step_exit_fingerprints(_HANDLE_TYPES)
-    reversed_and_repeated = _step_exit_fingerprints(
-        (*reversed(_HANDLE_TYPES), _HANDLE_TYPES[0])
+    forward = _registration_fingerprints(_MECHANISMS)
+    reversed_and_repeated = _registration_fingerprints(
+        (*reversed(_MECHANISMS), _MECHANISMS[0])
     )
 
     assert len(forward) == 1

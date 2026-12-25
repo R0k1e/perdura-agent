@@ -538,18 +538,9 @@ class IMDiscoverySource:
     def _owner_removed(self, record: IMDiscoveryRecord) -> bool:
         account = record.header.account
         state = self.runtime.state
-        if (
+        return (
             account.owner.scope is OwnerScopeKind.CONTEXT
             and state.contexts.tombstone(ContextId(account.owner.owner_id)) is not None
-        ):
-            return True
-        profile = state.gateways.profile(record.header.profile_id)
-        return (
-            profile is not None
-            and profile.retired
-            and profile.owner == account.owner
-            and profile.platform == account.platform
-            and profile.connection_name == account.profile_name
         )
 
     @staticmethod

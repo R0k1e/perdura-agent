@@ -11,6 +11,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -22,7 +23,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -37,18 +37,14 @@ _ANSWERED = "Both questions are answered."
 
 @dataclass(frozen=True)
 class _Together:
-    state: ContextState
+    state: ContextView
     inference: QueuedInferenceServer
     first: str
     second: str
 
 
-def _pending(state: ContextState, *message_ids: str) -> bool:
-    pending = {
-        str(item.source_message_id)
-        for item in state.inbox.all_entries()
-        if item.unowned
-    }
+def _pending(state: ContextView, *message_ids: str) -> bool:
+    pending = {str(item.source_message_id) for item in state.inputs if item.unowned}
     return set(message_ids) <= pending
 
 
@@ -101,7 +97,7 @@ async def _two_messages_during_an_inference(
                 server,
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == _ANSWERED for note in state.code_runs.notes
+                    note.text == _ANSWERED for note in state.notes
                 ),
                 what="the inference that answers both questions to end",
             )
@@ -113,12 +109,9 @@ async def test_two_messages_pending_together_wake_one_inference(
 ) -> None:
     together = await _two_messages_during_an_inference(tmp_path, monkeypatch)
     state = together.state
-    (_, second) = state.code_runs.admissions
+    (_, second) = state.inferences
     assert second.communication_origin is not None
-    inbox = {
-        str(item.source_message_id): item.message_id
-        for item in state.inbox.all_entries()
-    }
+    inbox = {str(item.source_message_id): item.message_id for item in state.inputs}
     assert {second.origin.input_message_id, *second.additional_input_ids} == {
         inbox[together.first],
         inbox[together.second],
@@ -142,6 +135,6 @@ async def test_each_message_claimed_together_gets_its_own_reply(
     own = context_endpoint_id(state.record.context_id)
     assert [
         (str(message.reply_to), getattr(message.content, "text", None))
-        for message in state.communication.all_messages()
+        for message in state.messages
         if message.sender_endpoint_id == own
     ] == [(together.first, "Four."), (together.second, "Six.")]

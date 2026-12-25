@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
-from anyio import to_thread
+import typer
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message_definition import MessageScope
@@ -38,8 +38,8 @@ from perdura.cli.composition.trajectory_inferences import (
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
 from perdura.infra.persistence.context.layout import (
@@ -49,7 +49,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
-    instance_resources_root,
 )
 from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
@@ -63,29 +62,18 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
-    PluginPackageRootStore,
 )
-from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
     canonical_builtin_plugin_packages,
-    load_builtin_plugin_message_artifacts,
-    open_builtin_plugin_package_snapshot,
-    prepare_builtin_plugin_declarations,
 )
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+    legacy_values,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
@@ -97,6 +85,7 @@ from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
@@ -112,7 +101,7 @@ from perdura.kernel.instance.run_manifest import (
 )
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.operation.file_paths import (
     recorded_file_operations,
@@ -131,6 +120,15 @@ TRAJECTORY_SCHEMA_VERSION = 3
 _AGENT_PROMPT_SNAPSHOT_KEY = "agent_prompt_snapshot"
 _PYTHON_VALUE_BODIES_MEMBER = "canonical/python_value_bodies.jsonl"
 _RUN_MANIFEST_PAGE = 200
+
+CONTEXT_ID_OPTION = typer.Option(
+    ..., "--context-id", help="Context whose trajectory to export."
+)
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Trajectory ZIP output path; defaults to perdura-trajectory.zip.",
+)
 
 
 def _json_line(value: object) -> bytes:
@@ -378,7 +376,7 @@ async def _recorded_run_manifests(
 ) -> tuple[RecordedRunManifest, ...]:
     """Every run manifest the Instance recorded, in log order."""
 
-    definitions, _ = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open_read_only(
@@ -457,76 +455,24 @@ async def _load_context_current_state(
     instance_root: Path,
     context_id: str,
     *,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
     database_path: Path | None = None,
 ) -> tuple[ContextState, NativeMessages]:
-    instance_definitions, _ = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    instance_log = await SQLiteMessageLog.open_read_only(
-        instance_message_log_path(instance_root),
-        definitions=instance_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+    owner_database = context_store_path(instance_root, ContextId(context_id))
+    log = await SQLiteMessageLog.open_read_only(
+        database_path or owner_database,
+        definitions=build_context_message_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(context_id),
         validate_history=False,
+        owner_database=owner_database,
     )
     try:
-        instance = await read_instance_rows(instance_log)
+        # The export reads the whole history, so it loads it explicitly.
+        state = assemble_context_state(await log.read_complete_state())
+        await log.validate_typed_history()
+        return state, await read_native_messages(log, state)
     finally:
-        await instance_log.close()
-    reader = ResourcePluginPackageReader(
-        ContentAddressedResourceStore(instance_resources_root(instance_root))
-    )
-    message_packages = frozenset(
-        str(package.manifest.name)
-        for package in builtin_sources
-        if package.manifest.definitions
-    )
-    await to_thread.run_sync(
-        functools.partial(
-            prepare_builtin_plugin_declarations,
-            package_roots,
-            builtin_sources,
-            names=message_packages,
-        )
-    )
-    with open_builtin_plugin_package_snapshot(
-        package_roots, builtin_sources, names=message_packages
-    ) as builtin_packages:
-        builtin = load_builtin_plugin_message_artifacts(
-            builtin_packages, scope=MessageScope.CONTEXT
-        )
-        artifacts = build_context_message_artifacts(
-            instance_state=lambda: instance,
-            instance_package_reader=reader,
-            message_declarations=StoredPluginMessageDeclarationReader(package_roots),
-            builtin_package_identities=builtin_plugin_package_identities(
-                builtin_sources
-            ),
-            builtin_definitions=builtin.definitions,
-            builtin_presentations=builtin.presentations,
-        )
-        owner_database = context_store_path(instance_root, ContextId(context_id))
-        log = await SQLiteMessageLog.open_read_only(
-            database_path or owner_database,
-            definitions=artifacts.message_definitions,
-            scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(context_id),
-            validate_history=False,
-            owner_database=owner_database,
-        )
-        try:
-            # The export reads the whole history, so it loads it explicitly.
-            state = assemble_context_state(await log.read_complete_state())
-            current = await artifacts.publication_loader.load_current(state)
-            artifacts.publication_installer.install_current(
-                definitions=current.definitions, presentations=current.presentations
-            )
-            await log.validate_typed_history()
-            return state, await read_native_messages(log, state)
-        finally:
-            await log.close()
+        await log.close()
 
 
 def _context_budget_crossings(state: ContextState) -> list[dict[str, object]]:
@@ -590,27 +536,31 @@ def _python_value_bodies_member(
     state: ContextState,
     context_root: Path | None,
 ) -> bytes:
-    """Each long text body the Context indexed, once."""
+    """Each long text body the Context holds, once.
+
+    A released store kept its values in files of their own. The Context takes
+    them over when it opens, so until then they are read where they lie.
+    """
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
-    rows: list[dict[str, object]] = []
-    for reference in sorted(
-        text_value_refs(state),
-        key=lambda item: str(item.python_value_id),
-    ):
+    bodies = {
+        str(value.entry.python_value_id): value.payload.decode("utf-8")
+        for value in legacy_values(context_root)
+        if value.entry.kind is ValueKind.LONG_TEXT
+    }
+    for reference in text_value_refs(state):
         try:
-            text = repository.read_text(reference)
+            bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):
             continue
-        rows.append(
-            {
-                "python_value_id": str(reference.python_value_id),
-                "text": text,
-            }
-        )
-    return _jsonl(rows)
+    return _jsonl(
+        [
+            {"python_value_id": identity, "text": text}
+            for identity, text in sorted(bodies.items())
+        ]
+    )
 
 
 def _is_complete(state: ContextState) -> bool:
@@ -720,9 +670,6 @@ def build_trajectory_files(
             "(canonical/inference_prompts.jsonl)",
             "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
             "WorkItems and their result versions (canonical/work_items.jsonl)",
-            "StepExecutionRecord",
-            "AgentPromptSnapshot (canonical/step_prompts.jsonl, "
-            "canonical/prompt_definitions.jsonl)",
             "Python value store (canonical/python_value_bodies.jsonl)",
             "Context usage projection",
             "Channel communication projection",
@@ -789,8 +736,6 @@ def _export_current_files(
     message_log_path: Path,
     *,
     scratch: ProcessScratch,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
     instance_dir: Path,
     context_id: str,
     context_root: Path,
@@ -804,8 +749,6 @@ def _export_current_files(
                     instance_dir,
                     context_id,
                     database_path=current_log_path,
-                    package_roots=package_roots,
-                    builtin_sources=builtin_sources,
                 )
             )
             run_manifests = anyio.run(_recorded_run_manifests, instance_dir)
@@ -864,8 +807,6 @@ def run_trajectory_export(
             files = _export_current_files(
                 message_log_path,
                 scratch=scratch,
-                package_roots=PluginPackageRootStore.for_user(instance_cache),
-                builtin_sources=builtin_sources,
                 instance_dir=selected_paths.instance_dir,
                 context_id=context_id,
                 context_root=context_root,
@@ -893,19 +834,14 @@ def run_trajectory_export(
     return 0
 
 
-def trajectory_export_selected(
-    *,
-    context_id: str,
-    output: Path | None,
+def trajectory_command(
+    context_id: str = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one non-overwriting Perdura-native Context trajectory ZIP."""
     return run_trajectory_export(
-        paths=selection.paths,
-        context_id=context_id,
-        output=output,
+        paths=resolve_perdura_paths(), context_id=context_id, output=output
     )
 
 
-__all__ = ["run_trajectory_export", "trajectory_export_selected"]
+__all__ = ["run_trajectory_export", "trajectory_command"]

@@ -129,6 +129,19 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
+class NamingFigures(BaseModel):
+    """What naming a released Run cost, kept beside the Inference it became."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inference_id: OperationId
+    run_id: RunId
+    # When the Inference ended, or was admitted while it is open.
+    at: OccurredAt
+    model_id: str
+    usage: UsageMetrics
+
+
 def inference_public_id(origin: ContextInferenceOrigin) -> InferenceAddress:
     """Project the existing execution address contract at its read boundary."""
     return InferenceAddress(
@@ -658,7 +671,25 @@ class CodeRunRecord(BaseModel):
     )
 
 
-def code_run_public_execution_id(record: CodeRunRecord) -> InferenceAddress | None:
+class CodeRunFigures(BaseModel):
+    """What a sum over CodeRuns needs of each one, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    seq: int
+    code_run_id: CodeRunId
+    inference_id: OperationId | None = None
+    run_id: RunId | None = None
+    turn_message_id: MessageId | None = None
+    submitted_at: OccurredAt
+    started_at: OccurredAt | None = None
+    settled_at: OccurredAt | None = None
+    work_item_ids: tuple[WorkItemId, ...] = ()
+
+
+def code_run_public_execution_id(
+    record: CodeRunRecord | CodeRunFigures,
+) -> InferenceAddress | None:
     """Project an actual retained Run or current Inference address for views."""
     if record.run_id is not None:
         return InferenceAddress(str(record.run_id))
@@ -717,7 +748,27 @@ class InferenceTurnRecord(BaseModel):
         return len(self.usages) - int(completed)
 
 
-def inference_turn_public_id(turn: InferenceTurnRecord) -> InferenceAddress:
+class TurnFigures(BaseModel):
+    """What a sum over model answers needs of each one, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    seq: int
+    message_id: MessageId
+    inference_id: OperationId
+    run_id: RunId | None = None
+    requested_at: OccurredAt | None = None
+    completed_at: OccurredAt
+    model_id: str | None = None
+    usages: tuple[UsageMetrics | None, ...] = ()
+    failed_call_count: int = 0
+    failure_codes: tuple[FailedCallReason, ...] = ()
+    work_item_ids: tuple[WorkItemId, ...] = ()
+
+
+def inference_turn_public_id(
+    turn: InferenceTurnRecord | TurnFigures,
+) -> InferenceAddress:
     """Project one recorded turn to the retained execution address contract."""
     return InferenceAddress(
         str(turn.run_id if turn.run_id is not None else turn.inference_id)

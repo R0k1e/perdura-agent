@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.instance_state import build_empty_instance_state
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginBinding,
@@ -144,7 +145,18 @@ def _fixture(
                 registry,
                 drivers,
                 VFSDispatcher(),
-                () if root is None else ((plugin_binding, root),),
+                ()
+                if root is None
+                else (
+                    (
+                        plugin_binding,
+                        PluginModulePackage(
+                            name=plugin_binding.name,
+                            content_digest=plugin_binding.content_digest,
+                            root=root,
+                        ),
+                    ),
+                ),
             )
 
         def __init__(self) -> None:

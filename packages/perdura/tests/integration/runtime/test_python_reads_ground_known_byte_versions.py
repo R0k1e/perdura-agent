@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from helpers.context_completion import wait_for_context_completion
 from helpers.conversation_runs import converse, run_steps
-from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
@@ -162,7 +161,6 @@ async def test_python_read_grounds_a_later_execution_after_residency_is_restored
             store_root,
             context_id,
             context="restored byte version report",
-            step_index=None if native_execution() else 1,
         )
     assert report["crlf"] == b"after restore\r\n".hex()
     assert report["binary"] == b"after restore\r\n".hex()

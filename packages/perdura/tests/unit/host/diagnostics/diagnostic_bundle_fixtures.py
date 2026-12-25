@@ -6,7 +6,7 @@ from pathlib import Path
 
 import anyio
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
@@ -21,13 +21,11 @@ from helpers.historical_step_commands import (
 from helpers.instance_actor import running_instance
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -37,7 +35,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -74,7 +71,7 @@ from perdura.kernel.instance.context_provisioning_commands import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.commands import (
@@ -106,20 +103,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from pydantic import BaseModel
-
-
-@dataclass(frozen=True)
-class Publication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(self, message: Message, state: BaseModel) -> Publication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("Diagnostic fixture admits no pinned package definitions")
-        return Publication(message=message)
 
 
 def seed_message_log(
@@ -192,11 +175,9 @@ async def _seed(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     for definition in resource_command_definitions(
         ResourceScope.CONTEXT,
@@ -223,8 +204,6 @@ async def _seed(
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_installer=installer,
-        publication_loader=Publications(),
         observer=LogAdvanceHub(location="Diagnostic fixture"),
         on_fault=faults.append,
         mailbox_capacity=8,

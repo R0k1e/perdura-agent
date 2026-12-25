@@ -37,14 +37,8 @@ from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-)
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_definitions import (
     END_INFERENCE,
@@ -90,9 +84,7 @@ from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -111,7 +103,6 @@ from returns.result import Result, Success
 
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.instance_state import build_empty_instance_state
 
 CONTEXT_ID = ContextId("aging-personal")
 # Every admitted Inference names a model, which its model requests must match.
@@ -323,9 +314,9 @@ class AgingContext:
         return inference_id
 
 
-def _composed_definitions() -> tuple[
-    EffectiveMessageDefinitionRegistry, CommittedMessageDefinitionInstaller
-]:
+def aging_definitions() -> EffectiveMessageDefinitionRegistry:
+    """The Message definitions an aging Context's store is read with."""
+
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
@@ -334,13 +325,7 @@ def _composed_definitions() -> tuple[
         additional_registrations=(),
     )
     registry.close()
-    return compose_effective_message_definition_registry(registry)
-
-
-def aging_definitions() -> EffectiveMessageDefinitionRegistry:
-    """The Message definitions an aging Context's store is read with."""
-
-    return _composed_definitions()[0]
+    return EffectiveMessageDefinitionRegistry(registry)
 
 
 def aging_record() -> ContextRecord:
@@ -376,10 +361,9 @@ async def open_aging_context(
         if initial_state is None
         else initial_state
     )
-    definitions, installer = _composed_definitions()
+    definitions = aging_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,
@@ -424,14 +408,6 @@ async def open_aging_context(
         initial_state=initial,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=PinnedPluginMessageDefinitionPublicationLoader(
-            ResourcePluginPackageReader(
-                ContentAddressedResourceStore(root / "resources")
-            ),
-            frozenset(),
-            instance_catalog=build_empty_instance_state,
-        ),
-        publication_installer=installer,
         observer=_Observer(),
         on_fault=faults.append,
         mailbox_capacity=4,

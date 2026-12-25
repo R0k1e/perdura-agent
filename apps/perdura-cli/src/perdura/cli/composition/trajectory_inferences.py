@@ -18,6 +18,8 @@ from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.provider import ModelCompletion, ProviderAttempt
 from perdura.app.inference_prompt_record import inference_prompt_message_id
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime.python_value_repository import python_value_id
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
@@ -36,6 +38,12 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.python_value import (
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueSlot,
+)
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 from pydantic import JsonValue
 
@@ -374,6 +382,25 @@ def request_deviations(state: ContextState, messages: NativeMessages) -> dict[st
     return dict(deviations)
 
 
+def _archived(archived: ArchivedCodeRun) -> Row:
+    """What a released Step kept, naming the whole text of a shortened output.
+
+    The Step stored that text under its own identity.
+    """
+
+    whole = python_value_id(
+        PythonValueProducer(
+            kind=PythonValueProducerKind.STEP,
+            producer_id=PythonValueProducerId(archived.code_run_id),
+        ),
+        PythonValueSlot.STEP_TEXT_OUTPUT,
+    )
+    return {
+        **archived.model_dump(mode="json", exclude={"code"}),
+        "stdout_python_value_id": str(whole) if archived.stdout_omitted else None,
+    }
+
+
 def code_run_rows(
     state: ContextState,
     messages: NativeMessages,
@@ -433,9 +460,7 @@ def code_run_rows(
                 ],
                 "work_item_ids": [str(item) for item in record.work_item_ids],
                 "workspace_changed": str(record.code_run_id) in workspace_changed,
-                "archived": None
-                if archived is None
-                else archived.model_dump(mode="json", exclude={"code"}),
+                "archived": None if archived is None else _archived(archived),
             }
         )
     return rows

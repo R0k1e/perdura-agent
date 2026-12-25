@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
+from helpers.native_work import INFERENCE, with_inference
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -33,26 +33,23 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
+    InferenceAddress,
     InstanceId,
     MessageId,
-    OperationId,
-    RunId,
     RuntimeComponentId,
 )
 from returns.result import Failure, Success
@@ -308,7 +305,7 @@ async def test_retry_uses_original_fact_after_goal_revision_and_rejects_changed_
     assert [rule.id for rule in final.unwrap().local_permissions.rules] == [recorded_id]
 
 
-async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
+async def test_effective_rules_share_task_scope_and_use_the_epoch_of_an_admitted_inference(
     tmp_path: Path,
 ) -> None:
     service, runtime = _service(tmp_path)
@@ -337,20 +334,12 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
     } == {own_rule.id, parent_continuing.id}
     state = runtime.states[LEAF]
     lineage = ContextLineage(nodes=(runtime.states[PARENT].record, state.record))
-    run_id = RunId("frozen")
-    runtime.states[LEAF] = admit_run(
-        state,
-        RunInvocation(
-            context_id=LEAF, run_id=run_id, operation_id=OperationId("admit-frozen")
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
+    runtime.states[LEAF] = with_inference(state, lineage)
     await _revise_goal(runtime)
     live = await service.permissions(_call().call, LEAF)
-    frozen = await service.permissions(_call().call, LEAF, run_id)
+    frozen = await service.permissions(
+        _call().call, LEAF, InferenceAddress(str(INFERENCE))
+    )
     assert isinstance(live, Success), live
     assert isinstance(frozen, Success), frozen
     assert own_rule.id in {

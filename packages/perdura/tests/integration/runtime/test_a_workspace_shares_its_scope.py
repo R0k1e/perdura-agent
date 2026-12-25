@@ -8,6 +8,7 @@ from helpers.context_completion import (
     wait_for_store_completion,
     wait_for_store_outcome,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -16,7 +17,6 @@ from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -107,15 +107,16 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                 context_id = SdkContextId(created.unwrap().context_id)
                 result = await wait_for_store_completion(host.store_root, context_id)
                 if not isinstance(result, Success):
-                    snapshot = host_server_state(
-                        host.app
-                    ).services.runtime.resident_state(ContextId(context_id.root))
+                    snapshot = await view_context(
+                        host_server_state(host.app).services.runtime,
+                        ContextId(context_id.root),
+                    )
                     raise AssertionError(
                         (
                             result,
                             [
                                 (fact.phase.value, repr(fact.error))
-                                for fact in inference_read_facts(snapshot)
+                                for fact in snapshot.inference_facts
                             ],
                             [
                                 (
@@ -123,9 +124,9 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                                     item.phase.value,
                                     repr(item.error),
                                 )
-                                for item in snapshot.operations.operations
+                                for item in snapshot.operations
                             ],
-                            [repr(item) for item in snapshot.code_runs.settled],
+                            [repr(item) for item in snapshot.code_run_ends],
                         )
                     )
                 return context_id.root, result.unwrap()

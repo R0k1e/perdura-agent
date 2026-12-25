@@ -8,6 +8,7 @@ where the answer is, with the file it attaches, and the parent keeps working.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -16,7 +17,6 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
 
@@ -28,8 +28,6 @@ pytestmark = [
 
 _PARENT_GOAL = "Ask the child and acknowledge its answer"
 _CHILD_GOAL = "Answer the parent with pong."
-_PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
-_CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
 
 
 async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
@@ -39,16 +37,16 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
     with GoalRoutedInferenceServer() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Create a child and ask it.",
                 f"child = await agents.create({_CHILD_GOAL!r})\n"
                 'await child.send(text="ping")',
             ),
         )
-        inference.enqueue_for(_PARENT_ROUTE, "The child is asked.")
+        inference.enqueue_for(_PARENT_GOAL, "The child is asked.")
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Acknowledge the child's answer.",
                 'entry = next(entry for entry in me.context.tail if entry["kind"] == '
@@ -59,10 +57,10 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 'await me.get(message_id).reply("ack", files=["ack.txt"])',
             ),
         )
-        inference.enqueue_for(_PARENT_ROUTE, "The answer is acknowledged.")
-        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
+        inference.enqueue_for(_PARENT_GOAL, "The answer is acknowledged.")
+        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
-            _CHILD_ROUTE,
+            _CHILD_GOAL,
             code_tool_turn(
                 "Answer the parent.",
                 "page = await me.parent.messages()\n"
@@ -71,8 +69,8 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 'await me.get(request["message_id"]).reply("pong")',
             ),
         )
-        inference.enqueue_for(_CHILD_ROUTE, "Answered the parent.")
-        inference.enqueue_for(_CHILD_ROUTE, "The parent acknowledged.")
+        inference.enqueue_for(_CHILD_GOAL, "Answered the parent.")
+        inference.enqueue_for(_CHILD_GOAL, "The parent acknowledged.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             created = await host.http.post(
@@ -91,23 +89,22 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 server,
                 context_id=str(parent_id),
                 predicate=lambda state: any(
-                    note.text == "The answer is acknowledged."
-                    for note in state.code_runs.notes
+                    note.text == "The answer is acknowledged." for note in state.notes
                 )
-                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
+                and state.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="the parent to acknowledge its child's answer",
             )
-            assert [code.outcome for code in parent.code_runs.settled] == [
+            assert [code.outcome for code in parent.code_run_ends] == [
                 CodeRunOutcome.SUCCEEDED,
                 CodeRunOutcome.SUCCEEDED,
-            ], [code.traceback for code in parent.code_runs.settled]
+            ], [code.traceback for code in parent.code_run_ends]
             (child_id,) = server.services.runtime.state.contexts.descendant_context_ids(
                 parent_id
             )
-            child = await server.services.runtime.context_snapshot(child_id)
+            child = await view_context(server.services.runtime, child_id)
             texts = {
                 str(message.message_id): message
-                for message in child.communication.all_messages()
+                for message in child.messages
                 if isinstance(message.content, TextMessageContent)
             }
             (answer,) = [m for m in texts.values() if m.content.text == "pong"]

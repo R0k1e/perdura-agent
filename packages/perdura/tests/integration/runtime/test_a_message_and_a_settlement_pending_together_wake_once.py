@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -29,7 +30,6 @@ from helpers.queued_inference import (
     configure_local_provider,
 )
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk._generated.models import Folder
 from returns.result import Success
@@ -77,10 +77,10 @@ class _HoldsTheCutShortTurn(QueuedInferenceServer):
         return super()._answer_outside_the_script(request)
 
 
-def _settlement_frames(state: ContextState) -> tuple[str, ...]:
+def _settlement_frames(state: ContextView) -> tuple[str, ...]:
     return tuple(
         str(frame.message_id)
-        for frame in state.inbox.all_entries()
+        for frame in state.inputs
         if frame.meta.name == CODE_RUN_SETTLED
     )
 
@@ -118,7 +118,7 @@ async def test_a_message_and_a_settlement_pending_together_wake_one_inference(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the waited code to run",
             )
             question = await post_directed_message(host, context, "Is it done?")
@@ -128,7 +128,7 @@ async def test_a_message_and_a_settlement_pending_together_wake_one_inference(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the code to settle outside its window",
             )
             inference.release.set()
@@ -138,8 +138,8 @@ async def test_a_message_and_a_settlement_pending_together_wake_one_inference(
                 predicate=lambda state: answered(state, question),
                 what="an inference for the question",
             )
-            (first, second) = state.code_runs.admissions
-            (settled,) = state.code_runs.settled
+            (first, second) = state.inferences
+            (settled,) = state.code_run_ends
             assert not settled.claimed_inline
             (frame,) = _settlement_frames(state)
             assert first.lifecycle is not None

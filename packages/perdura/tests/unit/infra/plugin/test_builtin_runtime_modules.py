@@ -45,14 +45,15 @@ _RUNTIME_MODULES = (
 @pytest.fixture(scope="module")
 def packages() -> Iterator[dict[str, PluginModulePackage]]:
     store = PluginPackageRootStore(instance_cache_for_tests())
+    shipped = canonical_builtin_plugin_packages()
     with ExitStack() as holds:
         yield {
-            str(package.manifest.name): store.module_package(
-                name=package.manifest.name,
-                content_digest=package.content_digest,
-                root=holds.enter_context(store.hold(package)),
-            )
-            for package in canonical_builtin_plugin_packages()
+            str(package.manifest.name): store.open(
+                package,
+                holds=holds,
+                trusted_builtin=True,
+            ).module
+            for package in shipped
         }
 
 

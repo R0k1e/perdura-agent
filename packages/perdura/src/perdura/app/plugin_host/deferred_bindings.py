@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from threading import Lock
@@ -15,10 +15,13 @@ import anyio
 from anyio.to_thread import run_sync
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    HandleWork,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.browser import BrowserConfig, project_browser_config_values
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.configuration import (
@@ -438,6 +441,8 @@ class DeferredRegistrar:
                     f"{declaration.name}"
                 )
             prepared = await callback(arguments, context)
+            if isinstance(prepared, PreparedHandleWork):
+                return self._opened_first(prepared)
             return _ScopedPreparedEffect(prepared, self._open_scopes)
 
         return KernelOperationRegistration(
@@ -450,6 +455,25 @@ class DeferredRegistrar:
             enforcement=declaration.enforcement,
             scope_argument=declaration.scope_argument,
         )
+
+    def _opened_first(self, work: PreparedHandleWork) -> PreparedHandleWork:
+        """The same work, whose driver has its scopes open when it is entered."""
+
+        if (queue := work.queue) is not None:
+
+            async def queued(ctx: StepKernelCtx, depart: EffectDeparture) -> HandleWork:
+                await self._open_scopes()
+                return await queue(ctx, depart)
+
+            return replace(work, queue=queued)
+        if (begin := work.begin) is not None:
+
+            async def begun(ctx: StepKernelCtx) -> HandleWork:
+                await self._open_scopes()
+                return await begin(ctx)
+
+            return replace(work, begin=begun)
+        return work
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
         return tuple(
@@ -867,31 +891,6 @@ class DeferredContent:
         if result is not None and not isinstance(result, str):
             raise TypeError("Plugin data-plane provider must return text or None")
         return result
-
-
-class DeferredGuide:
-    def __init__(
-        self,
-        package: PluginModulePackage,
-        reference: PluginCallableReference,
-        resolve_reference: Callable[
-            [PluginModulePackage, PluginCallableReference], object
-        ],
-    ) -> None:
-        self._package = package
-        self._reference = reference
-        self._resolve_reference = resolve_reference
-
-    def __call__(self, message: Message, context: AgentViewContext) -> tuple[str, ...]:
-        callback = self._resolve_reference(self._package, self._reference)
-        if not isinstance(callback, _ReferenceCallable):
-            raise TypeError("Plugin message guide is not callable")
-        result = callback(message, context)
-        if not isinstance(result, tuple) or not all(
-            isinstance(item, str) for item in result
-        ):
-            raise TypeError("Plugin message guide must return a tuple of strings")
-        return tuple(str(item) for item in result)
 
 
 class DeferredBrowserReader:

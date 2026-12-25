@@ -46,15 +46,13 @@ async def test_a_step_that_searches_and_suspends_stays_waiting(
                 wait_for_context_state,
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and any(
-                    note.text == "No more to do." for note in snapshot.code_runs.notes
-                ),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
+                and any(note.text == "No more to do." for note in snapshot.notes),
                 what="the history search and inference to finish",
             )
-            (code,) = snapshot.code_runs.settled
+            (code,) = snapshot.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            assert not snapshot.code_runs.pending
+            assert not snapshot.open_code_runs
             assert inference.request_count == 2
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -32,8 +33,6 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.provider import ProviderErrorCategory, ProviderErrorCode
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -81,7 +80,7 @@ _CONTINUED = "You were working on this input when your context became full."
 def _failed_inference(run: RecordedRun, code: ProviderErrorCode) -> RunFailure:
     (failure,) = (
         fact.error
-        for fact in inference_read_facts(run.state)
+        for fact in run.state.inference_facts
         if fact.phase is RunPhase.FAILED
         and fact.error is not None
         and fact.error.model_failure is not None
@@ -124,7 +123,7 @@ async def test_a_refused_request_states_the_providers_error_and_keeps_the_run_me
     assert run.result.error == failure.developer.summary
     assert failure.agent_sentence != failure.developer.summary
     # The refused request ran no code.
-    assert run.state.code_runs.records == ()
+    assert run.state.code_runs == ()
 
 
 class _MaintainingServer(QueuedInferenceServer):
@@ -162,15 +161,15 @@ _CONTINUE_AFTER_OVERFLOW = execute_python_turn(
 )
 
 
-def _continued(state: ContextState, inference: _MaintainingServer) -> bool:
+def _continued(state: ContextView, inference: _MaintainingServer) -> bool:
     """Whether the work's last turn was sent and every inference since ended."""
-    facts = inference_read_facts(state)
+    facts = state.inference_facts
     return (
         inference.all_scripted_responses_sent.is_set()
         and bool(facts)
         and facts[-1].phase is RunPhase.SUCCEEDED
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
@@ -208,7 +207,7 @@ async def test_an_overflow_states_its_cause_and_lets_the_context_continue(
     assert report == {"continued": True}
     # The refusal is no failure: Maintenance runs and names its cause, and the
     # refused input goes on from what its code already did.
-    facts = inference_read_facts(state)
+    facts = state.inference_facts
     assert {fact.phase for fact in facts} == {RunPhase.SUCCEEDED}, facts
     (maintenance,) = inference.maintenance_inputs
     assert _REFUSED_FOR_SIZE in maintenance, maintenance

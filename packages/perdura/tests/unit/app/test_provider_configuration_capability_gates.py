@@ -110,8 +110,7 @@ class _FakeSettings:
         del runtime, idempotency_key
         self.patch_calls += 1
         assert isinstance(patch, ScopedSettingsPatch)
-        assert patch.models is not None
-        self.saved = tuple(patch.models.models)
+        self.saved = patch.stated()["models"]
 
 
 def _service(

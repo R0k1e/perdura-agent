@@ -18,7 +18,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")
@@ -63,16 +62,16 @@ await wiki.write(
             state = await wait_for_context_state(
                 server,
                 context_id=str(context_id),
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="the explicit workspace observation and memory operation to settle",
             )
-            first, second = state.code_runs.settled
+            first, second = state.code_run_ends
             assert first.outcome is CodeRunOutcome.SUCCEEDED, first.traceback
             assert second.outcome is CodeRunOutcome.SUCCEEDED, second.traceback
             assert first.value_excerpt is not None
             assert literal_eval(first.value_excerpt) == []
-            (shown,) = state.code_runs.records[0].shown
+            (shown,) = state.code_runs[0].shown
             assert shown.text is not None
             assert "workspace_inventory" in shown.text
             assert "[]" in shown.text
@@ -91,6 +90,5 @@ await wiki.write(
             root = directories.memory(context_id)
             assert root.is_dir()
             assert (root / "first-inventory.md").is_file()
-            assert not state.steps
             assert inference.request_count == 3
             assert inference.exhausted_requests == 0

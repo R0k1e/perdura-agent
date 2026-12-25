@@ -1,8 +1,8 @@
 """Builtin declaration documents that miss every cache are admitted together.
 
 Admission runs one isolated child per Plugin; a start that misses all of them
-admits them concurrently within a bound, takes what the user's shared cache
-already holds, and says once when the shipped documents are stale.
+admits them concurrently within a bound and says once when the shipped
+documents are stale.
 """
 
 from __future__ import annotations
@@ -15,22 +15,22 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
+from perdura.abi.plugin.manifest import PluginManifest
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
-from perdura.bootstrap.host_runtime_services import log_stale_shipped_declarations
+from perdura.bootstrap.host_runtime_services import admit_builtin_plugin_declarations
 from perdura.infra.plugin.declaration_store import (
-    DeclarationSource,
+    PLUGIN_DECLARATIONS_AREA,
     PluginDeclarationStore,
     declaration_key,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -82,15 +82,13 @@ def _store(
     validator,
     *,
     shipped: Path | None = None,
-    user_cache: Path | None = None,
 ) -> PluginPackageRootStore:
     return PluginPackageRootStore(
         cache,
         declarations=PluginDeclarationStore(
             cache,
             validator=validator,
-            shared_root=shipped,
-            user_cache_root=user_cache,
+            shipped_root=shipped,
         ),
     )
 
@@ -106,10 +104,13 @@ def test_misses_are_admitted_concurrently_and_never_beyond_the_bound(
     admitted: list[PluginContentDigest] = []
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
         nonlocal active, peak
-        del target
+        del plugin_dir, manifest
         with lock:
             active += 1
             peak = max(peak, active)
@@ -127,12 +128,8 @@ def test_misses_are_admitted_concurrently_and_never_beyond_the_bound(
     with InstanceCache.open(tmp_path / "cache") as cache:
         store = _store(cache, validate)
         prepare_builtin_plugin_declarations(store, packages, workers=bound)
-        report = store.declarations.report(
-            package.content_digest for package in packages
-        )
     assert peak == bound
     assert sorted(admitted) == sorted(package.content_digest for package in packages)
-    assert report.count(DeclarationSource.ADMITTED) == len(packages)
 
 
 def test_one_rejected_plugin_refuses_the_start_and_publishes_nothing_for_it(
@@ -142,16 +139,19 @@ def test_one_rejected_plugin_refuses_the_start_and_publishes_nothing_for_it(
     rejected = packages[4]
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        del target
+        del plugin_dir, manifest
         if content_digest != rejected.content_digest:
             return _document(content_digest)
         return PluginValidationResult(
             violations=(
                 Violation(
                     severity=RuleSeverity.ERROR,
-                    rule_id=RuleId.LAYOUT_ENTRYPOINT_MODULE_MISSING,
+                    rule_id=RuleId.SURFACE_ENTRYPOINT_NOT_CALLABLE,
                     remediation=Remediation(
                         problem="the entrypoint module is missing",
                         fix="restore it",
@@ -169,17 +169,17 @@ def test_one_rejected_plugin_refuses_the_start_and_publishes_nothing_for_it(
         assert not (published / "declarations.json").exists()
 
 
-def _log_levels(
+def _start_log_levels(
     packages: tuple[CanonicalPluginPackage, ...], store: PluginPackageRootStore
 ) -> list[str]:
+    """Admit as a Host start does and return the levels it logged at."""
+
     levels: list[str] = []
     handler = logger.add(
-        lambda message: levels.append(message.record["level"].name), level="DEBUG"
+        lambda message: levels.append(message.record["level"].name), level="INFO"
     )
     try:
-        log_stale_shipped_declarations(
-            store.declarations.report(package.content_digest for package in packages)
-        )
+        admit_builtin_plugin_declarations(store, packages)
     finally:
         logger.remove(handler)
     return levels
@@ -207,20 +207,20 @@ def test_a_stale_shipped_set_is_named_once_by_what_it_cost(tmp_path: Path) -> No
         ).model_dump_json(),
         encoding="utf-8",
     )
-    user_cache = tmp_path / "user-cache"
     outcomes = []
-    for index in range(2):
-        with InstanceCache.open(tmp_path / f"cache-{index}") as cache:
+    for _ in range(2):
+        keys = tuple(declaration_key(package.content_digest) for package in packages)
+        with InstanceCache.open(
+            tmp_path / "cache", keep={PLUGIN_DECLARATIONS_AREA: keys}
+        ) as cache:
             store = _store(
                 cache,
                 lambda target, *, content_digest: _document(content_digest),
                 shipped=shipped,
-                user_cache=user_cache,
             )
-            prepare_builtin_plugin_declarations(store, packages, workers=3)
-            outcomes.append(_log_levels(packages, store))
-    # The first Instance admitted; the second took everything from the cache.
-    assert outcomes == [["WARNING"], ["INFO"]]
+            outcomes.append(_start_log_levels(packages, store))
+    # The first start admitted every package; the restart reads what it kept.
+    assert outcomes == [["WARNING"], []]
 
 
 def test_a_matching_or_absent_shipped_set_logs_nothing(tmp_path: Path) -> None:
@@ -237,8 +237,7 @@ def test_a_matching_or_absent_shipped_set_logs_nothing(tmp_path: Path) -> None:
                 lambda target, *, content_digest: _document(content_digest),
                 shipped=root,
             )
-            prepare_builtin_plugin_declarations(store, packages, workers=3)
-            outcomes.append(_log_levels(packages, store))
+            outcomes.append(_start_log_levels(packages, store))
     assert outcomes == [[], []]
 
 
@@ -270,9 +269,12 @@ def test_a_core_plugin_takes_only_its_shipped_document_and_is_never_admitted(
     admitted: list[PluginContentDigest] = []
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        del target
+        del plugin_dir, manifest
         admitted.append(content_digest)
         return _document(content_digest)
 
@@ -284,8 +286,4 @@ def test_a_core_plugin_takes_only_its_shipped_document_and_is_never_admitted(
             prepare_builtin_plugin_declarations(store, packages)
         _ship(shipped, packages)
         prepare_builtin_plugin_declarations(store, packages)
-        report = store.declarations.report(
-            package.content_digest for package in packages
-        )
     assert admitted == []
-    assert report.count(DeclarationSource.SHIPPED) == 1

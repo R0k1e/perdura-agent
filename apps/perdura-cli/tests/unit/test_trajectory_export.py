@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.upgraded_history import upgraded_state
+from helpers.upgraded_history import upgraded_state, with_released_run
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueRef
@@ -90,9 +90,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
     StepOutput,
@@ -104,7 +102,6 @@ from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_m
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
@@ -149,28 +146,8 @@ def _released_state(run_id: str) -> ContextState:
         record=record,
         communication=communication,
     )
-    state = admit_run(
-        initial,
-        RunInvocation(
-            context_id=CONTEXT,
-            run_id=RunId(run_id),
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        ContextLineage(nodes=(record,)),
-        configuration=resolve_context(ContextLineage(nodes=(record,))),
-        responsible=descriptor,
-        system_recovery_ceiling=3,
-    )
-    run = run_by_id(state, RunId(run_id)).model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "attempt": 1,
-            "admitted_at": OccurredAt(1),
-            "started_at": OccurredAt(2),
-            "settled_at": OccurredAt(3),
-        }
-    )
-    return state.model_copy(update={"runs": (run,)})
+    state = with_released_run(initial, RunId(run_id))
+    return state
 
 
 def _state(run_id: str) -> ContextState:

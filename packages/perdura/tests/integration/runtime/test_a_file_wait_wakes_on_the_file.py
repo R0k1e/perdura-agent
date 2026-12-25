@@ -22,6 +22,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -44,7 +45,6 @@ from perdura.abi.plugin.events import (
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -110,11 +110,11 @@ def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
     )
 
 
-def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
+def _watch(snapshot: ContextView) -> tuple[FileEventSource, int] | None:
     return next(
         (
             (record.subscription.source, record.fire_count)
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -122,8 +122,8 @@ def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
     )
 
 
-def _ended_with(note: str) -> Callable[[ContextState], bool]:
-    return lambda snapshot: any(item.text == note for item in snapshot.code_runs.notes)
+def _ended_with(note: str) -> Callable[[ContextView], bool]:
+    return lambda snapshot: any(item.text == note for item in snapshot.notes)
 
 
 async def _until_quiet(state: HostServerState, context_id: str) -> None:
@@ -136,11 +136,11 @@ async def _until_quiet(state: HostServerState, context_id: str) -> None:
 
     runtime = state.services.runtime
     deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
-    position = runtime.resident_state(ContextId(context_id)).log_position
+    position = (await view_context(runtime, ContextId(context_id))).position
     unchanged_since = anyio.current_time()
     while anyio.current_time() < deadline:
         await anyio.sleep(0.5)
-        current = runtime.resident_state(ContextId(context_id)).log_position
+        current = (await view_context(runtime, ContextId(context_id))).position
         if current != position:
             position, unchanged_since = current, anyio.current_time()
         elif anyio.current_time() - unchanged_since >= _QUIET_SECONDS:
@@ -202,7 +202,7 @@ async def _wake_on(
         assert (watch[0].directory, watch[1]) == (str(folder.resolve()), 0)
         on_park()
         await _until_quiet(state, context_id)
-        idle = _watch(await state.services.runtime.snapshot(ContextId(context_id)))
+        idle = _watch(await view_context(state.services.runtime, ContextId(context_id)))
         assert idle is not None and idle[1] == 0, "a file already there fired"
 
         # The one reply the woken inference gives; a second wake would ask for
@@ -218,7 +218,7 @@ async def _wake_on(
         )
         await inference.await_script_consumed()
         await _until_quiet(state, context_id)
-        final = await state.services.runtime.snapshot(ContextId(context_id))
+        final = await view_context(state.services.runtime, ContextId(context_id))
 
     fired = [
         EventFired.model_validate(fact["body"]).source
@@ -578,8 +578,8 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
         )
         assert isinstance(completed, Success), completed
         result = completed.unwrap()
-        final = await host_server_state(host.app).services.runtime.snapshot(
-            ContextId(context_id)
+        final = await view_context(
+            host_server_state(host.app).services.runtime, ContextId(context_id)
         )
         refused = await read_written_json_object(
             host.store_root, ContextId(context_id), context="missing folder refusal"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 
 from perdura.abi.plugin.config_provider import PluginConfigProvider
@@ -11,54 +10,21 @@ from perdura.abi.plugin.manifest import PluginManifest
 from perdura.plugins.builtin.llm_wiki.runtime_settings import (
     read_wiki_field_weights,
 )
+from pydantic import FiniteFloat, TypeAdapter
 
-_NUMBER_TEXT = re.compile(r"^-?\d+(\.\d+)?$")
-_INTEGER_TEXT = re.compile(r"^-?\d+$")
-_NUMBER_FORMAT = "number"
-_INTEGER_FORMAT = "integer"
-
-
-def _coerce_number(name: str, value: object) -> float:
-    if isinstance(value, bool):
-        raise ValueError(
-            "llm_wiki/config_provider.py: configuration field expects a number; "
-            f"field={name!r} received={value!r}"
-        )
-    if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str) and _NUMBER_TEXT.match(value.strip()):
-        return float(value.strip())
-    raise ValueError(
-        "llm_wiki/config_provider.py: configuration field expects a number; "
-        f"field={name!r} received={value!r}"
-    )
-
-
-def _coerce_integer(name: str, value: object) -> int:
-    if isinstance(value, bool):
-        raise ValueError(
-            "llm_wiki/config_provider.py: configuration field expects an integer; "
-            f"field={name!r} received={value!r}"
-        )
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and _INTEGER_TEXT.match(value.strip()):
-        return int(value.strip())
-    raise ValueError(
-        "llm_wiki/config_provider.py: configuration field expects an integer; "
-        f"field={name!r} received={value!r}"
-    )
+_DECLARED_FORMATS = {"number": TypeAdapter(FiniteFloat), "integer": TypeAdapter(int)}
 
 
 def _coerce_declared(name: str, value: object, declared_format: str) -> object:
-    if declared_format == _NUMBER_FORMAT:
-        return _coerce_number(name, value)
-    if declared_format == _INTEGER_FORMAT:
-        return _coerce_integer(name, value)
-    raise ValueError(
-        "llm_wiki/config_provider.py: configuration field declares an "
-        f"unsupported format; field={name!r} format={declared_format!r}"
-    )
+    try:
+        if isinstance(value, bool):
+            raise ValueError("a truth value is not a number")
+        return _DECLARED_FORMATS[declared_format].validate_python(value)
+    except ValueError as failure:
+        raise ValueError(
+            f"llm_wiki/config_provider.py: field {name!r} expects the declared "
+            f"format {declared_format!r}; received={value!r}"
+        ) from failure
 
 
 class LLMWikiPluginConfigProvider(PluginConfigProvider):

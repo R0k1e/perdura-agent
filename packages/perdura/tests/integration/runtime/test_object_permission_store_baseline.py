@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.instance_actor import committed_rows, open_instance_log
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.events import (
@@ -19,14 +20,10 @@ from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
-from perdura.infra.persistence.message_log.generation_upgrade import (
-    default_generation_migrator_chain,
-)
-from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
+from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
-    readonly_uri,
     validate_existing_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -128,71 +125,6 @@ async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
     assert "print(1)" in program
 
 
-@pytest.mark.anyio
-async def test_a_packed_revision_three_store_retires_its_program_action(tmp_path):
-    root = tmp_path / "checkpoint"
-    shutil.copytree(MESSAGE_LOG_FIXTURE, root)
-    context_path = context_store_root(root / "instance", CONTEXT_ID) / "domain.db"
-    instance_path = root / "instance" / "_instance" / "db" / "domain.db"
-    # A program long enough that revision 3 stores its subscription packed.
-    _set_retained_action(
-        context_path,
-        FILE_SUBSCRIPTION,
-        {"kind": "code", "name": "on_change", "program": "print(1)\n" * 200},
-    )
-    # Bring both stores to revision 3 with the registered steps before it, as
-    # a build at revision 3 would have left them.
-    for database in (instance_path, context_path):
-        for step in default_generation_migrator_chain().steps:
-            if step.to_generation <= 3:
-                connection = sqlite3.connect(database)
-                try:
-                    step.upgrade(connection)
-                    connection.commit()
-                finally:
-                    connection.close()
-    assert read_store_generation(context_path) == 3
-    with sqlite3.connect(context_path) as connection:
-        (stored,) = connection.execute(
-            "SELECT payload_json FROM actor_state_record "
-            "WHERE partition = 'context.event_subscription' AND record_key = ?",
-            (FILE_SUBSCRIPTION,),
-        ).fetchone()
-    connection.close()
-    assert isinstance(stored, bytes)
-    assert json.loads(unpack_record_payload(stored))["subscription"]["action"]
-
-    await run_message_log_generation_upgrades(
-        root / "instance", (instance_path, context_path)
-    )
-
-    assert read_store_generation(context_path) == CURRENT_MESSAGE_LOG_GENERATION
-    with sqlite3.connect(context_path) as connection:
-        (stored, digest) = connection.execute(
-            "SELECT payload_json, payload_sha256 FROM actor_state_record "
-            "WHERE partition = 'context.subscription' AND record_key = ?",
-            (f"subscription\0{FILE_SUBSCRIPTION}",),
-        ).fetchone()
-    connection.close()
-    text = unpack_record_payload(stored)
-    assert sha256(text.encode("utf-8")).hexdigest() == digest
-    log = await SQLiteMessageLog.open(
-        context_path,
-        definitions=current_definitions(),
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
-        existing_only=True,
-    )
-    try:
-        restored = assemble_context_state(await log.read_complete_state())
-    finally:
-        await log.close()
-    record = restored.events.require(FILE_SUBSCRIPTION)
-    assert record.subscription.action is not None
-    assert record.subscription.action.code.count("print(1)") == 200
-    assert record.status is EventSubscriptionStatus.CANCELLED
-
-
 def _set_retained_action(path: Path, subscription_id: str, action: dict) -> None:
     """Give a retained subscription an action shape an older build wrote."""
 
@@ -246,7 +178,8 @@ async def test_current_writer_roundtrip_and_reopen_keep_file_timer_and_actual_ca
     assert file.filesystem_source.identity.owner_context_id == CONTEXT_ID
     assert file.filesystem_source.identity.path == "/workspace/watched"
     assert file.filesystem_source.requested_identity == file.filesystem_source.identity
-    assert file.registered_by_run_id in {run.invocation.run_id for run in restored.runs}
+    assert restored.runs == ()
+    assert file.registered_by_run_id is None
     assert isinstance(timer.source, TimerAtSource)
     assert timer.filesystem_source is None
     [rule] = restored.record.declarations.permissions.rules
@@ -286,27 +219,28 @@ async def test_formal_capture_refuses_unverified_source_commit_before_writing_an
     assert not output.exists()
 
 
-async def _upgrade_and_open(instance_root: Path, stores: tuple[Path, ...]) -> None:
-    assert stores
-    await run_message_log_generation_upgrades(instance_root, stores)
-    for store in stores:
-        with sqlite3.connect(readonly_uri(store), uri=True) as connection:
-            scope, owner = connection.execute(
-                "SELECT scope, owner_id FROM actor_state_root"
-            ).fetchone()
-        log = await SQLiteMessageLog.open(
-            store,
-            definitions=current_definitions(),
-            scope=MessageScope(scope),
-            owner_id=ActorStateOwnerId(owner),
-            existing_only=True,
-        )
-        try:
-            state = await log.read_complete_state()
-            if MessageScope(scope) is MessageScope.CONTEXT:
-                assemble_context_state(state)
-        finally:
-            await log.close()
+async def _upgrade_and_open(
+    instance_root: Path, *, instance_path: Path, context_path: Path
+) -> None:
+    await run_message_log_generation_upgrades(
+        instance_root, (instance_path, context_path)
+    )
+    instance_log = await open_instance_log(instance_path)
+    try:
+        await committed_rows(instance_log)
+    finally:
+        await instance_log.close()
+    log = await SQLiteMessageLog.open(
+        context_path,
+        definitions=current_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        existing_only=True,
+    )
+    try:
+        assemble_context_state(await log.read_complete_state())
+    finally:
+        await log.close()
 
 
 @pytest.mark.anyio
@@ -317,7 +251,9 @@ async def test_a_store_captured_at_the_current_revision_opens_through_the_chain(
     instance_root = tmp_path / "capture" / "instance"
 
     await _upgrade_and_open(
-        instance_root, (captured.instance_path, captured.context_path)
+        instance_root,
+        instance_path=captured.instance_path,
+        context_path=captured.context_path,
     )
 
 
@@ -326,10 +262,12 @@ async def test_retained_stores_open_through_the_default_chain(tmp_path: Path) ->
     root = tmp_path / "copy"
     shutil.copytree(MESSAGE_LOG_FIXTURE, root)
     instance_root = root / "instance"
-    stores = tuple(sorted(instance_root.rglob("domain.db")))
-    assert len(stores) == 2
 
-    await _upgrade_and_open(instance_root, stores)
+    await _upgrade_and_open(
+        instance_root,
+        instance_path=instance_message_log_path(instance_root),
+        context_path=context_store_root(instance_root, CONTEXT_ID) / "domain.db",
+    )
 
 
 pytestmark = [

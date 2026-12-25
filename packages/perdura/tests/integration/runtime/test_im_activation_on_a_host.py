@@ -14,6 +14,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -120,9 +121,8 @@ async def _run(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context_id),
-                predicate=lambda current: len(current.code_runs.settled)
-                >= len(turns) - 1
-                and current.code_runs.active_inference() is None,
+                predicate=lambda current: len(current.code_run_ends) >= len(turns) - 1
+                and current.active_inference is None,
                 what="the code that settles the scanned setup to end",
             )
             scanned.set()
@@ -144,10 +144,10 @@ async def _run(
         ready = await anyio.to_thread.run_sync(
             inference.activation_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
-        snapshot = host_server_state(host.app).services.runtime.resident_state(
-            context_id
+        snapshot = await view_context(
+            host_server_state(host.app).services.runtime, context_id
         )
-        assert ready, [n.text for n in snapshot.code_runs.notes]
+        assert ready, [n.text for n in snapshot.notes]
         [account] = [
             admission.account
             for configuration in snapshot.record.declarations.plugin_configurations
@@ -168,11 +168,11 @@ async def _run(
         assert not any(
             isinstance(endpoint.endpoint.descriptor, ImEndpointDescriptor)
             and endpoint.endpoint.descriptor.platform == "feishu"
-            for endpoint in snapshot.communication.endpoints
+            for endpoint in snapshot.endpoints
         )
         assert not any(
             operation.request.name == "im.activation"
-            for operation in snapshot.operations.operations
+            for operation in snapshot.operations
         )
         discovery = first_message or FIRST_MESSAGE.model_copy(
             update={"sender_id": SCANNER_OPEN_ID, "message_id": "om_scanner-first"}
@@ -189,13 +189,13 @@ async def _run(
                     work.ingress_consumed.wait(),
                     timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
                 )
-            before_authorization = host_server_state(
-                host.app
-            ).services.runtime.resident_state(context_id)
+            before_authorization = await view_context(
+                host_server_state(host.app).services.runtime, context_id
+            )
             assert not any(
                 isinstance(message.content, TextMessageContent)
                 and message.content.text == discovery.text
-                for message in before_authorization.communication.all_messages()
+                for message in before_authorization.messages
             )
         counterpart = MessagingCounterpartPermissionObject(
             instance_id=account.instance_id,
@@ -229,14 +229,14 @@ async def _run(
         if pause_consumption:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await source_committed.wait()
-            committed = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            committed = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             assert (
                 sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == discovery.text
-                    for message in committed.communication.all_messages()
+                    for message in committed.messages
                 )
                 == 1
             )
@@ -255,12 +255,12 @@ async def _run(
         if delayed_send:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await work.send_entered.wait()
-            pending = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            pending = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             (pending_activation,) = [
                 operation
-                for operation in pending.operations.operations
+                for operation in pending.operations
                 if operation.request.name == "im.activation"
             ]
             assert pending_activation.outcome is None, pending_activation.error
@@ -276,13 +276,13 @@ async def _run(
             try:
                 work.send_release.set()
                 while True:
-                    state = host_server_state(host.app).services.runtime.resident_state(
-                        context_id
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
                     )
                     if any(
                         operation.request.name == "im.activation"
                         and operation.outcome is not None
-                        for operation in state.operations.operations
+                        for operation in state.operations
                     ):
                         break
                     await subscription.receive()
@@ -295,13 +295,13 @@ async def _run(
         try:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while True:
-                    state = host_server_state(host.app).services.runtime.resident_state(
-                        context_id
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
                     )
                     if any(
                         operation.request.name == "im.activation"
                         and operation.outcome is not None
-                        for operation in state.operations.operations
+                        for operation in state.operations
                     ):
                         break
                     await subscription.receive()
@@ -313,12 +313,12 @@ async def _run(
                 inference.report_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
             )
             assert reporting
-            bound = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            bound = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             destinations = [
                 endpoint.endpoint
-                for endpoint in bound.communication.endpoints
+                for endpoint in bound.endpoints
                 if isinstance(endpoint.endpoint.descriptor, ImEndpointDescriptor)
                 and endpoint.endpoint.descriptor.platform == account.platform
                 and endpoint.endpoint.descriptor.connection == account.profile_name
@@ -331,7 +331,7 @@ async def _run(
             assert destination.descriptor.owner_context_id == context_id
             (activation_operation,) = [
                 operation
-                for operation in bound.operations.operations
+                for operation in bound.operations
                 if operation.request.name == "im.activation"
                 and operation.result is not None
             ]
@@ -346,12 +346,12 @@ async def _run(
             )
             try:
                 while True:
-                    verified = host_server_state(
-                        host.app
-                    ).services.runtime.resident_state(context_id)
+                    verified = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
+                    )
                     deliveries = [
                         delivery
-                        for delivery in verified.delivery.deliveries
+                        for delivery in verified.deliveries
                         if delivery.message_id == verification_message_id
                     ]
                     assert len(deliveries) <= 1, deliveries
@@ -407,7 +407,7 @@ async def _run(
             assert verification.provider_receipt.refused_recipients == ()
             (greeting,) = [
                 message
-                for message in verified.communication.all_messages()
+                for message in verified.messages
                 if message.message_id == verification_message_id
             ]
             assert isinstance(greeting.content, TextMessageContent)
@@ -440,44 +440,45 @@ async def _run(
                 client, SdkContextId(str(context_id))
             )
         if not isinstance(completed, Success):
-            observed = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            observed = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             raise AssertionError(
                 (
                     completed,
-                    [(run.phase.value, repr(run.error)) for run in observed.runs],
-                    [repr(step.terminal) for step in observed.steps],
+                    observed.inference_facts,
                 )
             )
         assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
             completed.unwrap()
         )
-        settled = host_server_state(host.app).services.runtime.resident_state(
-            context_id
+        settled = await view_context(
+            host_server_state(host.app).services.runtime, context_id
         )
         received = [
             message
-            for message in settled.communication.all_messages()
+            for message in settled.messages
             if isinstance(message.content, TextMessageContent)
             and message.content.text == incoming.text
         ]
         assert len(received) == 1, json.dumps(
             {
                 "incoming": incoming.model_dump(mode="json"),
-                "communication": settled.communication.model_dump(mode="json"),
+                "communication": [
+                    message.model_dump(mode="json") for message in settled.messages
+                ],
                 "activations": [
                     operation.model_dump(mode="json")
-                    for operation in settled.operations.operations
+                    for operation in settled.operations
                     if operation.request.name == "im.activation"
                 ],
-                "instructions": completed.unwrap().model_dump(mode="json"),
+                "instructions": completed.unwrap().output,
             }
         )
         assert received[0].sender_endpoint_id == destination.endpoint_id
         discovered_messages = [
             message
-            for message in settled.communication.all_messages()
+            for message in settled.messages
             if isinstance(message.content, TextMessageContent)
             and message.content.text == discovery.text
         ]
@@ -487,7 +488,7 @@ async def _run(
         assert (
             sum(
                 operation.request.name == "im.activation"
-                for operation in settled.operations.operations
+                for operation in settled.operations
             )
             == 1
         )

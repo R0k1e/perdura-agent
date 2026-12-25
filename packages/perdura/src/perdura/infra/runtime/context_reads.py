@@ -47,7 +47,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     MessageLogError,
@@ -65,7 +64,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    StepId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -141,13 +139,6 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         return await self._contexts.current(context_id)
-
-    async def read_replay_step(
-        self, call: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.read_replay_step(context_id, step_id)
 
     async def messages(
         self,
@@ -252,9 +243,6 @@ class LocalOperatorContextReads:
         owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]:
         self.authorize_operator_call(call)
-        configuration = await self._configurations.configuration_for(
-            state, inference_id
-        )
         try:
             # A port call of a closed Context, or of one under a closed
             # ancestor, is refused; its apps say so with the same refusal.
@@ -262,6 +250,11 @@ class LocalOperatorContextReads:
             unavailable_reason = None
         except ContextLineageNotOpen as refusal:
             unavailable_reason = str(refusal)
+        # Closure can release materialized views while a read awaits, so the
+        # view is built immediately before the synchronous projection.
+        configuration = await self._configurations.configuration_for(
+            state, inference_id
+        )
         return project_context_applications(
             self._configurations.runtime_for(configuration).registry,
             bindings=self._bindings,

@@ -20,7 +20,6 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -87,13 +86,13 @@ async def test_only_the_first_provider_call_runs_and_is_replayed(
                 predicate=lambda _: True,
                 what="the settled inference",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             response = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/code-runs/{settled.claim.code_run_id}"
             )
             assert response.status_code == 200, response.text
             detail = DashboardCodeRunDetailView.model_validate(response.json())
-        (run,) = inference_read_facts(state)
+        (run,) = state.inference_facts
         assert run.phase is RunPhase.SUCCEEDED
         assert settled.outcome is CodeRunOutcome.SUCCEEDED
         assert settled.stdout_tail == "listing-of-the-workspace\n"
@@ -166,13 +165,13 @@ async def test_a_provider_call_executes_with_optional_prose_and_repairs_quoted_l
                 predicate=lambda _: True,
                 what="the settled inference",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             response = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/code-runs/{settled.claim.code_run_id}"
             )
             assert response.status_code == 200, response.text
             detail = DashboardCodeRunDetailView.model_validate(response.json())
-        (run,) = inference_read_facts(state)
+        (run,) = state.inference_facts
         assert run.phase is RunPhase.SUCCEEDED
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         assert detail.value == repr(expected_value)

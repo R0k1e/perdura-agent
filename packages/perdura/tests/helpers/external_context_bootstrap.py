@@ -22,7 +22,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.kernel.context.models import (
@@ -114,7 +114,7 @@ def bootstrap_harness(
     registry = PluginRegistry()
     archive = CanonicalPluginArchiveAdapter(
         process_scratch_for_tests(),
-        validate_declarations=validate_plugin_declaration_shape,
+        validate_declarations=run_sandbox_checks,
     )
     builtin = (
         Path(__file__).resolve().parents[2] / "src" / "perdura" / "plugins" / "builtin"

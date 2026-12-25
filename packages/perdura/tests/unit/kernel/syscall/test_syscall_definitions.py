@@ -27,7 +27,7 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.handle_ready import handle_ready_message_definition
@@ -54,20 +54,15 @@ from perdura.kernel.syscall.commands import (
 from perdura.kernel.syscall.definitions import (
     SyscallCommandDependencies,
     syscall_command_definitions,
-    syscall_message_definitions,
 )
 from perdura.kernel.syscall.messages import (
-    SYSCALL_AUTHORIZATION_NOTED,
     SYSCALL_CANCELLED,
-    SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
     SYSCALL_REQUESTED,
-    SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     reduce_syscall_message,
 )
-from perdura.kernel.syscall.step_decision_command import RecordStepDecisionRequest
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -92,9 +87,7 @@ def _select_state(state: BaseModel) -> OperationState:
     return OperationState.model_validate(state.model_dump(mode="python"))
 
 
-def _active_step(
-    command: RecordSyscallRequest | RecordStepDecisionRequest, state: BaseModel
-) -> bool:
+def _active_origin(command: RecordSyscallRequest, state: BaseModel) -> bool:
     del command, state
     return True
 
@@ -121,32 +114,15 @@ def _message_definitions():
         )
     )
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
+    effective = EffectiveMessageDefinitionRegistry(registry)
     return effective
-
-
-def test_message_definitions_cover_the_complete_operation_lifecycle() -> None:
-    definitions = syscall_message_definitions(_reduce)
-
-    assert tuple(definition.name for definition in definitions) == (
-        SYSCALL_REQUESTED,
-        SYSCALL_AUTHORIZATION_NOTED,
-        SYSCALL_EXECUTION_STARTED,
-        SYSCALL_SUCCEEDED,
-        SYSCALL_FAILED,
-        SYSCALL_OUTCOME_UNKNOWN,
-        SYSCALL_TIMED_OUT,
-        SYSCALL_CANCELLED,
-    )
-    assert all(definition.scope is MessageScope.CONTEXT for definition in definitions)
-    assert all(not hasattr(definition, "transform") for definition in definitions)
 
 
 def test_command_definitions_close_and_emit_one_exact_fact_each() -> None:
     definitions = syscall_command_definitions(
         SyscallCommandDependencies(
             state_selector=_select_state,
-            active_origin_validator=_active_step,
+            active_origin_validator=_active_origin,
             visible_plugin_validator=lambda name, run_id, state: True,
             message_definitions=_message_definitions(),
         )
@@ -184,7 +160,7 @@ def test_command_definitions_close_and_emit_one_exact_fact_each() -> None:
 def test_terminal_command_atomically_emits_internal_and_registered_visible() -> None:
     dependencies = SyscallCommandDependencies(
         state_selector=_select_state,
-        active_origin_validator=_active_step,
+        active_origin_validator=_active_origin,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
     )
@@ -320,7 +296,7 @@ def test_every_non_success_terminal_atomically_emits_matching_handle_ready(
 ) -> None:
     dependencies = SyscallCommandDependencies(
         state_selector=_select_state,
-        active_origin_validator=_active_step,
+        active_origin_validator=_active_origin,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
     )

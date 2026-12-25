@@ -20,7 +20,7 @@ from perdura.kernel.instance.settings_models import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import (
@@ -117,7 +117,7 @@ async def test_store_admission_rejects_command_history_without_definitions(
 
     empty = MessageDefinitionRegistry()
     empty.close()
-    definitions, _installer = compose_effective_message_definition_registry(empty)
+    definitions = EffectiveMessageDefinitionRegistry(empty)
     with pytest.raises(MessageLogDecodeFailed, match=r"instance\.settings_changed"):
         await SQLiteMessageLog.open(
             path,

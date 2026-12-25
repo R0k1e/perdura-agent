@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import converse
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
@@ -12,8 +13,6 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -24,8 +23,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
-def _last_inference_succeeded(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _last_inference_succeeded(state: ContextView) -> bool:
+    facts = state.inference_facts
     return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
@@ -37,7 +36,7 @@ def _last_inference_succeeded(state: ContextState) -> bool:
 async def test_a_workspace_closes_its_child_using_a_retained_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    child_route = "instructions]\\nKeep a timer until closed."
+    child_route = "Keep a timer until closed."
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(
@@ -68,7 +67,7 @@ async def test_a_workspace_closes_its_child_using_a_retained_handle(
                 predicate=_last_inference_succeeded,
                 what="the Workspace to retain its newly created child Handle",
             )
-            (opened,) = parent.code_runs.settled
+            (opened,) = parent.code_run_ends
             assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
             (child_id,) = runtime.state.contexts.descendant_context_ids(parent_id)
             await wait_for_context_state(
@@ -86,8 +85,8 @@ async def test_a_workspace_closes_its_child_using_a_retained_handle(
             )
             inference.enqueue_for(child_route, "The timer is active.")
             await converse(host, str(child_id), "Register the timer")
-            child = await runtime.context_snapshot(child_id)
-            (registered,) = child.code_runs.settled
+            child = await view_context(runtime, child_id)
+            (registered,) = child.code_run_ends
             assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.traceback
             assert child.record.lifecycle is ContextLifecycle.OPEN
 
@@ -100,10 +99,10 @@ assert closed["lifecycle"] in {"closing", "closed"}, closed""",
             )
             inference.enqueue_response("The child closure was accepted.")
             await converse(host, str(parent_id), "Close the helper")
-            parent = await runtime.context_snapshot(parent_id)
+            parent = await view_context(runtime, parent_id)
             assert parent.record.lifecycle is ContextLifecycle.OPEN
-            assert len(parent.code_runs.settled) == 2
-            for code in parent.code_runs.settled:
+            assert len(parent.code_run_ends) == 2
+            for code in parent.code_run_ends:
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
                 )

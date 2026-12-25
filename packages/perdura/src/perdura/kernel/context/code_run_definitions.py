@@ -81,6 +81,7 @@ from perdura.kernel.context.context_editing import (
     ContextEdited,
     apply_context_edit,
     context_edited_message,
+    instructions_entry,
 )
 from perdura.kernel.context.context_sections import (
     CitedReads,
@@ -110,6 +111,10 @@ from perdura.kernel.context.source_basis import (
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
+from perdura.kernel.execution.context_state_elements import (
+    StateReading,
+    current_state_entries,
+)
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.observation_deltas import variable_deltas_between
@@ -1674,12 +1679,15 @@ def _context_edit(
             maintenance_inference = staged.inference_id
     sources = _edit_sources(state, edit, fact.claim)
     _, notes = apply_context_edit(
-        state,
+        state.context_sections,
         edit,
+        instructions=instructions_entry(state.record),
+        current_state=lambda: current_state_entries(
+            StateReading(state, now=data.occurred_at)
+        ),
         author=str(fact.claim.claim_id),
         maintenance_run=maintenance_run,
         maintenance_inference=maintenance_inference,
-        now=data.occurred_at,
         links=sources,
     )
     return (

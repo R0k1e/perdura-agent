@@ -40,6 +40,7 @@ _BY_NAME: dict[str, frozenset[_F]] = {
         _F.FILES,
     },
     "syscall.authorization_noted": _EXECUTION | {_F.ATTENTION},
+    "syscall.queued": _EXECUTION | {_F.CONTEXTS},
     "syscall.execution_started": _EXECUTION | {_F.CONTEXTS},
     "syscall.succeeded": _EXECUTION | {_F.CONTEXTS},
     "syscall.failed": _EXECUTION | {_F.CONTEXTS},

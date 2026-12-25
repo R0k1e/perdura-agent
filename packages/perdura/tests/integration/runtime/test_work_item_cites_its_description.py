@@ -29,8 +29,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -108,7 +106,7 @@ await list_item.cancel()
     assert run.status is RunOutcomeStatus.RETURNED, run.error
     failed = [
         item.traceback or item.detail
-        for item in run.state.code_runs.settled
+        for item in run.state.code_run_ends
         if item.outcome is not CodeRunOutcome.SUCCEEDED
     ]
     assert not failed, failed
@@ -126,14 +124,14 @@ await list_item.cancel()
         is not RunOutcomeStatus.PENDING,
         what="the completed Work declaration test",
     )
-    assert len(state.work.items) == 2
-    assert {item.goal for item in state.work.items} == {"String claim", "List claim"}
-    assert {item.done_when for item in state.work.items} == {("the report exists",)}
-    list_record = next(item for item in state.work.items if item.goal == "List claim")
+    assert len(state.work_items) == 2
+    assert {item.goal for item in state.work_items} == {"String claim", "List claim"}
+    assert {item.done_when for item in state.work_items} == {("the report exists",)}
+    list_record = next(item for item in state.work_items if item.goal == "List claim")
     assert len(list_record.refs) == 1
     # The citation is the opening input the first inference read.
-    opening = state.code_runs.admissions[0].origin.input_message_id
-    assert is_opening_input(state, opening)
+    opening = state.inferences[0].origin.input_message_id
+    assert state.opened_with(opening)
     assert list_record.refs[0].message_id == opening
 
 
@@ -189,8 +187,8 @@ async def test_native_work_cites_its_opening_and_operator_message(
             opening = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="the Context opening observation to settle",
             )
             assert opening.record.opened_message_id is not None
@@ -213,20 +211,19 @@ await description_only.cancel()""",
             settled = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 2
-                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: len(state.inference_facts) == 2
+                and state.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="the two native citation CodeRuns to finish",
             )
-            assert len(settled.code_runs.settled) == 2
-            for code in settled.code_runs.settled:
+            assert len(settled.code_run_ends) == 2
+            for code in settled.code_run_ends:
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
                 )
-            assert not settled.steps
-            assert len(settled.work.items) == 2
+            assert len(settled.work_items) == 2
             assert {
                 item.goal: [str(ref.message_id) for ref in item.refs]
-                for item in settled.work.items
+                for item in settled.work_items
             } == {
                 "Extract the titles from the instructions": [opening_id],
                 "Extract the verified titles": [opening_id, input_id],

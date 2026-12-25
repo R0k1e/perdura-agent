@@ -15,15 +15,11 @@ from pathlib import Path
 
 import pytest
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.context.code_run_state import CodeRunOrigin
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -37,7 +33,7 @@ from helpers.context_completion import (
     context_family,
     wait_for_outcome,
 )
-from helpers.execution_path import NoNativeEquivalent
+from helpers.context_view import ContextView, view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     read_test_context_state,
@@ -51,21 +47,17 @@ from helpers.queued_inference import (
     ScriptedTurn,
     scripted_inference,
 )
-from helpers.recorded_step import RecordedStepPrompt, step_decision_prompt
-from helpers.tool_sandbox_lane_support import (
-    patch_context_permission_rules,
-    read_written_json_object,
-)
+from helpers.recorded_step import RecordedStepPrompt
+from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 
 
 @dataclass(frozen=True)
 class RecordedRun:
     store_root: Path
     result: RunOutcome
-    state: ContextState
-    execution: tuple[ContextState, ...]
+    state: ContextView
+    execution: tuple[ContextView, ...]
     inference: QueuedInferenceServer
-    written_report: JsonObject | None = None
     # The prompt of every live CodeRun, by id.
     code_run_prompts: Mapping[StepId, RecordedStepPrompt] = field(default_factory=dict)
 
@@ -75,33 +67,19 @@ class RecordedRun:
 
     @property
     def run_id(self) -> RunId:
-        facts = inference_read_facts(self.state)
+        facts = self.state.inference_facts
         if not facts:
             raise LookupError("The Context has no recorded Inference or historical Run")
         return RunId(str(facts[0].inference_id))
 
-    def steps(self) -> tuple[StepProjection, ...]:
-        """The Context's committed Steps in continuous sequence order."""
-
-        if self.state.runs and self.state.runs[-1].step_ids:
-            return self.state.steps
-        raise NoNativeEquivalent(
-            "A Step record",
-            instead="read state.code_runs records and settlements",
-        )
-
     def operations(self) -> tuple[OperationRecord, ...]:
         """Operations of the Context and every Context below it."""
         return tuple(
-            operation
-            for member in self.execution
-            for operation in member.operations.operations
+            operation for member in self.execution for operation in member.operations
         )
 
     async def step_context(self, step_id: StepId) -> RecordedStepPrompt:
-        if step_id in self.code_run_prompts:
-            return self.code_run_prompts[step_id]
-        return step_decision_prompt(self.state, step_id)
+        return self.code_run_prompts[step_id]
 
     async def call_results(self, step_id: StepId) -> tuple[str, ...]:
         """The exact recorded Provider call results of one opaque Step identity."""
@@ -122,7 +100,6 @@ async def run_and_record(
     task: str,
     settings: tuple[str, ...] = (),
     permissions: PermissionRulesDraft | None = None,
-    capture_report: bool = False,
 ) -> RecordedRun:
     """Execute one Run against these scripted turns and record its native family.
 
@@ -147,7 +124,6 @@ async def run_and_record(
             script.load(responses),
             task=task,
             permissions=permissions,
-            capture_report=capture_report,
         )
     if not isinstance(script, pytest.MonkeyPatch):
         raise TypeError(
@@ -163,7 +139,6 @@ async def run_and_record(
                 inference,
                 task=task,
                 permissions=permissions,
-                capture_report=capture_report,
             )
 
 
@@ -173,7 +148,6 @@ async def _record(
     *,
     task: str,
     permissions: PermissionRulesDraft | None,
-    capture_report: bool,
 ) -> RecordedRun:
     """Run on a live Host and read its committed facts before it is released."""
 
@@ -204,24 +178,15 @@ async def _record(
     )
     states = tuple(
         [
-            await host.on_loop(runtime.snapshot, entry.intent.context_id)
+            await host.on_loop(view_context, runtime, entry.intent.context_id)
             for entry in runtime.state.contexts.entries
             if entry.phase is ContextProvisioningPhase.READY
         ]
     )
     execution = context_family(states, context_id)
     state = execution[0]
-    written_report = (
-        await host.read(
-            read_written_json_object,
-            ContextId(result.context_id),
-            context="recorded Run report",
-        )
-        if capture_report
-        else None
-    )
     code_run_prompts: dict[StepId, RecordedStepPrompt] = {}
-    for code_run in state.code_runs.records:
+    for code_run in state.code_runs:
         if code_run.origin is not CodeRunOrigin.INFERENCE:
             continue
         code_run_id = StepId(str(code_run.code_run_id))
@@ -234,7 +199,6 @@ async def _record(
         state=state,
         execution=execution,
         inference=inference,
-        written_report=written_report,
         code_run_prompts=code_run_prompts,
     )
 

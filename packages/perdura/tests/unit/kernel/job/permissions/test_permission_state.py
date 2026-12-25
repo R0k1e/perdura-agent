@@ -1,8 +1,8 @@
-"""Admission freezes a lineage. Account ownership still follows the current record."""
+"""Permission rules decide by the lineage they are read from."""
 
 from pathlib import Path
 
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -18,14 +18,12 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId
 
 _HOME = Path("/Users/someone")
 _ACCOUNT = MessagingAccountPermissionObject(
@@ -58,24 +56,6 @@ def _context(
                 declarations=declarations,
             ),
         )
-    )
-
-
-def _admit(state: ContextState, run_id: RunId | None = None) -> ContextState:
-    if run_id is None:
-        run_id = RunId("run")
-    lineage = ContextLineage(nodes=(state.record,))
-    return admit_run(
-        state,
-        RunInvocation(
-            context_id=state.record.context_id,
-            run_id=run_id,
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
     )
 
 
@@ -172,17 +152,13 @@ def test_parent_none_denies_an_account_and_a_context_read_stays_allowed() -> Non
     assert owned.denied == owned.missing == ()
 
 
-def test_run_admission_freezes_lineage_while_current_account_rules_change() -> None:
+def test_a_lineage_keeps_its_rules_while_the_current_rules_change() -> None:
     owner = ContextId("owner")
     ordinary = PermissionConfiguration(rules=(_rule(owner, PermissionLevel.READ),))
     state = _context(owner, ContextDeclarations(permissions=ordinary))
-    admitted = _admit(state)
     account = _account()
     context_read = _context_read()
     protected = _protected()
-    frozen = admitted.runs[0].configuration
-    assert frozen.lineage[0].revision == 0
-    assert frozen.permission_scopes[0].permissions.rules == ordinary.rules
     original = ContextLineage(nodes=(state.record,), approval=ApprovalPolicy.NEVER)
     assert resolve_context_permissions(
         original, (account, context_read), goal_epoch=0, home=_HOME

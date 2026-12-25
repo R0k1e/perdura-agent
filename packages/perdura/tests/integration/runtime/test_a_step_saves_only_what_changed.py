@@ -13,13 +13,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
 )
@@ -97,19 +96,17 @@ def _stored_buffers(store_root: Path) -> dict[Path, dict[str, Path]]:
 
 
 def _settled_after(code_runs: int):
-    def predicate(snapshot: ContextState) -> bool:
+    def predicate(snapshot: ContextView) -> bool:
         failed = [
-            item
-            for item in inference_read_facts(snapshot)
-            if item.phase is RunPhase.FAILED
+            item for item in snapshot.inference_facts if item.phase is RunPhase.FAILED
         ]
         if failed:
             raise AssertionError(f"a Run failed: {failed!r}")
         return (
-            len(snapshot.code_runs.settled) == code_runs
-            and len(snapshot.code_runs.notes) == code_runs
-            and not snapshot.code_runs.pending
-            and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
+            len(snapshot.code_run_ends) == code_runs
+            and len(snapshot.notes) == code_runs
+            and not snapshot.open_code_runs
+            and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED
         )
 
     return predicate
@@ -194,10 +191,10 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
             finished = await wait_for_context_state(
                 host_server_state(reopened.app),
                 context_id=started.context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.notes) == 3
-                or inference_read_facts(snapshot)[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: len(snapshot.notes) == 3
+                or snapshot.inference_facts[-1].phase is RunPhase.FAILED,
                 what="the checking inference to finish",
             )
-            assert inference_read_facts(finished)[-1].phase is RunPhase.SUCCEEDED
-            assert finished.code_runs.settled[-1].value_excerpt == "True"
+            assert finished.inference_facts[-1].phase is RunPhase.SUCCEEDED
+            assert finished.code_run_ends[-1].value_excerpt == "True"
         assert inference.request_count == 6

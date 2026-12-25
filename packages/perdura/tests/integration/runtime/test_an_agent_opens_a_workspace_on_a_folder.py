@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
-    latest_inference_phase,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
@@ -35,8 +35,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -95,32 +93,32 @@ async def _start(
     )
 
 
-def _open_cards(state: ContextState) -> list[InteractionRequestContent]:
+def _open_cards(state: ContextView) -> list[InteractionRequestContent]:
     return [
         message.content
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
 
 
-def _asking(state: ContextState) -> bool:
+def _asking(state: ContextView) -> bool:
     return any(
         message.content.kind.value == "interaction_request"
-        and interaction_response_for(state.communication, message.message_id) is None
-        for message in state.communication.all_messages()
+        and state.answer_to(message.message_id) is None
+        for message in state.messages
     )
 
 
 async def _answer(
-    host: LaneHost, personal_id: str, state: ContextState, decision: str
+    host: LaneHost, personal_id: str, state: ContextView, decision: str
 ) -> ApprovalRequest:
     card = next(
         message
-        for message in reversed(state.communication.all_messages())
+        for message in reversed(state.messages)
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
     answered = await host.http.post(
         f"/api/v1/contexts/{personal_id}/channels/messages/respond",
@@ -147,8 +145,8 @@ def _folder_objects(request: ApprovalRequest) -> list[str]:
     ]
 
 
-def _turn_ended(state: ContextState) -> bool:
-    return latest_inference_phase(state) in {RunPhase.FAILED, RunPhase.SUCCEEDED}
+def _turn_ended(state: ContextView) -> bool:
+    return state.latest_phase in {RunPhase.FAILED, RunPhase.SUCCEEDED}
 
 
 def _workspaces(host: LaneHost, personal_id: str) -> list[str]:
@@ -320,8 +318,8 @@ async def test_a_refused_folder_an_unknown_model_and_a_denied_card_open_nothing(
                 predicate=_turn_ended,
                 what="Personal's turn ending after the denial",
             )
-            assert latest_inference_phase(ended) is RunPhase.SUCCEEDED, (
-                describe_context_progress(ended)
+            assert ended.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                ended
             )
             outcomes = _report(host, personal_id)
             for name in ("system", "instance", "model", "denied"):

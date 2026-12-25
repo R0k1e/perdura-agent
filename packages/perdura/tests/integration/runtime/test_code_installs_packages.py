@@ -29,7 +29,6 @@ from perdura.contracts.public.context_creation import (
     ContextCreateSpec,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
@@ -82,13 +81,12 @@ async def _values(host: LaneHost, context: str, count: int) -> list[str | None]:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda current: len(current.code_runs.settled) >= count
-        and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+        predicate=lambda current: len(current.code_run_ends) >= count,
         what=f"{count} CodeRuns to end",
     )
-    for ended in state.code_runs.settled:
+    for ended in state.code_run_ends:
         assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
-    return [ended.value_excerpt for ended in state.code_runs.settled]
+    return [ended.value_excerpt for ended in state.code_run_ends]
 
 
 async def test_code_lists_the_packages_of_its_environment(

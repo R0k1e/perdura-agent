@@ -46,8 +46,7 @@ await me.dashboard.send("Still Paris", reply_to=question["message_id"])""",
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "The question is answered."
-                    for note in state.code_runs.notes
+                    note.text == "The question is answered." for note in state.notes
                 ),
                 what="the inference that answered the question to end",
             )
@@ -59,23 +58,22 @@ await me.dashboard.send("Still Paris", reply_to=question["message_id"])""",
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "The follow-up is answered."
-                    for note in state.code_runs.notes
+                    note.text == "The follow-up is answered." for note in state.notes
                 ),
                 what="the inference that answered the follow-up to end",
             )
             assert inference.request_count == 4
-            assert len(observed.code_runs.settled) == 2
+            assert len(observed.code_run_ends) == 2
             assert all(
                 settled.outcome is CodeRunOutcome.SUCCEEDED
-                for settled in observed.code_runs.settled
+                for settled in observed.code_run_ends
             )
-            notes = observed.code_runs.notes
+            notes = observed.notes
             assert [str(note.input_message_id) for note in notes] == [asked, follow_up]
             endpoint = context_endpoint_id(observed.record.context_id)
             own_messages = [
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if message.sender_endpoint_id == endpoint
             ]
             assert [

@@ -26,6 +26,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_context_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -52,7 +53,6 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.provider_search import WebSearchProvider
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.plugins.builtin.web.driver import WebClients
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -177,13 +177,13 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
         submitted = await wait_for_context_state(
             state,
             context_id=started.context_id,
-            predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+            predicate=lambda snapshot: bool(snapshot.code_run_ends),
             what="the search-submitting CodeRun to settle while its search is held",
         )
-        first = submitted.code_runs.settled[0]
+        first = submitted.code_run_ends[0]
         assert first.outcome is CodeRunOutcome.SUCCEEDED, first.traceback
 
-        (operation,) = _handle_operations(_snapshot(state, started))
+        (operation,) = _handle_operations(await _snapshot(state, started))
         assert operation.phase is OperationPhase.EXECUTING
         assert operation.request.arguments["identity"]["query"] == _QUERY
         assert operation.context_id == ContextId(started.context_id)
@@ -205,7 +205,7 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
             ],
         }
         assert inference.search_request_count == 0
-        (settled,) = _handle_operations(_snapshot(state, started))
+        (settled,) = _handle_operations(await _snapshot(state, started))
         assert settled.phase is OperationPhase.SETTLED
         assert settled.outcome is OperationOutcome.SUCCEEDED
 
@@ -381,7 +381,7 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
                 assert isinstance(result, Success), result
                 observed = result.unwrap()
                 report = json_object(observed.output, context=task)
-                handle_operations = _handle_operations(_snapshot(state, started))
+                handle_operations = _handle_operations(await _snapshot(state, started))
 
     assert observed.status is RunOutcomeStatus.RETURNED, observed.error
     assert report["has_handle"] is False
@@ -458,20 +458,20 @@ async def _a_started_run(
                 yield inference, state, started, observe
 
 
-def _handle_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _handle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     """The durable web.search Handle operations, told apart by identity."""
 
     return tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if isinstance(operation.request.arguments, dict)
         and isinstance(operation.request.arguments.get("identity"), dict)
         and operation.request.arguments["identity"].get("kind") == "web_search"
     )
 
 
-def _snapshot(state: HostServerState, started: ContextCreated) -> ContextState:
-    return state.services.runtime.resident_state(ContextId(started.context_id))
+async def _snapshot(state: HostServerState, started: ContextCreated) -> ContextView:
+    return await view_context(state.services.runtime, ContextId(started.context_id))
 
 
 async def _until(
@@ -486,5 +486,5 @@ async def _until(
             await anyio.sleep(0.05)
     assert predicate(), (
         f"never observed: {what}; "
-        f"context={describe_context_progress(_snapshot(state, started))}"
+        f"context={describe_context_progress(await _snapshot(state, started))}"
     )

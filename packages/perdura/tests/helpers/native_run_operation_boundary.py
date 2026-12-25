@@ -16,6 +16,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -238,13 +239,13 @@ class NativeRunOperationBoundary:
             def resource_authority_index(self) -> ResourceAuthorityIndex:
                 raise AssertionError("Operation reads do not resolve Resources")
 
-            def package_root(self, binding: PluginBinding) -> Path:
+            def package(self, binding: PluginBinding) -> PluginModulePackage:
                 package = self.registry.plugin_package(binding.name, binding.version)
                 if package is None or package.content_digest != binding.content_digest:
                     raise PermissionError(
                         "Runtime package differs from its admitted binding"
                     )
-                return package.root
+                return package.module
 
         view = InstalledView(registry, drivers, dispatcher)
 

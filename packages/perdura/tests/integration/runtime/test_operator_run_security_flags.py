@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -27,7 +28,6 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
@@ -42,22 +42,20 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 
-def _admitted(state: ContextState) -> tuple[InferenceAdmission, ...]:
+def _admitted(state: ContextView) -> tuple[InferenceAdmission, ...]:
     return tuple(
-        admission
-        for admission in state.code_runs.admissions
-        if admission.lifecycle is not None
+        admission for admission in state.inferences if admission.lifecycle is not None
     )
 
 
 def _configuration(
-    state: ContextState, admission: InferenceAdmission
+    state: ContextView, admission: InferenceAdmission
 ) -> ResolvedContext:
-    return state.inference_configuration(admission.configuration_ref.sha256)
+    return state.configuration_of(admission)
 
 
 def _settled_reader_of(
-    state: ContextState, message_id: MessageId
+    state: ContextView, message_id: MessageId
 ) -> InferenceAdmission | None:
     """The settled Inference that took `message_id` as its input."""
     return next(
@@ -164,16 +162,16 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                 assert isinstance(completed, Success), completed
                 first = completed.unwrap()
                 owner = ContextId(str(first.context_id))
-                evidence = host_server_state(host.app).services.runtime.resident_state(
-                    owner
+                evidence = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
                 assert first.output == {"refused": refused, "agent_refused": True}, [
                     (item.claim.code_run_id, item.outcome, item.detail)
-                    for item in evidence.code_runs.settled
+                    for item in evidence.code_run_ends
                 ]
 
-                state = host_server_state(host.app).services.runtime.resident_state(
-                    owner
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
                 [run] = _admitted(state)
                 configuration = _configuration(state, run)
@@ -197,7 +195,7 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                     isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                     and message.content.request.waits_for_decision
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 )
                 if outside:
                     assert not external.exists()

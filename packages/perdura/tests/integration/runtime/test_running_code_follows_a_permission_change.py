@@ -7,6 +7,7 @@ permission through the Dashboard's requests while it waits, then answers.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -18,9 +19,7 @@ from helpers.queued_inference import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from pydantic import JsonValue
 
@@ -80,10 +79,8 @@ async def _apply(
         assert changed.status_code == 200, changed.text
 
 
-def _idle(state: ContextState) -> bool:
-    return not state.code_runs.pending and all(
-        run.phase in SETTLED_RUN_PHASES for run in state.runs
-    )
+def _idle(state: ContextView) -> bool:
+    return not state.open_code_runs
 
 
 async def _code_outcome_after(
@@ -122,8 +119,7 @@ async def _code_outcome_after(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 1
-                and _idle(state),
+                predicate=lambda state: len(state.code_run_ends) == 1 and _idle(state),
                 what="the first code to leave its process idle",
             )
             await post_directed_message(host, context, "wait-for-me")
@@ -148,27 +144,26 @@ async def _code_outcome_after(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 2
-                and _idle(state),
+                predicate=lambda state: len(state.code_run_ends) == 2 and _idle(state),
                 what="the waiting code to end",
             )
             await post_directed_message(host, context, "same-process")
             ended = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 3,
+                predicate=lambda state: len(state.code_run_ends) == 3,
                 what="the next code to look at its process",
             )
-            _, waited, last = ended.code_runs.settled
+            _, waited, last = ended.code_run_ends
             assert last.outcome is CodeRunOutcome.SUCCEEDED, last.traceback
             return waited.outcome, last.value_excerpt
 
 
-def _question(state: ContextState) -> str | None:
+def _question(state: ContextView) -> str | None:
     return next(
         (
             str(message.message_id)
-            for message in state.communication.all_messages()
+            for message in state.messages
             if getattr(message.content, "text", None) == "Ready?"
         ),
         None,

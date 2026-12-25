@@ -92,9 +92,6 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     MessageName("gateway.profile_registered"): PersistedStructure(
         digest="c689b5533a71e55c5cd332f679f1fc4f1451898dbb50575c71af906163f88ada"
     ),
-    MessageName("gateway.profile_removed"): PersistedStructure(
-        digest="0e4c6dc6eedecf00a9c5656ba04ddef078e414e8d6dadba34461373bf7546dbf"
-    ),
     MessageName("gateway.im_discovery_reserved"): PersistedStructure(
         digest="175474c6bc230cd884f714cbbad3614e65f6a6863dec45345db2894c7b293e3f"
     ),

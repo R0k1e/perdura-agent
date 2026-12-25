@@ -60,31 +60,6 @@ def executed_line_count(*, failure_location: str) -> int | None:
     return max(0, failed_line - 1)
 
 
-def failure_boundary_statement(*, failure_location: str) -> str:
-    """State a failure location without inventing a dynamic execution frontier.
-
-    An ``agent_code:<n>`` location identifies the source line that raised, but
-    loops, branches, comprehensions and ``finally`` blocks mean the source
-    line is not a complete execution trace. Effects already recorded by the
-    runtime remain known; unrecorded effects are unknown and no rollback is
-    implied. Kernel refusals retain their location without pretending that an
-    Agent-code line ran.
-    """
-
-    count = executed_line_count(failure_location=failure_location)
-    if count is None:
-        return (
-            f"This code was refused at {failure_location!r}, not by a raise "
-            "inside Agent code, so no executed-line boundary applies."
-        )
-    reached = count + 1
-    return (
-        f"line {reached} of this Agent code raised. The source location "
-        "is not a complete execution trace: recorded effects remain known, "
-        "unrecorded effects are unknown, and no rollback is implied."
-    )
-
-
 # Every character `str.splitlines` treats as a line boundary, mapped to its
 # repr escape. Derived from `splitlines` itself rather than transcribed, so the
 # set cannot fall behind the function whose behaviour it is defined against;
@@ -446,7 +421,6 @@ __all__ = [
     "build_result_text",
     "build_value_excerpt",
     "executed_line_count",
-    "failure_boundary_statement",
     "to_single_line",
     "trunc_repr",
 ]

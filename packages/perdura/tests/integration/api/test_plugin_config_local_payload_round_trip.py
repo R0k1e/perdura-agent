@@ -15,8 +15,8 @@ from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
@@ -269,7 +269,7 @@ async def _editors_observation(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
-                        note.text == _OPEN_CONTEXT for note in state.code_runs.notes
+                        note.text == _OPEN_CONTEXT for note in state.notes
                     ),
                     what="the configured Context to finish its opening inference",
                 )

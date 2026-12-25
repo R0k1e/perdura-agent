@@ -17,6 +17,11 @@ import weakref
 from enum import StrEnum, unique
 from typing import Annotated, Literal
 
+from perdura.abi.execution.long_text import (
+    LONG_TEXT_KEY,
+    LongTextMarker,
+    parse_long_text_marker,
+)
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.kernel.messaging.actor_current_state import (
@@ -30,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 _SHA256 = r"^[0-9a-f]{64}$"
 RESULT_BODY_KEY = "result_body"
 VALUE_KEY = "value"
+_REF_FIELDS = frozenset({"python_value_id", "digest"})
 
 
 @unique
@@ -79,6 +85,59 @@ def value_record_key(entry: ContextValue) -> ActorStateRecordKey:
     return actor_state_record_key(
         VALUE_KEY, str(entry.python_value_id), str(entry.digest)
     )
+
+
+def message_values(data: object) -> tuple[StoredValue, ...]:
+    """The values with a digest that one fact names, first-seen order.
+
+    A long-text marker names a long text body; any other reference names a
+    Python value. A reference without a digest was recorded before values
+    were content-addressed and is indexed by adoption instead.
+    """
+
+    found: list[StoredValue] = []
+
+    def _add(reference: PythonValueRef, kind: StoredValueKind) -> None:
+        if reference.digest is not None:
+            found.append(
+                StoredValue(
+                    kind=kind,
+                    python_value_id=reference.python_value_id,
+                    digest=reference.digest,
+                )
+            )
+
+    def _walk(item: object) -> None:
+        if isinstance(item, (str, int, float, bool)) or item is None:
+            return
+        if isinstance(item, LongTextMarker):
+            _add(item.long_text.ref, ValueKind.LONG_TEXT)
+            return
+        if isinstance(item, PythonValueRef):
+            _add(item, ValueKind.PYTHON_VALUE)
+            return
+        if isinstance(item, BaseModel):
+            for name in type(item).model_fields:
+                _walk(getattr(item, name))
+            return
+        if isinstance(item, dict):
+            if LONG_TEXT_KEY in item:
+                marker = parse_long_text_marker(item)
+                if marker is not None:
+                    _add(marker.long_text.ref, ValueKind.LONG_TEXT)
+                    return
+            if frozenset(item) == _REF_FIELDS:
+                _add(PythonValueRef.model_validate(item), ValueKind.PYTHON_VALUE)
+                return
+            for nested in item.values():
+                _walk(nested)
+            return
+        if isinstance(item, (list, tuple, frozenset, set)):
+            for nested in item:
+                _walk(nested)
+
+    _walk(data)
+    return tuple(found)
 
 
 class ValueIndex(BaseModel):
@@ -159,5 +218,6 @@ __all__ = [
     "StoredValueKind",
     "ValueIndex",
     "ValueKind",
+    "message_values",
     "value_record_key",
 ]

@@ -18,12 +18,9 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    parked,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -39,7 +36,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -59,25 +55,23 @@ async def _reached(
     server: HostServerState,
     *,
     context_id: str,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     what: str,
-) -> ContextState:
+) -> ContextView:
     """The Context's state once `predicate` holds, opening it first.
 
     An upgraded store opens its Contexts when something asks for one.
     """
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await server.services.runtime.snapshot(ContextId(context_id))
+        await view_context(server.services.runtime, ContextId(context_id))
     return await wait_for_context_state(
         server, context_id=context_id, predicate=predicate, what=what
     )
 
 
-def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
-    return tuple(
-        item for item in state.code_runs.admissions if item.lifecycle is not None
-    )
+def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
+    return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
 def _phase(admission: InferenceAdmission) -> InferencePhase | None:
@@ -105,7 +99,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
             assert _phase(released) is InferencePhase.FAILED
             (card,) = (
                 message
-                for message in opened.communication.messages
+                for message in opened.recent_messages
                 if isinstance(message.content, InteractionRequestContent)
             )
             attention = await host.http.get("/ui-api/v1/attention")
@@ -129,7 +123,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
                 predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
                 what="the Agent to answer the next message",
             )
-    assert latest_inference_phase(answered) is RunPhase.SUCCEEDED
+    assert answered.latest_phase is RunPhase.SUCCEEDED
     (request,) = inference.received_payloads
     assert _reads(request, "What happened?")
     assert _reads(request, "Mark the ledger.")
@@ -173,7 +167,7 @@ async def test_a_paused_task_resumes_with_the_message_it_held(
     assert _phase(after) is InferencePhase.SUCCEEDED
     (request,) = inference.received_payloads
     assert _reads(request, _ASKED)
-    assert not continued.inbox.entries
+    assert not continued.open_inputs
 
 
 _READS_THE_CARD = execute_python_turn(
@@ -210,14 +204,14 @@ async def test_code_reads_a_card_a_released_task_kept_as_unanswerable(
             )
     (settled,) = (
         item
-        for item in read.code_runs.settled
+        for item in read.code_run_ends
         if item.claim.code_run_id
         not in {r.code_run_id for r in read.archived_code_runs}
     )
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.detail
     (sent,) = (
         message.content.text
-        for message in read.communication.messages
+        for message in read.recent_messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("card: ")
     )
