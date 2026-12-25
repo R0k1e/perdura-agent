@@ -204,7 +204,7 @@ async def test_owner_configuration_failure_retains_rows_and_restores_another_con
         email=port,
         configuration=configuration,
         contexts=SimpleNamespace(
-            snapshot=AsyncMock(
+            now=AsyncMock(
                 return_value=SimpleNamespace(
                     record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
                 )
@@ -260,7 +260,7 @@ async def test_mismatched_restore_revokes_adapter_and_remains_unavailable():
         email=port,
         configuration=configuration,
         contexts=SimpleNamespace(
-            snapshot=AsyncMock(
+            now=AsyncMock(
                 return_value=SimpleNamespace(
                     record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
                 )

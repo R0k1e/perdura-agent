@@ -457,6 +457,12 @@ async def on_host_loop[T](
 
 
 def _live_test_app(store_root: Path) -> tuple[FastAPI, asyncio.AbstractEventLoop]:
+    # Waiters ask this many times a second on the Host's own loop, mostly with
+    # the root as registered, so the path is resolved only when it is another.
+    with _LIVE_TEST_APPS_LOCK:
+        live = _LIVE_TEST_APPS.get(store_root)
+    if live is not None:
+        return live
     resolved_root = store_root.expanduser().resolve(strict=False)
     with _LIVE_TEST_APPS_LOCK:
         live = _LIVE_TEST_APPS.get(resolved_root)
