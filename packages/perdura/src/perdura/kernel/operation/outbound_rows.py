@@ -1,7 +1,9 @@
-"""What an incoming IM event asks of the sends and activations of a Context."""
+"""What a card and an incoming IM event ask of the sends of a Context."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from enum import StrEnum, unique
 from typing import NamedTuple
 
 from perdura.abi.execution.syscall import MessageOperationOrigin, OperationOutcome
@@ -12,10 +14,35 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.context.rows import OPERATION
-from perdura.kernel.delivery.models import GreetedActivation
+from perdura.kernel.delivery.models import (
+    DeliveryError,
+    GreetedActivation,
+    ProviderReceipt,
+)
 from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId, OperationId
+
+
+@unique
+class SendState(StrEnum):
+    PENDING = "pending"
+    SENT = "sent"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+class MessageSend(NamedTuple):
+    """How a Message fares at its provider.
+
+    The error says why it failed or may not have arrived; on a pending send
+    it is the failure of the latest attempt.
+    """
+
+    state: SendState
+    operation_id: OperationId
+    receipt_id: str
+    error: DeliveryError | None
 
 
 class Activation(NamedTuple):
@@ -31,6 +58,22 @@ class AwaitedPerson(NamedTuple):
     operation_id: OperationId
     message_id: MessageId
     target: ImDeliveryTarget
+
+
+def sends_of_messages(
+    rows: RowReader, message_ids: Iterable[MessageId]
+) -> Mapping[MessageId, tuple[MessageSend, ...]]:
+    """The sends of each Message, one for each external recipient.
+
+    A Message without one is left out: storing it is what shows it on the
+    Dashboard.
+    """
+
+    return {
+        message_id: tuple(_send(row) for row in found)
+        for message_id in message_ids
+        if (found := rows.where(OPERATION, "sends_message", row_key(message_id)))
+    }
 
 
 def delivered_message(
@@ -111,6 +154,28 @@ def activation_awaiting_person(
     return None
 
 
+def _send(row: NativeOperationRecord) -> MessageSend:
+    if row.delivery is None:
+        raise TypeError("An outbound send states its delivery")
+    if row.outcome is None:
+        return MessageSend(
+            SendState.PENDING, row.operation_id, "", row.delivery.last_error
+        )
+    if row.outcome is OperationOutcome.SUCCEEDED:
+        receipt = ProviderReceipt.model_validate(row.succeeded_result.value)
+        return MessageSend(SendState.SENT, row.operation_id, receipt.receipt_id, None)
+    if row.error is None:
+        raise ValueError(f"A send ended without a reason; {row.operation_id=!r}")
+    return MessageSend(
+        SendState.UNKNOWN
+        if row.outcome is OperationOutcome.OUTCOME_UNKNOWN
+        else SendState.FAILED,
+        row.operation_id,
+        "",
+        DeliveryError.model_validate(row.error.details),
+    )
+
+
 def _message_of(send: NativeOperationRecord) -> MessageId:
     if not isinstance(send.origin, MessageOperationOrigin):
         raise TypeError("An outbound send belongs to its Message")
@@ -135,7 +200,10 @@ def _activation(rows: RowReader, greeted: GreetedActivation) -> Activation:
 __all__ = [
     "Activation",
     "AwaitedPerson",
+    "MessageSend",
+    "SendState",
     "activation_awaiting_person",
     "delivered_message",
     "latest_activation",
+    "sends_of_messages",
 ]

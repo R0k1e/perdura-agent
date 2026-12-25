@@ -7,6 +7,7 @@ from helpers.conversation_rows import code_call, code_claim
 from helpers.row_commands import commit, refuse
 from helpers.work_rows import queued_inference
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
     InferencePhase,
@@ -184,6 +185,27 @@ async def test_a_refused_change_says_why(tmp_path: Path) -> None:
         ),
     ):
         await refuse(store, _COMMANDS, name, data, error=RunSkillRefused, match=reason)
+    await store.log.close()
+
+
+async def test_a_skill_is_offered_by_what_the_inference_was_admitted_with(
+    tmp_path: Path,
+) -> None:
+    store = await _running(tmp_path / "domain.db")
+    # The Context changed since: what offered the Skill is gone from it.
+    await store.step(lambda tx: tx.put(ExecutionSettings(user_timezone="Asia/Tokyo")))
+
+    def offered(configuration: ResolvedContext, _plugin: PluginName, _name: str):
+        return configuration.settings.user_timezone is None
+
+    await commit(
+        store,
+        skill_commands(offered),
+        ACTIVATE_INFERENCE_SKILL,
+        _on("on", "draft"),
+        command_id="on",
+    )
+    assert [name for name, _ in await _skills(store)] == ["draft", "review"]
     await store.log.close()
 
 

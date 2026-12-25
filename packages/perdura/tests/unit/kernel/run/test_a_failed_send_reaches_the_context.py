@@ -98,7 +98,10 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
     if native:
         # A native send is its CodeRun's, and its outcome the CodeRun's input.
         posted = posted.model_copy(update={"code_run_id": "r_weekly", "origin": None})
-    record = state.record.model_copy(update={"layer": AgentRole.WORKSPACE})
+    # Its opening fact is in no log here, so the record names none.
+    record = state.record.model_copy(
+        update={"layer": AgentRole.WORKSPACE, "opened_message_id": None}
+    )
     return state.model_copy(
         update={
             "record": record,

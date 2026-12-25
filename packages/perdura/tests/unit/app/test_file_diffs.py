@@ -58,7 +58,7 @@ def _state(*, operations: tuple[OperationRecord, ...] = ()) -> RecordedOperation
 
 
 def _changes(state: RecordedOperations) -> tuple[CapturedFileChange, ...]:
-    return captured_file_changes(state.operations.submitted_by_step(_STEP_ID))
+    return captured_file_changes(state.operations.operations)
 
 
 def _write_operation(

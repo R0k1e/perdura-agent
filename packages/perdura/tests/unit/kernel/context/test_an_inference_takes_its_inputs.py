@@ -11,8 +11,16 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
-from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
+    ObjectPermissionRule,
+    PermissionLevel,
+    PermissionRuleLifetime,
+    PermissionRuleProvenance,
+)
 from perdura.kernel.communication.models import CommunicationEndpoint
 from perdura.kernel.communication.reducer import EndpointProjection
 from perdura.kernel.context.admission_commands import (
@@ -25,6 +33,7 @@ from perdura.kernel.context.commands import (
     AdmitInference,
     ContextCommandRefused,
 )
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.control_commands import CONTROL_COMMANDS
@@ -40,11 +49,15 @@ from perdura.kernel.context.rows import (
     CONFIGURATION,
     INFERENCE,
     INPUT,
+    PERMISSION_RULE,
+    SETTINGS,
     context_of,
     context_record,
 )
 from perdura.kernel.context.section_rows import append_to_tail, sections_head
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
@@ -58,6 +71,19 @@ from perdura.primitive.identities import (
 
 RESPONSIBLE = responsible_descriptor(CONTEXT)
 COMMANDS = admission_commands(lambda _configuration, _plugin, name: name != "missing")
+_UNSET = ResolvedSettings(values=ExecutionSettings(), origin={})
+_INSTANCE = ResolvedSettings(
+    values=ExecutionSettings(
+        default_model_id="model-of-the-instance",
+        user_timezone="UTC",
+        sandbox=SandboxMode.WORKSPACE_WRITE,
+        approval=ApprovalPolicy.ON_REQUEST,
+    ),
+    origin={
+        "default_model_id": OwnerScopeKind.INSTANCE,
+        "user_timezone": OwnerScopeKind.INSTANCE,
+    },
+)
 
 
 async def _store(tmp_path: Path, *waiting: str) -> ContextStore:
@@ -101,12 +127,15 @@ async def _store(tmp_path: Path, *waiting: str) -> ContextStore:
 
 
 async def _admission(
-    store: ContextStore, wake: str, *beside: str, maintenance: bool = False
+    store: ContextStore,
+    wake: str,
+    *beside: str,
+    maintenance: bool = False,
+    defaults: ResolvedSettings = _UNSET,
 ) -> AdmitInference:
     """What the Host sends to answer `wake`, as it reads the store now."""
 
     lineage = ContextLineage(nodes=(await store.read(context_record),))
-    defaults = ResolvedSettings(values=ExecutionSettings(), origin={})
     configuration = await store.read(
         lambda rows: resolve_inference_configuration(
             rows, lineage, defaults=defaults, input_message_id=MessageId(wake)
@@ -131,8 +160,13 @@ async def _admission(
     )
 
 
-async def _admit(store: ContextStore, wake: str, *beside: str) -> InferenceAdmission:
-    data = await _admission(store, wake, *beside)
+async def _admit(
+    store: ContextStore,
+    wake: str,
+    *beside: str,
+    defaults: ResolvedSettings = _UNSET,
+) -> InferenceAdmission:
+    data = await _admission(store, wake, *beside, defaults=defaults)
     await store.run(COMMANDS, ADMIT_INFERENCE, data, command_id=f"admit-{wake}")
     held = await store.read(
         lambda rows: rows.get(INFERENCE, str(data.invocation.operation_id))
@@ -141,20 +175,24 @@ async def _admit(store: ContextStore, wake: str, *beside: str) -> InferenceAdmis
     return held
 
 
-async def _fail(store: ContextStore, wake: str) -> None:
+async def _fail(
+    store: ContextStore, wake: str, *, phase: InferencePhase = InferencePhase.FAILED
+) -> None:
     await store.run(
         INFERENCE_COMMANDS,
         TERMINATE_INFERENCE,
         TerminateInference(
             context_id=CONTEXT,
             inference_id=OperationId(f"answers-{wake}"),
-            phase=InferencePhase.FAILED,
+            phase=phase,
             failure=RunFailure(
                 category=ErrorCategory.EXECUTION_FAILED,
                 developer=DeveloperDiagnostic(summary="No answer."),
                 exit_code=1,
                 agent_sentence="The model did not answer.",
-            ),
+            )
+            if phase is InferencePhase.FAILED
+            else None,
             message_id=MessageId(f"failed-{wake}"),
             occurred_at=OccurredAt(6.0),
             source=SOURCE,
@@ -295,3 +333,194 @@ async def test_a_retried_request_keeps_the_flags_it_was_made_under(tmp_path):
     context = await store.read(context_of)
     assert context is not None and context.permission_goal_epoch == 0
     await store.log.close()
+
+
+async def test_an_unopened_context_answers_nothing(tmp_path):
+    store = await _store(tmp_path, "first")
+    await store.step(
+        lambda tx: tx.put(tx.context.model_copy(update={"opened_message_id": None}))
+    )
+
+    with pytest.raises(ContextCommandRefused, match="opened Context"):
+        await _admit(store, "first")
+    assert await _claims(store) == {"first": None}
+    await store.log.close()
+
+
+async def test_an_identity_that_ended_names_no_second_inference(tmp_path):
+    store = await _store(tmp_path, "first", "second")
+    ended = await _admit(store, "first")
+    await _fail(store, "first")
+    again = await _admission(store, "second")
+    again = again.model_copy(
+        update={
+            "invocation": again.invocation.model_copy(
+                update={"operation_id": ended.origin.operation_id}
+            )
+        }
+    )
+
+    with pytest.raises(ContextCommandRefused, match="already committed"):
+        await store.run(COMMANDS, ADMIT_INFERENCE, again, command_id="again")
+    assert (await _claims(store))["second"] is None
+    await store.log.close()
+
+
+async def test_an_inference_keeps_what_it_was_admitted_with(tmp_path):
+    store = await _store(tmp_path, "first")
+    refuses = ObjectPermissionRule(
+        id="refuses-all",
+        object=AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
+        level=PermissionLevel.NONE,
+        lifetime=PermissionRuleLifetime.CONTINUING,
+        owner_context_id=CONTEXT,
+        provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+    )
+    await store.step(
+        lambda tx: tx.put(ExecutionSettings(user_timezone="Asia/Singapore"), refuses)
+    )
+    admission = await _admit(store, "first", defaults=_INSTANCE)
+
+    def edited(tx):
+        tx.put(
+            ExecutionSettings(user_timezone="Asia/Tokyo"),
+            tx.context.model_copy(update={"revision": 1}),
+        )
+        tx.delete(refuses)
+
+    await store.step(edited)
+    assert not await store.read(lambda rows: rows.all(PERMISSION_RULE))
+    kept = await store.read(
+        lambda rows: kept_configuration(rows, admission.configuration_ref)
+    )
+    assert kept.settings.user_timezone == "Asia/Singapore"
+    assert kept.settings.default_model_id == "model-of-the-instance"
+    assert kept.permission_scopes[0].permissions.rules == (refuses,)
+    # Each setting still names who set it.
+    assert kept.scope_for("default_model_id") is OwnerScopeKind.INSTANCE
+    assert kept.scope_for("user_timezone") is OwnerScopeKind.CONTEXT
+    assert kept.setting_origin_for("user_timezone").origin == kept.lineage[-1]
+    assert kept.lineage[-1].revision == 0
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    "ending", [InferencePhase.PAUSED, InferencePhase.FAILED, InferencePhase.CANCELLED]
+)
+async def test_the_next_inference_goes_on_with_the_skills_that_still_apply(
+    tmp_path, ending
+):
+    store = await _store(tmp_path, "first", "second")
+    first = await _admit(store, "first")
+    await store.step(
+        lambda tx: tx.put(
+            first.model_copy(
+                update={
+                    "execution_skills": tuple(
+                        ExecutionSkillPin(
+                            plugin_name=PluginName("tools"),
+                            name=name,
+                            activation_message_id=MessageId("switched-on"),
+                        )
+                        for name in ("missing", "review")
+                    )
+                }
+            )
+        )
+    )
+    await _fail(store, "first", phase=ending)
+    admission = await _admit(store, "second")
+
+    assert [
+        (pin.name, pin.activation_message_id) for pin in admission.execution_skills
+    ] == [("review", "admitted-second")]
+    await store.log.close()
+
+
+def _created_for_a_request(**change: object):
+    """A creation whose request stated narrower flags than the Instance has."""
+
+    def created(tx):
+        tx.put(
+            tx.context.model_copy(
+                update={
+                    "creation_requires_activation": True,
+                    "creation_message_id": MessageId("creation"),
+                    **change,
+                }
+            ),
+            ExecutionSettings(
+                sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+            ),
+        )
+
+    return created
+
+
+async def test_the_flags_of_a_creation_hold_for_its_first_inference_only(tmp_path):
+    store = await _store(tmp_path, "first", "second")
+    await store.step(_created_for_a_request())
+    first = await _admit(store, "first", defaults=_INSTANCE)
+    assert first.request_flags == RequestFlags(
+        sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+    )
+    assert await store.read(lambda rows: rows.get(SETTINGS, "singleton"))
+
+    await _fail(store, "first", phase=InferencePhase.CANCELLED)
+    second = await _admission(store, "second", defaults=_INSTANCE)
+    assert second.configuration.settings.sandbox is SandboxMode.WORKSPACE_WRITE
+    assert second.configuration.settings.approval is ApprovalPolicy.ON_REQUEST
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"creation_requires_activation": False}, id="made-by-an-agent"),
+        pytest.param({"creation_message_id": None}, id="not-activated"),
+        pytest.param({"permission_goal_epoch": 1}, id="another-goal"),
+    ],
+)
+async def test_settings_that_state_no_request_give_no_flags(tmp_path, change):
+    store = await _store(tmp_path, "first")
+    await store.step(_created_for_a_request(**change))
+
+    data = await _admission(store, "first", defaults=_INSTANCE)
+
+    assert data.configuration.settings.sandbox is SandboxMode.WORKSPACE_WRITE
+    assert data.configuration.settings.approval is ApprovalPolicy.ON_REQUEST
+    await store.log.close()
+
+
+@pytest.mark.parametrize("forged", ["lineage", "sandbox"])
+async def test_a_configuration_the_context_does_not_give_is_refused(tmp_path, forged):
+    store = await _store(tmp_path, "first")
+    await store.step(_created_for_a_request())
+    data = await _admission(store, "first", defaults=_INSTANCE)
+    given = data.configuration
+    wider = given.settings.model_copy(update={"sandbox": SandboxMode.FULL_ACCESS})
+    change = {"lineage": ()} if forged == "lineage" else {"settings": wider}
+
+    with pytest.raises(ContextCommandRefused, match="actual lineage"):
+        await store.run(
+            COMMANDS,
+            ADMIT_INFERENCE,
+            data.model_copy(update={"configuration": given.model_copy(update=change)}),
+            command_id="forged",
+        )
+    assert await _claims(store) == {"first": None}
+    await store.log.close()
+
+
+async def test_a_skill_a_released_creation_named_twice_is_held_once(tmp_path):
+    store = await _store(tmp_path, "first")
+    kept = InitialRunSkill(plugin_name=PluginName("tools"), name="kept")
+    await store.step(
+        lambda tx: tx.put(
+            tx.context.model_copy(update={"creation_skills": (kept, kept)})
+        )
+    )
+    admission = await _admit(store, "first")
+    await store.log.close()
+
+    assert [pin.name for pin in admission.execution_skills] == ["kept"]

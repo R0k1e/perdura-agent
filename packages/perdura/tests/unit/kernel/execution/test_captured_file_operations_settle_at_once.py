@@ -27,8 +27,7 @@ def _answers(state: NativeOperationState, referred: OperationId) -> dict:
         "operations": state.operations,
         "positions": [state.position(op.operation_id) for op in state.operations],
         "origins": [state.origin_step_id(op) for op in state.operations],
-        "submitted": [state.submitted_by_step(step) for step in STEPS],
-        "originated": [state.originated_by_step(step) for step in STEPS],
+        "originated": [state.originated_positions(step) for step in STEPS],
         "of_run": state.of_run(CAPTURE_RUN),
         "of_context": state.of_context(CAPTURE_CONTEXT),
         "invoked": state.invoked_by(CAPTURE_RUN, "call-1"),
@@ -110,6 +109,6 @@ def test_settling_a_step_exit_records_every_capture_in_order() -> None:
         for operation in settled.operations[len(history.operations) :]
     ] == [read.operation_id for read in captures.reads]
     assert [
-        operation.operation_id
-        for operation in settled.submitted_by_step(capture_step(7))
+        settled.operations[position].operation_id
+        for position in settled.originated_positions(capture_step(7))
     ] == [read.operation_id for read in captures.reads]
