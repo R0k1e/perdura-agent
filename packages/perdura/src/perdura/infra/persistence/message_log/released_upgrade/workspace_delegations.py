@@ -28,10 +28,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -103,6 +103,7 @@ from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
 from ..retired_partitions import RetiredPartition
 from .namespace_owner import store_directory
+from .other_store import read_other_store
 from .retired import captured_payload, write_retired
 from .retired_work import append_settlements
 from .stored_records import record_key, released_owner, released_records
@@ -146,6 +147,8 @@ class _Metadata(_Shape):
 
 class _Intent(_Shape):
     context_id: str
+    parent_context_id: str | None = None
+    goal: str | None = None
     goal_signature: _Signature | None = None
 
 
@@ -532,40 +535,63 @@ def _hand_offs_of(
         store = context_store_path(root, ContextId(intent.context_id))
         if not store.is_file():
             continue
-        found = _child_hand_off(connection, store, own, intent.context_id, creator)
+        told = _results_told(connection, ContextId(intent.context_id))
+        found = read_other_store(
+            store,
+            partial(_child_hand_off, told, own, intent.context_id, creator),
+            damaged=partial(_unread_hand_off, told, own, intent, creator),
+            without="what it says of the work its creator gave it",
+        )
         if found is not None:
             yield found
 
 
+def _unread_hand_off(
+    told: Sequence[float], own: ContextId, intent: _Intent, creator: _Creator
+) -> _HandOff | None:
+    """The hand-off to a child whose store is damaged, as this side knows it.
+
+    It is open unless this Context was told a result, so the child finds it
+    recorded once its store is restored.
+    """
+
+    if told or not intent.goal or intent.parent_context_id != own:
+        return None
+    return _HandOff(
+        delegator=own,
+        receiver=ContextId(intent.context_id),
+        operation_id=creator.operation_id,
+        execution_id=creator.execution_id,
+        goal=intent.goal,
+    )
+
+
 def _child_hand_off(
-    connection: sqlite3.Connection,
-    store: Path,
+    told: Sequence[float],
     own: ContextId,
     child: str,
     creator: _Creator,
+    ro: sqlite3.Connection,
 ) -> _HandOff | None:
-    with closing(
-        sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True)
-    ) as ro:
-        (revision,) = ro.execute("PRAGMA user_version").fetchone()
-        if revision == _RELEASED_REVISION:
-            (stored,) = released_records(ro, _METADATA)
-            found = _open_hand_off(_Metadata.model_validate_json(stored.body))
-            if found is None or found.delegator != own:
-                return None
-            return found if _owed_in(found, ro, connection) else None
-        # Upgraded already: its upgrade appended the WorkItem fact if it was open.
-        hand_off = _HandOff(
-            delegator=own,
-            receiver=ContextId(child),
-            operation_id=creator.operation_id,
-            execution_id=creator.execution_id,
-            goal="-",
-        )
-        row = ro.execute(
-            "SELECT data_json FROM message_log WHERE message_id = ? AND name = ?",
-            (hand_off.created_message_id, WORK_CREATED),
-        ).fetchone()
+    (revision,) = ro.execute("PRAGMA user_version").fetchone()
+    if revision == _RELEASED_REVISION:
+        (stored,) = released_records(ro, _METADATA)
+        found = _open_hand_off(_Metadata.model_validate_json(stored.body))
+        if found is None or found.delegator != own:
+            return None
+        return found if _owed_in(found, ro, told) else None
+    # Upgraded already: its upgrade appended the WorkItem fact if it was open.
+    hand_off = _HandOff(
+        delegator=own,
+        receiver=ContextId(child),
+        operation_id=creator.operation_id,
+        execution_id=creator.execution_id,
+        goal="-",
+    )
+    row = ro.execute(
+        "SELECT data_json FROM message_log WHERE message_id = ? AND name = ?",
+        (hand_off.created_message_id, WORK_CREATED),
+    ).fetchone()
     if row is None:
         return None
     created = json.loads(decode_payload_bytes(row[0]))
@@ -648,14 +674,30 @@ def _owed(
 
     if creator is None or not creator.is_file():
         return True
-    with closing(
-        sqlite3.connect(f"{creator.resolve().as_uri()}?mode=ro", uri=True)
-    ) as log:
-        return _owed_in(hand_off, workspace, log)
+    told = read_other_store(
+        creator,
+        partial(_results_told, child=hand_off.receiver),
+        damaged=list,
+        without="the results it was told of this work, which stays open",
+    )
+    return _owed_in(hand_off, workspace, told)
+
+
+def _results_told(creator: sqlite3.Connection, child: ContextId) -> list[float]:
+    """When the creator was told a result of this child."""
+
+    return [
+        float(at)
+        for at, data in creator.execute(
+            "SELECT occurred_at, data_json FROM message_log WHERE name = ?",
+            (_RESULT_DELIVERED,),
+        )
+        if json.loads(decode_payload_bytes(data)).get("context_id") == child
+    ]
 
 
 def _owed_in(
-    hand_off: _HandOff, workspace: sqlite3.Connection, creator: sqlite3.Connection
+    hand_off: _HandOff, workspace: sqlite3.Connection, told: Sequence[float]
 ) -> bool:
     """A child owes its creator unless the creator was told its result and
     asked it nothing since.
@@ -664,14 +706,6 @@ def _owed_in(
     first.
     """
 
-    told = [
-        float(at)
-        for at, data in creator.execute(
-            "SELECT occurred_at, data_json FROM message_log WHERE name = ?",
-            (_RESULT_DELIVERED,),
-        )
-        if json.loads(decode_payload_bytes(data)).get("context_id") == hand_off.receiver
-    ]
     if not told:
         return True
     endpoint = context_endpoint_id(hand_off.delegator)

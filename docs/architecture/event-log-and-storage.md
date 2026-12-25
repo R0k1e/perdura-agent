@@ -358,6 +358,14 @@ Context's own. An Inference whose Run was stopped is marked: when the child
 opens, its creator is told the WorkItem results that Run published, under
 the identity the released build would have used, so one already told is not
 told again.
+The upgrade of one store reads others: the Instance takes the always-allow
+grants of every Context, and a Context and its creator read which delegated
+work is open. `other_store` reads them. A damaged one is logged with its reason
+and the upgrade goes on without it: its grants are asked for again, no block is
+lost because a block makes no Instance entry, and its creator records the work
+as open unless it was told a result. A failure that can pass, such as a locked
+store or too many open files, stops the upgrade of the reading store, which
+runs again at the next start.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

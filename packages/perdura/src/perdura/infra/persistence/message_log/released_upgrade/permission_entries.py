@@ -12,14 +12,15 @@ Instance at its next start. The upgrade does it instead, in two places:
   rules on messaging accounts stay.
 
 An Instance store upgraded outside its Instance root (a read-only copy) has no
-Context stores beside it and gains no entry.
+Context stores beside it and gains no entry. A damaged Context store gives no
+entry either: its Agent asks again for what those grants allowed. A block makes
+no entry, so none is lost with them.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -32,8 +33,10 @@ from pydantic import JsonValue, TypeAdapter
 
 from ...context.layout import context_store_path
 from ...instance.store_layout import instance_private_root
+from ..format_identity import PERSISTENCE_FORMAT_REVISION
 from ..record_payload import pack_record_payload
 from .namespace_owner import store_directory
+from .other_store import read_other_store
 from .permission_rules import (
     RELEASED_PERMISSION_RULES,
     always_allow_entries,
@@ -44,7 +47,6 @@ from .stored_records import released_owner, released_records
 
 _DIRECTORY = "instance.context_directory_entry"
 _SETTINGS = "instance.settings"
-_RELEASED_REVISION = 1
 _ENTRY = TypeAdapter(AlwaysAllowEntry)
 
 
@@ -167,14 +169,22 @@ def _released_rules(store: Path) -> tuple[dict[str, JsonValue], ...]:
 
     if not store.is_file():
         return ()
-    with closing(
-        sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True)
-    ) as context:
+
+    def rules(context: sqlite3.Connection) -> tuple[dict[str, JsonValue], ...]:
         (revision,) = context.execute("PRAGMA user_version").fetchone()
-        if revision != _RELEASED_REVISION:
+        if revision == PERSISTENCE_FORMAT_REVISION:
             # Already upgraded: its rules were read when the Instance was.
             return ()
-        return released_permission_rules(context)
+        held = released_permission_rules(context)
+        # A rule of another shape is damage of this store, not of the Instance.
+        always_allow_entries(held, home=Path.home(), instance_private_root=None)
+        for rule in held:
+            str(rule["id"])
+        return held
+
+    return read_other_store(
+        store, rules, damaged=tuple, without="its always-allow grants"
+    )
 
 
 def _write(connection: sqlite3.Connection, partition: str, key: str, body: str) -> None:
