@@ -2,7 +2,7 @@ import { z } from "zod";
 import { apiErrorFromResponse } from "@/infra/platform/apiError";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardInferenceRequestPage, DashboardInferenceRequestView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
-import { DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
+import { AlwaysAllowEntry, DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
 import { DEMO_BACKEND_SECTIONS } from "@/domains/settings/__tests__/backendSectionFixtures";
 import supplierReport from "./resources/supplier-comparison.html?raw";
 import investmentTool from "./resources/investment-bot.html?raw";
@@ -459,7 +459,18 @@ function personalReceiptRows(id: string) {
 }
 
 let defaultModel = "primary";
-let permissionSettings = { sandbox: "workspace-write", approval: "on-request", network: true, always_allow: [{kind: "network", target: "api.fixture.invalid:443"}] };
+const alwaysAllowKey = (entry: z.output<typeof AlwaysAllowEntry>) => JSON.stringify([
+  entry.kind,
+  entry.target,
+  entry.extent,
+  entry.command == null ? null : [entry.command.argv, entry.command.cwd, entry.command.elevated, entry.command.input_digest ?? null],
+]);
+let permissionSettings = {
+  sandbox: "workspace-write",
+  approval: "on-request",
+  network: true,
+  always_allow: [valid("AlwaysAllowEntry", AlwaysAllowEntry, { kind: "network", target: "api.fixture.invalid:443", extent: "exact", command: null })],
+};
 const settingsValues = new Map<string | null, {temperature: number; code_context_keep_steps: number; subagents_enabled: boolean}>();
 function settings(id: string | null) { const document = valid("DashboardScopedSettingsDocumentView", DashboardScopedSettingsDocumentView, { scope: id === null ? "instance" : "context", context_id: id, inference_id: null, revision: 1, lineage: [], read_only: contexts.find(item => item.context_id === id)?.lifecycle === "closed", fields: [{ key: "execution.subagents_enabled", section: "execution", control_kind: "boolean", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.subagents_enabled ?? true, effective_value: settingsValues.get(id)?.subagents_enabled ?? true, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.temperature", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.temperature ?? 0.2, effective_value: settingsValues.get(id)?.temperature ?? 0.2, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.code_context_keep_steps", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, effective_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, inherited_from: "instance", metadata: null }], surfaces: [{ id: "execution", groups: [{ id: "inference", kind: "scoped-fields", field_keys: ["execution.temperature"] }, { id: "context", kind: "scoped-fields", field_keys: ["execution.code_context_keep_steps"] }, { id: "subagents", kind: "scoped-fields", field_keys: ["execution.subagents_enabled"] }] }] });
   if (id === null) {
@@ -841,7 +852,24 @@ export const fixtureApi: ApiClient = {
   }
   else if (path.endsWith("/settings") || path.endsWith("/settings/instance")) {
     const owner = path.includes("/contexts/") ? id : null;
-    if (init?.method === "PATCH") { const patch = owner === null ? ScopedSettingsPatch.parse(body) : ContextSettingsPatchRequest.parse(body).patch;if (owner === null && patch.execution) permissionSettings = { sandbox: patch.execution.sandbox ?? permissionSettings.sandbox, approval: patch.execution.approval ?? permissionSettings.approval, network: patch.execution.network ?? permissionSettings.network, always_allow: patch.execution.always_allow ?? permissionSettings.always_allow };if (typeof patch.models?.default_model_id === "string") defaultModel = patch.models.default_model_id;const previous = settingsValues.get(owner) ?? { temperature: 0.2, code_context_keep_steps: 10, subagents_enabled: true };settingsValues.set(owner, { temperature: patch.execution?.temperature ?? previous.temperature, code_context_keep_steps: patch.execution?.code_context_keep_steps ?? previous.code_context_keep_steps, subagents_enabled: patch.execution?.subagents_enabled ?? previous.subagents_enabled }); }
+    if (init?.method === "PATCH") {
+      const patch = owner === null ? ScopedSettingsPatch.parse(body) : ContextSettingsPatchRequest.parse(body).patch;
+      if (owner === null) {
+        const revoked = new Set(patch.revoke_always_allow.map(alwaysAllowKey));
+        const remaining = revoked.size === 0 ? permissionSettings.always_allow : permissionSettings.always_allow.filter(entry => !revoked.has(alwaysAllowKey(entry)));
+        if (patch.execution || revoked.size > 0) {
+          permissionSettings = {
+            sandbox: patch.execution?.sandbox ?? permissionSettings.sandbox,
+            approval: patch.execution?.approval ?? permissionSettings.approval,
+            network: patch.execution?.network ?? permissionSettings.network,
+            always_allow: patch.execution?.always_allow ?? remaining,
+          };
+        }
+      }
+      if (typeof patch.models?.default_model_id === "string") defaultModel = patch.models.default_model_id;
+      const previous = settingsValues.get(owner) ?? { temperature: 0.2, code_context_keep_steps: 10, subagents_enabled: true };
+      settingsValues.set(owner, { temperature: patch.execution?.temperature ?? previous.temperature, code_context_keep_steps: patch.execution?.code_context_keep_steps ?? previous.code_context_keep_steps, subagents_enabled: patch.execution?.subagents_enabled ?? previous.subagents_enabled });
+    }
     data = settings(owner);
   }
   else if (path.endsWith("/events/activity")) {
