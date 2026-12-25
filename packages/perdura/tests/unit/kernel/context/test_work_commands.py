@@ -1,106 +1,96 @@
-"""WorkItems remain Context commitments across independent Run settlement."""
+"""WorkItems remain Context commitments across independent code settlement."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
-from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_commands
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.tool.availability import AgentRole
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import CREATE_WORK, UPDATE_WORK
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    RESULT_VERSION,
+    WORK_ITEM,
+    context_record,
+)
+from perdura.kernel.context.work.commands import (
+    COMPLETE_WORK,
+    CREATE_WORK,
+    UPDATE_WORK,
+)
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
+from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
     MessageId,
     OccurredAt,
     RunId,
     StepId,
     WorkItemId,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 
-def _apply(state: ContextState, name: str, data: BaseModel) -> ContextState:
-    command = next(item for item in context_commands() if str(item.name) == name)
-    for message in command.decision(data, state):
-        definition = next(
-            item
-            for item in context_message_definitions()
-            if item.name == message.meta.name
+def _creation(context: LivedContext, identity: str, **fields: object) -> CreateWorkItem:
+    return CreateWorkItem.model_validate(
+        {
+            "work_item_id": WorkItemId(identity),
+            "context_id": context.store.context_id,
+            "goal": "Investigate",
+            "initial_refs": (MessageId("instruction"),),
+            "origin": WorkItemOrigin.AGENT,
+            "message_id": MessageId(f"{identity}-created"),
+            "occurred_at": OccurredAt(context.time),
+            **fields,
+        }
+    )
+
+
+async def _work_item(context: LivedContext, identity: str) -> WorkItemRecord:
+    item = await context.store.read(lambda rows: rows.get(WORK_ITEM, identity))
+    assert item is not None
+    return item
+
+
+@pytest.mark.anyio
+async def test_context_work_completion_does_not_settle_run_or_submit_result(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "work.db")
+    try:
+        await context.runs("running")
+        await context.happens(
+            CREATE_WORK,
+            _creation(context, "plan", done_when=("Evidence is recorded",)),
         )
-        resulting = definition.reducer(state, message)
-        if not isinstance(resulting, ContextState):
-            raise TypeError("Context command must preserve its aggregate")
-        state = resulting
-    return state
-
-
-def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
-    context_id = ContextId("work")
-    initial = ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Work",
-            instructions="Durable goal",
-        ),
-    )
-    created = _apply(
-        initial,
-        "work.create",
-        CreateWorkItem(
-            work_item_id=WorkItemId("plan"),
-            context_id=context_id,
-            goal="Investigate",
-            done_when=("Evidence is recorded",),
-            initial_refs=(MessageId("instruction"),),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("created"),
-            occurred_at=OccurredAt(1),
-        ),
-    )
-    completed = _apply(
-        created,
-        "work.complete",
-        CompleteWorkItem(
-            work_item_id=WorkItemId("plan"),
-            message_id=MessageId("completed"),
-            occurred_at=OccurredAt(3),
-        ),
-    )
-    item = completed.work.require(WorkItemId("plan"))
-    assert item.context_id == context_id
-    assert item.phase is WorkPhase.COMPLETED
-    assert item.refs[0].message_id == MessageId("instruction")
-    assert completed.runs == initial.runs
-    assert tuple(
-        head for item in completed.work.items for head in item.results
-    ) == tuple(head for item in initial.work.items for head in item.results)
-    assert completed.record == initial.record
+        before = await context.store.read(
+            lambda rows: (context_record(rows), rows.all(CODE_RUN_RECORD))
+        )
+        await context.happens(
+            COMPLETE_WORK,
+            CompleteWorkItem(
+                work_item_id=WorkItemId("plan"),
+                message_id=MessageId("completed"),
+                occurred_at=OccurredAt(context.time),
+            ),
+        )
+        item = await _work_item(context, "plan")
+        assert item.context_id == context.store.context_id
+        assert item.phase is WorkPhase.COMPLETED
+        assert item.refs[0].message_id == MessageId("instruction")
+        record, code = await context.store.read(
+            lambda rows: (context_record(rows), rows.all(CODE_RUN_RECORD))
+        )
+        assert code == before[1]
+        assert code[0].settled_at is None
+        assert not await context.store.read(lambda rows: rows.all(RESULT_VERSION))
+        assert record == before[0]
+    finally:
+        await context.close()
 
 
 def test_work_creation_requires_explicit_references() -> None:
@@ -119,101 +109,48 @@ def test_work_creation_requires_explicit_references() -> None:
 
 
 @pytest.mark.anyio
-async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_provenance(
-    tmp_path: Path,
-) -> None:
-    context_id = ContextId("work")
-    work_item_id = WorkItemId("investigate")
-    initial = ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            instructions="Investigate",
-        )
-    )
-    bootstrap = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        bootstrap.register(definition)
-    bootstrap.close()
-    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
-    commands = CommandDefinitionRegistry()
-    for command in context_commands():
-        commands.register(command)
-    commands.close()
-    log = await SQLiteMessageLog.create_exclusive(
-        tmp_path / "work.db",
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
-        initial_plan=plan_initial_context_state(initial),
-    )
-    faults: list[BaseException] = []
-    actor = ContextActor(
-        message_log=log,
-        initial_state=initial,
-        commands=commands,
-        message_definitions=definitions,
-        observer=LogAdvanceHub(location="Work command test"),
-        on_fault=faults.append,
-        mailbox_capacity=8,
-        shutdown_timeout_seconds=5,
-    )
-    async with actor.running():
+async def test_work_creation_refuses_foreign_provenance(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "work.db")
+    try:
+        untouched = await context.store.everything()
         with pytest.raises(CommandDecisionRefused) as refusal:
-            await actor.ref.ask(
-                Command(
-                    command_id=CommandId("foreign"),
-                    name=CREATE_WORK,
-                    data=CreateWorkItem(
-                        work_item_id=WorkItemId("foreign"),
-                        context_id=context_id,
-                        goal="Investigate",
-                        initial_refs=(MessageId("instruction"),),
-                        origin=WorkItemOrigin.AGENT,
-                        message_id=MessageId("foreign"),
-                        occurred_at=OccurredAt(1),
-                        run_id=RunId("foreign"),
-                        step_id=StepId("foreign"),
-                    ),
+            await context.happens(
+                CREATE_WORK,
+                _creation(
+                    context,
+                    "foreign",
+                    run_id=RunId("foreign"),
+                    step_id=StepId("foreign"),
                 ),
-                deadline=actor_test_deadline(),
             )
         assert isinstance(refusal.value.__cause__, ValidationError)
-        assert await log.high_water() == initial.log_position
-        await actor.ref.ask(
-            Command(
-                command_id=CommandId("create"),
-                name=CREATE_WORK,
-                data=CreateWorkItem(
-                    work_item_id=work_item_id,
-                    context_id=context_id,
-                    goal="Investigate",
-                    initial_refs=(MessageId("instruction"),),
-                    origin=WorkItemOrigin.AGENT,
-                    message_id=MessageId("created"),
-                    occurred_at=OccurredAt(2),
-                ),
+        assert await context.store.everything() == untouched
+    finally:
+        await context.close()
+
+
+@pytest.mark.anyio
+async def test_work_update_keeps_unrelated_rows(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "work.db")
+    try:
+        await context.happens(CREATE_WORK, _creation(context, "investigate"))
+        before = await context.store.everything()
+        await context.happens(
+            UPDATE_WORK,
+            UpdateWorkItem(
+                work_item_id=WorkItemId("investigate"),
+                goal="Summarize the evidence",
+                message_id=MessageId("updated"),
+                occurred_at=OccurredAt(context.time),
             ),
-            deadline=actor_test_deadline(),
         )
-        before = actor.state
-        receipt = await actor.ref.ask(
-            Command(
-                command_id=CommandId("update"),
-                name=UPDATE_WORK,
-                data=UpdateWorkItem(
-                    work_item_id=work_item_id,
-                    goal="Summarize the evidence",
-                    message_id=MessageId("updated"),
-                    occurred_at=OccurredAt(3),
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        after = actor.state
-        assert receipt.message_ids == (MessageId("updated"),)
-        assert after.work.require(work_item_id).goal == "Summarize the evidence"
-        for field in ContextState.model_fields.keys() - {"log_position", "work"}:
-            assert getattr(after, field) is getattr(before, field), field
-    assert not faults
+        after = await context.store.everything()
+        updated = await _work_item(context, "investigate")
+        assert updated.goal == "Summarize the evidence"
+        for kind in before.keys() | after.keys():
+            if kind != WORK_ITEM.name:
+                assert after.get(kind) == before.get(kind), kind
+    finally:
+        await context.close()
