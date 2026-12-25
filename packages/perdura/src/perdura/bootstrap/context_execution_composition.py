@@ -35,6 +35,8 @@ from perdura.infra.runtime.gateway.im_operation_port import CoordinatedIMOperati
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.open_connections import OpenConnections
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.primitive.identities import ContextId
 
 
 def compose_context_python_runtime(
@@ -53,6 +55,10 @@ def compose_context_python_runtime(
     def inference_config() -> ExperimentConfig:
         return inference(settings=runtime.state.settings)
 
+    async def current_policy(context_id: ContextId) -> CurrentFilePolicy:
+        _now, policy = await context.configurations.runtime_file_authority(context_id)
+        return policy
+
     capabilities = RunBoundCapabilities(
         use_cases=instance.plugins,
         runtime=runtime,
@@ -64,7 +70,7 @@ def compose_context_python_runtime(
     )
     return CodeHostServices(
         approval_grants=host.approval_grants,
-        connections=OpenConnections(),
+        connections=OpenConnections(current_policy),
         storage_available=runtime.root_lease.available,
         instance_root=host.instance_root,
         contexts=context.actors,

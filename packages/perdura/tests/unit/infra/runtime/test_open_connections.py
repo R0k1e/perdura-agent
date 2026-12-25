@@ -2,13 +2,20 @@
 
 import anyio
 import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
-from perdura.abi.plugin.permission import NetworkNamespace, PermissionLevel
+from perdura.abi.plugin.permission import (
+    NetworkNamespace,
+    PermissionLevel,
+    PermissionRequirement,
+)
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.runtime.open_connections import OpenConnections
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import (
@@ -55,6 +62,15 @@ def _allowing(*destinations: NetworkDestinationRequirement) -> CurrentFilePolicy
     )
 
 
+def _requirement(destination: NetworkDestinationRequirement) -> PermissionRequirement:
+    return network_endpoint_requirement(
+        destination,
+        instance_id=LOCAL_INSTANCE_ID,
+        namespace=NetworkNamespace.TASK,
+        level=PermissionLevel.READ_WRITE,
+    )
+
+
 async def _admitted() -> None:
     return None
 
@@ -77,12 +93,7 @@ class _Held:
             async with connections.admitted(
                 _OWNER,
                 destination,
-                network_endpoint_requirement(
-                    destination,
-                    instance_id=LOCAL_INSTANCE_ID,
-                    namespace=NetworkNamespace.TASK,
-                    level=PermissionLevel.READ_WRITE,
-                ),
+                _requirement(destination),
                 authorize,
             ):
                 self.open.set()
@@ -93,8 +104,23 @@ class _Held:
             self.closed.set()
 
 
+class _Policy:
+    """What the Context's stored authority says when it is read."""
+
+    def __init__(self, *allowed: NetworkDestinationRequirement) -> None:
+        self.current = _allowing(*allowed)
+        self.unreadable: Exception | None = None
+
+    async def read(self, context_id: ContextId) -> CurrentFilePolicy:
+        assert context_id == _OWNER
+        if self.unreadable is not None:
+            raise self.unreadable
+        return self.current
+
+
 async def test_only_the_connection_whose_destination_was_taken_back_closes() -> None:
-    connections = OpenConnections()
+    policy = _Policy(_FILES, _NEWS)
+    connections = OpenConnections(policy.read)
     files, news = _Held(), _Held()
     async with anyio.create_task_group() as group:
         group.start_soon(files.hold, connections, _FILES)
@@ -102,28 +128,28 @@ async def test_only_the_connection_whose_destination_was_taken_back_closes() -> 
         await files.open.wait()
         await news.open.wait()
 
-        assert connections.authority_changed(_OWNER)
-        connections.end_refused(_OWNER, _allowing(_FILES, _NEWS))
+        await connections.authority_changed(_OWNER)
         await anyio.wait_all_tasks_blocked()
         assert not files.closed.is_set()
 
-        assert connections.authority_changed(_OWNER)
-        connections.end_refused(_OWNER, _allowing(_NEWS))
+        policy.current = _allowing(_NEWS)
+        await connections.authority_changed(_OWNER)
         await files.closed.wait()
         assert files.denied is not None
         assert files.denied.destination == _FILES
         await anyio.wait_all_tasks_blocked()
         assert not news.closed.is_set()
         group.cancel_scope.cancel()
-    assert not connections.authority_changed(_OWNER)
 
 
 async def test_a_connection_allowed_once_outlasts_other_changes() -> None:
-    connections = OpenConnections()
+    connections = OpenConnections(_Policy().read)
     held = _Held()
 
     async def allowed_once() -> None:
         note_allow_once((_entry(_FILES),))
+        # Its own card is a change of the Context too.
+        await connections.authority_changed(_OWNER)
 
     async def call() -> None:
         with bind_approval_grants(HostApprovalGrants(), str(_OWNER), 0):
@@ -132,29 +158,145 @@ async def test_a_connection_allowed_once_outlasts_other_changes() -> None:
     async with anyio.create_task_group() as group:
         group.start_soon(call)
         await held.open.wait()
-        assert connections.authority_changed(_OWNER)
-        connections.end_refused(_OWNER, _allowing())
+        await connections.authority_changed(_OWNER)
         await anyio.wait_all_tasks_blocked()
         assert not held.closed.is_set()
         group.cancel_scope.cancel()
 
 
-async def test_a_change_during_the_admission_asks_for_it_again() -> None:
-    connections = OpenConnections()
+async def test_an_admission_is_asked_once_however_often_the_context_changes() -> None:
+    connections = OpenConnections(_Policy(_FILES).read)
     held = _Held()
     asked = 0
 
     async def authorize() -> None:
         nonlocal asked
         asked += 1
-        if asked == 1:
-            # Taken back after this admission read its authority.
-            connections.authority_changed(_OWNER)
-            connections.end_refused(_OWNER, _allowing())
-            return
-        raise NetworkEgressDenied("no longer allowed", destination=_FILES)
+        await connections.authority_changed(_OWNER)
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(held.hold, connections, _FILES, authorize)
+        await held.open.wait()
+        group.cancel_scope.cancel()
+    assert asked == 1
+
+
+async def test_a_permission_taken_back_during_the_admission_opens_nothing() -> None:
+    policy = _Policy(_FILES)
+    connections = OpenConnections(policy.read)
+    held = _Held()
+
+    async def authorize() -> None:
+        # Taken back after this admission read its authority.
+        policy.current = _allowing()
+        await connections.authority_changed(_OWNER)
 
     await held.hold(connections, _FILES, authorize)
-    assert asked == 2
     assert not held.open.is_set()
     assert held.denied is not None
+
+
+async def test_a_permission_taken_back_while_judged_after_the_admission_closes() -> (
+    None
+):
+    """The judgement read its policy just before the revocation."""
+
+    policy = _Policy(_FILES)
+    held = _Held()
+    reads = 0
+
+    async def read(context_id: ContextId) -> CurrentFilePolicy:
+        nonlocal reads
+        reads += 1
+        answer = await policy.read(context_id)
+        if reads == 1:
+            policy.current = _allowing()
+            await connections.authority_changed(_OWNER)
+        return answer
+
+    connections = OpenConnections(read)
+
+    async def authorize() -> None:
+        await connections.authority_changed(_OWNER)
+
+    await held.hold(connections, _FILES, authorize)
+    assert held.denied is not None
+
+
+async def test_an_earlier_judgement_that_ends_last_hides_no_revocation() -> None:
+    policy = _Policy(_FILES)
+    earlier_read, later_judged = anyio.Event(), anyio.Event()
+    reads = 0
+
+    async def read(context_id: ContextId) -> CurrentFilePolicy:
+        nonlocal reads
+        reads += 1
+        answer = await policy.read(context_id)
+        if reads == 1:
+            earlier_read.set()
+            await later_judged.wait()
+        else:
+            # The earlier judgement ends while this one still reads.
+            later_judged.set()
+            await anyio.wait_all_tasks_blocked()
+        return answer
+
+    connections = OpenConnections(read)
+    held = _Held()
+    async with anyio.create_task_group() as group:
+        group.start_soon(held.hold, connections, _FILES)
+        await held.open.wait()
+        group.start_soon(connections.authority_changed, _OWNER)
+        await earlier_read.wait()
+        policy.current = _allowing()
+        await connections.authority_changed(_OWNER)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await held.closed.wait()
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        PermissionError("the lineage is closed"),
+        ContextRuntimeUnavailableError(_OWNER),
+        ContextCommandRefused("the Context is closing"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_connection_that_cannot_be_judged_closes(unreadable: Exception) -> None:
+    policy = _Policy(_FILES)
+    connections = OpenConnections(policy.read)
+    held = _Held()
+    async with anyio.create_task_group() as group:
+        group.start_soon(held.hold, connections, _FILES)
+        await held.open.wait()
+        policy.unreadable = unreadable
+        await connections.authority_changed(_OWNER)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await held.closed.wait()
+    assert held.denied is not None
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "cut"])
+async def test_only_work_the_revocation_cut_is_refused(ended: bool) -> None:
+    policy = _Policy(_FILES)
+    connections = OpenConnections(policy.read)
+    received: list[str] = []
+
+    async def request() -> None:
+        async with connections.admitted(
+            _OWNER, _FILES, _requirement(_FILES), _admitted
+        ):
+            policy.current = _allowing()
+            await connections.authority_changed(_OWNER)
+            if not ended:
+                await anyio.sleep_forever()
+            received.append("the whole answer")
+
+    if ended:
+        await request()
+        assert received == ["the whole answer"]
+    else:
+        with pytest.raises(NetworkEgressDenied, match="taken back"):
+            await request()
+        assert received == []

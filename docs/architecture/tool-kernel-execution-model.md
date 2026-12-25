@@ -169,7 +169,10 @@ because the revocation is a recorded fact. The Host judges each connection it
 holds open for a Context again when that authority changes, and closes one
 whose destination is no longer allowed. This includes a request, download or
 page that goes on after its code; work whose destination stays allowed runs on,
-and so does work a person allowed once. A child Agent
+and so does work a person allowed once. A connection is also closed when the
+Context's authority cannot be read to judge it. A `shell.external` command that
+already runs is not stopped by a revocation: it runs as the Host identity
+outside the Task's boundary, on its own approval. A child Agent
 starts with its parent's workspace grants as they stand at its creation, at
 every level; a child's later answers stay on that child and reach no parent or
 sibling, and revoking a parent's grant does not remove the independent copy

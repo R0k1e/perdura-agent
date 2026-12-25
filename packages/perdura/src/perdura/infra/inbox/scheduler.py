@@ -1908,17 +1908,8 @@ class ContextLanes:
         their end does not close it.
         """
 
-        connections = self._connections
-        if connections is None or not connections.authority_changed(self.context_id):
-            return
-        try:
-            _now, policy = await self._configurations.runtime_file_authority(
-                self.context_id
-            )
-        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
-            # A Context that ends stops its own work.
-            return
-        connections.end_refused(self.context_id, policy)
+        if self._connections is not None:
+            await self._connections.authority_changed(self.context_id)
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
