@@ -5,7 +5,6 @@ export const events = {
   row: {
     cancelConfirmPrompt: "Stop this trigger?",
     confirmCancel: "Stop trigger",
-    cancelEvent: "Cancel event",
     viewRecords: "View execution records",
     stopTrigger: "Stop this trigger",
     resume: "Resume",
@@ -75,7 +74,6 @@ export const events = {
   action: {
     wakeHeadline: "Wakes the Agent with the event",
     functionLabel: "Function",
-    codeLabel: "Code",
     notifyLabel: "Notify the Agent",
   },
   // `CodeRunNotify`: which settlements of a function run wake the Agent.
@@ -91,10 +89,6 @@ export const events = {
     workItem: "Work item",
     message: "Message",
   },
-  actionKind: {
-    wake: "Wake",
-    code: "Function",
-  },
   // `EventSubscriptionStatus`'s own public lifecycle, read by the events
   // browser panel's detail head (`EventsBrowserPanel.tsx`) — distinct from
   // `group` below, which buckets a subscription by whether it has fired yet.
@@ -109,9 +103,6 @@ export const events = {
     consecutive_failures: "Paused after several failed runs in a row",
     outcome_unknown: "Paused because it is unknown how its last run ended",
     withError: "{reason}: {error}",
-  },
-  timeline: {
-    ruleSummary: "{source}: {sourceDetail} → {action}: {actionDetail}",
   },
   recentRuns: {
     title: "Recent runs",

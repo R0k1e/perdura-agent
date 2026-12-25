@@ -2,27 +2,6 @@ import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardCodeRunStatus, DashboardCodeRunViewOutput, OperationOutcome } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { formatSpan } from "@/primitives/span";
-import {
-  formatAbsoluteInstant,
-  formatLifecycleParts,
-  formatRelativeInstant,
-  type LifecycleTimestampParts,
-} from "@/primitives/timeFormat";
-
-// The single authority for turning a recorded instant into display text is
-// `primitives/timeFormat.ts` — it is shared with the events and chat
-// domains, which have no reason to depend on a workbench module for a
-// cross-domain concern. These three names are kept as re-exports (not
-// reimplementations) because callers throughout `domains/workbench` still
-// import them from here; there is exactly one implementation, reachable
-// through two module paths.
-export {
-  formatAbsoluteInstant as formatTime,
-  formatRelativeInstant as formatRelativeTime,
-  formatLifecycleParts as formatLifecycleTimestamp,
-  type LifecycleTimestampParts,
-};
-
 // Compact token count for the task health line: 999 stays, 1000+ becomes "1.2k".
 export function formatTokenCount(tokens: number): string {
   if (tokens < 1000) {

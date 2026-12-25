@@ -4,13 +4,8 @@ import { primitives } from "@/infra/i18n/domains/primitives";
 export const zhCNPrimitives = {
   healthOutput: { fullOutput: "完整输出" },
   healthStatus: { ok: "正常", warning: "警告", failed: "失败", unknown: "未知" },
-  "allItems": "全部 {count} 项",
   "moreItems": "再显示 {count} 项",
   "moreItemsWithoutCount": "显示更多",
-
-
-  "openList": "查看完整列表",
-  "loadMoreItems": "加载更多项目",
   "appDialog": {
     "currentView": "预览布局：{view}",
     "moreActions": "更多操作",

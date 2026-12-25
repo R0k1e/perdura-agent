@@ -12,12 +12,6 @@ import {
   shiftCivilDate,
   zonedMidnight,
 } from "./timeFormat";
-import {
-  formatLifecycleTimestamp,
-  formatRelativeTime,
-  formatTime,
-} from "@/domains/workbench/format";
-import { formatTimestamp } from "@/domains/events/eventsFormat";
 import { getLocale } from "@/infra/i18n/locale";
 
 // Deterministic PRNG (mulberry32) so the property-style cases below are
@@ -310,23 +304,5 @@ describe("epochSecondsFromMillis: the one client-origin-millisecond boundary", (
     // equality, since `formatAbsoluteInstant` additionally applies the
     // year-crossing rule this Date call does not.
     expect(viaSharedFormatter.slice(0, 6)).toBe(viaNativeDate.slice(0, 6));
-  });
-});
-
-describe("single authority: domains/workbench/format and domains/events/eventsFormat re-export the same functions", () => {
-  it("formatTime is formatAbsoluteInstant, not a second implementation", () => {
-    expect(formatTime).toBe(formatAbsoluteInstant);
-  });
-
-  it("formatRelativeTime is formatRelativeInstant", () => {
-    expect(formatRelativeTime).toBe(formatRelativeInstant);
-  });
-
-  it("formatLifecycleTimestamp is formatLifecycleParts", () => {
-    expect(formatLifecycleTimestamp).toBe(formatLifecycleParts);
-  });
-
-  it("eventsFormat's formatTimestamp is formatAbsoluteInstant", () => {
-    expect(formatTimestamp).toBe(formatAbsoluteInstant);
   });
 });

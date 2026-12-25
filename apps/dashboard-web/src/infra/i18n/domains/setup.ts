@@ -9,7 +9,6 @@ export const setup = {
     "browserUnavailable": "Browser needs preparation or repair",
     "sandboxUnavailable": "No system sandbox",
     "readOnly": "An operator with writable Instance settings can recheck capabilities.",
-    "details": "Diagnostic details",
 
     "title": "Execution environment",
     "core": "Core runtime",

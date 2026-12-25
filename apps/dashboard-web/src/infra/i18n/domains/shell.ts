@@ -1,10 +1,6 @@
 // UI copy for the shell domain. Keep keys grouped by component/section; values are
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
 export const shell = {
-  panelColumn: {
-    valuesEmpty: "This Run has no Variable yet.",
-    functionsEmpty: "This Run has no Function yet.",
-  },
   noticeOverlay: {
     dismissNotice: "Dismiss notice",
   },
@@ -18,7 +14,6 @@ export const shell = {
     enableWithSudo: "Jobs here run without the sandbox. To turn it on, run this in the Perdura folder (it asks for sudo), then restart Perdura:",
     enable: "Jobs here run without the sandbox. To turn it on, run this in the Perdura folder, then restart Perdura:",
     fullAccess: "full-access runs with no OS sandbox.",
-    degraded: "no system sandbox",
     noSystemSandbox: "no system sandbox",
     copy: "Copy",
     copied: "Copied",

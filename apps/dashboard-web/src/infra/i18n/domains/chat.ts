@@ -113,7 +113,6 @@ export const chat = {
     },
     approvalDecision: { lifetime: "Lifetime", declineEffect: "This request was denied. Nothing was stored.", allowedOnce: "Allowed once", allowedForTask: "Allowed for this task", once: "This request only", alwaysAllowed: "Always allowed", denied: "Denied", allowedByPolicy: "Allowed automatically", deniedByPolicy: "Denied automatically", settled: "Decided", expand: "Show decision details", reason: "Reason", scope: "Scope", note: "Note" },
     addNote: "Add a note",
-    hideNote: "Hide note",
     confirmationRequestBadge: "Confirmation request",
     inputRequestBadge: "Input request",
     secretRequestBadge: "Secret request", // pragma: allowlist secret

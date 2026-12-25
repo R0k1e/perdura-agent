@@ -6,7 +6,6 @@ export const zhCNEvents = {
   "row": {
     "cancelConfirmPrompt": "停止此触发器？",
     "confirmCancel": "停止触发器",
-    "cancelEvent": "取消事件",
     "viewRecords": "查看执行记录",
     "stopTrigger": "停止此触发器",
     "resume": "恢复"
@@ -68,7 +67,6 @@ export const zhCNEvents = {
   "action": {
     "wakeHeadline": "用事件唤醒 Agent",
     "functionLabel": "函数",
-    "codeLabel": "代码",
     "notifyLabel": "通知 Agent",
   },
   "notify": {
@@ -83,10 +81,6 @@ export const zhCNEvents = {
     "workItem": "计划项",
     "message": "消息"
   },
-  "actionKind": {
-    "wake": "唤醒",
-    "code": "函数"
-  },
   "subscriptionStatus": {
     "active": "已启用",
     "paused": "已暂停",
@@ -98,9 +92,6 @@ export const zhCNEvents = {
     "consecutive_failures": "连续多次运行失败，已暂停",
     "outcome_unknown": "上次运行结果未知，已暂停",
     "withError": "{reason}：{error}"
-  },
-  "timeline": {
-    "ruleSummary": "{source}：{sourceDetail} → {action}：{actionDetail}"
   },
   "recentRuns": {
     "title": "最近运行",

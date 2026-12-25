@@ -3,12 +3,8 @@
 export const primitives = {
   healthOutput: { fullOutput: "Full output" },
   healthStatus: { ok: "ok", warning: "warning", failed: "failed", unknown: "unknown" },
-  allItems: "All {count} items",
   moreItems: "Show {count} more",
   moreItemsWithoutCount: "Show more",
-
-  openList: "Open full list",
-  loadMoreItems: "Load more items",
   appDialog: {
     currentView: "Preview layout: {view}",
     moreActions: "More actions",

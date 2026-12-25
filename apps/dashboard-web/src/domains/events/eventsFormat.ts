@@ -5,38 +5,13 @@ import type {
 } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
-import { formatAbsoluteInstant as formatTimestamp } from "@/primitives/timeFormat";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardContextContinuationViewOutput } from "@/generated/ui/schemas";
 
-// `formatTimestamp` used to be its own implementation here — the guard only
-// checked `null`, not `<= 0` or non-finite, and it never showed a year. It is
-// now a re-export of the single cross-domain authority in
-// `primitives/timeFormat.ts`, shared with the workbench and chat domains.
-// Imported under its local name because the event fire and timeline callers
-// use that name.
-export { formatTimestamp };
-
 type EventSource = DashboardContextContinuationViewOutput["source"] | DashboardContextEventOutput["source"];
-type EventAction = DashboardContextEventOutput["action"];
 
-/**
- * What `describeSource`/`describeAction`/`describeRule` below actually read
- * off a subscription: its rule's own source and action, plus the one instant
- * `describeSource`'s Timer branch states alongside them. A structural type
- * rather than `DashboardContextEventOutput` itself, so a caller with a narrower recorded shape
- * carrying only these fields can still share this one rule-sentence author
- * instead of composing a second description of the same subscription.
- * `DashboardContextEventOutput` itself still satisfies this type structurally, so every
- * existing caller (`scheduledTimelineFirings`, `WakeConditionsPanel`,
- * `EventFiringDetailContent`) is unaffected.
- */
-export type RuleFact = Pick<DashboardContextEventOutput, "action" | "next_fire_at"> & { source: EventSource };
-// Exported: the events browser panel's own filter chips narrow on these two
-// kind vocabularies directly (`EventsBrowserPanel.tsx`), and this module
-// already owns the one place each is derived from the generated union.
 export type EventSourceKind = NonNullable<EventSource["kind"]>;
-export type EventActionKind = "wake" | "code";
 
 // The generated members carry `kind` as an optional literal, which cannot
 // discriminate: `undefined` matches every member. Each member's own required
@@ -45,7 +20,6 @@ type TimerSource = Extract<EventSource, { schedule: string }>;
 type WebhookSource = Extract<EventSource, { endpoint_id: string }>;
 type FileSource = Extract<EventSource, { paths: string[] }>;
 type MessageSource = Extract<EventSource, { kind?: "message" }>;
-type FunctionAction = NonNullable<EventAction>;
 
 export type EventActivity = DashboardEventActivityListResponseOutput[number];
 
@@ -175,12 +149,6 @@ const SOURCE_KIND_KEY: Readonly<Record<EventSourceKind, TranslationKey>> =
     message: "events.sourceKind.message",
   });
 
-const ACTION_KIND_KEY: Readonly<Record<EventActionKind, TranslationKey>> =
-  Object.freeze({
-    wake: "events.actionKind.wake",
-    code: "events.actionKind.code",
-  });
-
 export function sourceKindLabel(kind: EventSourceKind): string {
   return t(SOURCE_KIND_KEY[kind]);
 }
@@ -251,7 +219,7 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
       headline:
         nextFireAt == null
           ? t("events.source.cronScheduled")
-          : t("events.source.cronNext", { at: formatTimestamp(nextFireAt) }),
+          : t("events.source.cronNext", { at: formatAbsoluteInstant(nextFireAt) }),
       detail: [
         {
           label: t("events.source.cronLabel"),
@@ -272,7 +240,7 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
     };
   }
   if (source.schedule === "at" && source.fire_at != null) {
-    const at = formatTimestamp(source.fire_at);
+    const at = formatAbsoluteInstant(source.fire_at);
     return {
       kind,
       headline: t("events.source.at", { at }),
@@ -398,7 +366,7 @@ function withoutRestatedDetail(side: RuleSide): RuleSide {
  * `describeSource` below already has to: by each member's own required
  * field, never by `kind` — `kind` carries a per-member default and is
  * therefore optional on every member, so `undefined` would otherwise match
- * all three. Exported so a filter chip (`EventsBrowserPanel.tsx`) reads the
+ * all three. Exported so every caller reads the
  * same answer this module's own renderer does, rather than trusting the
  * possibly-absent `kind` field a second time.
  */
@@ -415,7 +383,7 @@ export function sourceKindOf(source: EventSource): EventSourceKind {
   return "schedule" in source ? "timer" : "message";
 }
 
-export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">): RuleSide {
+export function describeSource(event: { source: EventSource; next_fire_at?: number | null }): RuleSide {
   const source: EventSource = event.source;
   if ("endpoint_id" in source) {
     return withoutRestatedDetail(webhookSide(source));
@@ -432,40 +400,6 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
   }
   return withoutRestatedDetail(timerSide(source, event.next_fire_at));
 
-}
-
-/**
- * What the rule does when it fires, in its own terms: with no action it wakes
- * the owning Agent with the event; with one it runs the registered function.
- */
-export function describeAction(event: RuleFact): RuleSide {
-  const action: EventAction = event.action;
-  if (action == null) {
-    return { kind: t(ACTION_KIND_KEY.wake), headline: t("events.action.wakeHeadline"), detail: [] };
-  }
-  return withoutRestatedDetail(functionSide(action));
-}
-
-function functionSide(action: FunctionAction): RuleSide {
-  return {
-    kind: t(ACTION_KIND_KEY.code),
-    headline: clampToHeadline(action.name),
-    detail: [
-      { label: t("events.action.functionLabel"), value: action.name, verbatim: true },
-      { label: t("events.action.codeLabel"), value: action.code, verbatim: true },
-    ],
-  };
-}
-
-export function describeRule(event: RuleFact): string {
-  const source = describeSource(event);
-  const action = describeAction(event);
-  return t("events.timeline.ruleSummary", {
-    source: source.kind,
-    sourceDetail: source.headline,
-    action: action.kind,
-    actionDetail: action.headline,
-  });
 }
 
 /** The short statement of a source when no rule is at hand, as an activity fact has only the source. */
@@ -506,8 +440,8 @@ export function triggerScheduleFacts(rule: { source: EventSource; next_fire_at?:
   const timezone = typeof zone === "string" && zone !== "" ? zone : null;
   const next = nextAt == null || scheduleStatesItsInstant(rule.source)
     ? null
-    : t("events.overview.nextFireAt", { at: formatTimestamp(nextAt) });
-  return { schedule, timezone, next, nextAt: next === null || nextAt === null ? null : formatTimestamp(nextAt) };
+    : t("events.overview.nextFireAt", { at: formatAbsoluteInstant(nextAt) });
+  return { schedule, timezone, next, nextAt: next === null || nextAt === null ? null : formatAbsoluteInstant(nextAt) };
 }
 
 export function triggerScheduleLine(rule: { source: EventSource; next_fire_at?: number | null }): string {
@@ -559,7 +493,7 @@ export function triggerExecutionSummary(
     ? t("personal.eventNeverFired")
     : [
         t("personal.eventFireCount", { count: rule.fire_count }),
-        ...(rule.last_fired_at == null ? [] : [t("personal.eventLastFire", { at: formatTimestamp(rule.last_fired_at) })]),
+        ...(rule.last_fired_at == null ? [] : [t("personal.eventLastFire", { at: formatAbsoluteInstant(rule.last_fired_at) })]),
       ].join(" · ");
   if (options?.source === false) return executed;
   const readiness = sourceReadinessNote(rule);
@@ -645,7 +579,7 @@ export function sourceRecordFields(rule: {
     : [];
   return [
     { label: t("events.detail.eventId"), value: rule.event_id, verbatim: true },
-    { label: t("events.detail.registeredAt"), value: formatTimestamp(rule.registered_at), verbatim: false },
+    { label: t("events.detail.registeredAt"), value: formatAbsoluteInstant(rule.registered_at), verbatim: false },
     ...parameters,
     ...elapsed,
     { label: t("events.detail.sourceRuntime"), value: t(SOURCE_RUNTIME_LABEL[rule.source_runtime]), verbatim: false },

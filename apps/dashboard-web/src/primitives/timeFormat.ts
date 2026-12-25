@@ -167,9 +167,7 @@ function crossesYear(epochMillis: number, now: number, timeZone: string | undefi
 
 /**
  * "Jan 5, 14:22" for a same-year instant, "Jan 5, 2024, 14:22" once the year
- * differs from `now`'s. The general-purpose absolute label: the workbench
- * inspectors' `formatTime`, the events timeline's `formatTimestamp`, and the
- * chat transcript's per-message time all resolve to this.
+ * differs from `now`'s. The general-purpose absolute label.
  */
 export function formatAbsoluteInstant(
   epochSeconds: number | null | undefined,

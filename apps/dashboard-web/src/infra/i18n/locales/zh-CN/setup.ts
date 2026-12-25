@@ -10,7 +10,6 @@ export const zhCNSetup = {
     "browserUnavailable": "浏览器需要准备或修复",
     "sandboxUnavailable": "无系统沙箱",
     "readOnly": "需要具有实例设置写入权限的操作员重新检查能力。",
-    "details": "诊断详情",
 
     "title": "执行环境",
     "core": "核心运行时",

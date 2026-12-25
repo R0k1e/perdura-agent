@@ -4,7 +4,8 @@ import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { t } from "@/infra/i18n/t";
 import { shortId } from "@/infra/shortId";
-import { formatTimestamp, outcomeClassOf, outcomeLabel } from "./eventsFormat";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { outcomeClassOf, outcomeLabel } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 
 type EventOccurrence = DashboardEventFiredViewOutput["occurrence"];
@@ -129,7 +130,7 @@ export function EventFireRow({ item }: { item: EventActivity }) {
   return (
     <Grid columns="single" gap="tight" className="ev-fire">
       <Cluster className="ev-fire-head">
-        <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatTimestamp(item.occurred_at)}</Text>
+        <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatAbsoluteInstant(item.occurred_at)}</Text>
         <Inline as="span" align="center" className={`perdura-text-tag perdura-text-regular ${`ev-outcome is-${outcome}`}`}>{outcomeLabel(item)}</Inline>
         {description === null ? null : <Text role="supporting" className="ev-fire-text">{description}</Text>}
 

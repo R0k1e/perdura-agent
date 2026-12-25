@@ -2,6 +2,7 @@ import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { useState, type ReactNode } from "react";
 import type { DashboardCodeRunPromptViewOutput, DashboardCodeRunViewOutput, DashboardOperationViewOutput, DashboardProviderMessageViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
+import { formatLifecycleParts } from "@/primitives/timeFormat";
 import { Button } from "@/primitives/Button";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { IdentityChip } from "@/primitives/IdentityChip";
@@ -16,7 +17,7 @@ import {
 import { hint, whenTruncated } from "@/primitives/tooltip";
 import { ReadState, type CodeRunRead } from "./CodeRunDetailBody";
 import { parseRecordedJson } from "./codeRunDetailModel";
-import { codeRunDurationMs, codeRunStatusLabel, codeRunTone, formatLifecycleTimestamp, formatMeasuredWallTime, formatTokenCount, operationOutcomeLabel } from "./format";
+import { codeRunDurationMs, codeRunStatusLabel, codeRunTone, formatMeasuredWallTime, formatTokenCount, operationOutcomeLabel } from "./format";
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return <div><dt>{label}</dt><dd {...whenTruncated()}>{children}</dd></div>;
@@ -25,7 +26,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 /** When the CodeRun started, how long it took, which model wrote it and what it cost, then who submitted it and any state other than a plain finish. */
 function CodeRunMetadata({ codeRun, inferenceName, onOpenInference }: { codeRun: DashboardCodeRunViewOutput; inferenceName: string | null; onOpenInference: (inferenceId: string) => void }) {
   const inferenceId = codeRun.inference_id;
-  const started = formatLifecycleTimestamp(codeRun.started_at ?? codeRun.submitted_at);
+  const started = formatLifecycleParts(codeRun.started_at ?? codeRun.submitted_at);
   const duration = codeRunDurationMs(codeRun);
   const { usage } = codeRun;
   const tokens = usage == null ? null : { input: formatTokenCount(usage.input_tokens), output: formatTokenCount(usage.output_tokens) };

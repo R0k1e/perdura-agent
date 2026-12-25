@@ -3,7 +3,8 @@ import type { ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { ContextQueryView } from "@/domains/personal/ContextQueryView";
 import { t } from "@/infra/i18n/t";
-import { formatTimestamp, OutcomeClass, outcomeClassOf, outcomeLabel } from "./eventsFormat";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { OutcomeClass, outcomeClassOf, outcomeLabel } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 import { useContextEventActivity } from "./eventsQueries";
 
@@ -42,7 +43,7 @@ export function EventRecentRuns({ target, eventId }: { target: ContextTarget; ev
       const runs = recentRuns(records);
       if (runs.length === 0) return <p>{t("events.recentRuns.empty")}</p>;
       return <ol className="event-recent-runs">{runs.map((run) => <li key={run.id} className="event-recent-run" data-outcome={run.outcome}>
-        <Text as="span" role="metadata" weight="semibold" className="ev-fire-at">{formatTimestamp(run.at)}</Text>
+        <Text as="span" role="metadata" weight="semibold" className="ev-fire-at">{formatAbsoluteInstant(run.at)}</Text>
         <Inline as="span" align="center" className={`perdura-text-tag perdura-text-regular ev-outcome is-${run.outcome}`}>{run.label}</Inline>
         {run.line === null ? null : <Text as="span" role="supporting" truncate className="event-recent-run-line" title={run.line}>{run.line}</Text>}
       </li>)}</ol>;

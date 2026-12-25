@@ -271,13 +271,13 @@ describe("event families narrow what a change refetches", () => {
     await act(async () => root.render(<QueryClientProvider client={client}><NativeProjectionReconciler /></QueryClientProvider>));
     return root;
   };
-  const files = queryKeys.contextFiles("one", "a");
+  const files = queryKeys.contextFileRoots("one", "a", null);
   const progress = queryKeys.contextProgress("one", "a");
-  const conversation = queryKeys.contextConversation("one", "a", null);
+  const conversation = queryKeys.channelMessages("one", "a", "channel");
   const detail = queryKeys.contextDetail("one", "a");
   const settings = queryKeys.scopedSettingsDocument("one", "context", "a", null);
   const directory = queryKeys.contextDirectory("one");
-  const otherFiles = queryKeys.contextFiles("one", "b");
+  const otherFiles = queryKeys.contextFileRoots("one", "b", null);
   const everyKey = [files, progress, conversation, detail, settings, directory, otherFiles];
   const invalidated = (client: QueryClient) => Object.fromEntries(everyKey.map((key) => [key.join("/"), client.getQueryState(key)?.isInvalidated]));
   const refetched = (client: QueryClient, keys: readonly (readonly unknown[])[]) => keys.filter((key) => client.getQueryState(key)?.isInvalidated === true).map((key) => key.join("/"));

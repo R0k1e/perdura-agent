@@ -114,7 +114,6 @@ export const zhCNChat = {
     },
     "approvalDecision": { "lifetime": "期限", "declineEffect": "这次请求被拒绝，没有被记住。", "allowedOnce": "已允许一次", "allowedForTask": "已在本次任务中允许", "once": "只限这一次", "alwaysAllowed": "已始终允许", "denied": "已拒绝", "allowedByPolicy": "已自动允许", "deniedByPolicy": "已自动拒绝", "settled": "已决定", "expand": "查看决定详情", "reason": "原因", "scope": "范围", "note": "说明" },
     "addNote": "补充说明",
-    "hideNote": "收起说明",
     "confirmationRequestBadge": "确认请求",
     "inputRequestBadge": "输入请求",
     "secretRequestBadge": "密钥请求",
