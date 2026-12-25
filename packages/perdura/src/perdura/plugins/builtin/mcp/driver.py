@@ -100,6 +100,7 @@ from perdura.abi.plugin.mcp_endpoint import (
 from perdura.abi.plugin.mcp_oauth import (
     McpOAuthAuthorizationRequired,
     McpOAuthTransportAuthorization,
+    McpSignIn,
 )
 from perdura.abi.plugin.mcp_runtime import (
     ExternalToolRuntimeConfig,
@@ -170,6 +171,10 @@ from perdura.plugins.builtin.mcp.runtime_settings import (
     mcp_declared_server_status,
     read_mcp_runtime_settings,
     resolve_prepared_mcp_runtime_server,
+)
+from perdura.plugins.builtin.mcp.session_credentials import (
+    SessionCredentials,
+    bearer_token,
 )
 from perdura.plugins.builtin.mcp.sessions import (
     EXTERNAL_TOOL_SESSIONS,
@@ -930,7 +935,7 @@ async def _mcp_session_worker(
     ready: asyncio.Future[None],
     host_cli_executor: HostCliExecutorPort | None,
     sessions: ExternalToolSessionOpener,
-    mask: SecretMask,
+    credentials: SessionCredentials,
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     stack = AsyncExitStack()
@@ -961,6 +966,11 @@ async def _mcp_session_worker(
                 )
                 task.cancel()
 
+    def end_session(error: Exception) -> None:
+        if not revoked.done():
+            revoked.set_result(error)
+
+    credentials.end_session = end_session
     try:
         if authorize is not None:
             await authorize()
@@ -980,15 +990,16 @@ async def _mcp_session_worker(
                         f"[mcp] background traffic refused name={config.name!r}: "
                         f"{type(refusal).__name__}"
                     )
-                    if not revoked.done():
-                        revoked.set_result(refusal)
+                    end_session(refusal)
                     raise
 
             open_session = partial(open_session, authorize=guard)
+        if credentials.token is not None:
+            open_session = partial(open_session, credentials=credentials)
         session = await stack.enter_async_context(open_session())
         if authorize is not None:
             await authorize()
-        await session.initialize()
+        await until_revoked(session.initialize())
         if not ready.done():
             ready.set_result(None)
         logger.debug(
@@ -1049,12 +1060,14 @@ async def _mcp_session_worker(
                     request.future.set_result(payload)
             except Exception as exc:
                 if not request.future.done():
-                    request.future.set_exception(_masked_mcp_exception(exc, mask))
+                    request.future.set_exception(
+                        _masked_mcp_exception(exc, credentials.mask)
+                    )
     except Exception as exc:
         safe_error = (
             exc
             if revoked.done() and exc is revoked.result()
-            else _masked_mcp_exception(exc, mask)
+            else _masked_mcp_exception(exc, credentials.mask)
         )
         if not ready.done():
             ready.set_exception(safe_error)
@@ -1068,9 +1081,11 @@ async def _mcp_session_worker(
             if not ready.done():
                 ready.set_exception(exc)
             if request is not None and not request.future.done() and not revoked.done():
-                request.future.set_exception(_masked_mcp_exception(exc, mask))
+                request.future.set_exception(
+                    _masked_mcp_exception(exc, credentials.mask)
+                )
             logger.warning(
-                mask.text(
+                credentials.mask.text(
                     f"[mcp] session close error name={config.name!r}: {type(exc).__name__}: {exc}"
                 )
             )
@@ -1147,12 +1162,9 @@ class MCPSessionResource(FDResource):
         on_close: Callable[[MCPSessionId], Awaitable[None]] | None = None,
         *,
         queue_config: IngressQueueConfig,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
+        credentials: SessionCredentials | None = None,
     ) -> None:
-        self.credentials = credentials
-        self.derived_credentials = derived_credentials
-        self.secret_mask = secret_mask(credentials, derived=derived_credentials)
+        self.credentials = credentials or SessionCredentials()
         self._queue = queue
         self._worker_task = worker_task
         self._session_id = session_id
@@ -1200,10 +1212,10 @@ class MCPSessionResource(FDResource):
         queue_config: IngressQueueConfig,
         sessions: ExternalToolSessionOpener,
         host_cli_executor: HostCliExecutorPort | None = None,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
+        credentials: SessionCredentials | None = None,
         authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> MCPSessionResource:
+        credentials = credentials or SessionCredentials()
         queue: asyncio.Queue[_MCPRequest] = asyncio.Queue(maxsize=queue_config.maxsize)
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         worker_task = asyncio.create_task(
@@ -1213,7 +1225,7 @@ class MCPSessionResource(FDResource):
                 ready=ready,
                 host_cli_executor=host_cli_executor,
                 sessions=sessions,
-                mask=secret_mask(credentials, derived=derived_credentials),
+                credentials=credentials,
                 authorize=authorize,
             ),
             name=f"mcp-session-{config.name}",
@@ -1242,7 +1254,6 @@ class MCPSessionResource(FDResource):
             on_close=on_close,
             queue_config=queue_config,
             credentials=credentials,
-            derived_credentials=derived_credentials,
         )
 
     async def list_tools(
@@ -1378,7 +1389,7 @@ class MCPSessionResource(FDResource):
             logger.debug(f"[mcp] session ended by revocation name={self.server_name!r}")
         except Exception as exc:
             logger.warning(
-                self.secret_mask.text(
+                self.credentials.mask.text(
                     f"[mcp] session close error name={self.server_name!r}: {type(exc).__name__}: {exc}"
                 )
             )
@@ -1456,6 +1467,7 @@ class MCPDriver(ResourceDriver):
         implementations: PluginImplementationResolver,
         queue_config: IngressQueueConfig = _DEFAULT_QUEUE_CONFIG,
         host_cli_executor: HostCliExecutorPort | None = None,
+        sign_in: McpSignIn | None = None,
     ) -> None:
         self._implementations = implementations
         self._sessions: dict[MCPSessionId, MCPSessionResource] = {}
@@ -1465,6 +1477,8 @@ class MCPDriver(ResourceDriver):
         self._session_acquisitions: dict[MCPSessionId, PreparedMCPConnection] = {}
         self._queue_config = queue_config
         self._host_cli_executor = host_cli_executor
+        self._sign_in = sign_in
+        self._renewals: set[asyncio.Task[str | None]] = set()
         self._completions = HandleCompletionTasks()
 
     async def _run_secret_bindings(
@@ -1512,7 +1526,7 @@ class MCPDriver(ResourceDriver):
         for session_id, resource in self._sessions.items():
             if self._session_owners.get(session_id) != context_id:
                 continue
-            if resource.server_name != server_name:
+            if resource.server_name != server_name or resource.credentials.ended:
                 continue
             if session_id:
                 return session_id
@@ -2256,8 +2270,9 @@ class MCPDriver(ResourceDriver):
                 queue_config=self._queue_config,
                 sessions=self._implementations.resolve(EXTERNAL_TOOL_SESSIONS),
                 host_cli_executor=self._host_cli_executor,
-                credentials=resolved_transport.credentials,
-                derived_credentials=resolved_transport.derived_credentials,
+                credentials=self._session_credentials(
+                    intent, resolved_transport, ctx.context_id
+                ),
                 authorize=authorize_connection,
             )
             self._sessions[session_id] = new_resource
@@ -2265,6 +2280,53 @@ class MCPDriver(ResourceDriver):
             self._session_targets[session_id] = intent.target
             self._session_acquisitions[session_id] = self._acquisition(intent)
             return new_resource
+
+    def _session_credentials(
+        self,
+        intent: PreparedMCPConnection,
+        transport: ResolvedMCPTransport,
+        context_id: ContextId,
+    ) -> SessionCredentials:
+        config = transport.configuration
+        token = (
+            bearer_token(config.headers)
+            if isinstance(config, MCPRuntimeServerConfig) and _is_remote_mcp(config)
+            else None
+        )
+        names = frozenset(
+            str(requirement.object.name)
+            for requirement in intent.secret_requirements
+            if isinstance(requirement.object, SecretBindingPermissionObject)
+        )
+        sign_in = self._sign_in
+        if sign_in is None or token is None or not names:
+            return SessionCredentials(
+                transport.credentials, transport.derived_credentials
+            )
+
+        async def renew(sent: str, refused: bool) -> str | None:
+            # A server may accept a refresh token once: what it returns must be
+            # stored even when the call that asked for it is cancelled.
+            renewal = asyncio.create_task(
+                sign_in.renewed(
+                    connect_id=intent.target.name,
+                    context_id=context_id,
+                    secret_names=names,
+                    token=sent,
+                    refused=refused,
+                ),
+                name="mcp-sign-in-renewal",
+            )
+            self._renewals.add(renewal)
+            renewal.add_done_callback(self._renewals.discard)
+            return await asyncio.shield(renewal)
+
+        return SessionCredentials(
+            transport.credentials,
+            transport.derived_credentials,
+            token=token,
+            renew=renew,
+        )
 
     async def _release_shared_session(
         self,
@@ -2355,12 +2417,11 @@ class MCPDriver(ResourceDriver):
         await self._admitted_or_granted(requirements, ctx)
         resource = await self._prepared_resource(intent, ctx)
         authorize = self._session_authorizer(intent, resource, ctx, requirements)
-        return resource.secret_mask.json(
-            validate_json_value(
-                await self.read(resource, {}, ctx, authorize=authorize),
-                location="mcp.list result",
-            )
+        tools = validate_json_value(
+            await self.read(resource, {}, ctx, authorize=authorize),
+            location="mcp.list result",
         )
+        return resource.credentials.mask.json(tools)
 
     async def mcp_call(self, intent: PreparedMCPCall, ctx: StepKernelCtx) -> JsonObject:
         requirements = self._session_requirements(
@@ -2382,7 +2443,7 @@ class MCPDriver(ResourceDriver):
         authorize = self._session_authorizer(
             intent.session, resource, ctx, requirements
         )
-        credentials = (*resource.credentials, *boundary_credentials())
+        filled_credentials = tuple(boundary_credentials())
         private_root = ctx.private_root
         deadline = LocalDeadline(
             asyncio.get_running_loop().time() + MCP_CALL_TIMEOUT_SECONDS
@@ -2454,6 +2515,11 @@ class MCPDriver(ResourceDriver):
                 live_resource.tool_call_future(call_id),
             ),
         )
+
+        def mask() -> SecretMask:
+            held = live_resource.credentials
+            return secret_mask((*held.sent, *filled_credentials), derived=held.derived)
+
         live_resource.tool_call_future(call_id).add_done_callback(
             lambda future: self._schedule_call_completion(
                 future,
@@ -2462,14 +2528,11 @@ class MCPDriver(ResourceDriver):
                 operation_id=operation_id,
                 identity=identity,
                 context_id=owning_context_id,
-                credentials=credentials,
-                derived_credentials=live_resource.derived_credentials,
+                mask=mask(),
                 was_sent=lambda: sent,
                 call=call_label(
                     tool_name,
-                    secret_mask(
-                        credentials, derived=live_resource.derived_credentials
-                    ).json(arguments),
+                    mask().json(arguments),
                 ),
             )
         )
@@ -2521,6 +2584,7 @@ class MCPDriver(ResourceDriver):
 
     async def shutdown(self) -> None:
         await self._completions.shutdown()
+        await asyncio.gather(*self._renewals, return_exceptions=True)
         for resource in tuple(self._sessions.values()):
             await resource.close()
         self._sessions.clear()
@@ -2535,8 +2599,7 @@ class MCPDriver(ResourceDriver):
         operation_id: OperationId,
         identity: McpCallIdentity,
         context_id: ContextId,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
+        mask: SecretMask,
         was_sent: Callable[[], bool] = lambda: True,
         call: str | None = None,
     ) -> None:
@@ -2547,8 +2610,7 @@ class MCPDriver(ResourceDriver):
                 operations=operations,
                 operation_id=operation_id,
                 identity=identity,
-                credentials=credentials,
-                derived_credentials=derived_credentials,
+                mask=mask,
                 was_sent=was_sent,
                 call=call,
             ),
@@ -2566,12 +2628,10 @@ class MCPDriver(ResourceDriver):
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: McpCallIdentity,
-        credentials: tuple[str, ...] = (),
-        derived_credentials: tuple[str, ...] = (),
+        mask: SecretMask,
         was_sent: Callable[[], bool] = lambda: True,
         call: str | None = None,
     ) -> None:
-        mask = secret_mask(credentials, derived=derived_credentials)
         label = call or call_label(identity.tool_name) or identity.tool_name
         try:
             result = await await_operation_outcome(future)

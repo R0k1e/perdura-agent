@@ -18,6 +18,7 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -63,6 +64,16 @@ class _SignInServer:
         self.granted: list[dict[str, str]] = []
         self.challenge = ""
         self.returns_to = ""
+        # How long each token lasts, as the token answer states it.
+        self.lasts: int | None = None
+        # The status of the token endpoint while it does not refresh.
+        self.refuses = 0
+        self.refused_calls = 0
+
+    def expire(self) -> None:
+        """End the newest token before the Host expects it."""
+
+        self.token = "expired"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -102,6 +113,11 @@ class _SignInServer:
                         self.returns_to,
                     ):
                         return JSONResponse({"error": "invalid_grant"}, 400)
+                elif self.refuses:
+                    return JSONResponse({"error": "invalid_grant"}, self.refuses)
+                elif form["refresh_token"] != f"refresh-{len(self.granted)}":
+                    # Each refresh token is good for one use.
+                    return JSONResponse({"error": "invalid_grant"}, 400)
                 self.granted.append(form)
                 self.token = f"access-{len(self.granted)}"
                 return JSONResponse(
@@ -109,12 +125,14 @@ class _SignInServer:
                         "access_token": self.token,
                         "refresh_token": f"refresh-{len(self.granted)}",
                         "token_type": "Bearer",
+                        **({} if self.lasts is None else {"expires_in": self.lasts}),
                     }
                 )
             case _ if (
                 not self.token
                 or request.headers.get("authorization") != f"Bearer {self.token}"
             ):
+                self.refused_calls += "authorization" in request.headers
                 metadata = f"{origin}{_RESOURCE_METADATA}{request.url.path}"
                 return Response(
                     status_code=401,
@@ -471,6 +489,144 @@ async def test_the_agent_uses_the_servers_a_person_signed_in_to(
             for kind in ("access", "refresh")
             for number in range(1, 6)
         )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A fixed program that calls one tool twice around a pause of the test.",
+)
+def _call_twice(server: str) -> str:
+    return (
+        "import asyncio\n"
+        f"server = await mcp.connect({server!r})\n"
+        "async def ask(day):\n"
+        "    event = await server.call('next_event', day=day)\n"
+        "    [said] = [b['text'] for b in event['content'] if b['type'] == 'text']\n"
+        "    return said\n"
+        "said = [await ask('Monday')]\n"
+        "await me.dashboard.send(f'First: {said}')\n"
+        "said = await asyncio.gather(ask('Tuesday'), ask('Friday'))\n"
+        f"await mcp.connect({server!r})\n"
+        "await me.dashboard.send(f'Then: {said}')"
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A fixed program that reports how one call to a scripted server ended.",
+)
+def _try(server: str, label: str) -> str:
+    return (
+        "try:\n"
+        f"    server = await mcp.connect({server!r})\n"
+        "    await server.call('next_event', day='Sunday')\n"
+        "except OperationFailed as error:\n"
+        f"    await me.dashboard.send(f'{label}: {{error}}')"
+    )
+
+
+@pytest.mark.parametrize("sse", (False, True), ids=("streamable-http", "sse"))
+async def test_the_host_renews_a_sign_in_that_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sse: bool
+) -> None:
+    store = tmp_path / "instance"
+    guards: list[_SignInServer] = []
+    logged: list[str] = []
+    asked: list[str] = []
+
+    def guard(served: ASGIApp) -> ASGIApp:
+        guards.append(_SignInServer(served))
+        return guards[-1]
+
+    calendar = FastMCP("calendar", stateless_http=True)
+
+    @calendar.tool()
+    def next_event(day: str) -> str:
+        asked.append(day)
+        if day == "Monday":
+            # The token ends while the session that sent it stays open.
+            server.expire()
+        return f"Review on {day}"
+
+    path = "/ui-api/v1/mcp/oauth/reviews"
+    with AgentScript() as script:
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with (
+            running_mcp_fixture(calendar, wrap=guard, sse=sse) as url,
+            open_served_lane_host(store, listener=open_loopback_listener()) as host,
+        ):
+            [server] = guards
+            sink = logger.add(lambda line: logged.append(str(line)), level=0)
+            person = Person(host)
+            context = await person.personal()
+            transport = "sse" if sse else "streamable-http"
+            await _configure(
+                person, {"name": "reviews", "transport": transport, "url": url}
+            )
+
+            async def signs_in() -> None:
+                begun = await person.change(
+                    "POST", f"{path}/begin", {"client_id": "perdura", "scopes": []}
+                )
+                assert (await _sign_in(person, server, begun))["status"] == "authorized"
+
+            await signs_in()
+
+            # Two calls find the token ended: one refresh, and each runs once.
+            script.when("Compare the days.", _call_twice("reviews"))
+            await person.write(context, "Compare the days.")
+            await person.allows(
+                context, "Then: ['Review on Tuesday', 'Review on Friday']", "always"
+            )
+            assert sorted(asked) == ["Friday", "Monday", "Tuesday"]
+            assert len(server.granted) == 2
+
+            # A token about to end is renewed before the server refuses it.
+            server.lasts = 1
+            await person.change("POST", f"{path}/refresh")
+            server.lasts = None
+            granted, refusals = len(server.granted), server.refused_calls
+            ends = time() + 1
+
+            async def ended() -> bool | None:
+                return time() >= ends or None
+
+            await person.until(ended, "the end of the token", context=context)
+            script.when("What is on Saturday?", _call("reviews", "Saturday"))
+            await person.write(context, "What is on Saturday?")
+            await person.told(context, "Next: Review on Saturday")
+            assert len(server.granted) == granted + 1
+            assert server.refused_calls == refusals
+
+            # An authorization server that is down does not end the sign-in.
+            server.expire()
+            server.refuses = 503
+            script.when("Is it down?", _try("reviews", "Down"))
+            await person.write(context, "Is it down?")
+            told = await person.told(context, "Down: ")
+            assert "did not renew it" in told, told
+            assert (await person.view(path))["status"] == "authorized"
+
+            # A refused refresh token does, and the message says where to go.
+            server.refuses = 400
+            script.when("Is it over?", _try("reviews", "Over"))
+            await person.write(context, "Is it over?")
+            told = await person.told(context, "Over: ")
+            assert "requires operator authorization" in told, told
+            assert "entry in Dashboard Plugins" in told, told
+            assert (await person.view(path))["status"] == "needs_authorization"
+            assert "Sunday" not in asked
+
+            server.refuses = 0
+            await signs_in()
+            script.when("What is on Thursday?", _call("reviews", "Thursday"))
+            await person.write(context, "What is on Thursday?")
+            await person.told(context, "Next: Review on Thursday")
+            shown = json.dumps(await person.messages(context))
+            logger.remove(sink)
+
+        shown += script.asked() + "".join(logged)
+        assert not re.search(r"(access|refresh)-\d", shown)
 
 
 async def _admit_and_bind(

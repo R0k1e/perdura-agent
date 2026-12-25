@@ -331,6 +331,7 @@ def _service(
         secrets=secrets,
         access_tokens=secrets,
         client_factory=lambda: AsyncClient(transport=_transport(_metadata)),
+        clock=lambda: 100.0,
     )
 
 
@@ -414,6 +415,7 @@ async def test_restart_reuses_the_stored_grant(
         secrets=secrets,
         access_tokens=secrets,
         client_factory=lambda: AsyncClient(transport=_transport(_metadata)),
+        clock=lambda: 100.0,
     )
 
     restored = await restarted.status(_Runtime(), "linear/cloud")

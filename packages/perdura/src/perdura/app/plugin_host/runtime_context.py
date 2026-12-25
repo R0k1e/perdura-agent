@@ -8,6 +8,7 @@ from perdura.abi.plugin.context import PluginSecretService, PluginShellRuntime
 from perdura.abi.plugin.gateway import GatewaySpecSource
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.implementation import PluginImplementationResolver
+from perdura.abi.plugin.mcp_oauth import McpSignIn
 from perdura.abi.plugin.ownership import PluginInstanceKey
 from perdura.abi.plugin.security import ContextSecretResolverFactory
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
@@ -25,6 +26,7 @@ class PluginRuntimeContext:
     shell_service: PluginShellRuntime | None = None
     context_secret_resolver_factory: ContextSecretResolverFactory | None = None
     llm_registry: LLMRegistryPort | None = None
+    mcp_sign_in: McpSignIn | None = None
 
     def host_plugin_registry(self) -> GatewaySpecSource:
         return self.gateway_specs

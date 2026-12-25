@@ -81,8 +81,20 @@ MCP OAuth access and refresh tokens use the same owner-scoped secret backend.
 The access token is a secret of the Personal Context, so an Agent resolves it by
 the ordinary lineage rule: every workspace inherits it with the Instance's MCP
 configuration, and one that disables its name does not have it. The refresh
-token stays an Instance secret, which only the Host uses. Each refresh is its
-own write, so the newest token is the current one.
+token and the newest access token stay Instance secrets, which only the Host
+uses. A renewal therefore changes no Context and ends no session: the secret an
+Agent inherits says that it may use the sign-in, and the transport asks the Host
+for the newest token of that sign-in before it sends one.
+
+The Host renews a sign-in on its own: shortly before the lifetime that the
+authorization server stated ends, and when the MCP server answers 401. One
+refresh runs at a time for each server; callers that hold the same old token
+share its result. A request that got a 401 did nothing, so the transport sends
+it once more with the new token, after proving the Context's permission again.
+Only a Context that still inherits the secret receives the newest token. A refused
+refresh token ends the grant, and the error names the sign-in in Dashboard
+Plugins; an authorization server that does not answer leaves the grant as it is.
+
 The grant record and MCP configuration retain only generated
 `OpaqueSecretRef` names; token plaintext is never a Plugin config value,
 MessageLog field, Dashboard response, prompt input, URL, or query parameter.

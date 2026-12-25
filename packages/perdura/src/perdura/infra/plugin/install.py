@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from perdura.abi.plugin.context import PluginShellRuntime
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
+from perdura.abi.plugin.mcp_oauth import McpSignIn
 from perdura.abi.plugin.ownership import PluginInstanceKey
 from perdura.abi.plugin.security import ContextSecretResolverFactory
 from perdura.abi.tool.documentation_snapshot import AbsentModule
@@ -54,6 +55,7 @@ class PluginContextFactory:
     egress: HostConfiguredEgressFactory
     llm_registry: LLMRegistryPort | None = None
     context_secret_resolver_factory: ContextSecretResolverFactory | None = None
+    mcp_sign_in: McpSignIn | None = None
 
     def __call__(
         self,
@@ -77,6 +79,7 @@ class PluginContextFactory:
             context_secret_resolver_factory=self.context_secret_resolver_factory
             if context_secret_resolver_factory is None
             else context_secret_resolver_factory,
+            mcp_sign_in=self.mcp_sign_in,
         )
 
 

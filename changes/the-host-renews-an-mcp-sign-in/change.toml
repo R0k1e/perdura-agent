@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "the-host-renews-an-mcp-sign-in"
+
+[change.source]
+kind = "human_direction"
+summary = "Architecture consolidation plan approved 2026-12-23/24, and its rule of 2026-12-25 that every existing feature must work. The coordinator scheduled this repair on 2026-12-25 under that plan: a sign-in to an MCP server stops answering the Agent when its token ends."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The approved plan keeps every existing feature working. The coordinator decided under it that the Host renews the token of a sign-in; the owner has not reviewed that decision separately."
+
+[change.contract]
+version = 1
+approved_base = "285a7a3490342e66647db16c2c750dd502fa28af" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Agent's call to a server that a person signed in to answers after the token ended, without a person's action."
+acceptance = ["The Host refreshes when the server answers 401 and shortly before the stated end of the token, one refresh at a time for each server.", "A call is sent a second time only after a 401, and at most once.", "Streamable HTTP and SSE sessions both keep working."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A sign-in that cannot be renewed says so."
+acceptance = ["A refused refresh token ends the sign-in, and the Agent's error names the place to sign in again; signing in again works.", "An authorization server that does not answer leaves the sign-in in place."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Who may use the token does not change."
+acceptance = ["A Context that disabled or replaced the secret does not receive the renewed token.", "No token is in a log, a stored message or a model request."]
+
+[change.contract.autonomy]
+allowed = ["Add the tests that prove the renewal"]
+requires_confirmation = ["A new kind of authority over secrets or servers"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Let the transport of a signed-in server ask the Host for a newer token, and refresh once for all callers that hold the old one."
