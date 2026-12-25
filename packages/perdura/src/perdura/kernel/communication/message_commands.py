@@ -22,7 +22,6 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -41,12 +40,10 @@ class PostCommunicationMessage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     message: PostedCommunicationMessage
     delivery_targets: tuple[DirectDeliveryTarget, ...] = ()
-    caused_by: MessageId | None = None
     # The activation of an IM account this Message greets the person for.
     greets_for: GreetedActivation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    receiving_run_id: RunId | None = None
     expected_members: tuple[EndpointId, ...] | None = None
 
 
@@ -64,9 +61,7 @@ def new_post(
     code_run_id: str | None = None,
     request_flags: RequestFlags | None = None,
     delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
-    caused_by: MessageId | None = None,
     greets_for: GreetedActivation | None = None,
-    receiving_run_id: RunId | None = None,
     expected_members: tuple[EndpointId, ...] | None = None,
 ) -> PostCommunicationMessage:
     """What posts one Message; a caller states what differs from a plain text."""
@@ -90,18 +85,18 @@ def new_post(
             request_flags=request_flags,
         ),
         delivery_targets=delivery_targets,
-        caused_by=caused_by,
         greets_for=greets_for,
-        receiving_run_id=receiving_run_id,
         expected_members=expected_members,
     )
 
 
 def post_content(data: PostCommunicationMessage) -> JsonObject:
     """A post as Command receipts were fingerprinted: the Message's fields beside
-    those of its commit."""
+    those of its commit, two of which no post states any more."""
 
     return {
+        "caused_by": None,
+        "receiving_run_id": None,
         **data.message.model_dump(mode="json"),
         **data.model_dump(mode="json", exclude={"message"}),
     }

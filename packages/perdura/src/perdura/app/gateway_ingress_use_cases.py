@@ -152,7 +152,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -680,7 +679,6 @@ class CommunicationIngressService:
                 envelope,
                 context_id=context_id,
                 channel_id=channel_id,
-                receiving_run_id=None,
                 pending_operation=admitted.pending_operation,
                 submit=(
                     self._runtime.submit
@@ -767,7 +765,6 @@ class CommunicationIngressService:
         *,
         context_id: ContextId,
         channel_id: ChannelId,
-        receiving_run_id: RunId | None = None,
     ) -> CommunicationIngressResult:
         """Commit one envelope whose destination the caller already resolved.
 
@@ -798,7 +795,6 @@ class CommunicationIngressService:
             envelope,
             context_id=context_id,
             channel_id=channel_id,
-            receiving_run_id=receiving_run_id,
         )
 
     async def _ensure_correspondent(
@@ -947,7 +943,6 @@ class CommunicationIngressService:
         *,
         context_id: ContextId,
         channel_id: ChannelId,
-        receiving_run_id: RunId | None = None,
         pending_operation: OperationId | None = None,
     ) -> CommunicationIngressResult:
         workspaces = self._workspaces
@@ -956,7 +951,6 @@ class CommunicationIngressService:
                 envelope,
                 context_id=context_id,
                 channel_id=channel_id,
-                receiving_run_id=receiving_run_id,
                 pending_operation=pending_operation,
                 submit=self._runtime.submit,
             )
@@ -968,7 +962,6 @@ class CommunicationIngressService:
                 envelope,
                 context_id=context_id,
                 channel_id=channel_id,
-                receiving_run_id=receiving_run_id,
                 pending_operation=pending_operation,
                 submit=workspaces.submit_held,
             )
@@ -989,7 +982,6 @@ class CommunicationIngressService:
         *,
         context_id: ContextId,
         channel_id: ChannelId,
-        receiving_run_id: RunId | None,
         pending_operation: OperationId | None,
         submit: _Submit,
     ) -> CommunicationIngressResult:
@@ -1122,7 +1114,6 @@ class CommunicationIngressService:
                     reply_to=reply_to,
                     attachments=attachments,
                     addressing=addressing,
-                    receiving_run_id=receiving_run_id,
                 ),
             )
         planned: tuple = ()

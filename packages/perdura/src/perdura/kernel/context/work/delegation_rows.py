@@ -176,10 +176,10 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
             says=data.task,
             at=data.occurred_at,
             attachments=data.attachments,
-            caused_by=data.created_message_id,
             request_flags=data.request_flags,
         ),
         sends=False,
+        caused_by=data.created_message_id,
     )
 
 

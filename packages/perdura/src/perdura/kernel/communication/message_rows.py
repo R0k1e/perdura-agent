@@ -102,7 +102,11 @@ def response_to(
 
 
 def write_post(
-    tx: ContextTransaction, data: PostCommunicationMessage, *, sends: bool = True
+    tx: ContextTransaction,
+    data: PostCommunicationMessage,
+    *,
+    sends: bool = True,
+    caused_by: MessageId | None = None,
 ) -> None:
     """Post one Message, and do in this transaction what its arrival causes.
 
@@ -115,7 +119,7 @@ def write_post(
         sorted(member.endpoint_id for member in members)
     ):
         raise ValueError("Prepared Channel membership changed before message commit")
-    _write_message(tx, message, members, caused_by=data.caused_by)
+    _write_message(tx, message, members, caused_by=caused_by)
     for attachment in message.attachments:
         if tx.get(RESOURCE, str(attachment.resource_id)) is None:
             raise ResourceNotRegistered(
@@ -283,8 +287,6 @@ def require_post_source(tx: ContextTransaction, data: PostCommunicationMessage) 
         or context.opened_message_id is None
     ):
         raise ContextCommandRefused("Context does not admit new communication")
-    if data.receiving_run_id is not None:
-        raise ValueError(f"Run is absent: {data.receiving_run_id}")
     sender = endpoint_row(tx, data.message.sender_endpoint_id).endpoint.descriptor
     origin, content = data.message.origin, data.message.content
     if origin is not None:

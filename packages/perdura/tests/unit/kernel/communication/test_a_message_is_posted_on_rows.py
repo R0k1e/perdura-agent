@@ -102,11 +102,6 @@ async def test_a_persons_message_is_an_input_and_the_agents_own_is_not(
             ContextCommandRefused,
             "Prepared Channel membership changed",
         ),
-        (
-            post("old", receiving_run_id="run-1"),
-            ContextCommandRefused,
-            "Run is absent",
-        ),
     ):
         await refuse(
             store, MESSAGE_COMMANDS, POST_MESSAGE, data, error=error, match=match
@@ -239,10 +234,14 @@ async def test_an_imported_transcript_asks_nobody_to_act(tmp_path) -> None:
 
 
 def _released_form(data: BaseModel) -> dict[str, JsonValue]:
-    """The Command as v0.1.4 dumped it: a post stated its Message's own fields."""
+    """The Command as v0.1.4 dumped it: a post stated its Message's own fields.
+
+    It also stated a cause and a receiving Run, and both were always empty.
+    """
 
     dumped = data.model_dump(mode="json")
-    return {**dumped.pop("message", {}), **dumped}
+    empty: dict[str, JsonValue] = {"caused_by": None, "receiving_run_id": None}
+    return {**empty, **dumped.pop("message", {}), **dumped}
 
 
 def test_a_stored_retry_still_names_the_same_command() -> None:
