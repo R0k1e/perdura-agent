@@ -73,6 +73,7 @@ from perdura.infra.runtime.sandbox.syscall_refusal import (
     operation_named_in,
 )
 from perdura.infra.runtime.sandbox.workdir_traversal import (
+    WorkdirSnapshot,
     walk_workdir,
     workdir_snapshot_delta,
 )
@@ -793,6 +794,19 @@ def _encode_value(value: object) -> bytes:
     return encoded
 
 
+async def _walk_workdir_shielded(root: str) -> WorkdirSnapshot:
+    """Finish the closing walk even if a late cancellation reaches this task."""
+
+    walk_task: asyncio.Task[WorkdirSnapshot] = asyncio.create_task(
+        asyncio.to_thread(walk_workdir, root)
+    )
+    while True:
+        try:
+            return await asyncio.shield(walk_task)
+        except asyncio.CancelledError:
+            continue
+
+
 async def _run(
     host: CodeRunHost,
     run: CodeRunTask,
@@ -818,10 +832,11 @@ async def _run(
         for other_token, other_scope in tuple(_SCOPES.items())
         if other_token != run.token
     }
-    workdir_before = await asyncio.to_thread(walk_workdir, workdir_root)
-    ctx.in_agent_exec = True
+    workdir_before: WorkdirSnapshot | None = None
     try:
         try:
+            workdir_before = await asyncio.to_thread(walk_workdir, workdir_root)
+            ctx.in_agent_exec = True
             # The configured MCP servers connect as calls of this CodeRun. One
             # that does not is named in the output; the code can try again.
             for public_name, server in run.connect_mcp.items():
@@ -892,57 +907,58 @@ async def _run(
         scope = CURRENT_SUBMISSION_SCOPE.get()
         report["namespace_reads"] = sorted(scope.namespace_reads) if scope else []
         ctx.in_agent_exec = False
+        host.runs.pop(run.token, None)
+        _SCOPES.pop(run.token, None)
     try:
         bind_submitted_handles(ns)
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
         own_writes = ctx.all_resolved_step_file_writes()
-        for other_token, other_run in tuple(host.runs.items()):
-            if other_token == run.token:
-                continue
+        for other_run in tuple(host.runs.values()):
             start_index = other_run.other_start_write_counts.get(run.token, 0)
             for entry in own_writes[start_index:]:
                 other_run.sibling_captured_paths.add(entry.path)
-        workdir_after = await asyncio.to_thread(walk_workdir, workdir_root)
-        sibling_paths = set(run.sibling_captured_paths)
-        for other_token, other_scope in tuple(_SCOPES.items()):
-            if other_token == run.token:
-                continue
-            start_index = run.other_start_write_counts.get(other_token, 0)
-            sibling_paths.update(other_scope.captured_write_paths_since(start_index))
-        raw_delta = workdir_snapshot_delta(
-            root=workdir_root,
-            previous=workdir_before,
-            current=workdir_after,
-        )
-        own_relative = {
-            rel
-            for entry in own_writes
-            if (rel := workdir_relative_path(workdir_root, entry.path)) is not None
-        }
-        excluded_relative = {
-            rel
-            for path in sibling_paths
-            if (rel := workdir_relative_path(workdir_root, path)) is not None
-        } - own_relative
-        workdir_delta = (
-            WorkdirSnapshotDelta(
-                root=raw_delta.root,
-                available=raw_delta.available,
-                truncated=raw_delta.truncated,
-                changes=tuple(
-                    change
-                    for change in raw_delta.changes
-                    if change.relative_path not in excluded_relative
-                ),
+        if workdir_before is not None:
+            workdir_after = await _walk_workdir_shielded(workdir_root)
+            sibling_paths = set(run.sibling_captured_paths)
+            for other_token, other_scope in tuple(_SCOPES.items()):
+                start_index = run.other_start_write_counts.get(other_token, 0)
+                sibling_paths.update(
+                    other_scope.captured_write_paths_since(start_index)
+                )
+            raw_delta = workdir_snapshot_delta(
+                root=workdir_root,
+                previous=workdir_before,
+                current=workdir_after,
             )
-            if excluded_relative
-            else raw_delta
-        )
-        changes = build_workspace_changes(own_writes, workdir_delta)
-        report["workspace_changes"] = (
-            None if changes is None else changes.model_dump(mode="json")
-        )
+            own_relative = {
+                rel
+                for entry in own_writes
+                if (rel := workdir_relative_path(workdir_root, entry.path)) is not None
+            }
+            excluded_relative = {
+                rel
+                for path in sibling_paths
+                if (rel := workdir_relative_path(workdir_root, path)) is not None
+            } - own_relative
+            workdir_delta = (
+                WorkdirSnapshotDelta(
+                    root=raw_delta.root,
+                    available=raw_delta.available,
+                    truncated=raw_delta.truncated,
+                    changes=tuple(
+                        change
+                        for change in raw_delta.changes
+                        if change.relative_path not in excluded_relative
+                    ),
+                )
+                if excluded_relative
+                else raw_delta
+            )
+            changes = build_workspace_changes(own_writes, workdir_delta)
+            report["workspace_changes"] = (
+                None if changes is None else changes.model_dump(mode="json")
+            )
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")
@@ -950,9 +966,6 @@ async def _run(
     except Exception as error:
         logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
         report["file_writes"] = []
-    finally:
-        host.runs.pop(run.token, None)
-        _SCOPES.pop(run.token, None)
     if run.context is not None:
         try:
             report["context_edit"] = run.context.edit()

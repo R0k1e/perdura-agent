@@ -21,7 +21,11 @@ from perdura.abi.execution.file_write_capture import (
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
 from perdura.infra.runtime.sandbox import code_run_flow, workdir_traversal
-from perdura.infra.runtime.sandbox.code_run_flow import CodeRunHost, start_code_run
+from perdura.infra.runtime.sandbox.code_run_flow import (
+    CodeRunHost,
+    cancel_code_run,
+    start_code_run,
+)
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
 from perdura.infra.runtime.sandbox.workdir_traversal import (
@@ -725,3 +729,116 @@ def test_rendered_workspace_changes_drops_samples_and_stays_within_1000_chars(
     assert f"created.md added {len(sample_body)}B" in rendered
     assert "sub/ directory" in rendered
     assert len(rendered) <= WORKSPACE_CHANGES_CHAR_CAP
+
+
+@pytest.mark.anyio
+async def test_cancel_during_first_walk_settles_as_ordinary_cancelled_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_first_walk = threading.Event()
+    release_first_walk = threading.Event()
+    real_walk = workdir_traversal.walk_workdir
+    calls = 0
+
+    def blocking_first_walk(root: str) -> workdir_traversal.WorkdirSnapshot:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            in_first_walk.set()
+            release_first_walk.wait(timeout=5.0)
+        return real_walk(root)
+
+    monkeypatch.setattr(code_run_flow, "walk_workdir", blocking_first_walk)
+
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        ran: list[str] = []
+        ns["ran"] = ran
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_cancel_first",
+            code='ran.append("executed")\n"done"\n',
+        )
+        assert await asyncio.to_thread(in_first_walk.wait, 5.0)
+        cancel_code_run(
+            {"submission_token": "r_cancel_first"},
+            ctx,
+            ns,
+            asyncio.get_running_loop(),
+        )
+        release_first_walk.set()
+        report = await writer.wait_for("r_cancel_first")
+
+    assert report["exit"] == "cancelled"
+    assert report["detail"] == "The CodeRun was cancelled"
+    assert "namespace_reads" in report
+    assert ran == []
+
+
+@pytest.mark.anyio
+async def test_cancel_during_closing_walk_preserves_succeeded_value_and_file_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_closing_walk = threading.Event()
+    release_closing_walk = threading.Event()
+    real_walk = workdir_traversal.walk_workdir
+    calls = 0
+
+    def blocking_closing_walk(root: str) -> workdir_traversal.WorkdirSnapshot:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            in_closing_walk.set()
+            release_closing_walk.wait(timeout=5.0)
+        return real_walk(root)
+
+    monkeypatch.setattr(code_run_flow, "walk_workdir", blocking_closing_walk)
+
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+
+        def captured_write(name: str, text: str) -> None:
+            target = workspace / name
+            target.write_text(text, encoding="utf-8")
+            ctx.record_completed_write(
+                op_name="open_write",
+                path=os.path.realpath(str(target)),
+                before_status=WriteContentCaptureStatus.ABSENT,
+                before_text=None,
+                before_sha256=None,
+                after_status=WriteContentCaptureStatus.CAPTURED,
+                after_text=text,
+                after_sha256=f"sha-{name}",
+            )
+
+        ns["captured_write"] = captured_write
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_cancel_close",
+            code='captured_write("result.txt", "saved\\n")\n"finished-value"\n',
+        )
+        assert await asyncio.to_thread(in_closing_walk.wait, 5.0)
+        cancel_code_run(
+            {"submission_token": "r_cancel_close"},
+            ctx,
+            ns,
+            asyncio.get_running_loop(),
+        )
+        # Also deliver a direct task cancellation to verify the closing walk is shielded.
+        for task in asyncio.all_tasks():
+            if task.get_name() == "code-run:r_cancel_close":
+                task.cancel()
+        release_closing_walk.set()
+        report = await writer.wait_for("r_cancel_close")
+
+    assert report["exit"] == "succeeded"
+    assert report["value_excerpt"] == "'finished-value'"
+    file_writes = report["file_writes"]
+    assert isinstance(file_writes, list) and len(file_writes) == 1
+    assert str(file_writes[0]["path"]).endswith("result.txt")
+    assert "namespace_reads" in report
+    changes = report["workspace_changes"]
+    assert isinstance(changes, dict)
+    assert [entry["path"] for entry in changes["entries"]] == ["result.txt"]
