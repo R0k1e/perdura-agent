@@ -48,8 +48,10 @@ One unmeasured call leaves the full cost unknown. `measured_cost` states what
 the measured calls cost beside it, and `unmeasured_call_count` how many calls it
 leaves out. It is absent only when no call was measured or a measured one has no
 price.
-A web search through a model API and the setup model test call a model outside
-any Inference. No usage output counts them.
+A model test, from setup, the health check or the command line, calls a model
+outside any Context. Usage of the Instance counts its calls and states them
+apart as `outside_contexts`; receipts and the usage of one Context do not. A web
+search through a model API also calls a model, and no usage output counts it.
 Turn records written by build 0.1.4 or earlier have no reason code; their
 failed calls show an unknown reason. One computation, in `perdura.kernel.execution.usage`,
 serves receipts, the usage view, `usage.jsonl`, `observe` and the export.
@@ -204,7 +206,9 @@ changes the runtime.
   absolute bucket per Context and hour (model calls, tokens, cost), computed
   from the committed Inference turns of the open Contexts. The running Host
   writes changed buckets every 60 seconds and at stop; a later line replaces an
-  earlier one. Each file holds at most twenty buckets per
+  earlier one. A line with `at` and `calls` holds the calls of one model test at
+  the price in force; such lines add up, and compaction keeps them, so a command
+  can append one beside a running Host. Each file holds at most twenty buckets per
   `retention_max_diagnostics` unit; a full active file compacts both into the
   newest distinct buckets. A line with `failed_calls` counts every provider call.
   A line without it was written by build 0.1.4 or earlier: it counts one call per

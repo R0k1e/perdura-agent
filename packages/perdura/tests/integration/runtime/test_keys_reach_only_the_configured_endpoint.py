@@ -636,6 +636,7 @@ async def test_a_proxy_from_the_environment_carries_the_request(
 
 def _tester() -> ProviderSmokeTester:
     return ProviderSmokeTester(
+        record_calls=lambda _made: None,
         plugin_registry=PluginRegistry(
             provider_registry=build_test_provider_registry()
         ),

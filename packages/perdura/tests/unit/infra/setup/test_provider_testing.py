@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
 
 import anyio
@@ -9,7 +9,9 @@ import httpx
 import pytest
 from helpers.held_loop_clock import HeldLoopClock, held_loop_clock
 from helpers.network_egress import configured_transport_egress
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.json import JsonValue
+from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.ownership import INSTANCE_CONTRIBUTION_OWNER
 from perdura.abi.plugin.provider import (
     ILLMService,
@@ -41,10 +43,26 @@ from perdura.contracts.dashboard.setup import (
     ProviderTestResponse,
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
+from perdura.infra.telemetry.usage_file import OutsideCalls
 from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 from perdura.kernel.execution.profile_config import ModelConfig, RetryConfig
 from perdura.plugins.builtin.openai_codex_provider.service import build_codex_service
 from returns.result import Failure, Result, Success
+
+
+class _SilentProvider(ILLMService):
+    """Takes a request and never answers it."""
+
+    def __init__(self) -> None:
+        self.asked = anyio.Event()
+
+    async def complete(
+        self, messages: Sequence[LLMMessage], **kwargs: object
+    ) -> Result[ModelCompletion, ProviderError]:
+        del messages, kwargs
+        self.asked.set()
+        await anyio.sleep_forever()
+        raise AssertionError("unreachable")
 
 
 class _StaticProvider(ILLMService):
@@ -74,6 +92,8 @@ def _tester(
     login_hint: str = "",
     default_base_url: str | None = None,
     custom_base_url: bool = False,
+    service: ILLMService | None = None,
+    record_calls: Callable[[OutsideCalls], None] = lambda _made: None,
 ) -> tuple[ProviderSmokeTester, dict[str, ProviderModelConfig], list[float]]:
     provider_registry = ProviderRegistry()
     observed_models: dict[str, ProviderModelConfig] = {}
@@ -84,7 +104,7 @@ def _tester(
         model_name: str,
     ) -> ILLMService:
         observed_models[model_name] = config.models[model_name]
-        return _StaticProvider(result, observed_idle_timeouts)
+        return service or _StaticProvider(result, observed_idle_timeouts)
 
     provider_registry.register(
         ProviderSpec(
@@ -105,6 +125,7 @@ def _tester(
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
     tester = ProviderSmokeTester(
+        record_calls=record_calls,
         plugin_registry=PluginRegistry(provider_registry=provider_registry),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
@@ -152,6 +173,7 @@ def _codex_tester(transport: httpx.AsyncBaseTransport) -> ProviderSmokeTester:
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
     return ProviderSmokeTester(
+        record_calls=lambda _made: None,
         plugin_registry=PluginRegistry(provider_registry=provider_registry),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
@@ -627,3 +649,37 @@ async def test_credential_in_the_provider_answer_or_url_is_masked() -> None:
     failure = response.model_failure
     assert failure is not None
     assert key not in failure.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_a_model_test_left_before_its_answer_counts_one_unmeasured_call() -> None:
+    made: list[OutsideCalls] = []
+    silent = _SilentProvider()
+    tester, _, _ = _tester(
+        Success(
+            ModelCompletion(content="", usage=UsageMetrics(), finish_reason="stop")
+        ),
+        service=silent,
+        record_calls=made.append,
+    )
+    request = ProviderTestRequest(
+        model_entry=ModelEntryPatch(
+            model_id="tested",
+            model_name="tested",
+            protocol="test-provider",
+            api_key="test-key",  # pragma: allowlist secret
+        )
+    )
+    async with anyio.create_task_group() as leaving:
+        leaving.start_soon(tester.test_provider, request)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await silent.asked.wait()
+        leaving.cancel_scope.cancel()
+
+    (one,) = made
+    (call,) = one.calls
+    assert (call.usage, call.failed, call.reason) == (
+        None,
+        True,
+        InterruptedCallReason.INTERRUPTED,
+    )

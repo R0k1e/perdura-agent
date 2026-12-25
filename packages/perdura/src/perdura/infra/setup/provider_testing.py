@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from time import time
 
 import httpx
+from anyio import CancelScope, to_thread
+from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.provider import (
     ILLMService,
@@ -31,6 +34,7 @@ from perdura.contracts.dashboard.setup import (
     ProviderTestRequest,
     ProviderTestResponse,
 )
+from perdura.infra.runtime.config.model_price import with_listed_price
 from perdura.infra.runtime.inference.registry import (
     LLMRegistry,
     project_provider_model_metadata,
@@ -41,7 +45,9 @@ from perdura.infra.setup.constants import (
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_MAX_OUTPUT_TOKENS,
 )
+from perdura.infra.telemetry.usage_file import OutsideCalls
 from perdura.kernel.execution.profile_config import ModelConfig
+from perdura.kernel.execution.usage import ModelCall, price_recorded_usage
 from perdura.kernel.operation.deadline import create_local_deadline
 from returns.result import Result, Success
 
@@ -53,10 +59,12 @@ class ProviderSmokeTester:
         plugin_registry: PluginRegistry,
         inference_config_reader: Callable[[], ExperimentConfig],
         read_secret_values: Callable[[], dict[str, str]],
+        record_calls: Callable[[OutsideCalls], None],
     ) -> None:
         self._plugin_registry = plugin_registry
         self._inference_config_reader = inference_config_reader
         self._read_secret_values = read_secret_values
+        self._record_calls = record_calls
 
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         model_entry = request.model_entry
@@ -225,9 +233,10 @@ class ProviderSmokeTester:
                 error_code=ProviderErrorCode.INVALID_CONFIGURATION,
                 credential_mode=capability.credential_mode,
             )
-        result = await _connection_test_call(
+        result = await self._connection_test_call(
             llm_service,
             model_id,
+            model_config,
             stream_idle_timeout_seconds=configured.retry.stream_idle_timeout_seconds,
         )
         if isinstance(result, Success):
@@ -298,9 +307,10 @@ class ProviderSmokeTester:
                 error_code=ProviderErrorCode.INVALID_CONFIGURATION,
                 credential_mode=provider_capability.credential_mode,
             )
-        result = await _connection_test_call(
+        result = await self._connection_test_call(
             llm_service,
             str(model_entry.model_id),
+            model_config,
             stream_idle_timeout_seconds=configured.retry.stream_idle_timeout_seconds,
         )
         # `returns.Result` widens the captured value to the base class's
@@ -343,6 +353,75 @@ class ProviderSmokeTester:
             ),
         )
 
+    async def _connection_test_call(
+        self,
+        llm_service: ILLMService,
+        model_id: str,
+        model_config: ModelConfig,
+        *,
+        stream_idle_timeout_seconds: float,
+    ) -> Result[ModelCompletion, ProviderError]:
+        """A native Inference's request, bounded by the stream idle limit.
+
+        The idle guardrail bounds the wait for the first streamed chunk and every
+        gap after it; the backstop only ends a request that never settles. The
+        calls it made are recorded, also when the person leaves before the answer.
+        """
+
+        calls = (
+            ModelCall(
+                model_id=model_id,
+                failed=True,
+                reason=InterruptedCallReason.INTERRUPTED,
+            ),
+        )
+        try:
+            result = await llm_service.complete(
+                [
+                    {
+                        "role": MessageRole.SYSTEM,
+                        "content": SETUP_PROVIDER_TEST_INSTRUCTIONS,
+                    },
+                    {"role": MessageRole.USER, "content": "hi"},
+                ],
+                deadline=create_local_deadline(SETUP_PROVIDER_TEST_BACKSTOP_SECONDS),
+                stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                request_kwargs={**code_tool_request_kwargs()},
+                model_name=model_id,
+            )
+            calls = _calls_made(model_id, result)
+            return result
+        finally:
+            with CancelScope(shield=True):
+                await to_thread.run_sync(self._record, model_config, calls)
+
+    def _record(self, model_config: ModelConfig, calls: tuple[ModelCall, ...]) -> None:
+        """Record the calls at the tested entry's price, which may never be saved."""
+
+        if not calls:
+            return
+        model = with_listed_price(
+            project_provider_model_metadata(model_config),
+            self._plugin_registry.resolve_provider_capability,
+        )
+        self._record_calls(
+            OutsideCalls(
+                at=time(),
+                calls=tuple(
+                    call
+                    if call.usage is None
+                    else call.model_copy(
+                        update={
+                            "usage": price_recorded_usage(
+                                call.usage, call.model_id, lambda _model: model
+                            )
+                        }
+                    )
+                    for call in calls
+                ),
+            )
+        )
+
 
 def _connection_test_config(
     configured: ExperimentConfig, model_id: str, model_config: ModelConfig
@@ -370,30 +449,23 @@ def _connection_test_config(
     )
 
 
-async def _connection_test_call(
-    llm_service: ILLMService,
-    model_id: str,
-    *,
-    stream_idle_timeout_seconds: float,
-) -> Result[ModelCompletion, ProviderError]:
-    """A native Inference's request, bounded by the stream idle limit.
-
-    The idle guardrail bounds the wait for the first streamed chunk and every
-    gap after it; the backstop only ends a request that never settles.
-    """
-
-    return await llm_service.complete(
-        [
-            {
-                "role": MessageRole.SYSTEM,
-                "content": SETUP_PROVIDER_TEST_INSTRUCTIONS,
-            },
-            {"role": MessageRole.USER, "content": "hi"},
-        ],
-        deadline=create_local_deadline(SETUP_PROVIDER_TEST_BACKSTOP_SECONDS),
-        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-        request_kwargs={**code_tool_request_kwargs()},
-        model_name=model_id,
+def _calls_made(
+    model_id: str, result: Result[ModelCompletion, ProviderError]
+) -> tuple[ModelCall, ...]:
+    answered = isinstance(result, Success)
+    failed = result.unwrap().prior_attempts if answered else result.failure().calls()
+    return (
+        *(
+            ModelCall(
+                model_id=model_id, usage=item.usage, failed=True, reason=item.code
+            )
+            for item in failed
+        ),
+        *(
+            (ModelCall(model_id=model_id, usage=result.unwrap().usage),)
+            if answered
+            else ()
+        ),
     )
 
 

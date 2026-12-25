@@ -417,6 +417,7 @@ async def _connection_test(
         scope=INSTANCE_CONTRIBUTION_OWNER,
     )
     tester = ProviderSmokeTester(
+        record_calls=lambda _made: None,
         plugin_registry=PluginRegistry(provider_registry=registry),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,

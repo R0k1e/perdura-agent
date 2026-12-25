@@ -27,7 +27,12 @@ from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import TURN
-from perdura.kernel.execution.usage import ModelPrices, UsageTally, turn_calls
+from perdura.kernel.execution.usage import (
+    ModelCall,
+    ModelPrices,
+    UsageTally,
+    turn_calls,
+)
 from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -74,12 +79,11 @@ def active_line_count(path: Path) -> int:
     return content.count(b"\n")
 
 
-class UsageBucket(BaseModel):
+class UsageSums(BaseModel):
+    """What some calls spent, as an hour of the file states it."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    context_id: ContextId
-    # The epoch second the hour starts.
-    hour: int
     model_calls: int = 0
     unmeasured_calls: int | None = None
     # Calls that gave their request no answer; the sums here include them.
@@ -97,16 +101,36 @@ class UsageBucket(BaseModel):
     def measured_cost(self) -> MeasuredCostView:
         """The cost without unmeasured calls, when every other call has one."""
 
-        if self.unpriced_calls > (self.unmeasured_calls or 0):
+        if self.model_calls <= (self.unmeasured_calls or 0) or self.unpriced_calls > (
+            self.unmeasured_calls or 0
+        ):
             return MeasuredCostView()
         return MeasuredCostView(
             total_cost=self.priced_cost,
             cost_basis=CostBasis.ESTIMATED if self.estimated else CostBasis.PRICE_TABLE,
         )
 
+
+class UsageBucket(UsageSums):
+    context_id: ContextId
+    # The epoch second the hour starts.
+    hour: int
+
     @property
     def key(self) -> BucketKey:
         return (self.context_id, self.hour)
+
+
+class OutsideCalls(BaseModel):
+    """The calls one model test made: no Context recorded them.
+
+    Each line adds its calls, so a command beside a running Host can append one.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    at: float
+    calls: tuple[ModelCall, ...]
 
 
 def hour_of(at: float) -> int:
@@ -150,21 +174,13 @@ def _gained_turns(
     return GainedTurns(tuple(found), gained[-1][0])
 
 
-def _bucket(
-    context_id: ContextId,
-    hour: int,
-    turns: Iterable[InferenceTurnRecord],
-    prices: ModelPrices,
-) -> UsageBucket:
+def usage_sums(calls: Iterable[ModelCall], prices: ModelPrices) -> UsageSums:
     tally = UsageTally()
-    for turn in turns:
-        tally.add_calls(turn_calls(turn))
+    tally.add_calls(calls)
     spend = tally.spend(prices)
     usage = spend.usage
     priced = tally.priced(prices)
-    return UsageBucket(
-        context_id=context_id,
-        hour=hour,
+    return UsageSums(
         model_calls=spend.model_calls,
         unmeasured_calls=spend.unmeasured_calls,
         failed_calls=spend.failed,
@@ -178,6 +194,26 @@ def _bucket(
         ),
         estimated=any(part.cost_basis is CostBasis.ESTIMATED for _, part in priced),
     )
+
+
+def append_outside_calls(path: Path, made: OutsideCalls) -> None:
+    """Add one line; a failed write is logged and never fails the test."""
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(made.model_dump_json() + "\n")
+    except OSError as error:
+        logger.error("Calls of a model test were not written: {}", error)
+
+
+def read_outside_calls(path: Path) -> tuple[OutsideCalls, ...]:
+    made: list[OutsideCalls] = []
+    for line in read_lines(path):
+        try:
+            made.append(OutsideCalls.model_validate_json(line))
+        except ValidationError:
+            continue  # A bucket, or a torn line.
+    return tuple(made)
 
 
 def read_usage_buckets(path: Path) -> dict[BucketKey, UsageBucket]:
@@ -247,7 +283,16 @@ class UsageLedger:
                 return
             written = self._load()
             for hour, turns in by_hour.items():
-                bucket = _bucket(context_id, hour, turns, prices)
+                bucket = UsageBucket(
+                    context_id=context_id,
+                    hour=hour,
+                    **dict(
+                        usage_sums(
+                            (call for turn in turns for call in turn_calls(turn)),
+                            prices,
+                        )
+                    ),
+                )
                 if written.get(bucket.key) == bucket:
                     self._pending.pop(bucket.key, None)
                 else:
@@ -292,7 +337,10 @@ class UsageLedger:
         kept = sorted(written.values(), key=lambda bucket: bucket.hour)[-self._max :]
         staged = self._path.with_name(f"{self._path.name}.tmp")
         staged.write_text(
-            "".join(bucket.model_dump_json() + "\n" for bucket in kept),
+            "".join(
+                line.model_dump_json() + "\n"
+                for line in (*kept, *read_outside_calls(self._path))
+            ),
             encoding="utf-8",
         )
         os.replace(staged, rotated_path(self._path))
@@ -307,12 +355,17 @@ __all__ = [
     "USAGE_FILE_NAME",
     "BucketKey",
     "GainedTurns",
+    "OutsideCalls",
     "UsageBucket",
     "UsageLedger",
+    "UsageSums",
     "active_line_count",
+    "append_outside_calls",
     "hour_of",
     "read_lines",
+    "read_outside_calls",
     "read_usage_buckets",
     "resolve_usage_file_path",
     "rotated_path",
+    "usage_sums",
 ]

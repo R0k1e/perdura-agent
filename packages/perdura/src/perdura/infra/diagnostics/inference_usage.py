@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Protocol, TypedDict
 
@@ -22,10 +22,12 @@ from perdura.abi.observability import (
 )
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.temporal import render_iso_timestamp
+from perdura.infra.telemetry.usage_file import OutsideCalls
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.execution.usage import (
     JobSpend,
+    ModelCall,
     ModelPrices,
     UsageTally,
 )
@@ -53,6 +55,7 @@ async def build_usage_view(
     resolve_model_identity: ModelIdentityResolver,
     *,
     prices: ModelPrices | None = None,
+    outside: Iterable[OutsideCalls] = (),
     context_id: ContextId | None = None,
     inference_id: InferenceAddress | None = None,
 ) -> UsageView:
@@ -70,21 +73,27 @@ async def build_usage_view(
         index: UsageTally()
         for index in range(latest - _HISTORY_BUCKETS + 1, latest + 1)
     }
+
+    def count(at: float, calls: tuple[ModelCall, ...]) -> None:
+        total.add_calls(calls)
+        for call in calls:
+            identity = (
+                ("", "")
+                if call.model_id is None
+                else resolve_model_identity(call.model_id)
+            )
+            by_model[identity].add_calls((call,))
+        bucket = history.get(int(at // _HISTORY_BUCKET_SECONDS))
+        if bucket is not None:
+            bucket.add_calls(calls)
+
     for owner in (context_id,) if context_id is not None else runtime.context_ids():
         for request in await runtime.read(
             owner, partial(recorded_requests, inference_id=inference_id)
         ):
-            total.add_calls(request.calls)
-            for call in request.calls:
-                identity = (
-                    ("", "")
-                    if call.model_id is None
-                    else resolve_model_identity(call.model_id)
-                )
-                by_model[identity].add_calls((call,))
-            bucket = history.get(int(request.completed_at // _HISTORY_BUCKET_SECONDS))
-            if bucket is not None:
-                bucket.add_calls(request.calls)
+            count(request.completed_at, request.calls)
+    for made in outside:
+        count(made.at, made.calls)
     spend = total.spend(prices)
     rows = [
         UsageModelRowView(

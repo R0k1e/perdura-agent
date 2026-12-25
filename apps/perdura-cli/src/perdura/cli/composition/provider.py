@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING
 
 from perdura.app.config.derive import (
@@ -51,6 +52,10 @@ from perdura.infra.runtime.builtin_plugin_registry import (
 )
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
+from perdura.infra.telemetry.usage_file import (
+    append_outside_calls,
+    resolve_usage_file_path,
+)
 from perdura.plugins.builtin.claude_code_provider.metadata import (
     METADATA as CLAUDE_CODE_METADATA,
 )
@@ -122,6 +127,9 @@ def build_cli_provider_dependencies(
                 settings=settings,
             ),
             read_secret_values=config_service.read_secret_values,
+            record_calls=partial(
+                append_outside_calls, resolve_usage_file_path(paths.instance_dir)
+            ),
         )
 
         async def test_default_model() -> ProviderTestResponse:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Protocol
 
 from anyio import to_thread
@@ -36,6 +37,7 @@ from perdura.infra.runtime.config.model_price import read_configured_model_price
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
+from perdura.infra.telemetry.usage_file import OutsideCalls, read_outside_calls
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
@@ -60,6 +62,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
     span_reader: SpanFileReader | None
     runtime_diagnostic_store: RuntimeDiagnosticFileReader
     store_usage: StoreUsageReader
+    usage_path: Path
     startup: StartupTrace
     host_runtime_id: str
     context_opened_at: ContextOpenedAt
@@ -110,6 +113,9 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             self.resolve_capability,
         )
 
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+        return await to_thread.run_sync(read_outside_calls, self.usage_path)
+
     async def usage(
         self,
         *,
@@ -120,6 +126,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             self.runtime,
             self.model_identity,
             prices=await self.model_prices(),
+            outside=() if context_id is not None else await self.outside_calls(),
             context_id=context_id,
             inference_id=inference_id,
         )

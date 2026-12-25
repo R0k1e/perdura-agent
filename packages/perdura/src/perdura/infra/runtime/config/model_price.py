@@ -32,19 +32,27 @@ def read_configured_model_prices(
             and capability.credential_mode is ProviderCredentialMode.LOCAL_SUBSCRIPTION
         ):
             subscriptions.add(model_id)
-        if model.input_price_per_1m > 0 or model.output_price_per_1m > 0:
-            continue
-        price = read_model_price(
-            model.provider, model.model_name, resolve_capability=resolve_capability
-        )
-        if price is not None:
-            models[model_id] = model.model_copy(
-                update={
-                    "input_price_per_1m": price.input_per_1m,
-                    "output_price_per_1m": price.output_per_1m,
-                }
-            )
+        models[model_id] = with_listed_price(model, resolve_capability)
     return ModelPrices(models, frozenset(subscriptions))
+
+
+def with_listed_price(
+    model: ProviderModelMetadata, resolve_capability: ProviderCapabilityResolver
+) -> ProviderModelMetadata:
+    """The model with the listed price when its settings carry none."""
+    if model.input_price_per_1m > 0 or model.output_price_per_1m > 0:
+        return model
+    price = read_model_price(
+        model.provider, model.model_name, resolve_capability=resolve_capability
+    )
+    if price is None:
+        return model
+    return model.model_copy(
+        update={
+            "input_price_per_1m": price.input_per_1m,
+            "output_price_per_1m": price.output_per_1m,
+        }
+    )
 
 
 def read_model_price(
@@ -88,4 +96,5 @@ __all__ = [
     "read_configured_model_prices",
     "read_model_price",
     "read_model_price_off_loop",
+    "with_listed_price",
 ]

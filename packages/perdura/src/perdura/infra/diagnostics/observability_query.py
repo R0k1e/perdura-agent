@@ -51,7 +51,13 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.telemetry.resource_sampler import ResourceSample
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
-from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
+from perdura.infra.telemetry.usage_file import (
+    OutsideCalls,
+    UsageBucket,
+    UsageSums,
+    hour_of,
+    usage_sums,
+)
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunFigures
 from perdura.kernel.context.code_run_state import (
     FAILED_REQUEST_FINISH_REASON,
@@ -111,6 +117,8 @@ class ObservabilityReadPort(Protocol):
     async def system_stats(self) -> RuntimeStatsView: ...
 
     async def model_prices(self) -> ModelPrices: ...
+
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]: ...
 
     async def usage(
         self,
@@ -185,9 +193,13 @@ class InstanceReports:
         if context_id is not None and context_id not in intents:
             raise ValueError(f"Unknown Context: {context_id}")
         unavailable: list[ContextId] = []
-        hours: defaultdict[int, list[UsageBucket]] = defaultdict(list)
+        hours: defaultdict[int, list[UsageSums]] = defaultdict(list)
+        prices = await self._reads.model_prices()
+        outside = () if context_id is not None else await self._reads.outside_calls()
         if since is None:
-            calls: dict[ContextId, list[ModelCall]] = {}
+            calls: dict[ContextId | None, list[ModelCall]] = {
+                None: [call for made in outside for call in made.calls]
+            }
             for item in intents if context_id is None else (context_id,):
                 try:
                     requests = await self._reads.read(item, recorded_requests)
@@ -195,30 +207,38 @@ class InstanceReports:
                     unavailable.append(item)
                     continue
                 calls[item] = [call for request in requests for call in request.calls]
-            prices = await self._reads.model_prices()
 
-            def stated(owners: Iterable[ContextId]) -> InstanceUsageTotalsView:
+            def stated(
+                owners: Iterable[ContextId | None],
+            ) -> InstanceUsageTotalsView:
                 held = (call for owner in owners for call in calls[owner])
                 spend = spend_of(held, prices)
                 return InstanceUsageTotalsView(
                     **_spent(spend), total_cost=spend.total_cost
                 )
 
-            counted = tuple(calls)
+            counted = tuple(item for item in calls if item is not None)
         else:
             start = hour_of(since)
-            kept: defaultdict[ContextId, list[UsageBucket]] = defaultdict(list)
+            kept: defaultdict[ContextId | None, list[UsageSums]] = defaultdict(list)
+            for made in outside:
+                if (hour := hour_of(made.at)) >= start:
+                    spent = usage_sums(made.calls, prices)
+                    kept[None].append(spent)
+                    hours[hour].append(spent)
             for (owner, hour), bucket in (await self._buckets()).items():
                 if hour >= start and (context_id is None or owner == context_id):
                     kept[owner].append(bucket)
                     hours[hour].append(bucket)
 
-            def stated(owners: Iterable[ContextId]) -> InstanceUsageTotalsView:
+            def stated(
+                owners: Iterable[ContextId | None],
+            ) -> InstanceUsageTotalsView:
                 return _bucket_totals(
                     [bucket for owner in owners for bucket in kept[owner]]
                 )
 
-            counted = tuple(kept)
+            counted = tuple(item for item in kept if item is not None)
         grouped: defaultdict[ContextId, list[ContextId]] = defaultdict(list)
         for item in counted:
             # A Context deleted since its hours were written has no entry left.
@@ -235,7 +255,8 @@ class InstanceReports:
         )
         return InstanceUsageReportView(
             since=None if since is None else _iso(hour_of(since)),
-            total=stated(counted),
+            total=stated((*counted, None)),
+            outside_contexts=None if context_id is not None else stated((None,)),
             workspaces=rows,
             hours=tuple(
                 InstanceUsageHourView(
@@ -386,7 +407,7 @@ def _sum_measured_cost(costs: Iterable[MeasuredCostView]) -> MeasuredCostView:
     )
 
 
-def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
+def _bucket_totals(buckets: list[UsageSums]) -> InstanceUsageTotalsView:
     calls = sum(bucket.model_calls for bucket in buckets)
     priced = calls > 0 and not any(bucket.unpriced_calls for bucket in buckets)
     return InstanceUsageTotalsView(

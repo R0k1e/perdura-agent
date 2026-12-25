@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -55,6 +56,10 @@ from perdura.infra.setup.gateway_sessions import (
     GatewaySetupSessionRegistry,
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
+from perdura.infra.telemetry.usage_file import (
+    append_outside_calls,
+    resolve_usage_file_path,
+)
 from perdura.kernel.actor.ref import ActorRef
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.setup import SetupConfigurationChanged
@@ -143,6 +148,10 @@ class SetupService:
             plugin_registry=plugin_registry,
             inference_config_reader=inference_config_reader,
             read_secret_values=self.read_secret_values,
+            record_calls=partial(
+                append_outside_calls,
+                resolve_usage_file_path(config_service.instance_dir),
+            ),
         )
 
     @property

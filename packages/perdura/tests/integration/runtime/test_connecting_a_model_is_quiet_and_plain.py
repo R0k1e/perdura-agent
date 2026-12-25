@@ -38,6 +38,7 @@ _ORG_MODEL_NAME = "stub/Stub-Model.v1"
 
 def _tester() -> ProviderSmokeTester:
     return ProviderSmokeTester(
+        record_calls=lambda _made: None,
         plugin_registry=builtin_registry(),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,

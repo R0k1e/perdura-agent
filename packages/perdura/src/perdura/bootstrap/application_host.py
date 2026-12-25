@@ -1514,6 +1514,7 @@ async def _build_application_services(
                 host.instance_root
             ).root,
         ),
+        usage_path=resolve_usage_file_path(host.instance_root),
         startup=active_startup(),
         resolve_capability=host.registry.resolve_provider_capability,
         host_runtime_id=host.runtime_id,

@@ -341,6 +341,9 @@ class InstanceUsageReportView(BaseModel):
 
     since: str | None = None
     total: InstanceUsageTotalsView
+    # The part of the total no Context made, such as model tests. Absent in the
+    # report of one Context.
+    outside_contexts: InstanceUsageTotalsView | None = None
     workspaces: tuple[WorkspaceUsageView, ...] = ()
     hours: tuple[InstanceUsageHourView, ...] = ()
     # Contexts whose store could not be read; their usage is not in the total.

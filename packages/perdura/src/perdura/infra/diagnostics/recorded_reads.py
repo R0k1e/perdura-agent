@@ -37,6 +37,11 @@ from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
+from perdura.infra.telemetry.usage_file import (
+    OutsideCalls,
+    read_outside_calls,
+    resolve_usage_file_path,
+)
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
@@ -122,6 +127,11 @@ class RecordedObservabilityReads:
     async def model_prices(self) -> ModelPrices:
         return ModelPrices(project_configured_model_prices(self.instance.settings))
 
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+        return await to_thread.run_sync(
+            read_outside_calls, resolve_usage_file_path(self.instance_root)
+        )
+
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
@@ -132,6 +142,7 @@ class RecordedObservabilityReads:
             self,
             self.model_identity,
             prices=await self.model_prices(),
+            outside=() if context_id is not None else await self.outside_calls(),
             context_id=context_id,
             inference_id=inference_id,
         )

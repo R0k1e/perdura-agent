@@ -8,12 +8,15 @@ from helpers.held_contexts import HeldContext
 from helpers.plugin_removal import held_context
 from perdura.abi.plugin.provider import CostBasis, ProviderErrorCode, UsageMetrics
 from perdura.infra.telemetry.usage_file import (
+    OutsideCalls,
     UsageLedger,
+    append_outside_calls,
     read_lines,
+    read_outside_calls,
     read_usage_buckets,
 )
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
-from perdura.kernel.execution.usage import ModelPrices
+from perdura.kernel.execution.usage import ModelCall, ModelPrices
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 _HOUR = 3600.0
@@ -183,3 +186,25 @@ def test_an_older_answer_does_not_take_back_a_counted_turn(tmp_path: Path) -> No
     ledger.visit(context.context_id, older, ModelPrices())
 
     assert ledger.latest()[context.context_id, int(_START)].model_calls == 2
+
+
+def test_the_calls_of_a_model_test_outlive_the_hours_beside_them(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "usage.jsonl"
+    context = _context()
+    ledger = _ledger(path, max_buckets=2)
+    made: list[OutsideCalls] = []
+    for hour in range(12):
+        at = _START + hour * _HOUR + 1
+        _ends(context, _turn(hour, at))
+        _visit(ledger, context)
+        ledger.flush()
+        # Another process can write this one: the ledger is never told of it.
+        made.append(
+            OutsideCalls(at=at, calls=(ModelCall(model_id="model-a", failed=True),))
+        )
+        append_outside_calls(path, made[-1])
+
+    assert read_outside_calls(path) == tuple(made)
+    assert int(_START) not in {hour for _, hour in read_usage_buckets(path)}

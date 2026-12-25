@@ -18658,6 +18658,16 @@
             "title": "Hours",
             "type": "array"
           },
+          "outside_contexts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstanceUsageTotalsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "since": {
             "anyOf": [
               {

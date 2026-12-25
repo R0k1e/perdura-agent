@@ -31,6 +31,7 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
     released_owner,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.telemetry.usage_file import OutsideCalls
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
@@ -334,6 +335,9 @@ class DiagnosticReads(Instance):
 
     async def model_prices(self) -> ModelPrices:
         return ModelPrices()
+
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+        return ()
 
     async def inference_diagnostics(
         self, **_asked: object
