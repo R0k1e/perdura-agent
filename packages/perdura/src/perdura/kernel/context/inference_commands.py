@@ -14,6 +14,7 @@ from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import MessageSource
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.tool.object_reference import OBJECT_GET
 from perdura.kernel.context.code_run_definitions import (
@@ -82,12 +83,14 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     INFERENCE,
     INPUT,
+    MESSAGE,
     NOTE,
     OPERATION,
     TURN,
     WORK_ITEM,
     ContextTransaction,
     active_inference,
+    context_of,
     latest,
 )
 from perdura.kernel.context.section_rows import (
@@ -98,7 +101,13 @@ from perdura.kernel.context.section_rows import (
     sections_head,
 )
 from perdura.kernel.execution.models import StepProgress, text_sha256
-from perdura.kernel.inbox.claims import end_inputs, goal_revision, receive_own_fact
+from perdura.kernel.inbox.claims import (
+    end_inputs,
+    find_input,
+    goal_revision,
+    receive_own_fact,
+)
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
@@ -557,6 +566,54 @@ def continued_inference(
         InferenceContextFull.model_validate(entry.body)
         if entry is not None and entry.name == INFERENCE_CONTEXT_FULL
         else None
+    )
+
+
+def unfinished_inputs(
+    rows: RowReader, continued: InferenceContextFull
+) -> tuple[MessageId, ...]:
+    """The inputs a full Inference hands on, the one its work answers first.
+
+    An Inference may claim several inputs, and one that ran full may itself go
+    on with the work of another. Each input stays claimed by the Inference that
+    took it, so the claims say what is left. A message the Agent replied to is
+    answered; of any other input no row can say so, and it is handed on.
+    """
+
+    left: dict[MessageId, MessageId] = {}
+
+    def hand_on(message_id: MessageId) -> None:
+        # The work may name a Message by the id it was sent under.
+        held = find_input(rows, message_id)
+        left.setdefault(message_id if held is None else held.message_id, message_id)
+
+    hand_on(continued.input_message_id)
+    seen: set[str] = set()
+    holders = [str(continued.inference_origin.operation_id)]
+    while holders:
+        holder = holders.pop(0)
+        if holder in seen:
+            continue
+        seen.add(holder)
+        for entry in rows.where(INPUT, "claimed_by", holder):
+            if entry.name == INFERENCE_CONTEXT_FULL:
+                earlier = InferenceContextFull.model_validate(entry.body)
+                hand_on(earlier.input_message_id)
+                holders.append(str(earlier.inference_origin.operation_id))
+            elif not _replied_to(rows, entry):
+                hand_on(entry.message_id)
+        admission = rows.get(INFERENCE, holder)
+        if admission is not None and admission.continued_from is not None:
+            holders.append(str(admission.continued_from))
+    return tuple(left.values())
+
+
+def _replied_to(rows: RowReader, entry: InboxEntry) -> bool:
+    own = context_endpoint_id(context_of(rows).context_id)
+    return any(
+        reply.sender_endpoint_id == own
+        for message_id in {entry.message_id, entry.source_message_id}
+        for reply in rows.where(MESSAGE, "reply_to", str(message_id))
     )
 
 

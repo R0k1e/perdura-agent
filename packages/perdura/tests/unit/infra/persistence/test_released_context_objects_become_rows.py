@@ -10,6 +10,8 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from helpers.inbox_entries import inbox_entry
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.released_upgrade import (
@@ -37,6 +39,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
     GOAL_REVISION,
+    INPUT,
     MESSAGE,
     READ_CURSOR,
     RESULT_VERSION,
@@ -45,7 +48,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import JsonValue
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
@@ -297,3 +300,33 @@ def test_an_input_that_a_retired_run_holds_refuses_the_store(
 
     with pytest.raises(ValueError, match=r"retired Run still holds.*held"):
         write_context_rows(released)
+
+
+def test_a_settled_input_still_says_which_inference_took_it(
+    released: sqlite3.Connection,
+) -> None:
+    """An Inference that ran full before the upgrade hands on what it claimed."""
+
+    claim = InputClaim(kind=InputClaimKind.INFERENCE, consumer_id="ran-full")
+    entries = [
+        inbox_entry(
+            MessageId(name),
+            source_context_id=ContextId("personal"),
+            position=LogPosition(number),
+            claimed_by=claim,
+        )
+        for number, name in enumerate(("first", "second"), start=1)
+    ]
+    add_partition(
+        released,
+        "context.inbox_settled",
+        [(str(item.message_id), item.model_dump(mode="json")) for item in entries],
+        changed=_position(released),
+    )
+
+    taken = _written(released).where(INPUT, "claimed_by", "ran-full")
+
+    assert [(item.message_id, item.ended) for item in taken] == [
+        ("first", True),
+        ("second", True),
+    ]

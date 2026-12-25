@@ -57,7 +57,10 @@ from perdura.kernel.context.context_tail import (
     fact_entry_id,
 )
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
-from perdura.kernel.context.inference_commands import continued_inference
+from perdura.kernel.context.inference_commands import (
+    continued_inference,
+    unfinished_inputs,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -711,23 +714,34 @@ def _current_input(
             "channel_id": str(original.channel_id),
             "message_id": str(original.message_id),
         }
-    if claimed := _claimed_beside(rows, execution, origin):
+    beside = tuple(
+        input_id
+        for input_id in dict.fromkeys(execution.admission.additional_input_ids)
+        if input_id != origin.input_message_id
+    )
+    if claimed := _claimed_beside(rows, beside):
         current["claimed"] = claimed
     return json.dumps(current, ensure_ascii=False)
 
 
 def _claimed_beside(
-    rows: RowReader, execution: InferenceExecution, origin: ContextInferenceOrigin
+    rows: RowReader, input_ids: tuple[MessageId, ...]
 ) -> list[dict[str, object]]:
-    """The inputs this inference claimed beside its own, each as it reads.
+    """Inputs an inference claimed beside the one it answers, each as it reads.
 
     A message is named by its own id and channel, so its answer replies to
     it; its text is in the tail under that id.
     """
 
     claimed: list[dict[str, object]] = []
-    for input_id in dict.fromkeys(execution.admission.additional_input_ids):
-        if input_id == origin.input_message_id:
+    for input_id in input_ids:
+        if is_opening_input(rows, input_id):
+            claimed.append({"opening": {"message_id": str(input_id)}})
+            continue
+        if (continued := continued_inference(rows, input_id)) is not None:
+            claimed.append(
+                {"continue": _claimed_beside(rows, unfinished_inputs(rows, continued))}
+            )
             continue
         item = rows.get(INPUT, str(input_id))
         if item is not None and item.channel_id is not None:
@@ -766,7 +780,7 @@ def _continued_input(
 ) -> dict[str, object]:
     """The input whose work an inference that ran full left unfinished."""
 
-    message_id = continued.input_message_id
+    message_id, *others = unfinished_inputs(rows, continued)
     work: dict[str, object]
     if (original := inference_reply_input(rows, message_id)) is not None:
         work = {
@@ -781,10 +795,14 @@ def _continued_input(
         work = _wake_input(
             rows, origin.model_copy(update={"input_message_id": message_id})
         )
+    also = _claimed_beside(rows, tuple(others))
     return {
         "continue": work,
+        **({"continue_also": also} if also else {}),
         "note": (
-            "You were working on this input when your context became full. What "
+            "You were working on "
+            + ("these inputs" if also else "this input")
+            + " when your context became full. What "
             "your code did is recorded in your context; go on from there and do "
             "not do it again."
         ),
