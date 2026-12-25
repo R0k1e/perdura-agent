@@ -53,6 +53,8 @@ _TRANSITIONS = tuple(
         (OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING),
         (OperationPhase.REQUEST_COMMITTED, OperationPhase.SETTLED),
         (OperationPhase.EXECUTING, OperationPhase.SETTLED),
+        # An attempt that certainly had no effect waits for the next one.
+        (OperationPhase.EXECUTING, OperationPhase.REQUEST_COMMITTED),
     )
 )
 _MACHINE = Machine(
@@ -119,7 +121,7 @@ def transition_operation[Record: OperationRecord](
             f"operation_id={operation.operation_id!r} "
             f"source={operation.phase.value!r} target={target.value!r}"
         )
-    if target is OperationPhase.EXECUTING:
+    if target is not OperationPhase.SETTLED:
         return _updated(operation, {"phase": target})
     if outcome is None:
         raise ValueError(

@@ -26,6 +26,7 @@ from ..packed_history_upgrade import pack_history_and_current_steps
 from ..retired_waits_and_actions_upgrade import retire_waits_and_event_actions
 from ..settled_input_upgrade import release_settled_input_and_prompt_copies
 from .active_work import activate_created_work_items
+from .deliveries import convert_deliveries
 from .inbox import build_inbox
 from .instance_rows import write_instance_rows
 from .legacy_execution import move_legacy_execution
@@ -58,6 +59,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_legacy_execution,
     activate_created_work_items,
     convert_retired_work,
+    convert_deliveries,
     drop_rules_that_decide_nothing,
     merge_context_objects,
     settle_inbox,

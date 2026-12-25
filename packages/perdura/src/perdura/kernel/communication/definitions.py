@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
@@ -52,7 +53,6 @@ from perdura.kernel.communication.history_import_commands import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    DeliveryRequestPlanner,
     PostCommunicationMessage,
     PostCommunicationMessageFingerprint,
     ResourceAuthorizationValidator,
@@ -63,7 +63,6 @@ from perdura.kernel.communication.messages import (
     CHANNEL_CLOSED,
     CHANNEL_CREATED,
     CHANNEL_RENAMED,
-    DELIVERY_REQUESTED,
     ENDPOINT_REGISTERED,
     ENDPOINT_REMOVED,
     MEMBER_ADDED,
@@ -73,7 +72,6 @@ from perdura.kernel.communication.messages import (
     ChannelClosed,
     ChannelCreated,
     ChannelRenamed,
-    DeliveryRequested,
     EndpointRegistered,
     EndpointRemoved,
     MemberAdded,
@@ -97,6 +95,7 @@ from perdura.kernel.messaging.command import (
 )
 from perdura.kernel.resource.definitions import ResourceStateSelector
 from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.syscall.messages import SYSCALL_REQUESTED
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel
 
@@ -108,7 +107,7 @@ class PostSourceValidator(Protocol):
 @dataclass(frozen=True)
 class CommunicationDecisionDependencies:
     resource_validator: ResourceAuthorizationValidator
-    delivery_planner: DeliveryRequestPlanner
+    request_sends: Callable[[PostCommunicationMessage, BaseModel], tuple[Message, ...]]
     state_selector: CommunicationStateSelector
     resource_state_selector: ResourceStateSelector
     post_source_validator: PostSourceValidator
@@ -131,13 +130,13 @@ class _PostDecision:
         resources = self.dependencies.resource_state_selector(
             state, ResourceScope.CONTEXT
         )
-        return decide_post_message(
+        posted = decide_post_message(
             command,
             communication,
             resources=resources,
             resource_validator=self.dependencies.resource_validator,
-            delivery_planner=self.dependencies.delivery_planner,
         )
+        return (posted, *self.dependencies.request_sends(command, state))
 
 
 def communication_message_definitions(
@@ -156,7 +155,6 @@ def communication_message_definitions(
         (MEMBER_ADDED, MemberAdded),
         (MEMBER_REMOVED, MemberRemoved),
         (READ_CURSOR_ADVANCED, ReadCursorAdvanced),
-        (DELIVERY_REQUESTED, DeliveryRequested),
     )
     internal_definitions = tuple(
         MessageDefinition(
@@ -244,7 +242,7 @@ def communication_command_definitions(
         ),
         authorizer=_Authorizer(dependencies.state_selector),
         decision=_PostDecision(dependencies),
-        emitted_message_names=(MESSAGE_POSTED, DELIVERY_REQUESTED),
+        emitted_message_names=(MESSAGE_POSTED, SYSCALL_REQUESTED),
     )
     import_history = CommandDefinition(
         name=IMPORT_CHANNEL_HISTORY,

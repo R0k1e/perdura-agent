@@ -16,6 +16,7 @@ from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.long_context_history import long_context
 from helpers.network_egress import configured_transport_egress
+from helpers.outbound_sends import outbound_send, outbound_sends
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport, card_values
 from perdura.abi.execution.deadline import LocalDeadline
@@ -90,9 +91,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
     ProviderReceipt,
 )
 from perdura.kernel.instance.gateways import (
@@ -112,7 +110,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -516,11 +513,12 @@ async def test_im_provider_reply_resolves_to_canonical_delivery_parent() -> None
     runtime = _runtime((_CONTEXT, ChannelId("channel-1")))
     endpoint_id = im_session_endpoint_id("telegram", "main", "chat-1")
     canonical_parent = MessageId("canonical-parent-1")
-    delivery = DeliveryRecord(
-        delivery_id=DeliveryId("delivery-1"),
+    delivery = outbound_send(
+        context_id=_CONTEXT,
+        operation_id="delivery-1",
         message_id=canonical_parent,
         endpoint_id=endpoint_id,
-        provider_target=ImDeliveryTarget(
+        target=ImDeliveryTarget(
             binding=HostControlDeliveryBinding(),
             kind=DeliveryTargetKind.IM,
             provider="telegram",
@@ -528,13 +526,11 @@ async def test_im_provider_reply_resolves_to_canonical_delivery_parent() -> None
             profile_id=None,
             profile_owner=None,
         ),
-        phase=DeliveryPhase.SUCCEEDED,
-        completed_attempts=1,
-        provider_receipt=ProviderReceipt(receipt_id="provider-parent-99"),
+        receipt=ProviderReceipt(receipt_id="provider-parent-99"),
     )
     current = runtime.contexts[_CONTEXT]
     runtime.contexts[_CONTEXT] = current.model_copy(
-        update={"delivery": DeliveryState(deliveries=(delivery,))}
+        update={"operations": outbound_sends(delivery)}
     )
     event = _event().model_copy(update={"reply_to_message_id": "provider-parent-99"})
 
@@ -709,11 +705,12 @@ def _context_asking_a_choice(
         ()
         if card_message_id is None
         else (
-            DeliveryRecord(
-                delivery_id=DeliveryId("delivery-choice-1"),
+            outbound_send(
+                context_id=_CHOICE_CONTEXT,
+                operation_id="delivery-choice-1",
                 message_id=_CHOICE_REQUEST_ID,
                 endpoint_id=endpoint_id,
-                provider_target=ImDeliveryTarget(
+                target=ImDeliveryTarget(
                     binding=HostControlDeliveryBinding(),
                     kind=DeliveryTargetKind.IM,
                     provider=platform,
@@ -721,9 +718,7 @@ def _context_asking_a_choice(
                     profile_id=None,
                     profile_owner=None,
                 ),
-                phase=DeliveryPhase.SUCCEEDED,
-                completed_attempts=1,
-                provider_receipt=ProviderReceipt(receipt_id=card_message_id),
+                receipt=ProviderReceipt(receipt_id=card_message_id),
             ),
         )
     )
@@ -742,7 +737,7 @@ def _context_asking_a_choice(
                     instructions="Answer a provider interaction request",
                 ),
                 communication=communication,
-                delivery=DeliveryState(deliveries=deliveries),
+                operations=outbound_sends(*deliveries),
             )
         },
     )

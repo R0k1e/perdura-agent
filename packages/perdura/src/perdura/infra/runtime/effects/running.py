@@ -39,6 +39,7 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     OperationEnd,
+    OperationPostponed,
     RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallQueued,
@@ -172,10 +173,14 @@ class EffectRow:
         except (ContextCommandRefused, ValueError) as error:
             raise EffectNotAdmitted(str(error)) from error
 
-    async def end(self, end: OperationEnd) -> None:
+    async def end(self, end: OperationEnd | OperationPostponed) -> None:
         """Commit the end. An end before the start is the call's only commit."""
 
-        command_id = derive_syscall_command_id(self.operation_id, "end")
+        command_id = derive_syscall_command_id(
+            self.operation_id,
+            # One send may be postponed after several of its attempts.
+            "end" if isinstance(end, OperationEnd) else f"postpone:{uuid4()}",
+        )
         request = self._first_request()
         try:
             await self._write(

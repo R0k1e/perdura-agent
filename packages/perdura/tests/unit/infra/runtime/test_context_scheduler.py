@@ -9,7 +9,7 @@ from time import time
 
 import anyio
 import pytest
-from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_definitions import no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
@@ -181,7 +181,6 @@ class Artifacts:
         for definition in context_command_definitions(
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
-            delivery_policies=fixture_delivery_policy,
         ):
             commands.register(definition)
         commands.close()

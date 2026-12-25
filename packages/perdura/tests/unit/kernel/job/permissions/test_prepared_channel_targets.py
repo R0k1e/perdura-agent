@@ -35,7 +35,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.policy import (
-    plan_provider_deliveries,
     validate_registered_context_resources,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -165,6 +164,5 @@ def test_membership_changes_refuse_the_frozen_post_before_any_delivery() -> None
             state,
             resources=ResourceState(scope=ResourceScope.CONTEXT),
             resource_validator=validate_registered_context_resources,
-            delivery_planner=plan_provider_deliveries,
         )
     assert state.all_messages() == ()

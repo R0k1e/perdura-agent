@@ -16,6 +16,7 @@ from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
     CodeRunOperationOrigin,
+    MessageOperationOrigin,
     OperationPhase,
     OperationRecord,
     StepOperationOrigin,
@@ -72,14 +73,6 @@ from perdura.kernel.context.value_index import ValueIndex
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
 from perdura.kernel.core_plugins import CORE_PLUGINS
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_SUCCEEDED,
-    DeliveryAbandoned,
-    DeliverySucceeded,
-)
-from perdura.kernel.delivery.models import DeliveryState
-from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -161,7 +154,6 @@ class ContextState(BaseModel):
     # Context closes.
     workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     communication: CommunicationState = CommunicationState()
-    delivery: DeliveryState = DeliveryState()
     runs: tuple[RunRecord, ...] = ()
     # How the store holds them, not a fact of the Context: a dump leaves it out.
     stored_configurations: StoredConfigurations = Field(
@@ -355,9 +347,8 @@ class ContextState(BaseModel):
             operations.operations[position]
             for position in sorted(
                 operations.position(identity)
-                for identity in _INDEXES.of(
-                    self, lambda: _index(self)
-                ).unsettled_operations
+                for identity in _INDEXES.of(self, lambda: _index(self)).held_operations
+                if _is_unsettled(operations.require(identity))
             )
         )
 
@@ -411,7 +402,6 @@ class ContextState(BaseModel):
 
         return MessagePinSources(
             inbox_entries=self.inbox.entries,
-            deliveries=self.delivery.deliveries,
             current_operations=self.current_operations.operations,
             permission_rules=self.record.declarations.permissions.rules,
             work_items=self.work.items,
@@ -640,11 +630,10 @@ class ContextState(BaseModel):
             "work",
             "schedules",
             "events",
-            # Messages are only appended and delivery records only advance,
-            # so what earlier inputs and notices name stays as they were
-            # checked; the sections are checked by nothing outside them.
+            # Messages are only appended, so what earlier inputs name stays as
+            # they were checked; the sections are checked by nothing outside
+            # them.
             "communication",
-            "delivery",
             "context_sections",
         }
         if "communication" in changed and not _communication_appended(
@@ -1103,18 +1092,6 @@ class ContextState(BaseModel):
                 # The end of a call whose code no longer awaited it.
                 if not isinstance(frame.payload, dict):
                     raise ValueError("Call input requires the end of its own call")
-            elif frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-                payload_type = (
-                    DeliverySucceeded
-                    if frame.meta.name == DELIVERY_SUCCEEDED
-                    else DeliveryAbandoned
-                )
-                if not admitted_delivery_notice(
-                    self, payload_type.model_validate(frame.payload)
-                ):
-                    raise ValueError(
-                        "Delivery input requires its sender's own terminal send"
-                    )
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.
@@ -1221,8 +1198,9 @@ class ExecutionIndex:
     steps: Mapping[StepId, int]
     active_steps: Mapping[RunId, frozenset[StepId]]
     progress: StepProgressHistory
-    # Operations still open or without an outcome: current state keeps them.
-    unsettled_operations: frozenset[OperationId]
+    # Operations that current state keeps: every one without an outcome, and
+    # every outbound send, which its Message and its sender go on reading.
+    held_operations: frozenset[OperationId]
     # The first and latest Step positions scoped to each Work item.
     work_scope_bounds: Mapping[WorkItemId, tuple[int, int]]
 
@@ -1320,10 +1298,10 @@ def _index(state: ContextState) -> ExecutionIndex:
         steps={step.step_id: index for index, step in enumerate(held_steps)},
         active_steps=active,
         progress=StepProgressHistory.from_steps(held_steps),
-        unsettled_operations=frozenset(
+        held_operations=frozenset(
             operation.operation_id
             for operation in state.__dict__["operations"].operations
-            if _is_unsettled(operation)
+            if _stays_current(operation)
         ),
         work_scope_bounds=_work_scope_bounds(held_steps),
     )
@@ -1513,13 +1491,13 @@ def _carry_execution_index(
             start=step_span.start,
             resulting_steps=resulting.steps,
         )
-    unsettled = held.unsettled_operations
+    kept = held.held_operations
     operation_span = identity_span(
         previous.operations.operations, resulting.operations.operations
     )
     if operation_span is not None:
-        unsettled = (
-            unsettled
+        kept = (
+            kept
             - {
                 operation.operation_id
                 for operation in previous.operations.operations[
@@ -1531,7 +1509,7 @@ def _carry_execution_index(
             for operation in resulting.operations.operations[
                 operation_span.start : operation_span.resulting_stop
             ]
-            if _is_unsettled(operation)
+            if _stays_current(operation)
         }
     carried = ExecutionIndex(
         runs=runs,
@@ -1542,7 +1520,7 @@ def _carry_execution_index(
         steps=steps,
         active_steps=active,
         progress=progress,
-        unsettled_operations=unsettled,
+        held_operations=kept,
         work_scope_bounds=work_scope_bounds,
     )
     return remember_carried(
@@ -1715,13 +1693,13 @@ def _current_history(state: ContextState) -> _CurrentHistory:
     runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
     # Operations of a Step whose Run is not executing are settled history; each
-    # unsettled Operation is current whichever Step originated it.
+    # Operation that stays current is so whichever Step originated it.
     selected = {
         position
         for step_id in chosen
         if step_is_executing(all_steps[index.steps[step_id]], runs)
         for position in operations.originated_positions(step_id)
-    } | {operations.position(identity) for identity in index.unsettled_operations}
+    } | {operations.position(identity) for identity in index.held_operations}
     # Both tuples follow the order the history keeps; values are already valid.
     return _CurrentHistory(
         steps=tuple(_current_form(all_steps[position], runs) for position in positions),
@@ -1774,6 +1752,12 @@ def _head(step: StepProjection) -> StepProjection:
 
 def _is_unsettled(operation: OperationRecord) -> bool:
     return operation.phase is not OperationPhase.SETTLED or operation.outcome is None
+
+
+def _stays_current(operation: OperationRecord) -> bool:
+    return _is_unsettled(operation) or isinstance(
+        operation.origin, MessageOperationOrigin
+    )
 
 
 def _maintenance_marker(
@@ -1879,15 +1863,12 @@ class CurrentContextState(ContextState):
             origin = self.current_operations.origin_step_id(operation)
             if (
                 operation.context_id != self.record.context_id
-                or (
-                    origin not in current
-                    and operation.phase is OperationPhase.SETTLED
-                    and operation.outcome is not None
-                )
+                or (origin not in current and not _stays_current(operation))
                 or (operation.run_id is not None and operation.run_id not in known_runs)
             ):
                 raise ValueError(
-                    "A current Operation is unsettled or belongs to a current Step"
+                    "A current Operation is unsettled, an outbound send or belongs "
+                    "to a current Step"
                 )
         return self
 

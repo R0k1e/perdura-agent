@@ -38,11 +38,14 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
     handle_public_identity,
 )
+from perdura.kernel.operation.records import NativeOperationState
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import CommandId, OccurredAt
 
 
@@ -53,26 +56,42 @@ def has_im_activation_delivery(state: ContextState, operation: OperationRecord) 
     identity = handle_public_identity(operation)
     if not isinstance(identity, IMActivationIdentity) or identity.delivery is None:
         return False
-    return any(
-        record.message_id == identity.delivery.message_id
-        for record in state.delivery.deliveries
+    return bool(sends_of(state.current_operations, identity.delivery.message_id))
+
+
+def waiting_im_activations(
+    operations: NativeOperationState,
+) -> tuple[OperationRecord, ...]:
+    """The IM activations that have not ended."""
+
+    return _WAITING.of(
+        operations,
+        lambda: tuple(
+            operation
+            for operation in operations.operations
+            if operation.outcome is None
+            and operation.request.name == IMOperation.ACTIVATION.value
+        ),
     )
+
+
+_WAITING: DerivedIndex[NativeOperationState, tuple[OperationRecord, ...]] = (
+    DerivedIndex()
+)
 
 
 async def im_activation_completion(
     state: ContextState, now: OccurredAt, runtime: SetupConversationRuntime
 ) -> Command | None:
     """Return one terminal transition; the delivery observer serializes catch-up."""
-    for operation in state.operations.operations:
-        if operation.outcome is not None:
-            continue
+    for operation in waiting_im_activations(state.operations):
         if not has_im_activation_delivery(state, operation):
             continue
         identity = handle_public_identity(operation)
         if not isinstance(identity, IMActivationIdentity) or identity.delivery is None:
             raise ValueError("IM delivery proof lost its activation identity")
         correlation = identity.delivery
-        delivery = sent_message_delivery(state.delivery, correlation.message_id)
+        delivery = sent_message_delivery(state, correlation.message_id)
         if delivery.state is SentMessageDeliveryState.PENDING:
             continue
         delivered = delivery.state is SentMessageDeliveryState.DELIVERED
@@ -80,23 +99,14 @@ async def im_activation_completion(
         channel_id = correlation.channel_id
         first_message = False
         if correlation.setup_person:
-            records = tuple(
-                record
-                for record in state.delivery.deliveries
-                if record.message_id == correlation.message_id
-            )
-            if len(records) != 1 or not isinstance(
-                records[0].provider_target, ImDeliveryTarget
-            ):
-                raise ValueError("Setup activation requires one canonical IM delivery")
-            record = records[0]
-            target = record.provider_target
+            (send,) = sends_of(state.current_operations, correlation.message_id)
+            target = send.delivery.provider_target
             if not isinstance(target, ImDeliveryTarget) or not isinstance(
                 target.binding, PreparedAccountDeliveryBinding
             ):
                 raise ValueError("Setup activation lost its prepared IM target")
             if delivered:
-                receipt = record.provider_receipt
+                receipt = send.receipt
                 if receipt is None or not receipt.im_conversation_id:
                     raise ValueError(
                         "Setup acknowledgement names no actual conversation"

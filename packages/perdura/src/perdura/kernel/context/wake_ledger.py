@@ -43,11 +43,12 @@ from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.execution.usage import UsageTally, recorded_requests
 from perdura.kernel.inbox.input_kinds import logged_input_kind
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -294,11 +295,13 @@ def _predecessors(
             code_run_id = claim.get("code_run_id") if isinstance(claim, dict) else None
         elif claimed.name == CODE_RUN_STILL_RUNNING:
             code_run_id = body.get("code_run_id")
-        elif claimed.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-            posted = message_by_id(
-                state.communication, MessageId(str(body.get("message_id")))
+        elif claimed.name in CALL_END_MESSAGE_NAMES:
+            send = send_of(
+                state.operations.get(OperationId(str(body.get("operation_id"))))
             )
-            code_run_id = None if posted is None else posted.code_run_id
+            if send is not None:
+                posted = message_by_id(state.communication, send.message_id)
+                code_run_id = None if posted is None else posted.code_run_id
         elif claimed.name == INFERENCE_CONTEXT_FULL:
             origin = body.get("inference_origin")
             if isinstance(origin, dict):

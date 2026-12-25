@@ -9,7 +9,6 @@ from email.utils import parsedate_to_datetime
 from math import isfinite
 from typing import Protocol
 
-import anyio
 import httpx
 from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
@@ -52,13 +51,14 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import SecretMaskedError
-from perdura.app.delivery_executor import (
-    DeliveryProviderRequest,
-    ProviderDeliveryPort,
-    ProviderDeliveryResult,
-)
 from perdura.app.interaction_rendering import render_interaction_request
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import (
+    FailedAttempt,
+    ProviderSendPort,
+    ProviderSendRequest,
+    ProviderSendResult,
+    SendAttempt,
+)
 from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
     ImDeliveryTarget,
@@ -71,10 +71,6 @@ from perdura.kernel.communication.models import (
     MediaMessageContent,
     TextMessageContent,
 )
-from perdura.kernel.delivery.commands import (
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-)
 from perdura.kernel.delivery.models import (
     DeliveryError,
     ProviderReceipt,
@@ -84,8 +80,6 @@ from perdura.primitive.identities import ContextId
 
 
 class IMProviderSendPort(Protocol):
-    def supports_idempotency(self, provider: str) -> bool: ...
-
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -97,7 +91,7 @@ class IMProviderSendPort(Protocol):
         expected_account: MessagingAccountPermissionObject | None,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult: ...
 
 
@@ -110,7 +104,7 @@ class EmailProviderSendPort(Protocol):
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
         attachments: tuple[ResolvedMessageAttachment, ...],
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> EmailSendConfirmation: ...
 
 
@@ -129,7 +123,7 @@ class ProviderDeliveryResolverFactory:
 
 
 class ProductionProviderDeliveryPortResolver:
-    """Closed production provider registry with per-attempt outcome memory."""
+    """Closed production provider registry."""
 
     def __init__(
         self,
@@ -143,20 +137,17 @@ class ProductionProviderDeliveryPortResolver:
             raise ValueError(
                 "ProductionProviderDeliveryPortResolver requires unique Gateway specs"
             )
-        self._ports: dict[str, ProviderDeliveryPort] = {
+        self._ports: dict[str, ProviderSendPort] = {
             EMAIL_PLATFORM: _EmailDeliveryPort(email),
             **{
-                platform: (
-                    _LocalLedgerDeliveryPort(spec)
-                    if spec.delivery_transport is IMDeliveryTransport.LOCAL_LEDGER
-                    else _IMDeliveryPort(provider=platform, runtime=im, spec=spec)
-                )
+                platform: _IMDeliveryPort(provider=platform, runtime=im, spec=spec)
                 for platform, spec in sorted(specs.items())
                 if platform != EMAIL_PLATFORM
+                and spec.delivery_transport is not IMDeliveryTransport.LOCAL_LEDGER
             },
         }
 
-    def __call__(self, target: ProviderTarget) -> ProviderDeliveryPort:
+    def __call__(self, target: ProviderTarget) -> ProviderSendPort:
         provider = (
             target.provider
             if isinstance(target, ImDeliveryTarget)
@@ -168,99 +159,20 @@ class ProductionProviderDeliveryPortResolver:
         return _UnsupportedDeliveryPort(provider)
 
 
-class _IdempotentProviderPort:
-    def __init__(self) -> None:
-        self._completed: dict[
-            str, tuple[DeliveryProviderRequest, ProviderDeliveryResult]
-        ] = {}
-        self._lock = anyio.Lock()
-
-    async def send(
-        self,
-        request: DeliveryProviderRequest,
-        *,
-        idempotency_key: str,
-    ) -> ProviderDeliveryResult:
-        async with self._lock:
-            completed = self._completed.get(idempotency_key)
-            if completed is not None:
-                prior_request, outcome = completed
-                if prior_request != request:
-                    return _failure(
-                        DeliveryErrorCategory.VALIDATION,
-                        "idempotency key was reused for a different delivery request",
-                    )
-                return outcome
-            outcome = await self._send_once(request, idempotency_key=idempotency_key)
-            self._completed[idempotency_key] = (request, outcome)
-            return outcome
-
-    async def _send_once(
-        self,
-        request: DeliveryProviderRequest,
-        *,
-        idempotency_key: str,
-    ) -> ProviderDeliveryResult:
-        raise NotImplementedError
-
-
-class _LocalLedgerDeliveryPort(_IdempotentProviderPort):
-    def __init__(self, spec: IMProviderSpec) -> None:
-        super().__init__()
-        self._spec = spec
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return self._spec.delivery_supports_idempotency
-
-    async def _send_once(
-        self,
-        request: DeliveryProviderRequest,
-        *,
-        idempotency_key: str,
-    ) -> ProviderDeliveryResult:
-        del idempotency_key
-        target = request.provider_target
-        if (
-            not isinstance(target, ImDeliveryTarget)
-            or target.provider != self._spec.platform
-        ):
-            return _failure(
-                DeliveryErrorCategory.VALIDATION,
-                "local ledger delivery requires its registered Gateway target",
-            )
-        parsed = parse_endpoint_id(request.endpoint_id)
-        if (
-            parsed is None
-            or parsed.kind is not EndpointKind.IM
-            or parsed.platform != self._spec.platform
-        ):
-            return _failure(
-                DeliveryErrorCategory.VALIDATION,
-                "local ledger delivery requires its Gateway EndpointId",
-            )
-        return _ack(str(request.message_id))
-
-
-class _IMDeliveryPort(_IdempotentProviderPort):
+class _IMDeliveryPort:
     def __init__(
         self, *, provider: str, runtime: IMProviderSendPort, spec: IMProviderSpec
     ) -> None:
-        super().__init__()
         self._provider = provider
         self._runtime = runtime
         self._spec = spec
 
-    @property
-    def supports_idempotency(self) -> bool:
-        return self._runtime.supports_idempotency(self._provider)
-
-    async def _send_once(
+    async def send(
         self,
-        request: DeliveryProviderRequest,
+        request: ProviderSendRequest,
         *,
         idempotency_key: str,
-    ) -> ProviderDeliveryResult:
+    ) -> ProviderSendResult:
         target = request.provider_target
         if not isinstance(target, ImDeliveryTarget):
             return _failure(
@@ -326,7 +238,7 @@ class _IMDeliveryPort(_IdempotentProviderPort):
                 else None,
                 interaction=interaction,
                 request_message_id=str(request.message_id),
-                native_delivery=request.native_reference,
+                native_delivery=request.reference,
             )
         except Exception as error:
             return _exception_failure(error, provider=self._provider)
@@ -354,21 +266,16 @@ class _IMDeliveryPort(_IdempotentProviderPort):
         )
 
 
-class _EmailDeliveryPort(_IdempotentProviderPort):
+class _EmailDeliveryPort:
     def __init__(self, runtime: EmailProviderSendPort) -> None:
-        super().__init__()
         self._runtime = runtime
 
-    @property
-    def supports_idempotency(self) -> bool:
-        return False
-
-    async def _send_once(
+    async def send(
         self,
-        request: DeliveryProviderRequest,
+        request: ProviderSendRequest,
         *,
         idempotency_key: str,
-    ) -> ProviderDeliveryResult:
+    ) -> ProviderSendResult:
         del idempotency_key
         target = request.provider_target
         if not isinstance(target, EmailDeliveryTarget):
@@ -400,7 +307,7 @@ class _EmailDeliveryPort(_IdempotentProviderPort):
             )
         try:
             result = await self._runtime.send_delivery(
-                native_delivery=request.native_reference,
+                native_delivery=request.reference,
                 route=envelope.route,
                 account=envelope.account,
                 credential_selection=envelope.credential_selection,
@@ -435,16 +342,12 @@ class _UnsupportedDeliveryPort:
     def __init__(self, provider: str) -> None:
         self._provider = provider
 
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
     async def send(
         self,
-        request: DeliveryProviderRequest,
+        request: ProviderSendRequest,
         *,
         idempotency_key: str,
-    ) -> ProviderDeliveryResult:
+    ) -> ProviderSendResult:
         del request, idempotency_key
         return _failure(
             DeliveryErrorCategory.UNSUPPORTED_CAPABILITY,
@@ -453,7 +356,7 @@ class _UnsupportedDeliveryPort:
 
 
 def _attachments(
-    request: DeliveryProviderRequest,
+    request: ProviderSendRequest,
 ) -> tuple[ResolvedMessageAttachment, ...]:
     return tuple(
         ResolvedMessageAttachment(
@@ -466,7 +369,7 @@ def _attachments(
     )
 
 
-def _render_text(request: DeliveryProviderRequest) -> str:
+def _render_text(request: ProviderSendRequest) -> str:
     content = request.content
     if isinstance(content, TextMessageContent):
         return content.text
@@ -529,7 +432,7 @@ _NOT_DELIVERED_EXCEPTIONS: tuple[type[Exception], ...] = (
 )
 
 
-def _exception_failure(error: Exception, *, provider: str) -> FailedDeliveryOutcome:
+def _exception_failure(error: Exception, *, provider: str) -> FailedAttempt:
     if isinstance(error, SecretMaskedError):
         # The mask carrier keeps the provider's exception for classification;
         # only its masked text may leave this boundary.
@@ -552,7 +455,7 @@ def _exception_failure(error: Exception, *, provider: str) -> FailedDeliveryOutc
         )
     if isinstance(error, ProviderDeliveryError):
         failure = error.failure
-        return FailedDeliveryOutcome(
+        return FailedAttempt(
             error=DeliveryError(
                 category=failure.category,
                 detail=failure.detail,
@@ -580,7 +483,7 @@ def _exception_failure(error: Exception, *, provider: str) -> FailedDeliveryOutc
         category = DeliveryErrorCategory.VALIDATION
     else:
         category = DeliveryErrorCategory.PROVIDER_REJECTION
-    return FailedDeliveryOutcome(
+    return FailedAttempt(
         error=DeliveryError(
             category=category,
             detail=f"{provider} delivery failed: {type(error).__qualname__}: {error}",
@@ -612,21 +515,19 @@ def _ack(
     *,
     refused_recipients: tuple[RefusedRecipient, ...] = (),
     im_conversation_id: str = "",
-) -> AcknowledgedDeliveryOutcome:
-    return AcknowledgedDeliveryOutcome(
-        receipt=ProviderReceipt(
-            receipt_id=receipt_id,
-            refused_recipients=refused_recipients,
-            im_conversation_id=im_conversation_id,
-        )
+) -> ProviderReceipt:
+    return ProviderReceipt(
+        receipt_id=receipt_id,
+        refused_recipients=refused_recipients,
+        im_conversation_id=im_conversation_id,
     )
 
 
 def _failure(
     category: DeliveryErrorCategory,
     detail: str,
-) -> FailedDeliveryOutcome:
-    return FailedDeliveryOutcome(error=DeliveryError(category=category, detail=detail))
+) -> FailedAttempt:
+    return FailedAttempt(error=DeliveryError(category=category, detail=detail))
 
 
 __all__ = [

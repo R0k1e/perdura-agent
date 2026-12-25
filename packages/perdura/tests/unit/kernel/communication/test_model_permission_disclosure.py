@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.outbound_sends import outbound_send, outbound_sends
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -62,11 +63,7 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
-    DeliveryAbandonReason,
     DeliveryError,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
 )
 from perdura.kernel.execution.agent_projection import (
     message_preview_text,
@@ -75,7 +72,6 @@ from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     InstanceId,
     MessageId,
     OccurredAt,
@@ -225,11 +221,12 @@ def _failed_delivery_state(posted: PostedCommunicationMessage) -> ContextState:
         permission_goal_epoch=0,
         system_recovery_ceiling=3,
     )
-    delivery = DeliveryRecord(
-        delivery_id=DeliveryId("model-delivery"),
+    delivery = outbound_send(
+        context_id=_CONTEXT,
+        operation_id="model-delivery",
         message_id=posted.message_id,
         endpoint_id=posted.sender_endpoint_id,
-        provider_target=ImDeliveryTarget(
+        target=ImDeliveryTarget(
             kind=DeliveryTargetKind.IM,
             provider="test-provider",
             chat_id="operator",
@@ -237,16 +234,13 @@ def _failed_delivery_state(posted: PostedCommunicationMessage) -> ContextState:
             profile_owner=None,
             binding=HostControlDeliveryBinding(),
         ),
-        phase=DeliveryPhase.ABANDONED,
-        completed_attempts=1,
-        abandon_reason=DeliveryAbandonReason.TERMINAL_FAILURE,
-        last_error=DeliveryError(
+        error=DeliveryError(
             category=DeliveryErrorCategory.PROVIDER_REJECTION,
             detail=f"provider echoed {_ENDPOINT} {_REFERENCE} {_PROVIDER_ARGS}",
         ),
     )
     return state.model_copy(
-        update={"runs": (run,), "delivery": DeliveryState(deliveries=(delivery,))}
+        update={"runs": (run,), "operations": outbound_sends(delivery)}
     )
 
 

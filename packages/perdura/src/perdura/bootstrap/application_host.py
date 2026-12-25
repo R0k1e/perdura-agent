@@ -66,13 +66,11 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
 )
-from perdura.app.delivery_executor import (
-    ContextDeliveryResourceReader,
-    DurableDeliveryExecutor,
+from perdura.app.diagnostics_queries import DiagnosticsQueries
+from perdura.app.email_connection_restore import (
     restore_email_connections,
     retry_email_restores,
 )
-from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.mcp_oauth_use_cases import (
@@ -90,6 +88,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_port_use_cases import PluginPortUseCases
 from perdura.app.provider_configuration_service import ProviderConfigurationService
+from perdura.app.provider_request import ContextDeliveryResourceReader
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.app.setup_dashboard_service import SetupApplicationService
@@ -245,6 +244,7 @@ from perdura.infra.runtime.instance_lifecycle import (
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.message_history import LocalMessageHistoryReads
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.provider_delivery import ProviderDeliveryResolverFactory
 from perdura.infra.runtime.runtime_observer import LogAdvanceObservation
@@ -1248,12 +1248,11 @@ async def _open_live_host(
                     email=email,
                     gateway_specs=host.registry.list_gateway_specs(),
                 ).build()
-                delivery = DurableDeliveryExecutor(
+                outbound = OutboundSends(
                     runtime=context.runtime,
                     providers=providers,
                     resources=ContextDeliveryResourceReader(context.runtime),
-                    delivery_policies=context.runtime.transports,
-                    prepare_delivery=context.runtime.transports.prepare,
+                    transports=context.runtime.transports,
                     secret_resolvers=delivery_secrets,
                 )
                 python_runtime = compose_context_python_runtime(
@@ -1268,7 +1267,6 @@ async def _open_live_host(
                 )
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
-                    deliveries=delivery,
                     diagnostic_sink=host.diagnostics,
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
@@ -1307,7 +1305,7 @@ async def _open_live_host(
                     host,
                     context,
                     schedule=schedule,
-                    delivery=delivery,
+                    outbound=outbound,
                     ingress=CommunicationIngressService(
                         context.runtime,
                         workspaces=context.inbound_workspaces,

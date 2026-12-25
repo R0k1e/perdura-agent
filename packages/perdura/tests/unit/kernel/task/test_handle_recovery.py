@@ -12,6 +12,7 @@ from helpers.communication_state import complete_communication, with_messages
 from helpers.handle_classes import hold_handle_class
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.outbound_sends import outbound_send, outbound_sends
 from helpers.resource_authorities import (
     NO_RESOURCE_AUTHORITIES,
     HandleTypeResourceAuthorities,
@@ -37,7 +38,6 @@ from perdura.abi.notice.agent_context import AgentHandleRecoveryOutcome
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import (
-    DASHBOARD_PLATFORM,
     context_endpoint_id,
     dashboard_endpoint_id,
 )
@@ -75,7 +75,6 @@ from perdura.abi.tool.visible_handles import (
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
-    HostControlDeliveryBinding,
     ImDeliveryTarget,
 )
 from perdura.kernel.communication.models import (
@@ -96,9 +95,6 @@ from perdura.kernel.context.work.models import (
     WorkState,
 )
 from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
     ProviderReceipt,
 )
 from perdura.kernel.execution.handle_recovery import (
@@ -110,6 +106,7 @@ from perdura.kernel.execution.handle_recovery import (
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import NamespaceHandleBinding
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
@@ -229,34 +226,40 @@ def _interaction_state(message_id: MessageId) -> ContextState:
     )
 
 
-def _interaction_delivery_state(
-    message_id: MessageId,
-    record: DeliveryRecord,
-) -> ContextState:
-    return _interaction_state(message_id).model_copy(
-        update={"delivery": DeliveryState(deliveries=(record,))}
+_SLACK = ImDeliveryTarget(
+    kind=DeliveryTargetKind.IM,
+    provider="slack",
+    chat_id="operator",
+    profile_id=GatewayProfileId("main"),
+    profile_owner=IMProfileOwner.instance(),
+    binding=prepared_im_delivery_binding(
+        owner=IMProfileOwner.instance(),
+        platform="slack",
+        name="main",
+        identity=IMAccountPermissionIdentity(
+            principal="synthetic-sdk-sender",
+            service="https://synthetic-im.example.test",
+        ),
+    ),
+)
+
+
+def _sent(
+    message_id: MessageId, *, delivered: bool, name: str = "send-1"
+) -> NativeOperationRecord:
+    return outbound_send(
+        context_id=_CONTEXT_ID,
+        message_id=message_id,
+        endpoint_id=EndpointId("im:slack:main:operator"),
+        target=_SLACK,
+        operation_id=name,
+        receipt=ProviderReceipt(receipt_id="receipt-1") if delivered else None,
     )
 
 
-def _delivery_record(message_id: MessageId, phase: DeliveryPhase) -> DeliveryRecord:
-    return DeliveryRecord(
-        delivery_id=f"delivery-{phase.value}",
-        message_id=message_id,
-        endpoint_id=dashboard_endpoint_id(str(_CONTEXT_ID)),
-        provider_target=ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider=DASHBOARD_PLATFORM,
-            profile_id=None,
-            profile_owner=None,
-            chat_id=str(_CONTEXT_ID),
-            binding=HostControlDeliveryBinding(),
-        ),
-        phase=phase,
-        provider_receipt=(
-            ProviderReceipt(receipt_id="receipt-1")
-            if phase is DeliveryPhase.SUCCEEDED
-            else None
-        ),
+def _with_sends(state: ContextState, *sent: NativeOperationRecord) -> ContextState:
+    return state.model_copy(
+        update={"operations": outbound_sends(*state.operations.operations, *sent)}
     )
 
 
@@ -729,28 +732,7 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
     )
     assert answered_plan.handles[0].states == HandleStates(result=ResultState.COMPLETED)
 
-    delivery_pending = state.model_copy(
-        update={
-            "delivery": DeliveryState(
-                deliveries=(
-                    DeliveryRecord(
-                        delivery_id="delivery-interaction-pending",
-                        message_id=request_message_id,
-                        endpoint_id=dashboard_endpoint_id(str(_CONTEXT_ID)),
-                        provider_target=ImDeliveryTarget(
-                            kind=DeliveryTargetKind.IM,
-                            provider=DASHBOARD_PLATFORM,
-                            profile_id=None,
-                            profile_owner=None,
-                            chat_id=str(_CONTEXT_ID),
-                            binding=HostControlDeliveryBinding(),
-                        ),
-                        phase=DeliveryPhase.PENDING,
-                    ),
-                )
-            )
-        }
-    )
+    delivery_pending = _with_sends(state, _sent(request_message_id, delivered=False))
     pending_plan = await plan_handle_recovery(
         (
             _binding(
@@ -968,10 +950,11 @@ async def test_the_result_vocabulary_does_not_mirror_a_referent_lifecycle() -> N
     ) < len(set(OperationOutcome))
     request_message_id = MessageId("interaction-delivery-collapse")
     delivery_states: set[HandleStates] = set()
-    for phase in (DeliveryPhase.PENDING, DeliveryPhase.SUCCEEDED):
+    for delivered in (False, True):
         observation = await _authorities(
-            _interaction_delivery_state(
-                request_message_id, _delivery_record(request_message_id, phase)
+            _with_sends(
+                _interaction_state(request_message_id),
+                _sent(request_message_id, delivered=delivered),
             )
         )["ConfirmationRequestHandle"].observe({"message_id": str(request_message_id)})
         assert isinstance(observation, DurableControlObservation)
@@ -983,46 +966,10 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
     None
 ):
     request_message_id = MessageId("interaction-delivery-contradiction")
-    target = ImDeliveryTarget(
-        kind=DeliveryTargetKind.IM,
-        provider="slack",
-        chat_id="operator",
-        profile_id=GatewayProfileId("main"),
-        profile_owner=IMProfileOwner.instance(),
-        binding=prepared_im_delivery_binding(
-            owner=IMProfileOwner.instance(),
-            platform="slack",
-            name="main",
-            identity=IMAccountPermissionIdentity(
-                principal="synthetic-sdk-sender",
-                service="https://synthetic-im.example.test",
-            ),
-        ),
-    )
-    pending = _delivery_record(request_message_id, DeliveryPhase.PENDING).model_copy(
-        update={
-            "endpoint_id": EndpointId("im:slack:main:operator"),
-            "provider_target": target,
-        }
-    )
-    succeeded = _delivery_record(
-        request_message_id, DeliveryPhase.SUCCEEDED
-    ).model_copy(
-        update={
-            "delivery_id": "delivery-second",
-            "endpoint_id": pending.endpoint_id,
-            "provider_target": target,
-        }
-    )
-    state = _interaction_state(request_message_id).model_copy(
-        update={
-            "delivery": DeliveryState(
-                deliveries=(
-                    pending,
-                    succeeded,
-                )
-            )
-        }
+    state = _with_sends(
+        _interaction_state(request_message_id),
+        _sent(request_message_id, delivered=False),
+        _sent(request_message_id, delivered=True, name="send-2"),
     )
 
     plan = await plan_handle_recovery(

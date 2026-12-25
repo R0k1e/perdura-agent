@@ -35,7 +35,6 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.communication.policy import validate_registered_context_resources
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -435,7 +434,6 @@ def _decide_receive(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         context.communication,
         resources=context.resources,
         resource_validator=validate_registered_context_resources,
-        delivery_planner=_no_delivery,
     )
     created = decide_create_work_item(
         CreateWorkItem(
@@ -478,7 +476,7 @@ def _decide_receive(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     # The WorkItem is created before the message that cites it is posted, in
     # the same batch.
-    return (*work, *posted)
+    return (*work, posted)
 
 
 def _authorize_settle(data: BaseModel, state: BaseModel) -> bool:
@@ -618,13 +616,6 @@ def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             reminder,
         ),
     )
-
-
-def _no_delivery(
-    command: PostCommunicationMessage, state: CommunicationState
-) -> tuple[()]:
-    del command, state
-    return ()
 
 
 def reduce_delegation_message(state: BaseModel, message: Message) -> BaseModel:

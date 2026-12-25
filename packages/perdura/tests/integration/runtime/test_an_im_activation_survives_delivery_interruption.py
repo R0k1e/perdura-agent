@@ -35,7 +35,11 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+)
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -63,14 +67,10 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.delivery.commands import (
-    AcknowledgedDeliveryOutcome,
-    RecordDeliveryOutcome,
-)
-from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.kernel.syscall.commands import RecordOperation
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -374,7 +374,7 @@ async def _start_parked_activation(
     assert identity.delivery is not None
     [delivery] = [
         record
-        for record in pending.deliveries
+        for record in pending.sends
         if record.message_id == identity.delivery.message_id
     ]
     if source_held:
@@ -383,10 +383,9 @@ async def _start_parked_activation(
         # observer pass whose inbound step ran before the attach and whose
         # outbound step reads the greeting starts the attempt; a later pass
         # waits behind the hold. The held provider completes no attempt.
-        assert delivery.phase in {DeliveryPhase.PENDING, DeliveryPhase.ATTEMPTING}
-        assert delivery.completed_attempts == 0, delivery
+        assert not delivery.settled, delivery
     else:
-        assert delivery.phase is DeliveryPhase.ATTEMPTING, delivery
+        assert delivery.progress == "attempting", delivery
     return context_id
 
 
@@ -416,29 +415,58 @@ class _SourceCrashEvidence(BaseModel):
     source_key: str
 
 
+def _send_phase(state: ContextView, operation_id: OperationId) -> OperationPhase | None:
+    """The phase of an open send, None for any other Operation."""
+
+    return next(
+        (
+            send.operation.phase
+            for send in state.open_sends
+            if send.operation.operation_id == operation_id
+        ),
+        None,
+    )
+
+
 def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
     async def run() -> None:
         monkeypatch = pytest.MonkeyPatch()
         gate = _SendGate(root.parent / f"{root.name}-send-count", hold=True)
+        gate.counter.touch()
         _install_provider(monkeypatch, gate)
         original = ContextHostRuntime.submit
 
         async def submit(
             self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
         ) -> AppendReceipt:
+            if (
+                cut == "posted"
+                and isinstance(command.data, RecordOperation)
+                and command.data.started is not None
+                and (snapshot := ContextView(self.resident_state(context_id)))
+                and _send_phase(snapshot, command.data.operation_id) is not None
+            ):
+                # The greeting is committed, its send is open and has not started.
+                # The Agent first ends its turn, so the restart keeps its names.
+                while (
+                    len(snapshot.code_run_ends) < 4
+                    or snapshot.active_inference is not None
+                ):
+                    await anyio.sleep(0.01)
+                    snapshot = ContextView(self.resident_state(context_id))
+                assert _send_phase(snapshot, command.data.operation_id) is (
+                    OperationPhase.REQUEST_COMMITTED
+                )
+                hold_host_at_cut(
+                    connection, _evidence(snapshot).model_dump_json().encode()
+                )
             receipt = await original(self, context_id, command, deadline=deadline)
             if (
                 cut == "acknowledged"
-                and isinstance(command.data, RecordDeliveryOutcome)
-                and isinstance(command.data.outcome, AcknowledgedDeliveryOutcome)
+                and (snapshot := ContextView(self.resident_state(context_id)))
+                and _activation(snapshot) is not None
+                and any(send.delivered for send in snapshot.sends)
             ):
-                snapshot = await view_context(self, context_id)
-                (canonical,) = (
-                    item
-                    for item in snapshot.deliveries
-                    if item.delivery_id == command.data.delivery_id
-                )
-                assert canonical.phase is DeliveryPhase.SUCCEEDED
                 hold_host_at_cut(
                     connection, _evidence(snapshot).model_dump_json().encode()
                 )
@@ -466,7 +494,7 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 )
 
             monkeypatch.setattr(IMDiscoverySource, "consume", consume_at_cut)
-        if cut == "acknowledged":
+        if cut in {"acknowledged", "posted"}:
             monkeypatch.setattr(ContextHostRuntime, "submit", submit)
         try:
             async with open_lane_host(root) as host:
@@ -542,8 +570,8 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                     pending_activation = _activation(before_cancel)
                     assert pending_activation is not None
                     assert pending_activation.outcome is None
-                    [acknowledged] = before_cancel.deliveries
-                    assert acknowledged.phase is DeliveryPhase.SUCCEEDED
+                    [acknowledged] = before_cancel.sends
+                    assert acknowledged.delivered
                 await post_directed_message(host, context_id, "Cancel this activation.")
                 cancelled = await wait_for_context_state(
                     host_server_state(host.app),
@@ -563,11 +591,8 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                 final = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id,
-                    predicate=lambda state: len(state.deliveries) == 2
-                    and all(
-                        record.phase is DeliveryPhase.SUCCEEDED
-                        for record in state.deliveries
-                    ),
+                    predicate=lambda state: len(state.sends) == 2
+                    and all(record.delivered for record in state.sends),
                     what="the observer to retain the confirmation acknowledgement and deliver the follow-up",
                 )
                 assert (
@@ -598,6 +623,8 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
     [
         ("acknowledged", OperationOutcome.SUCCEEDED, False),
         ("attempting", OperationOutcome.OUTCOME_UNKNOWN, False),
+        # The Message is committed and its send has not started.
+        ("posted", OperationOutcome.SUCCEEDED, False),
         # A Handle an earlier Run holds is read after its Builtins changed.
         ("acknowledged", OperationOutcome.SUCCEEDED, True),
     ],
@@ -617,7 +644,8 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
             await kill_host_at_cut(_host_at_delivery_cut, root, cut)
         )
         counter = root.parent / f"{root.name}-send-count"
-        assert counter.read_text().splitlines() == ["send"]
+        before = [] if cut == "posted" else ["send"]
+        assert counter.read_text().splitlines() == before
         gate = _SendGate(counter, hold=False)
         _install_provider(monkeypatch, gate)
         if upgraded:
@@ -642,26 +670,23 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
             assert activation.outcome is outcome
             [delivery] = [
                 record
-                for record in recovered.deliveries
+                for record in recovered.sends
                 if record.message_id == evidence.message_id
             ]
-            assert delivery.phase is (
-                DeliveryPhase.SUCCEEDED
-                if cut == "acknowledged"
-                else DeliveryPhase.ABANDONED
-            )
-            assert delivery.completed_attempts == 1
-            # The recovered activation's end wakes the Agent, which reads it.
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=evidence.context_id,
-                predicate=lambda state: any(
+            assert delivery.operation.outcome is outcome
+            assert delivery.delivery.attempts == 1
+            # The recovered activation's end wakes the Agent, which reads it. An
+            # idle Context drops its history, so the complete state is asked.
+            runtime = host_server_state(host.app).services.runtime
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not any(
                     operation.request.name == "file.write"
                     and operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in state.operations
-                ),
-                what="the Agent to report the recovered activation",
-            )
+                    for operation in (
+                        await view_context(runtime, evidence.context_id)
+                    ).operations
+                ):
+                    await anyio.sleep(0.05)
             result = await wait_for_store_completion(
                 host.store_root, SdkContextId(str(evidence.context_id))
             )
@@ -672,9 +697,9 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 context="recovered IM activation",
             )
             assert report == (
-                {"status": "connected", "verified": True}
-                if cut == "acknowledged"
-                else {"failed": True}
+                {"failed": True}
+                if cut == "attempting"
+                else {"status": "connected", "verified": True}
             )
         assert counter.read_text().splitlines() == ["send"]
 
