@@ -12,6 +12,7 @@ export const queryKeys = {
   personalContext: (connectionId: string) => ["contexts", connectionId, "personal"] as const,
   personalDelegations: (connectionId: string, requestIds: readonly string[]) => ["contexts", connectionId, "personal-delegations", requestIds] as const,
   contextAttention: (connectionId: string) => ["contexts", connectionId, "attention"] as const,
+  taskPermissions: (connectionId: string) => ["contexts", connectionId, "task-permissions"] as const,
   workspaceApplications: (connectionId: string) => ["contexts", connectionId, "applications"] as const,
   contextSearch: (connectionId: string, query: string, contextId: string | null) => ["contexts", connectionId, "search", query, contextId] as const,
   contextScope: contextScopeKey,
@@ -338,7 +339,7 @@ export function queryBelongsToConnection(key: readonly unknown[], connectionId: 
  */
 export function queryIsAnsweredBy(key: readonly unknown[], contextId: string): boolean {
   if (key[0] !== "contexts") return false;
-  return (key[2] === "context" && key[3] === contextId) || key[2] === "directory" || key[2] === "attention";
+  return (key[2] === "context" && key[3] === contextId) || key[2] === "directory" || key[2] === "attention" || key[2] === "task-permissions";
 }
 
 /** The connection's reads a Context log advance can change: Context-owned projections, never Instance administration. */

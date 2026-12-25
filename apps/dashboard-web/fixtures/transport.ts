@@ -2,7 +2,7 @@ import { z } from "zod";
 import { apiErrorFromResponse } from "@/infra/platform/apiError";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardInferenceRequestPage, DashboardInferenceRequestView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
-import { AlwaysAllowEntry, DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
+import { AlwaysAllowEntry, DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption, DashboardRevokeTaskPermissionRequest, DashboardTaskPermissionsView, DashboardTaskPermissionRevokeReceipt } from "@/generated/ui/schemas";
 import { DEMO_BACKEND_SECTIONS } from "@/domains/settings/__tests__/backendSectionFixtures";
 import supplierReport from "./resources/supplier-comparison.html?raw";
 import investmentTool from "./resources/investment-bot.html?raw";
@@ -849,6 +849,13 @@ export const fixtureApi: ApiClient = {
       document.revision++;
     }
     data = valid("DashboardContextPermissionsView", DashboardContextPermissionsView, { ...document, inference_id: inferenceId, read_only: inferenceId !== null || context.lifecycle === "closed" });
+  }
+  else if (path.endsWith("/settings/instance/task-permissions")) {
+    data = valid("DashboardTaskPermissionsView", DashboardTaskPermissionsView, { contexts: [], unavailable: [] });
+  }
+  else if (path.endsWith("/task-permissions/revoke") && init?.method === "POST") {
+    const request = DashboardRevokeTaskPermissionRequest.parse(body);
+    data = valid("DashboardTaskPermissionRevokeReceipt", DashboardTaskPermissionRevokeReceipt, { context_id: id, entry: request.entry, revoked: false });
   }
   else if (path.endsWith("/settings") || path.endsWith("/settings/instance")) {
     const owner = path.includes("/contexts/") ? id : null;

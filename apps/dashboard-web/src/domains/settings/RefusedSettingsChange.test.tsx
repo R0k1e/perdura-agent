@@ -77,7 +77,9 @@ async function openSettings(page: { stored: SettingsDocument; saved: SettingsDoc
       stored = page.saved;
       return Response.json(stored);
     }
-    return new URL(String(input)).pathname.includes("/settings") ? Response.json(stored) : Response.json(agent(writes.length > 0 ? page.afterChange ?? {} : {}));
+    const pathname = new URL(String(input)).pathname;
+    if (pathname.endsWith("/task-permissions")) return Response.json({ contexts: [], unavailable: [] });
+    return pathname.includes("/settings") ? Response.json(stored) : Response.json(agent(writes.length > 0 ? page.afterChange ?? {} : {}));
   })));
   const api = createApiClient("https://owner.example");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

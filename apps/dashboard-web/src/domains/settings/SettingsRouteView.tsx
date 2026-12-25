@@ -408,7 +408,7 @@ function SettingsSurfaceContent({
   if (surface.id === "permissions") {
     return (
       <SettingsSectionFrame>
-        <PermissionsSettings document={document} onSave={onSave} readOnly={readOnly} />
+        <PermissionsSettings api={api} connectionId={connectionId} document={document} onSave={onSave} readOnly={readOnly} />
       </SettingsSectionFrame>
     );
   }

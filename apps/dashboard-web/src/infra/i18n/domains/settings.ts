@@ -386,6 +386,23 @@ export const settings = {
     alwaysAllow: "Permanently allowed actions",
     alwaysAllowHelp: "Actions beyond the workspace that you chose \"Always allow\" for on an approval card are listed here. They are allowed straight away whatever the approval policy is, and you can revoke them at any time.",
     alwaysAllowEmpty: "No actions are permanently allowed yet.",
+    taskPermissions: "Allowed for this task",
+    taskPermissionsHelp: "Actions beyond the workspace that you chose \"Allow, don't ask again in this task\" for are listed here by open workspace or helper Agent. They stay until that Agent closes or you revoke them.",
+    taskPermissionsEmpty: "No permissions are allowed for a single task right now.",
+    taskPermissionsLoading: "Loading task permissions…",
+    taskPermissionsRetry: "Retry",
+    taskPermissionsGrantedAt: "Allowed {time}",
+    taskPermissionsRole: {
+      personal: "Personal",
+      workspace: "Workspace",
+      child: "Helper agent",
+    },
+    taskPermissionsUnavailable: {
+      one: "{count} Agent could not be read right now.",
+      other: "{count} Agents could not be read right now.",
+    },
+    taskPermissionsOpening: "{workspace} is still opening, so its task permissions are not readable yet.",
+    taskPermissionsUnreadableContext: "{workspace} is not readable right now.",
     escalationKind: {
       "write-outside": "Write outside the workspace",
       "read-protected": "Read a protected path",

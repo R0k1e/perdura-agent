@@ -1,6 +1,7 @@
 import { Grid, Inline } from "@/primitives/StyleUtilities";
 import { AlwaysAllowEntry, type ApprovalPolicy, type DashboardSettingsFieldKey, type SandboxMode, type ScopedSettingsPatch } from "@/generated/ui/schemas";
 import { t, type TranslationKey } from "@/infra/i18n/t";
+import type { ApiClient } from "@/infra/platform/apiClient";
 import { useBackendSectionQuery } from "@/infra/query/backendSectionQuery";
 import { Button } from "@/primitives/Button";
 import { SettingField, SettingsGroup } from "@/primitives/settingsDisplay";
@@ -9,6 +10,7 @@ import { ExecutionEnvironment } from "./ExecutionEnvironment";
 import { useImmediateSettingsSave } from "./SettingsDraftRecovery";
 import { FieldControl } from "./settingsControls";
 import type { LocalizedSettingsDocument } from "./settingsPresentation";
+import { TaskPermissions } from "./TaskPermissions";
 
 const PRESETS = [
   { id: "auto", sandbox: "workspace-write", approval: "on-request", label: "settings.permissions.presets.auto" },
@@ -94,10 +96,14 @@ export function PermissionPresetChoices({
 }
 
 export function PermissionsSettings({
+  api,
+  connectionId,
   document,
   onSave,
   readOnly,
 }: {
+  api?: ApiClient;
+  connectionId?: string;
   document: LocalizedSettingsDocument;
   onSave: (patch: ScopedSettingsPatch) => Promise<void> | void;
   readOnly: boolean;
@@ -157,6 +163,9 @@ export function PermissionsSettings({
           </Grid>
         )}
       </SettingsGroup>
+      {api !== undefined && connectionId !== undefined ? (
+        <TaskPermissions api={api} connectionId={connectionId} readOnly={readOnly} />
+      ) : null}
       <ExecutionEnvironment readOnly={readOnly} />
     </>
   );

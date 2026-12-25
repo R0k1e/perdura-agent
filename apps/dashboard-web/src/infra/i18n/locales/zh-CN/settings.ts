@@ -370,6 +370,23 @@ export const zhCNSettings = {
     "alwaysAllow": "已永久允许的操作",
     "alwaysAllowHelp": "在审批卡片上选择“始终允许”的越界操作会列在这里，无论审批策略如何都直接放行，可随时撤销。",
     "alwaysAllowEmpty": "还没有永久允许的操作。",
+    "taskPermissions": "本次任务中已允许的操作",
+    "taskPermissionsHelp": "在审批卡片上选择“允许，本次任务中不再询问”的越界操作会按打开中的工作区或辅助 Agent 分组列在这里，在对应 Agent 关闭或你撤销前一直有效。",
+    "taskPermissionsEmpty": "当前没有仅限单次任务允许的权限。",
+    "taskPermissionsLoading": "正在加载任务权限…",
+    "taskPermissionsRetry": "重试",
+    "taskPermissionsGrantedAt": "于 {time} 允许",
+    "taskPermissionsRole": {
+      "personal": "主助手",
+      "workspace": "工作区",
+      "child": "辅助 Agent"
+    },
+    "taskPermissionsUnavailable": {
+      "one": "有 {count} 个 Agent 当前无法读取。",
+      "other": "有 {count} 个 Agent 当前无法读取。"
+    },
+    "taskPermissionsOpening": "{workspace} 仍在打开中，暂时无法读取其任务权限。",
+    "taskPermissionsUnreadableContext": "{workspace} 当前无法读取。",
     "escalationKind": {
       "write-outside": "写入工作区外的位置",
       "read-protected": "读取受保护的路径",
