@@ -62,6 +62,7 @@ from helpers.recorded_step import (
     RecordedStepPrompt,
     native_code_run_prompt,
 )
+from helpers.slow_machine import hold_host_before_it_stops
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
     contextvars.ContextVar("test_operator_http", default=None)
@@ -166,6 +167,7 @@ def create_test_http_app(
                 _LIVE_TEST_APPS[resolved_root] = (app, asyncio.get_running_loop())
             try:
                 yield
+                await hold_host_before_it_stops()
             finally:
                 with _LIVE_TEST_APPS_LOCK:
                     _LIVE_TEST_APPS.pop(resolved_root, None)
