@@ -14,8 +14,6 @@ from perdura.infra.process.exhausted_resource import (
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
 from perdura.primitive.identities import ContextId
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 
 def _sqlite(code: int) -> sqlite3.OperationalError:
     error = sqlite3.OperationalError("injected")

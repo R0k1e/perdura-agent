@@ -24,7 +24,7 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime import context_residency
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+pytestmark = pytest.mark.anyio
 
 _RETRY_SECONDS = 0.2
 
@@ -237,6 +237,31 @@ async def test_a_store_refused_without_a_reason_is_not_called_damaged(
             await _until_opened(host)
             changed = await _instruct(host, workspace, "Keep short minutes.")
             assert changed.status_code == 200, changed.text
+
+
+async def test_a_store_the_permissions_page_finds_refused_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That page leaves a slow read behind; it still states a refused store."""
+
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()):
+        workspace = await _workspace(root)
+        store = context_store_path(root, ContextId(workspace))
+        aside = store.with_name("aside")
+        async with open_lane_host(root) as host:
+            store.rename(aside)
+            store.mkdir()
+            listed = await host.http.get(
+                "/ui-api/v1/settings/instance/task-permissions"
+            )
+            assert listed.status_code == 200, listed.text
+            assert "store_not_opened" in listed.text
+            assert await _stated(host) is not None
+            store.rmdir()
+            aside.rename(store)
+            await _until_opened(host)
+            assert (await _row(host, workspace))["availability"] == "available"
 
 
 @pytest.mark.parametrize("damage", ["overwritten", "missing"])
