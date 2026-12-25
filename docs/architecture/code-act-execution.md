@@ -352,6 +352,8 @@ Only the fresh session network namespace has its low-port threshold set to zero,
 so replies preserve even port 53. A refused write or unsupported interception
 makes the sandbox unavailable, with no DNAT or helper fallback. Host sysctls
 remain unchanged; missing, ambiguous or truncated ancillary data fails closed. The
+gateway ends when the standard input it inherits closes, which is when its Host
+ends, also when the Host and its process broker are both killed. The
 TCP redirect excludes link-local destinations, the gateway's own TCP listener
 (an explicit proxy client keeps working) and the connections the gateway dials
 from its reserved namespace address `127.0.0.2`; UDP interception excludes
