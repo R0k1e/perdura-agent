@@ -15,9 +15,17 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import Message, MessageAuthority, MessageMeta
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.interaction_protocol import (
+    ApprovalDecision,
+    ApprovalRequest,
+    ApprovalResponse,
+    InteractionIntent,
+)
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
@@ -50,6 +58,8 @@ from perdura.primitive.identities import (
 
 _CHANNEL = ChannelId("channel-1")
 _SUBSCRIPTION = InputClaim(kind=InputClaimKind.SUBSCRIPTION, consumer_id="rule-1")
+_YES = TextMessageContent(kind=MessageContentKind.TEXT, text="yes")
+_QUESTION = MessageId("question")
 
 
 def _claim(name: str) -> CodeRunClaim:
@@ -81,14 +91,20 @@ def _wait(name: str) -> NativeOperationRecord:
     )
 
 
-def _receive(tx: ContextTransaction, name: str) -> None:
+def _receive(
+    tx: ContextTransaction,
+    name: str,
+    *,
+    content: TextMessageContent | InteractionResponseContent = _YES,
+    reply_to: MessageId = _QUESTION,
+) -> None:
     posted = PostedCommunicationMessage(
         message_id=MessageId(name),
         channel_id=_CHANNEL,
         sender_endpoint_id=dashboard_endpoint_id(CONTEXT),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="yes"),
+        content=content,
         attachments=(),
-        reply_to=MessageId("question"),
+        reply_to=reply_to,
         occurred_at=OccurredAt(2.0),
         origin=None,
     )
@@ -217,4 +233,105 @@ async def test_an_input_ends_with_the_code_that_read_it(tmp_path) -> None:
     assert (await _entry(store, "answer")).ended
     assert await store.read(lambda rows: rows.where(INPUT, "live", "1")) == ()
     assert await store.read(lambda rows: rows.where(OPERATION, "open", "1")) == ()
+    await store.log.close()
+
+
+def _command(name: str) -> NativeOperationRecord:
+    """A command in flight that the code of `name` started."""
+
+    wait = _wait(name)
+    return wait.model_copy(
+        update={
+            "operation_id": OperationId("command"),
+            "request": wait.request.model_copy(
+                update={"name": SyscallName("shell.invocation"), "arguments": {}}
+            ),
+            "request_message_id": MessageId("command:requested"),
+        }
+    )
+
+
+def _read(name: str) -> NativeOperationRecord:
+    """Code that awaits the command by reading its result."""
+
+    wait = _wait(name)
+    return wait.model_copy(
+        update={
+            "request": wait.request.model_copy(
+                update={
+                    "name": SyscallName("operation.result.read"),
+                    "arguments": {"operation_id": "command"},
+                }
+            )
+        }
+    )
+
+
+def _answer_card(tx: ContextTransaction, card_id: str, answer_id: str) -> None:
+    """The person answers a card that names the command."""
+
+    card = PostedCommunicationMessage(
+        message_id=MessageId(card_id),
+        channel_id=_CHANNEL,
+        sender_endpoint_id=context_endpoint_id(CONTEXT),
+        content=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=CONTEXT,
+            run_id=None,
+            request=ApprovalRequest(
+                goal_epoch=1,
+                intent=InteractionIntent.APPROVAL,
+                title="Reach a host",
+                permissions=(),
+            ),
+            in_flight_operation_id=OperationId("command"),
+        ),
+        attachments=(),
+        reply_to=None,
+        occurred_at=OccurredAt(1.5),
+        origin=None,
+    )
+    answer = InteractionResponseContent(
+        kind=MessageContentKind.INTERACTION_RESPONSE,
+        response=ApprovalResponse(
+            intent=InteractionIntent.APPROVAL, decision=ApprovalDecision.APPROVE
+        ),
+    )
+    tx.put(card)
+    _receive(tx, answer_id, content=answer, reply_to=card.message_id)
+
+
+async def test_a_command_in_flight_takes_the_answers_to_its_cards(tmp_path) -> None:
+    """Its code lives, so no answer goes to the model, even if the command fails."""
+
+    store = await open_context_store(tmp_path / "domain.db", _claim("a"), _command("a"))
+
+    def answered(tx: ContextTransaction) -> None:
+        _answer_card(tx, "card-1", "first")
+        _answer_card(tx, "card-2", "second")
+        tx.put(_failed(_command("a")))
+        release_answer(tx, _command("a"))
+
+    await store.step(answered)
+    taken = await store.read(lambda rows: rows.where(INPUT, "claimed_by", "command"))
+    assert {str(entry.message_id) for entry in taken} == {"first", "second"}
+    await store.log.close()
+
+
+async def test_code_that_reads_a_command_takes_the_answer_to_its_card(tmp_path) -> None:
+    """The code that started it ended; when the reader leaves, the model has it."""
+
+    store = await open_context_store(
+        tmp_path / "domain.db", _claim("b"), _command("a"), _read("b")
+    )
+    await store.step(lambda tx: _answer_card(tx, "card-1", "answer"))
+    claimed = (await _entry(store, "answer")).claimed_by
+    assert claimed is not None and claimed.consumer_id == "wait-b"
+
+    def leaves(tx: ContextTransaction) -> None:
+        tx.put(_failed(_read("b")))
+        release_answer(tx, _read("b"))
+
+    await store.step(leaves)
+    assert (await _entry(store, "answer")).claimed_by is None
     await store.log.close()
