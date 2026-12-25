@@ -111,7 +111,7 @@ it("lists a permanently allowed action by what it allows and says so when there 
 });
 
 it("revokes one action by naming it whole and says nothing about the others", async () => {
-  const command = { kind: "shell-external", target: "git push", extent: "containing", command: { argv: ["git", "push"], cwd: "/work" } };
+  const command = { kind: "shell-external", target: "git push", extent: "containing", command: { argv: ["git", "push"], cwd: "/work", elevated: false } };
   const save = vi.fn();
   const listed = await renderPermissions([command, { kind: "network", target: "example.com" }], save);
   await act(async () => listed.querySelector<HTMLElement>(".permission-allow-list li button")?.click());

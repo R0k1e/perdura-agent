@@ -856,6 +856,7 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
             approval_grants=HostApprovalGrants(),
+            always_allow=None,
         )
         before = runtime.context.inbox.all_entries()
 

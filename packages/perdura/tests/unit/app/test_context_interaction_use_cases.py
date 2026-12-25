@@ -11,6 +11,7 @@ from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
 from helpers.conversation_state import validated_conversation_state
 from helpers.historical_step_commands import RECORD_STEP_EXIT
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
@@ -20,6 +21,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -324,10 +326,11 @@ async def test_typed_permission_reply_commits_the_response_without_a_stored_rule
         context,
         request_id,
     ):
+        instance = InstanceWithEntries()
         result = await InteractionUseCases(
             runtime,
             approval_grants=HostApprovalGrants(),
-            always_allow=AlwaysAllowSettings(runtime),
+            always_allow=AlwaysAllowSettings(instance),
         ).respond(
             context.context_id,
             InteractionReply(
@@ -353,6 +356,9 @@ async def test_typed_permission_reply_commits_the_response_without_a_stored_rule
         assert response.meta.reply_to == request_id
         assert all(message.meta.name != PERMISSIONS_CHANGED for message in facts)
         assert context.state.record.declarations.permissions.rules == ()
+        assert [(entry.kind, entry.target) for entry in instance.entries] == [
+            (EscalationKind.WRITE_OUTSIDE, "/srv/requested-reports")
+        ]
 
 
 async def test_secret_reply_persists_context_bindings_and_only_opaque_references(
