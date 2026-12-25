@@ -15,7 +15,6 @@ from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.current_state_records import (
     ContextSecretDisabled,
-    ContextWorkspaceGrants,
 )
 from perdura.kernel.context.export_commands import (
     ATTACH_CONTEXT_REFERENCE,
@@ -64,10 +63,16 @@ from perdura.kernel.context.settings_commands import (
     ContextSettingsChanged,
 )
 from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANT_REVOKED,
     CONTEXT_WORKSPACE_GRANTED,
     GRANT_WORKSPACE,
+    REVOKE_WORKSPACE_GRANT,
     ContextWorkspaceGranted,
+    ContextWorkspaceGrantRevoked,
     GrantWorkspace,
+    RevokeWorkspaceGrant,
+    add_workspace_grants,
+    remove_workspace_grant,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.resource.models import (
@@ -252,15 +257,38 @@ def grant_workspace(tx: ContextTransaction, data: GrantWorkspace) -> None:
     if data.goal_epoch != context.permission_goal_epoch:
         raise ContextCommandRefused("Approval belongs to an expired task goal")
     held = tx.get(WORKSPACE_GRANTS, "singleton")
-    entries = () if held is None else held.entries
-    granted = tuple(dict.fromkeys((*entries, *data.entries)))
-    if granted == entries:
+    updated = add_workspace_grants(held, data.entries, at=data.occurred_at)
+    if updated is None:
         return
-    tx.put(ContextWorkspaceGrants(entries=granted))
+    tx.put(updated)
     tx.fact(
         data.message_id,
         CONTEXT_WORKSPACE_GRANTED,
         _payload(ContextWorkspaceGranted, data),
+        at=data.occurred_at,
+        source=data.source,
+    )
+
+
+def revoke_workspace_grant(tx: ContextTransaction, data: RevokeWorkspaceGrant) -> None:
+    """Remove one exact workspace grant; an already-absent entry succeeds unchanged."""
+
+    open_context(tx, data.context_id)
+    held = tx.get(WORKSPACE_GRANTS, "singleton")
+    removed, remaining = remove_workspace_grant(held, data.entry)
+    if removed:
+        if remaining is None:
+            tx.delete(held)
+        else:
+            tx.put(remaining)
+    tx.fact(
+        data.message_id,
+        CONTEXT_WORKSPACE_GRANT_REVOKED,
+        ContextWorkspaceGrantRevoked(
+            context_id=data.context_id,
+            entry=data.entry,
+            removed=removed,
+        ),
         at=data.occurred_at,
         source=data.source,
     )
@@ -333,6 +361,7 @@ DECLARATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     ),
     CHANGE_CONTEXT_SECRET: row_command(ChangeContextSecret, change_secret),
     GRANT_WORKSPACE: row_command(GrantWorkspace, grant_workspace),
+    REVOKE_WORKSPACE_GRANT: row_command(RevokeWorkspaceGrant, revoke_workspace_grant),
     PUBLISH_CONTEXT_EXPORT: row_command(PublishContextExport, publish_export),
     ATTACH_CONTEXT_REFERENCE: row_command(AttachContextReference, attach_reference),
     UNLINK_CONTEXT_REFERENCE: row_command(UnlinkContextReference, unlink_reference),

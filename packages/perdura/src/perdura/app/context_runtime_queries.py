@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.sandbox_policy import HostSecurity
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, HostSecurity
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
 from perdura.abi.plugin.module_reference import PluginModulePackage
@@ -59,28 +59,34 @@ class PermissionRevision:
     """What the permission decision for one Context read, compared for equality.
 
     Every record edit that can change a decision (a rule, a grant, a goal epoch,
-    a lifecycle step, a secret binding) advances its record revision, and an
-    Instance setting edit replaces the settings value, so two equal revisions
-    were decided from the same inputs.
+    a lifecycle step, a secret binding) advances its record revision, workspace
+    grants are read from the leaf's current row, and an Instance setting edit
+    replaces the settings value, so two equal revisions were decided from the
+    same inputs.
     """
 
-    __slots__ = ("scopes", "security")
+    __slots__ = ("scopes", "security", "workspace_grants")
 
     def __init__(
-        self, scopes: tuple[tuple[ContextId, int, int], ...], security: object
+        self,
+        scopes: tuple[tuple[ContextId, int, int], ...],
+        security: object,
+        workspace_grants: tuple[AlwaysAllowEntry, ...] = (),
     ) -> None:
         self.scopes = scopes
+        self.workspace_grants = workspace_grants
         self.security = security
 
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, PermissionRevision)
             and self.scopes == other.scopes
+            and self.workspace_grants == other.workspace_grants
             and (self.security is other.security or self.security == other.security)
         )
 
     def __hash__(self) -> int:
-        return hash(self.scopes)
+        return hash((self.scopes, self.workspace_grants))
 
 
 def _same_configuration_scope(before: ContextRecord, after: ContextRecord) -> bool:
@@ -194,14 +200,20 @@ class ContextRuntimeQueries:
         An unavailable Context raises ``ContextRuntimeUnavailableError``.
         """
         scopes: list[tuple[ContextId, int, int]] = []
+        leaf_grants: tuple[AlwaysAllowEntry, ...] = ()
         current: ContextId | None = context_id
         while current is not None:
-            record = self._contexts.now_at_once(current).record
+            now = self._contexts.now_at_once(current)
+            if current == context_id:
+                leaf_grants = now.workspace_grants
+            record = now.record
             scopes.append((current, record.revision, record.permission_goal_epoch))
             current = record.parent_context_id
         stamp = self._security_stamp
         return PermissionRevision(
-            tuple(scopes), self._security() if stamp is None else stamp()
+            tuple(scopes),
+            self._security() if stamp is None else stamp(),
+            leaf_grants,
         )
 
     def _default_settings(self) -> ExecutionSettings | ResolvedSettings:
@@ -385,6 +397,7 @@ class ContextRuntimeQueries:
             context_id=state.record.context_id,
             goal_epoch=state.record.permission_goal_epoch,
             lineage=lineage,
+            granted=state.workspace_grants,
             home=Path.home(),
         )
 

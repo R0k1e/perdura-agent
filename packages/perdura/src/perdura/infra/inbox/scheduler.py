@@ -461,6 +461,7 @@ class ContextLanes:
         self._code_running: dict[MessageId, _RunningCode] = {}
         self._code_ended = anyio.Event()
         self._code_residency_broken = False
+        self._resident_policy: CurrentFilePolicy | None = None
         self._dispatching: MessageId | None = None
         self._inference_dispatch: tuple[OperationId, anyio.CancelScope] | None = None
         self._stopping = False
@@ -1131,7 +1132,7 @@ class ContextLanes:
 
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
-        resident_policy: CurrentFilePolicy | None = None
+        self._resident_policy = None
         resident_security = RequestFlags()
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
@@ -1248,9 +1249,9 @@ class ContextLanes:
                                     # The authority may have changed meanwhile.
                                     continue
                                 if execute is not None and (
-                                    resident_policy is None
+                                    self._resident_policy is None
                                     or not process_policy.keeps_authority_of(
-                                        resident_policy
+                                        self._resident_policy
                                     )
                                     or (
                                         not self._code_running
@@ -1273,7 +1274,7 @@ class ContextLanes:
                                 if execute is None:
                                     resident_security = security
                                     process_policy = file_policy
-                                resident_policy = process_policy
+                                self._resident_policy = process_policy
                                 if await self._cancel_obsolete_code_claim(claim):
                                     break
                                 if execute is None:
@@ -1700,6 +1701,10 @@ class ContextLanes:
                 # What was widened here counts as held from now on, so taking
                 # it back is a narrowing.
                 active.policy = held
+                if self._resident_policy is not None and held.keeps_authority_of(
+                    self._resident_policy
+                ):
+                    self._resident_policy = held
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:

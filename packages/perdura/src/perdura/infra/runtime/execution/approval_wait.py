@@ -44,7 +44,7 @@ from perdura.kernel.context.operation_source import (
 )
 from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
 from perdura.kernel.context.reads import ContextReads, ContextRows
-from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.context.rows import MESSAGE, WORKSPACE_GRANTS
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -109,14 +109,23 @@ def _answer_to(rows: ContextRows, card_id: MessageId) -> _Answer | None:
         return None
     card = approval_card(rows.get(MESSAGE, str(card_id)))
     denied = answer.decision is ApprovalDecision.DENY
+    entries: tuple[AlwaysAllowEntry, ...]
+    if card is None:
+        entries = ()
+    elif denied:
+        entries = card.request.always_allow
+    else:
+        chosen = card.request.sandbox_entries_for(answer)
+        if answer.decision is ApprovalDecision.TASK:
+            held = rows.get(WORKSPACE_GRANTS, "singleton")
+            current = () if held is None else held.entries
+            entries = tuple(item for item in chosen if item in current)
+        else:
+            entries = chosen
     return _Answer(
         answer.decision,
         answer.termination,
-        ()
-        if card is None
-        else card.request.always_allow
-        if denied
-        else card.request.sandbox_entries_for(answer),
+        entries,
         answer.comment.strip(),
     )
 

@@ -78,7 +78,6 @@ from perdura.kernel.context.authorization import (
 )
 from perdura.kernel.context.call_source import require_live_call
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.declaration_commands import write_secret_decision
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permissions import level_covers
@@ -103,6 +102,7 @@ from perdura.kernel.context.workspace_grants import (
     CONTEXT_WORKSPACE_GRANTED,
     GRANT_WORKSPACE,
     ContextWorkspaceGranted,
+    add_workspace_grants,
 )
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import (
@@ -679,11 +679,10 @@ def _grant_workspace(
         return
     entries = request.sandbox_entries_for(response)
     held = tx.get(WORKSPACE_GRANTS, "singleton")
-    before = () if held is None else held.entries
-    granted = tuple(dict.fromkeys((*before, *entries)))
-    if granted == before:
+    updated = add_workspace_grants(held, entries, at=data.occurred_at)
+    if updated is None:
         return
-    tx.put(ContextWorkspaceGrants(entries=granted))
+    tx.put(updated)
     _state_answer(
         tx,
         data,

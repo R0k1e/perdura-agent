@@ -221,8 +221,10 @@ from perdura.kernel.context.work.publications import (
 )
 from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
 from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANT_REVOKED,
     CONTEXT_WORKSPACE_GRANTED,
     ContextWorkspaceGranted,
+    ContextWorkspaceGrantRevoked,
 )
 from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF, RunOpeningBrief
 from perdura.kernel.execution.step_check_receipt import (
@@ -323,6 +325,7 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     CONTEXT_REOPENED: ContextReopened,
     CONTEXT_RECLAIM_ARCHIVED: ContextReclaimArchived,
     CONTEXT_WORKSPACE_GRANTED: ContextWorkspaceGranted,
+    CONTEXT_WORKSPACE_GRANT_REVOKED: ContextWorkspaceGrantRevoked,
     OBSERVATION_SHOWN: ObservationShownFact,
     RUN_CONTEXT_BUDGET_UNRELIEVABLE: RunContextBudgetUnrelievable,
     RUN_OPENING_BRIEF: RunOpeningBrief,

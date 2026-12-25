@@ -94,7 +94,6 @@ from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
     note_allow_once,
-    note_workspace_grants,
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_CLAIM, MESSAGE, OPERATION
@@ -730,7 +729,6 @@ class ContextEffects:
             ),
         ):
             note_allow_once(answered.once, spent=answered.spent)
-            note_workspace_grants(answered.goal)
             yield
 
 
@@ -773,28 +771,25 @@ def _decided_call(
 
 
 class _GrantedEntries(NamedTuple):
-    """The leavings a call's answered cards allow, and the cards it spends."""
+    """The leavings a call's answered cards allow once, and the cards it spends."""
 
     once: tuple[AlwaysAllowEntry, ...]
     spent: tuple[str, ...]
-    goal: tuple[AlwaysAllowEntry, ...]
 
 
 def _granted_entries(rows: ContextRows, operation_id: OperationId) -> _GrantedEntries:
-    """The sandbox grants a call's recorded cards were answered with.
+    """The Allow once sandbox grants a call's recorded cards were answered with.
 
-    Domain grants are already durable rules. An Allow once answer admits this
-    call and spends its card; a task answer holds for the goal. An answer for
-    good, and a card that another grant settled, restore nothing: the grants in
-    force admit the call, or it asks again. The entries cannot authorize an
-    account.
+    Domain grants and workspace grants are already durable rows: the grants in
+    force admit the call, or it asks again, so a revoked workspace grant is
+    never restored from an earlier answered card. An Allow once answer admits
+    this call and spends its card. The entries cannot authorize an account.
     """
 
     operation = rows.get(OPERATION, str(operation_id))
     authorization = None if operation is None else operation.authorization
     once: list[AlwaysAllowEntry] = []
     spent: list[str] = []
-    goal: list[AlwaysAllowEntry] = []
     for message_id in (
         () if authorization is None else authorization.request_message_ids
     ):
@@ -807,11 +802,7 @@ def _granted_entries(rows: ContextRows, operation_id: OperationId) -> _GrantedEn
         if answer.decision is ApprovalDecision.APPROVE:
             once.extend(card.request.sandbox_entries_for(answer))
             spent.append(str(message_id))
-        elif answer.decision is ApprovalDecision.TASK:
-            goal.extend(card.request.sandbox_entries_for(answer))
-    return _GrantedEntries(
-        tuple(dict.fromkeys(once)), tuple(spent), tuple(dict.fromkeys(goal))
-    )
+    return _GrantedEntries(tuple(dict.fromkeys(once)), tuple(spent))
 
 
 __all__ = ["CarryOut", "ContextEffects"]

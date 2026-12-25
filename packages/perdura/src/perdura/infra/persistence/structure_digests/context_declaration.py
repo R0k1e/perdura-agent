@@ -31,13 +31,16 @@ ROWS: dict[str, PersistedStructure] = {
         digest="cfdb6316d24590c080ec5a86ce562a7b49cf7854da38b850d356f656259b19c1"  # pragma: allowlist secret
     ),
     "workspace_grants": PersistedStructure(
-        digest="dd8ff5b3371bc3bb2ec7fe778c1933ba252180a54ae67f1537743b163e14d31c"  # pragma: allowlist secret
+        digest="01efb0e1acc60a5fd3f8062abb058e3544f1fef6c175efdbcbf645e2c0e92779"  # pragma: allowlist secret
     ),
 }
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.workspace_granted"): PersistedStructure(
         digest="935b9c01f174ebc2c343061e489a916241a3a84f031d2b65b83f144513dfe74f"  # pragma: allowlist secret
+    ),
+    MessageName("context.workspace_grant_revoked"): PersistedStructure(
+        digest="95e0d96bd943f7255e220e1da042697fe0714648718e3ecf5ebb994f851b70d6"  # pragma: allowlist secret
     ),
     MessageName("context.builtin_plugins_upgraded"): PersistedStructure(
         digest="0756c7e0dccf6e069b342b329266b3e9a60cda403125b45a994d4693aa64d3b5"

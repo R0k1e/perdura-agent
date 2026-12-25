@@ -73,6 +73,9 @@ class _ContextGrants:
     # Workspace answers given on this Host, read at once; the Context records
     # the same grants durably.
     workspace: tuple[AlwaysAllowEntry, ...] = ()
+    # Workspace entries taken back on this Host for this epoch; cleared if
+    # granted again so an in-flight call cannot reuse a stale bound snapshot.
+    revoked: set[AlwaysAllowEntry] = field(default_factory=set)
     # Allow once answers not yet taken by a call, by their card.
     once: dict[str, tuple[AlwaysAllowEntry, ...]] = field(default_factory=dict)
     # Cards whose Allow once a call took. A later copy of the answer is ignored.
@@ -121,7 +124,28 @@ class HostApprovalGrants:
         current = self._current(context_id, goal_epoch)
         if current is None:
             return
+        current.revoked.difference_update(entries)
         current.workspace = tuple(dict.fromkeys((*current.workspace, *entries)))
+
+    def revoke(
+        self,
+        context_id: str,
+        entry: AlwaysAllowEntry,
+    ) -> None:
+        """Remove one workspace grant held on this Host for ``context_id``."""
+        current = self._contexts.get(context_id)
+        if current is None:
+            return
+        current.workspace = tuple(item for item in current.workspace if item != entry)
+        current.revoked.add(entry)
+
+    def revoked_for(
+        self, context_id: str, goal_epoch: int
+    ) -> frozenset[AlwaysAllowEntry]:
+        current = self._contexts.get(context_id)
+        if current is None or current.goal_epoch != goal_epoch:
+            return frozenset()
+        return frozenset(current.revoked)
 
     def grant_once(
         self,
@@ -241,8 +265,14 @@ def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
     """The workspace grants and the Allow once grants this call already took."""
     scope = _approval_scope.get()
     if scope is not None:
+        revoked = scope.grants.revoked_for(scope.context_id, scope.goal_epoch)
+        workspace = (
+            tuple(entry for entry in scope.workspace if entry not in revoked)
+            if revoked
+            else scope.workspace
+        )
         return (
-            *scope.workspace,
+            *workspace,
             *scope.grants.entries_for(scope.context_id, scope.goal_epoch),
             *scope.taken,
             *(scope.held or ()),
