@@ -248,7 +248,7 @@ class OperationEnd(BaseModel):
 
 
 class OperationPostponed(BaseModel):
-    """A send that certainly did not arrive and waits for its next attempt."""
+    """A send that may be made again and waits for its next attempt."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

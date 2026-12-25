@@ -167,6 +167,10 @@ class _IMDeliveryPort:
         self._runtime = runtime
         self._spec = spec
 
+    @property
+    def supports_idempotency(self) -> bool:
+        return self._spec.delivery_supports_idempotency
+
     async def send(
         self,
         request: ProviderSendRequest,
@@ -270,6 +274,10 @@ class _EmailDeliveryPort:
     def __init__(self, runtime: EmailProviderSendPort) -> None:
         self._runtime = runtime
 
+    @property
+    def supports_idempotency(self) -> bool:
+        return False
+
     async def send(
         self,
         request: ProviderSendRequest,
@@ -341,6 +349,10 @@ class _EmailDeliveryPort:
 class _UnsupportedDeliveryPort:
     def __init__(self, provider: str) -> None:
         self._provider = provider
+
+    @property
+    def supports_idempotency(self) -> bool:
+        return False
 
     async def send(
         self,

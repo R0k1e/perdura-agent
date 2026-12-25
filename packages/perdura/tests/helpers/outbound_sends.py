@@ -154,6 +154,8 @@ def outbound_sends(*sends: NativeOperationRecord) -> NativeOperationState:
 class AnsweringGateway:
     """A gateway that answers each send in turn and keeps what it was sent."""
 
+    supports_idempotency = False
+
     def __init__(
         self, *answers: ProviderSendResult | Callable[[], Awaitable[ProviderSendResult]]
     ) -> None:

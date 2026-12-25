@@ -39,7 +39,7 @@ class DeliveryError(BaseModel):
 
     ``possibly_delivered`` is true when the request may already have reached
     the provider: only the producer knows how far the send got. Such an attempt
-    is never repeated; its sender decides.
+    is repeated only by a gateway that promises idempotency; else its sender decides.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

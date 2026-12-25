@@ -30,8 +30,9 @@ storing the Message delivers it. One loop per Host starts each requested send an
 records its end on the same Operation. An attempt that certainly did not arrive
 returns the Operation to requested with the time of its next attempt, within the
 finite policy the provider declares. A send that may have arrived ends as unknown
-and is never made again, also for a provider that promises idempotency; an attempt
-a stop cut off ends the same way. The pause that spares a failing provider is
+and is never made again, and an attempt a stop cut off ends the same way. Only a
+gateway that declares `delivery_supports_idempotency` is asked again in both cases,
+with the same key. The pause that spares a failing provider is
 kept in memory only.
 
 What a posted Message's provider delivery has reached is read in one place,

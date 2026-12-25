@@ -204,6 +204,39 @@ async def test_a_host_that_stopped_during_a_send_leaves_it_unknown(
     assert (await runtime.send()).operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
 
 
+async def test_a_gateway_that_promises_idempotency_is_asked_again(
+    tmp_path: Path,
+) -> None:
+    runtime = await sending_contexts(tmp_path, sending_context(requested_send("1")))
+    unknown = FailedAttempt(
+        error=DeliveryError(
+            category=DeliveryErrorCategory.TIMEOUT,
+            detail="no answer",
+            possibly_delivered=True,
+        )
+    )
+    gateway = AnsweringGateway(unknown, _delivered("lost"), _delivered())
+    gateway.supports_idempotency = True
+
+    assert (
+        await sending_host(runtime, gateway, _THREE_TRIES).reconcile(SENDING_CONTEXT)
+        == 20.0
+    )
+    runtime.now = OccurredAt(20.0)
+    # The Host stops after the second attempt, before its end is kept.
+    runtime.lose_the_next_end = True
+    with pytest.raises(ConnectionError):
+        await sending_host(runtime, gateway, _THREE_TRIES).reconcile(SENDING_CONTEXT)
+    assert (
+        await sending_host(runtime, gateway, _THREE_TRIES).reconcile(SENDING_CONTEXT)
+        is None
+    )
+
+    assert len(gateway.sent) == 3
+    assert len({key for _, key in gateway.sent}) == 1
+    assert (await runtime.send()).receipt == _delivered()
+
+
 async def test_a_send_whose_end_was_lost_is_not_made_again(tmp_path: Path) -> None:
     runtime = await sending_contexts(tmp_path, sending_context(requested_send("1")))
     runtime.lose_the_next_end = True

@@ -110,7 +110,14 @@ type ProviderSendResult = ProviderReceipt | FailedAttempt
 
 
 class ProviderSendPort(Protocol):
-    """One provider call. Whether and when to try again is decided outside it."""
+    """One provider call. Whether and when to try again is decided outside it.
+
+    ``supports_idempotency`` promises that a second send under the same key adds
+    nothing to the first, also after a restart.
+    """
+
+    @property
+    def supports_idempotency(self) -> bool: ...
 
     async def send(
         self, request: ProviderSendRequest, *, idempotency_key: str

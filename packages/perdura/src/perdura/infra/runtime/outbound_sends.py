@@ -162,7 +162,13 @@ class OutboundSends:
         )
         if send.operation.phase is OperationPhase.EXECUTING:
             # Only this loop attempts a send, so nobody goes on with this one.
-            await row.end(_failed(_INTERRUPTED))
+            await row.end(
+                OperationPostponed(
+                    error=_INTERRUPTED, next_attempt_at=self._runtime.command_time()
+                )
+                if self._providers(target).supports_idempotency
+                else _failed(_INTERRUPTED)
+            )
             return None
         now = self._runtime.command_time()
         provider = delivery_provider_name(target)
@@ -210,6 +216,7 @@ class OutboundSends:
                     policy.retry_delay_after(send.delivery.attempts + 1),
                     now=finished,
                     not_before=breaker.opened_until or OccurredAt(0),
+                    repeatable=self._providers(target).supports_idempotency,
                 )
             )
         return None
@@ -221,8 +228,13 @@ class OutboundSends:
         *,
         now: OccurredAt,
         not_before: OccurredAt,
+        repeatable: bool,
     ) -> OperationEnd | OperationPostponed:
-        """What an attempt leaves: the end of its send, or the next attempt."""
+        """What an attempt leaves: the end of its send, or the next attempt.
+
+        One that may have arrived is repeated only by a gateway that promises
+        to deliver it once under the same key.
+        """
 
         if isinstance(result, ProviderReceipt):
             return OperationEnd(
@@ -230,7 +242,11 @@ class OutboundSends:
                 result=SyscallResult(value=result.model_dump(mode="json")),
             )
         error = result.error
-        if delay is None or not error.retryable or error.possibly_delivered:
+        if (
+            delay is None
+            or not error.retryable
+            or (error.possibly_delivered and not repeatable)
+        ):
             return _failed(error)
         wait = max(delay, result.retry_after_seconds or 0)
         return OperationPostponed(
