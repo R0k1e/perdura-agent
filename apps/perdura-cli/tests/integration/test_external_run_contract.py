@@ -59,7 +59,7 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 # The locked stdout contract fields: the one result.
 _CONTRACT_RESULT_KEYS = frozenset(
-    {"context_id", "outcome", "answer", "error", "question"}
+    {"context_id", "outcome", "answer", "error", "question", "remaining"}
 )
 
 
@@ -113,6 +113,7 @@ def _assert_contract_payload(stdout: str) -> dict[str, object]:
     assert (payload["outcome"], payload["answer"]) == ("completed", "4"), payload
     assert payload["error"] is None
     assert payload["question"] is None
+    assert payload["remaining"] == []
     return payload
 
 

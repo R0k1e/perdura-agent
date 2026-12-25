@@ -8,7 +8,9 @@ process still states one result and exits on its own.
 from __future__ import annotations
 
 import json
+import os
 import signal
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +23,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
 )
@@ -170,3 +173,79 @@ async def test_a_sigterm_during_running_code_states_a_cancelled_result(
     assert result["context_id"]
     assert (result["outcome"], result["answer"]) == ("cancelled", "Downloading.")
     assert result["error"] is None
+
+
+@pytest.mark.anyio
+async def test_ctrl_c_ends_a_run_whose_command_and_timer_never_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terminal signals the whole process group, as here."""
+
+    store_root = tmp_path / "instance"
+    marker = f"endless-{tmp_path.name}"
+    with QueuedInferenceServer(
+        (
+            code_tool_turn(
+                "Serve.",
+                "await events.subscribe("
+                "events.source.timer.every(3600), name='Hourly check')\n"
+                "await me.dashboard.send('Serving.')\n"
+                f"await shell.spawn(['sh', '-c', 'sleep 3600; : {marker}'])",
+                background=True,
+            ),
+            "The server runs.",
+        )
+    ) as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        process = await anyio.open_process(
+            [
+                sys.executable,
+                "-m",
+                "perdura",
+                "run",
+                "serve",
+                "--model",
+                SCRIPTED_MODEL_ID,
+                "--mcp-servers",
+                "[]",
+            ],
+            env=host_subprocess_environment(
+                PERDURA_INSTANCE_DIR=str(store_root),
+                OPENAI_API_KEY="local-test-key",  # pragma: allowlist secret
+            ),
+            start_new_session=True,
+        )
+        stdout_parts: list[bytes] = []
+        stderr_parts: list[bytes] = []
+        try:
+            assert process.stdout is not None and process.stderr is not None
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                async with anyio.create_task_group() as draining:
+                    draining.start_soon(_drain, process.stdout, stdout_parts)
+                    draining.start_soon(_drain, process.stderr, stderr_parts)
+                    assert await to_thread.run_sync(
+                        inference.all_scripted_responses_sent.wait,
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                    )
+                    while not await _runs(marker):
+                        await anyio.sleep(0.1)
+                    os.killpg(process.pid, signal.SIGINT)
+                    await process.wait()
+        finally:
+            if process.returncode is None:
+                process.kill()
+            await process.aclose()
+    assert process.returncode == 3, b"".join(stderr_parts)[-4000:]
+    result = json.loads(b"".join(stdout_parts))
+    assert (result["outcome"], result["answer"]) == ("cancelled", "Serving.")
+    assert result["remaining"] == [
+        {"kind": "timer", "name": "Hourly check", "stops_with_run": True}
+    ]
+    assert not await _runs(marker)
+
+
+async def _runs(marker: str) -> bool:
+    listed = await anyio.run_process(
+        ["ps", "-Awwo", "args"], env=host_subprocess_environment()
+    )
+    return marker.encode() in listed.stdout

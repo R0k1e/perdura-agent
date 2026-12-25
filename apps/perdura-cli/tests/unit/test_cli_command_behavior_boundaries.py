@@ -79,6 +79,7 @@ class _RunHttpFixture:
                             "stop": "completed",
                             "error": None,
                             "question": None,
+                            "remaining": [],
                         }
                 body = json.dumps(answer).encode("utf-8")
                 self.send_response(status)
@@ -275,6 +276,7 @@ def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
         "answer": None,
         "error": None,
         "question": None,
+        "remaining": [],
     }
     # The Host ended the first wait at its own limit; the run said so and waited on.
     assert len(server.waits) == 2
