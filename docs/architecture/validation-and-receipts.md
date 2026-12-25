@@ -82,10 +82,15 @@ system, loads through a declared Plugin loader or imports in a program it holds
 as a string; launching a package with `-m` imports its `__main__`; a data file
 is reached by the source that names it. A change to the Dashboard front end or
 its generated clients selects the files whose test side imports Playwright or
-names a program under `apps/dashboard-web`. A global input, or a governed source
-path no integration file reaches, selects every file. Reach a test only creates
-at run time, such as a module name it computes, is invisible to the graph; the
-final stage still runs that test. The shard
+names a program under `apps/dashboard-web`. Reverse reach stops at the declared
+Host-assembling modules so unrelated Host tests are not selected through shared
+wiring, while changing an assembling module, a conftest or the gate itself still
+selects every file. The member shard prints how many integration files it ran
+and that the batch runs all, because the batch runs the complete integration
+partition before anything reaches main. A global input, or a governed source
+path neither a test nor Host assembly reaches, selects every file. Reach a test
+only creates at run time, such as a module name it computes, is invisible to the
+graph; the final stage still runs that test. The shard
 prints the path and reason for each fallback and skips pytest when it selects
 no files. After a passing ready, a follow-up selects only from the paths
 changed since that pass, and the rest of the earlier evidence is inherited; a
