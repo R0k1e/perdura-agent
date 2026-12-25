@@ -260,6 +260,7 @@ from perdura.infra.runtime.object_grant import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
+from perdura.infra.runtime.sandbox.send_places import bound_send_place
 from perdura.kernel.communication.channel_rows import channel_owner, is_member
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
@@ -1719,6 +1720,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         The note is skipped once the provider barrier has marked EXECUTING.
         A grant keeps the card and goal already stored on the operation.
         """
+
+        if (
+            state is OperationAuthorizationState.AWAITING
+            and (place := bound_send_place()) is not None
+        ):
+            # Nobody knows when a person answers: later sends go ahead.
+            place.give_up()
 
         if not message_ids:
             return

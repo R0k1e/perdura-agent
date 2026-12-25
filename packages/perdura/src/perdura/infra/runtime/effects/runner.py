@@ -86,6 +86,7 @@ from perdura.infra.runtime.execution.pre_effect_authorization import (
     note_authorization,
     resume_allowed,
 )
+from perdura.infra.runtime.sandbox.send_places import bound_send_place
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.communication.card_queries import approval_answer, approval_card
 from perdura.kernel.context.now import context_now
@@ -241,6 +242,10 @@ class ContextEffects:
                 hook_refusal_error(refusal, call=self._label(request)),
             )
         try:
+            if (place := bound_send_place()) is not None:
+                # What an earlier send leaves in the Channel, such as a new member
+                # of it, is there before this one is prepared.
+                await place.reached()
             outcome = await self._until_abandoned(
                 request,
                 operation_id,

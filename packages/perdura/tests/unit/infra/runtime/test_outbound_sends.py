@@ -44,6 +44,7 @@ from perdura.kernel.resource.models import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    EndpointId,
     MessageId,
     OccurredAt,
     ResourceId,
@@ -129,6 +130,40 @@ async def test_a_send_that_did_not_arrive_is_tried_again_when_it_is_due(
     assert (await runtime.send()).delivered
     assert [request.attempt for request, _ in gateway.sent] == [1, 2, 3]
     assert len({key for _, key in gateway.sent}) == 1
+
+
+async def test_a_later_send_of_the_same_code_waits_until_the_earlier_one_ended(
+    tmp_path: Path,
+) -> None:
+    other = EndpointId("im:slack:work:other")
+    # The names do not sort in the order the Messages were posted.
+    runtime = await sending_contexts(
+        tmp_path,
+        sending_context(
+            requested_send("b"),
+            requested_send("a"),
+            requested_send("elsewhere", endpoint_id=other),
+            code_run_id="code-1",
+        ),
+    )
+    gateway = AnsweringGateway(
+        _not_sent(), _delivered("1"), _delivered("2"), _delivered("3")
+    )
+    host = sending_host(runtime, gateway, _THREE_TRIES)
+
+    due = await host.reconcile(SENDING_CONTEXT)
+    assert due is not None
+    assert (await runtime.send("elsewhere")).delivered
+    assert not (await runtime.send("a")).delivery.attempts
+
+    runtime.now = due
+    assert await host.reconcile(SENDING_CONTEXT) is None
+    assert [key for _, key in gateway.sent] == [
+        "send-b",
+        "send-elsewhere",
+        "send-b",
+        "send-a",
+    ]
 
 
 @pytest.mark.parametrize(

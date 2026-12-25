@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import anyio
@@ -20,6 +20,19 @@ from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
+from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.json import JsonObject
+from perdura.abi.plugin.channel import ChannelOperation
+from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
+from perdura.abi.plugin.permission import (
+    ExecutionEnvironmentBoundary,
+    ExecutionEnvironmentPermissionObject,
+    PermissionLevel,
+    PermissionRequirement,
+)
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
@@ -78,6 +91,25 @@ await message.reply(f"It said {ran['stdout'].strip()}.")"""
 _RUN_AND_ASK = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")
 await message.reply(f"It said {ran['stdout'].strip()}. Red or blue?")"""
+
+
+_SEND_TOGETHER = """import asyncio
+
+message = me.get(message_id)
+sends = [
+    message.reply(f"Line {number}", files=["absent.txt"] if number == 4 else None)
+    for number in range(1, 8)
+]
+ends = await asyncio.gather(
+    *sends, me.dashboard.send("Beside the chat"), return_exceptions=True
+)
+refused = [number for number, end in enumerate(ends, 1) if isinstance(end, Exception)]
+await me.dashboard.send(f"Refused: {refused}")"""
+
+_SEND_BOTH = """import asyncio
+
+message = me.get(message_id)
+await asyncio.gather(message.reply("Asks first"), message.reply("Goes ahead"))"""
 
 
 @local_launch_effect(
@@ -156,6 +188,26 @@ class _Chat:
 
         await self.person.until(held, f"the message {text!r}", context=self.context)
 
+    async def texts(self) -> list[str]:
+        """The texts of this Agent's rows, in the order they were posted."""
+
+        state = await self.person.host.read(
+            read_test_context_state, ContextId(self.context)
+        )
+        return [
+            message.content.text
+            for message in state.messages
+            if isinstance(message.content, TextMessageContent)
+        ]
+
+    async def posted(self, text: str) -> None:
+        """Wait until the Agent has posted this message."""
+
+        async def there() -> bool | None:
+            return text in await self.texts() or None
+
+        await self.person.until(there, f"the message {text!r}", context=self.context)
+
     async def activate(self, platform: str, phone: Phone) -> None:
         """Let the Agent use the chat that wrote for good, and end that work."""
 
@@ -227,6 +279,111 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
         await phone.reads_text("I did not say two.")
 
         assert not chat.vendors.refused
+
+
+async def test_what_code_sends_together_arrives_in_the_order_of_its_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither a slower preparation nor a repeated attempt changes the order."""
+
+    beside_is_posted = anyio.Event()
+    prepare = RunOwnedOperationExecutor.prepare_channel
+
+    async def first_call_slowest(
+        self: RunOwnedOperationExecutor,
+        operation: ChannelOperation,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        text = str(arguments.get("text"))
+        effect = await prepare(self, operation, arguments, ctx)
+        if text.startswith("Line "):
+            # Another Channel does not wait for these sends.
+            await beside_is_posted.wait()
+            await anyio.sleep((7 - int(text.removeprefix("Line "))) * 0.1)
+        return effect
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        connected = await chat.setup("telegram", {"token": phone.token})
+        assert connected["state"] == "completed", connected
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        monkeypatch.setattr(
+            RunOwnedOperationExecutor, "prepare_channel", first_call_slowest
+        )
+
+        phone.refuse_next_send()
+        chat.script.when("Count", _SEND_TOGETHER)
+        phone.writes("Count")
+        await chat.posted("Beside the chat")
+        beside_is_posted.set()
+        await phone.reads_text("Line 7")
+        await chat.posted("Refused: [4]")
+
+        lines = [f"Line {number}" for number in (1, 2, 3, 5, 6, 7)]
+        assert [
+            row["text"] for row in phone.received if "Line" in str(row["text"])
+        ] == lines
+        assert [text for text in await chat.texts() if text.startswith("Line")] == lines
+
+
+async def test_a_send_that_waits_for_the_person_holds_back_no_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare = RunOwnedOperationExecutor.prepare_channel
+
+    async def first_needs_the_person(
+        self: RunOwnedOperationExecutor,
+        operation: ChannelOperation,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        effect = await prepare(self, operation, arguments, ctx)
+        if arguments.get("text") != "Asks first":
+            return effect
+        assert isinstance(effect, PreparedEffect)
+        outside = ExecutionEnvironmentPermissionObject(
+            instance_id=ctx.instance_id,
+            context_id=ContextId(str(ctx.context_id)),
+            boundary=ExecutionEnvironmentBoundary.HOST,
+            principal_identity="1000",
+            argv=("/bin/echo", "first"),
+            cwd="/",
+        )
+        return replace(
+            effect,
+            requirements=(
+                *effect.requirements,
+                PermissionRequirement(object=outside, level=PermissionLevel.READ_WRITE),
+            ),
+        )
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        connected = await chat.setup("telegram", {"token": phone.token})
+        assert connected["state"] == "completed", connected
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        # The first card of a chat adds its reader, which refuses a prepared send.
+        chat.script.when(
+            "Ask me", "await me.get(message_id).request_confirmation('Ready?')"
+        )
+        phone.writes("Ask me")
+        phone.presses(await phone.reads_text("Ready?"), "Yes")
+        await chat.person.rests(chat.context)
+        monkeypatch.setattr(
+            RunOwnedOperationExecutor, "prepare_channel", first_needs_the_person
+        )
+        chat.script.when("Send both", _SEND_BOTH)
+        phone.writes("Send both")
+        await phone.reads_text("Goes ahead")
+        shown = [str(row["text"]) for row in phone.received]
+        assert "Asks first" not in shown
+
+        phone.presses(await phone.reads_text("/bin/echo first"), "Allow once")
+        await phone.reads(lambda row: row["text"] == "Asks first", "the first send")
 
 
 async def test_an_approval_that_dashboard_work_may_share_waits_on_the_dashboard(

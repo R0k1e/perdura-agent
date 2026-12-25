@@ -118,6 +118,13 @@ opaque identities. Public and Agent Channel projections omit that attribution.
 For a cross-Context input the receive fact is the local record, while the
 projected communication Message keeps its original source id.
 
+What one code sends to one Channel, and through it to one external chat or
+mailbox, is posted and arrives in the order of its calls, also when they run
+together: a send takes its place when its call reaches the Host, and gives it up
+when it is refused, cancelled or waits for a person's approval. A send that must be tried
+again holds back the later ones of that code to the same recipient until it has
+ended. Other Channels, other code and all other calls do not wait.
+
 A Context's own directed post joins its own context tail as evidence of the
 effect without waking its sender. Operator ingress and another Agent's directed
 post still wake their selected receiver. The successful `reply()` or `send()`

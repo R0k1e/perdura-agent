@@ -57,12 +57,18 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     parse_code_run_result,
 )
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelClosed
+from perdura.infra.runtime.sandbox.send_places import (
+    SendPlace,
+    bind_send_place,
+    channel_of_send,
+)
 from perdura.infra.telemetry import otel as observability_otel
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
 )
 from perdura.primitive.identities import (
+    ContextId,
     MessageId,
     OperationId,
     StepId,
@@ -272,13 +278,29 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         step_id=msg.get("step_id"),
         operation_id=msg.get("operation_id"),
     ):
-        task = asyncio.create_task(handle_syscall(proc, msg))
+        place = _send_place(proc, msg)
+        with bind_send_place(place):
+            task = asyncio.create_task(handle_syscall(proc, msg))
+    if place is not None:
+        task.add_done_callback(lambda _task: place.give_up())
     own_calls = proc._code_run_syscalls.get(str(msg.get("step_id")))
     if own_calls is not None:
         own_calls.add(task)
     _track_syscall_task(
         proc, task, f"syscall_request operation_id={msg.get('operation_id')!r}"
     )
+
+
+def _send_place(proc: SandboxProcess, msg: dict[str, Any]) -> SendPlace | None:
+    """The place of a send, taken in the order the calls of its code arrive."""
+
+    places = proc._code_run_send_places.get(str(msg.get("step_id")))
+    if places is None or proc._context_id is None:
+        return None
+    channel_id = channel_of_send(
+        str(msg.get("name")), msg.get("arguments"), ContextId(str(proc._context_id))
+    )
+    return None if channel_id is None else places.take(channel_id)
 
 
 def _handle_syscall_wait_abandoned(

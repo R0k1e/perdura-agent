@@ -33,7 +33,7 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.delivery.models import DeliveryError, ProviderReceipt
-from perdura.kernel.delivery.send_rows import open_sends
+from perdura.kernel.delivery.send_rows import sends_in_turn
 from perdura.kernel.delivery.sends import Send
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -136,7 +136,7 @@ class OutboundSends:
             while True:
                 await self._end_activations(context_id)
                 current, waiting = await self._runtime.read(
-                    context_id, lambda rows: (context_now(rows), open_sends(rows))
+                    context_id, lambda rows: (context_now(rows), sends_in_turn(rows))
                 )
                 waits: list[OccurredAt] = []
                 for send in waiting:

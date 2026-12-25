@@ -190,6 +190,7 @@ from perdura.infra.runtime.sandbox.sandbox_channel import (
     SandboxChannel,
     SandboxChannelClosed,
 )
+from perdura.infra.runtime.sandbox.send_places import SendPlaces
 from perdura.infra.runtime.sandbox.spare_sandbox import (
     BoundSpare,
     SpareLaunch,
@@ -791,6 +792,7 @@ class SandboxProcess:
         # The host calls each running CodeRun made, which its end follows.
         self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
         self._code_run_ends: dict[str, anyio.Event] = {}
+        self._code_run_send_places: dict[str, SendPlaces] = {}
         # Every CodeRun this process was sent, set once its start is written. It
         # outlives the CodeRun: a late cancel must not take ended code for unsent.
         self._code_run_sends: dict[str, anyio.Event] = {}
@@ -2174,6 +2176,7 @@ class SandboxProcess:
         self._code_run_futures[token] = future
         self._code_run_syscalls[token] = set()
         self._code_run_ends[token] = anyio.Event()
+        self._code_run_send_places[token] = SendPlaces()
         try:
             try:
                 await self._send(
@@ -2210,6 +2213,7 @@ class SandboxProcess:
             self._code_run_futures.pop(token, None)
             self._code_run_syscalls.pop(token, None)
             self._code_run_ends.pop(token, None)
+            self._code_run_send_places.pop(token, None)
             _release_response_future(future)
 
     def _attribute_address_space_ceiling(

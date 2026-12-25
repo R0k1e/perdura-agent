@@ -807,6 +807,8 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
             "send",
             description=(
                 "Send one message to this conversation; files= attaches files. "
+                "What one code sends here arrives in the order of its calls, "
+                "also when they run together. "
                 f"{_EXTERNAL_SEND_OUTCOME}{send_rendering}{send_alert}"
             ),
             signature=(

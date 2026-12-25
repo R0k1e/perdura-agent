@@ -10,6 +10,7 @@ from perdura.abi.plugin.channel import SentMessageDelivery, SentMessageDeliveryS
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.kernel.communication.channel_rows import channel_members
 from perdura.kernel.communication.messages import (
+    EmailDeliveryTarget,
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
 )
@@ -28,12 +29,13 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.context.section_rows import append_to_tail
+from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.delivery.notices import notice_of, refused_before_inbound
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.messaging.rows import RowReader, row_key
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.identities import MessageId
+from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import JsonValue
 
 
@@ -45,6 +47,42 @@ def open_sends(rows: RowReader) -> tuple[Send, ...]:
         for operation in rows.where(OPERATION, "open", "1")
         if (send := send_of(operation)) is not None
     )
+
+
+def sends_in_turn(rows: RowReader) -> tuple[Send, ...]:
+    """The open sends that wait for no other one, in the same order.
+
+    What one code sends to one external chat or mailbox arrives in the order it
+    was posted, so a send stands behind an earlier one that is still to be tried
+    again. Another recipient and what other code sent do not wait for it.
+    """
+
+    waiting = open_sends(rows)
+    if len(waiting) < 2:
+        return waiting
+    held: set[tuple[str, EndpointId]] = set()
+    in_turn: list[Send] = []
+    for send in waiting:
+        message = rows.get(MESSAGE, str(send.message_id))
+        code = None if message is None else message.code_run_id
+        reached = (
+            set() if code is None else {(code, to) for to in _recipients(send.delivery)}
+        )
+        if held.isdisjoint(reached):
+            in_turn.append(send)
+        held |= reached
+    return tuple(in_turn)
+
+
+def _recipients(delivery: OutboundDelivery) -> tuple[EndpointId, ...]:
+    target = delivery.provider_target
+    if isinstance(target, EmailDeliveryTarget):
+        return (
+            *target.to_endpoint_ids,
+            *target.cc_endpoint_ids,
+            *target.bcc_endpoint_ids,
+        )
+    return (delivery.endpoint_id,)
 
 
 def sends_of(rows: RowReader, message_id: MessageId) -> tuple[Send, ...]:
@@ -222,6 +260,7 @@ __all__ = [
     "message_delivery",
     "open_sends",
     "send_notice",
+    "sends_in_turn",
     "sends_of",
     "setup_conversation",
     "shown_on_dashboard",
