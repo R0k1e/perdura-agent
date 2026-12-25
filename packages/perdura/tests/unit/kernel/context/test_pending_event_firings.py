@@ -1,12 +1,13 @@
-"""The Context actor retains accepted callback occurrences through hold and upgrade."""
+"""The rows of a Context retain accepted callback occurrences through hold and reopening."""
 
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-from helpers.aging_context import CONTEXT_ID, SOURCE, AgingContext, open_aging_context
+from helpers.context_store import SOURCE
 from helpers.file_watch_authority import prepared_host_watch_source
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -31,31 +32,29 @@ from perdura.abi.plugin.events import (
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_definitions import (
-    CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
-    ClaimCodeRun,
     SettleCodeRun,
-    SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
-    SUBMIT_CODE_RUN,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
-    CodeRunSubmission,
-    event_code_command_id,
 )
+from perdura.kernel.context.events.firing_rows import (
+    dispatchable_firings,
+    subscription_row,
+)
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import (
     EventFiringDispatchRefused,
     PendingEventFiring,
-    dispatchable_firings,
 )
 from perdura.kernel.context.events.registration import action_program
+from perdura.kernel.context.rows import CODE_RUN_RECORD, PENDING_FIRING
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.primitive.identities import CommandId, MessageId, OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
 
 _ACTION = EventFunctionAction(
     name="handle", code="async def handle(event):\n    return 42"
@@ -65,14 +64,13 @@ _SOURCE_VALUE = FileEventValue(
 )
 
 
-async def _register(context: AgingContext, directory: Path, label: str) -> None:
-    await context.ask(
-        f"register-{label}",
+async def _register(context: LivedContext, directory: Path, label: str) -> None:
+    await context.happens(
         REGISTER_EVENT_SUBSCRIPTION,
         RegisterEventSubscription(
             subscription=EventSubscription(
                 subscription_id=SubscriptionId(label),
-                owner_context_id=CONTEXT_ID,
+                owner_context_id=context.store.context_id,
                 origin=EventSubscriptionOrigin.AGENT,
                 source=FileEventSource(paths=("*.txt",)),
                 filesystem_source=prepared_host_watch_source(directory),
@@ -81,29 +79,30 @@ async def _register(context: AgingContext, directory: Path, label: str) -> None:
             code_goal_revision=0,
             event_message_id=MessageId(f"registered-{label}"),
             schedule_message_id=None,
-            occurred_at=context.tick(),
+            occurred_at=OccurredAt(context.time),
         ),
     )
 
 
+async def _pending(context: LivedContext) -> tuple[PendingEventFiring, ...]:
+    return await context.store.read(lambda rows: rows.all(PENDING_FIRING))
+
+
 async def _fire(
-    context: AgingContext, subscription: str, label: str
+    context: LivedContext, subscription: str, label: str
 ) -> PendingEventFiring:
     identity = MessageId(label)
-    await context.ask(
-        label,
+    await context.happens(
         RECORD_EXTERNAL_EVENT_FIRE,
         RecordExternalEventFire(
             subscription_id=SubscriptionId(subscription),
             source=_SOURCE_VALUE,
             event_message_id=identity,
-            occurred_at=context.tick(),
+            occurred_at=OccurredAt(context.time),
         ),
     )
     (pending,) = (
-        item
-        for item in context.state.pending_event_firings
-        if item.message_id == identity
+        item for item in await _pending(context) if item.message_id == identity
     )
     assert pending.source == _SOURCE_VALUE
     assert pending.action == _ACTION
@@ -111,62 +110,29 @@ async def _fire(
 
 
 async def _submit(
-    context: AgingContext, firing: PendingEventFiring, *, legacy: bool = False
-) -> CodeRunSubmission:
-    command_id = event_code_command_id(firing.message_id)
+    context: LivedContext, firing: PendingEventFiring, *, legacy: bool = False
+) -> CodeRunClaim:
+    """The code of a firing is submitted, and starts to run."""
+
     modern_id, legacy_id = firing.code_run_ids
-    identity = legacy_id if legacy else modern_id
-    submission = CodeRunSubmission(
-        code_run_id=identity,
-        context_id=CONTEXT_ID,
+    return await context.runs(
+        str(legacy_id if legacy else modern_id),
+        code=action_program(firing.action),
         subscription_id=firing.subscription_id,
-        canonical_code=action_program(firing.action),
         inputs=CodeRuntimePreparation(
             args=PythonValueGraph(
                 payload=dump_namespace({"event": event_task_argument(firing.source)})
             )
         ),
     )
-    await context.ask(
-        str(command_id),
-        SUBMIT_CODE_RUN,
-        SubmitCodeRun(
-            message_id=derive_message_id(CommandId(str(identity)), 0),
-            occurred_at=context.tick(),
-            source=SOURCE,
-            submission=submission,
-        ),
-    )
-    return submission
 
 
-async def _claim(context: AgingContext, submission: CodeRunSubmission) -> CodeRunClaim:
-    claim = CodeRunClaim(
-        code_run_id=submission.code_run_id,
-        context_id=CONTEXT_ID,
-        claim_id=MessageId(f"claim-{submission.code_run_id}"),
-    )
-    await context.ask(
-        str(claim.claim_id),
-        CLAIM_CODE_RUN,
-        ClaimCodeRun(
-            message_id=claim.claim_id,
-            occurred_at=context.tick(),
-            source=SOURCE,
-            claim=claim,
-        ),
-    )
-    return claim
-
-
-async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
-    identity = MessageId(f"settle-{claim.code_run_id}")
-    await context.ask(
-        str(identity),
+async def _settle(context: LivedContext, claim: CodeRunClaim) -> None:
+    await context.happens(
         SETTLE_CODE_RUN,
         SettleCodeRun(
-            message_id=identity,
-            occurred_at=context.tick(),
+            message_id=MessageId(f"settle-{claim.code_run_id}"),
+            occurred_at=OccurredAt(context.time),
             source=SOURCE,
             settlement=CodeRunSettlement(
                 claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
@@ -174,6 +140,20 @@ async def _settle(context: AgingContext, claim: CodeRunClaim) -> None:
             progress_limit=1,
         ),
     )
+
+
+async def _dispatchable(context: LivedContext) -> tuple[PendingEventFiring, ...]:
+    return await context.store.read(dispatchable_firings)
+
+
+async def _subscribed(context: LivedContext, label: str) -> EventSubscriptionRecord:
+    return await context.store.read(
+        lambda rows: subscription_row(rows, SubscriptionId(label))
+    )
+
+
+async def _code_runs(context: LivedContext) -> int:
+    return len(await context.store.read(lambda rows: rows.all(CODE_RUN_RECORD)))
 
 
 def _raw_history(database: Path) -> list[tuple[object, ...]]:
@@ -186,29 +166,29 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
     tmp_path: Path,
 ) -> None:
     database = tmp_path / "domain.db"
-    async with open_aging_context(tmp_path) as context:
+    context = await open_lived_context(database)
+    try:
         await _register(context, tmp_path, "held")
         await _register(context, tmp_path, "active")
         await _register(context, tmp_path, "replaced")
         first = await _fire(context, "held", "first")
-        await _settle(context, await _claim(context, await _submit(context, first)))
+        await _settle(context, await _submit(context, first))
         second = await _fire(context, "held", "second")
         # Exercise the retained identity from before CodeRuns acquired short IDs.
-        running = await _claim(context, await _submit(context, second, legacy=True))
+        running = await _submit(context, second, legacy=True)
         held = await _fire(context, "held", "third")
         await _settle(context, running)
         assert (
-            context.state.events.require(SubscriptionId("held")).hold
-            is SubscriptionHoldReason.NO_PROGRESS
-        )
+            await _subscribed(context, "held")
+        ).hold is SubscriptionHoldReason.NO_PROGRESS
         active = await _fire(context, "active", "fourth")
-        assert context.state.pending_event_firings == (held, active)
-        assert dispatchable_firings(context.state) == (active,)
+        assert await _pending(context) == (held, active)
+        assert await _dispatchable(context) == (active,)
         await _submit(context, active)
         later = await _fire(context, "active", "fifth")
-        assert context.state.pending_event_firings == (held, later)
+        assert await _pending(context) == (held, later)
         obsolete = await _fire(context, "replaced", "obsolete")
-        original = context.state.events.require(SubscriptionId("replaced")).subscription
+        original = (await _subscribed(context, "replaced")).subscription
         for index, action in enumerate(
             (
                 EventFunctionAction(
@@ -217,57 +197,56 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
                 _ACTION,
             )
         ):
-            await context.ask(
-                f"replace-{index}",
+            await context.happens(
                 UPDATE_EVENT_SUBSCRIPTION,
                 UpdateEventSubscription(
                     subscription=original.model_copy(update={"action": action}),
                     event_message_id=MessageId(f"replacement-{index}"),
                     cancel_schedule_message_id=None,
                     register_schedule_message_id=None,
-                    occurred_at=context.tick(),
+                    occurred_at=OccurredAt(context.time),
                 ),
             )
-        assert obsolete not in context.state.pending_event_firings
-        assert context.state.pending_event_firings == (held, later)
+        assert obsolete not in await _pending(context)
+        assert await _pending(context) == (held, later)
 
-    history = _raw_history(database)
+        history = _raw_history(database)
+        context = await context.reopened(database)
 
-    async with open_aging_context(tmp_path, reopen=True) as context:
         assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
         assert _raw_history(database) == history
-        assert context.state.pending_event_firings == (held, later)
-        assert dispatchable_firings(context.state) == (later,)
+        assert await _pending(context) == (held, later)
+        assert await _dispatchable(context) == (later,)
         with pytest.raises(EventFiringDispatchRefused):
             await _submit(context, held)
         await _submit(context, later)
-        assert context.state.pending_event_firings == (held,)
-        await context.ask(
-            "resume-held",
+        assert await _pending(context) == (held,)
+        await context.happens(
             RESUME_EVENT_SUBSCRIPTION,
             ResumeEventSubscription(
                 subscription_id=SubscriptionId("held"),
                 event_message_id=MessageId("resumed-held"),
                 schedule_message_id=None,
-                occurred_at=context.tick(),
+                occurred_at=OccurredAt(context.time),
             ),
         )
-        assert dispatchable_firings(context.state) == (held,)
+        assert await _dispatchable(context) == (held,)
         await _submit(context, held)
-        assert not context.state.pending_event_firings
-        assert context.state.events.require(SubscriptionId("held")).fire_count == 3
-        assert context.state.events.require(SubscriptionId("active")).fire_count == 2
-        assert len(context.state.code_runs.records) == 5
+        assert not await _pending(context)
+        assert (await _subscribed(context, "held")).fire_count == 3
+        assert (await _subscribed(context, "active")).fire_count == 2
+        assert await _code_runs(context) == 5
         discarded = await _fire(context, "active", "discarded")
-        await context.ask(
-            "cancel-active",
+        await context.happens(
             CANCEL_EVENT_SUBSCRIPTION,
             CancelEventSubscription(
                 subscription_id=SubscriptionId("active"),
                 event_message_id=MessageId("cancelled-active"),
                 schedule_message_id=None,
-                occurred_at=context.tick(),
+                occurred_at=OccurredAt(context.time),
             ),
         )
-        assert discarded not in context.state.pending_event_firings
-        assert len(context.state.code_runs.records) == 5
+        assert discarded not in await _pending(context)
+        assert await _code_runs(context) == 5
+    finally:
+        await context.close()

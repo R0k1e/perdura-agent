@@ -27,12 +27,14 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.communication.channel_rows import (
     CHANNEL_COMMANDS,
 )
@@ -125,6 +127,7 @@ from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.inbox.claims import goal_revision
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
@@ -148,6 +151,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel
 
+from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
 from helpers.conversation_rows import post
@@ -689,6 +693,21 @@ class LivedContext(StoredContext):
 
     async def close(self) -> None:
         await self.store.log.close()
+
+    async def reopened(self, path: Path) -> "LivedContext":
+        """The same Context as a later Host process opens its store."""
+
+        await self.close()
+        log = await SQLiteMessageLog.open(
+            path,
+            definitions=context_message_registry(),
+            scope=MessageScope.CONTEXT,
+            owner_id=ActorStateOwnerId(str(self.store.context_id)),
+            existing_only=True,
+        )
+        later = LivedContext(ContextStore(log, self.store.context_id))
+        later._sent, later.time = self._sent, self.time
+        return later
 
 
 async def open_lived_context(
