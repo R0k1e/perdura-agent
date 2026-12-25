@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { t } from "@/infra/i18n/t";
 
-type OptionalNote = {
+export type OptionalNote = {
   label?: string;
   onChange: (value: string) => void;
   placeholder?: string;

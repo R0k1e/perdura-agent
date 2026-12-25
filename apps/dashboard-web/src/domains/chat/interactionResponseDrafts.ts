@@ -1,10 +1,8 @@
 import { useMemo, useState, useSyncExternalStore, type SetStateAction } from "react";
-import type { ApprovalResponseOutput } from "@/generated/ui/schemas";
 import type { ApiClient } from "@/infra/platform/apiClient";
 
 export type InteractionResponseDraft = {
   comment: string;
-  choice: ApprovalResponseOutput["decision"];
   values: Record<string, string>;
   selectedValues: string[];
   customText: string;
@@ -48,8 +46,4 @@ export function useInteractionResponseDraft(api: ApiClient, key: string, initial
     cell.listeners.forEach(listener => listener());
   };
   return [retain ? value : local, update] as const;
-}
-
-export function emptyInteractionResponseDraft(): InteractionResponseDraft {
-  return { comment: "", choice: "approve", values: {}, selectedValues: [], customText: "" };
 }

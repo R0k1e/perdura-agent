@@ -2,7 +2,7 @@ import { Grid, Row, Text } from "@/primitives/StyleUtilities";
 import { approvalTitle, interactionTitle, sandboxApprovalTitle } from "@/infra/i18n/systemLabels";
 import { isPluginRequest } from "@/infra/i18n/pluginRequest";
 import { ArrowBendUpLeft } from "@phosphor-icons/react";
-import { useContext, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { queryIsAnsweredBy } from "@/infra/query/keys";
 import type { ApiClient } from "@/infra/platform/apiClient";
@@ -27,32 +27,28 @@ import type {
 } from "./channelChatViewModel";
 import { ChatBubble } from "./ChatBubble";
 import { useRetainFlowRowWhile } from "./flowRowRetention";
-import { InteractionActions, interactionCommentToSend } from "./InteractionActions";
-import { clearInteractionResponseDraft, emptyInteractionResponseDraft, interactionResponseIdentity, responseDraftKey, useInteractionResponseDraft } from "./interactionResponseDrafts";
+import { InteractionActions, interactionCommentToSend, type OptionalNote } from "./InteractionActions";
+import { clearInteractionResponseDraft, interactionResponseIdentity, responseDraftKey, useInteractionResponseDraft, type InteractionResponseDraft } from "./interactionResponseDrafts";
 import { senderAvatar } from "./senderAvatar";
 
 export type InteractionContext = Readonly<{ contextId: string; api: ApiClient }>;
 
-function submitInteractionResponse(
-  api: ApiClient,
-  contextId: string,
-  event: ChannelChatEventViewModel,
-  response: InteractionResponseView,
-): Promise<{ status: string }> {
-  const payload = DashboardInteractionReply.parse({
-    channel_id: event.channel,
-    reply_to_message_id: event.messageId,
-    response,
-  });
-  const intent = createMutationIntent({ contextId, messageId: event.messageId });
-  return dashboardInteractionsRespond(contextId, payload, mutationRequestOptions(intent), api.fetch);
-}
+type RequestCardProps = Readonly<{ context: InteractionContext; event: ChannelChatEventViewModel; footer: ReactNode }>;
 
-function useInteractionSubmit(api: ApiClient, draftKey: string, contextId: string) {
+/** The draft of one request's answer and its single submission. */
+function useInteractionAnswer({ context: { api, contextId }, event }: RequestCardProps, values: Record<string, string> = {}, retain = true) {
+  const draftKey = responseDraftKey(contextId, event.channel, event.messageId);
+  const [draft, setDraft] = useInteractionResponseDraft(api, draftKey, { comment: "", values, selectedValues: [], customText: "" }, retain);
   const queryClient = useContext(QueryClientContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [submitted, setSubmitted] = useState(false);
+
+  function send(response: InteractionResponseView, target: ChannelChatEventViewModel = event): Promise<unknown> {
+    const payload = DashboardInteractionReply.parse({ channel_id: target.channel, reply_to_message_id: target.messageId, response });
+    const intent = createMutationIntent({ contextId, messageId: target.messageId });
+    return dashboardInteractionsRespond(contextId, payload, mutationRequestOptions(intent), api.fetch);
+  }
 
   async function run(action: () => Promise<unknown>, preflight?: () => Promise<boolean>): Promise<void> {
     if (busy || submitted) {
@@ -75,8 +71,10 @@ function useInteractionSubmit(api: ApiClient, draftKey: string, contextId: strin
     }
   }
 
-  return { api, busy, error, submitted, run };
+  return { busy, change: (next: (current: InteractionResponseDraft) => Partial<InteractionResponseDraft>) => setDraft(current => ({ ...current, ...next(current) })), closed: busy || submitted, draft, error, run, send, submitted };
 }
+
+type InteractionAnswer = ReturnType<typeof useInteractionAnswer>;
 
 function requestTitle(request: InteractionRequestView): string {
   if (request.intent !== "approval") return interactionTitle(request.title);
@@ -325,56 +323,67 @@ function RequestBody({ text }: { text: string }) {
   );
 }
 
-function ConfirmationRequestCard({
-  context,
-  event,
-  footer,
-  request,
-  resolved,
-}: {
-  context: InteractionContext;
-  event: ChannelChatEventViewModel;
-  footer: ReactNode;
-  request: Extract<InteractionRequestView, { intent: "confirmation" }>;
+/** What a card needs to state the outcome of a request a person answers: one form, or the record that it was answered. */
+function QuestionCard({ card, answer, badge, resolved, secret = false, note, actions, children, onSubmit }: {
+  card: RequestCardProps;
+  answer: InteractionAnswer;
+  badge: string | null;
   resolved: boolean;
+  secret?: boolean;
+  note?: OptionalNote;
+  actions: ReactNode;
+  children?: ReactNode;
+  onSubmit: () => void;
 }) {
-  const draftKey = responseDraftKey(context.contextId, event.channel, event.messageId);
-  const { api, busy, error, submitted, run } = useInteractionSubmit(context.api, draftKey, context.contextId);
-  const [draft, setDraft] = useInteractionResponseDraft(context.api, draftKey, emptyInteractionResponseDraft(), true);
-  const { comment } = draft;
-  const setComment = (comment: string) => setDraft(current => ({ ...current, comment }));
-  const allowComment = request.allow_comment;
-  useRetainFlowRowWhile(!resolved && !submitted && comment !== "");
-
-  function submitConfirmation(confirmed: boolean) {
-    void run(() => submitInteractionResponse(api, context.contextId, event, {
-      intent: "confirmation",
-      confirmed,
-      comment: interactionCommentToSend(allowComment, comment),
-    }));
-  }
-
   return (
-    <CardShell badge={null} event={event} footer={footer} pending={!resolved}>
+    <CardShell badge={badge} event={card.event} footer={card.footer} pending={!resolved} secret={secret}>
       <Grid columns="single" className="agent-ask-status">
-        {resolved ? (
-          <Text role="metadata" className="agent-ask-meta">{t("chat.interactionCards.resolved")}</Text>
-        ) : (
-          <InteractionResponseForm onSubmit={() => submitConfirmation(true)}>
-            <FailureNote failure={error} />
-            {submitted ? <p role="status">{t("chat.interactionCards.responseSent")}</p> : null}
-            <InteractionActions note={allowComment ? { onChange: setComment, placeholder: request.comment_placeholder, value: comment } : undefined}>
-              <Button disabled={busy || submitted} onClick={() => submitConfirmation(true)} size="sm" variant="primary">
-                {t("chat.interactionCards.yesLabel")}
-              </Button>
-              <Button disabled={busy || submitted} onClick={() => submitConfirmation(false)} size="sm" variant="secondary">
-                {t("chat.interactionCards.noLabel")}
-              </Button>
-            </InteractionActions>
+        {resolved ? <Text role="metadata" className="agent-ask-meta">{t("chat.interactionCards.resolved")}</Text> : (
+          <InteractionResponseForm onSubmit={onSubmit}>
+            {children}
+            <FailureNote failure={answer.error} />
+            {answer.submitted ? <p role="status">{t("chat.interactionCards.responseSent")}</p> : null}
+            <InteractionActions note={note}>{actions}</InteractionActions>
           </InteractionResponseForm>
         )}
       </Grid>
     </CardShell>
+  );
+}
+
+function ConfirmationRequestCard({ request, resolved, ...card }: RequestCardProps & {
+  request: Extract<InteractionRequestView, { intent: "confirmation" }>;
+  resolved: boolean;
+}) {
+  const answer = useInteractionAnswer(card);
+  const { comment } = answer.draft;
+  useRetainFlowRowWhile(!resolved && !answer.submitted && comment !== "");
+
+  function submitConfirmation(confirmed: boolean) {
+    void answer.run(() => answer.send({
+      intent: "confirmation",
+      confirmed,
+      comment: interactionCommentToSend(request.allow_comment, comment),
+    }));
+  }
+
+  return (
+    <QuestionCard
+      card={card}
+      answer={answer}
+      badge={null}
+      resolved={resolved}
+      note={request.allow_comment ? { onChange: comment => answer.change(() => ({ comment })), placeholder: request.comment_placeholder, value: comment } : undefined}
+      onSubmit={() => submitConfirmation(true)}
+      actions={<>
+        <Button disabled={answer.closed} onClick={() => submitConfirmation(true)} size="sm" variant="primary">
+          {t("chat.interactionCards.yesLabel")}
+        </Button>
+        <Button disabled={answer.closed} onClick={() => submitConfirmation(false)} size="sm" variant="secondary">
+          {t("chat.interactionCards.noLabel")}
+        </Button>
+      </>}
+    />
   );
 }
 
@@ -384,21 +393,12 @@ function recordedResponse(decision: SandboxApprovalAnswer["decision"], comment: 
 }
 
 /** One sandbox leaving, or the checklist of every one its Run is waiting on. */
-function SandboxRequestCard({
-  checklist,
-  context,
-  event,
-  footer,
-  request,
-}: {
+function SandboxRequestCard({ checklist, request, ...card }: RequestCardProps & {
   checklist: readonly ChannelChatEventViewModel[];
-  context: InteractionContext;
-  event: ChannelChatEventViewModel;
-  footer: ReactNode;
   request: Extract<InteractionRequestView, { intent: "approval" }>;
 }) {
-  const draftKey = responseDraftKey(context.contextId, event.channel, event.messageId);
-  const { api, busy, error, submitted, run } = useInteractionSubmit(context.api, draftKey, context.contextId);
+  const { event, footer } = card;
+  const { busy, error, run, send, submitted } = useInteractionAnswer(card);
   const items = [{ event, request }, ...checklist.flatMap(member => member.interactionRequest?.intent === "approval" ? [{ event: member, request: member.interactionRequest }] : [])];
   const heading = items.length > 1
     ? sandboxApprovalTitle(items.flatMap(item => item.request.always_allow), items.flatMap(item => item.request.permissions.map(permission => permission.action)))
@@ -408,13 +408,13 @@ function SandboxRequestCard({
   function answer(answers: readonly SandboxApprovalAnswer[]) {
     void run(async () => {
       for (const item of answers) {
-        await submitInteractionResponse(api, context.contextId, item.event, {
+        await send({
           intent: "approval",
           decision: item.decision,
           comment: item.comment,
           rule_changes: [],
           ...(item.decision === "deny" ? { termination: "deny" as const } : item.scope === null ? {} : { scope: item.scope }),
-        });
+        }, item.event);
       }
       setRecorded(answers);
     });
@@ -437,22 +437,11 @@ function SandboxRequestCard({
   );
 }
 
-function ApprovalRequestCard({
-  context,
-  event,
-  footer,
-  request,
-}: {
-  context: InteractionContext;
-  event: ChannelChatEventViewModel;
-  footer: ReactNode;
+function ApprovalRequestCard({ request, ...card }: RequestCardProps & {
   request: Extract<InteractionRequestView, { intent: "approval" }>;
 }) {
-  const draftKey = responseDraftKey(context.contextId, event.channel, event.messageId);
-  const { api, busy, error, submitted, run } = useInteractionSubmit(context.api, draftKey, context.contextId);
-  const [draft, setDraft] = useInteractionResponseDraft(context.api, draftKey, emptyInteractionResponseDraft(), true);
-  const { comment } = draft;
-  const setComment = (comment: string) => setDraft(current => ({ ...current, comment }));
+  const { context, event, footer } = card;
+  const { busy, change, draft: { comment }, error, run, send, submitted } = useInteractionAnswer(card);
   const allowComment = request.allow_comment;
   const title = requestTitle(request);
   const [acknowledgedBroader, setAcknowledgedBroader] = useState(false);
@@ -502,7 +491,6 @@ function ApprovalRequestCard({
     if (decision === "approve" && request.blocks.length > 0) return;
     if ((decision === "approve" || decision === "always") && grantBlocked) return;
     setReviewError(undefined);
-    setDraft(current => ({ ...current, choice: decision }));
     let blocks = reviewedBlocks;
     void run(async () => {
       const response = {
@@ -514,7 +502,7 @@ function ApprovalRequestCard({
           ? { termination: request.blocks.length > 0 ? "keep_blocked" as const : "deny" as const }
           : {}),
       };
-      await submitInteractionResponse(api, context.contextId, event, response);
+      await send(response);
       setRecorded({ scope: null, termination: null, ...response });
     }, async () => {
       if (decision === "deny" || request.blocks.length === 0) return true;
@@ -557,7 +545,10 @@ function ApprovalRequestCard({
             <textarea
               aria-label={t("chat.interactionCards.messageToAgent")}
               className="field field--area agent-ask-comment-input"
-              onChange={(changeEvent) => setComment(changeEvent.currentTarget.value)}
+              onChange={(changeEvent) => {
+                const { value } = changeEvent.currentTarget;
+                change(() => ({ comment: value }));
+              }}
               placeholder={request.comment_placeholder || t("chat.interactionCards.commentPlaceholderDefault")}
               rows={2}
               value={comment}
@@ -581,163 +572,99 @@ function ApprovalRequestCard({
   );
 }
 
-function CollectionRequestCard({
-  context,
-  event,
-  footer,
-  request,
-  resolved,
-}: {
-  context: InteractionContext;
-  event: ChannelChatEventViewModel;
-  footer: ReactNode;
+function CollectionRequestCard({ request, resolved, ...card }: RequestCardProps & {
   request: Extract<InteractionRequestView, { intent: "collect_input" | "collect_secret" }>;
   resolved: boolean;
 }) {
-  const draftKey = responseDraftKey(context.contextId, event.channel, event.messageId);
-  const { api, busy, error, submitted, run } = useInteractionSubmit(context.api, draftKey, context.contextId);
+  const { context, event } = card;
+  const secret = request.intent === "collect_secret";
   const [initialValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      request.fields.map((field) => [
-        field.key,
-        "default" in field ? field.default : "",
-      ]),
-    ),
+    Object.fromEntries(request.fields.map((field) => [field.key, "default" in field ? field.default : ""])),
   );
-  const [draft, setDraft] = useInteractionResponseDraft(context.api, draftKey, { ...emptyInteractionResponseDraft(), values: initialValues }, request.intent !== "collect_secret");
-  const { comment, values } = draft;
+  const answer = useInteractionAnswer(card, initialValues, !secret);
+  const { comment, values } = answer.draft;
   useRetainFlowRowWhile(
     !resolved &&
-      !submitted &&
+      !answer.submitted &&
       (comment !== "" || request.fields.some((field) => (values[field.key] ?? "") !== (initialValues[field.key] ?? ""))),
   );
   const requiredMissing = request.fields.some(
     (field) => field.required && (values[field.key] ?? "").trim() === "",
   );
-  function updateField(fieldKey: string, nextValue: string) {
-    setDraft(current => ({ ...current, values: { ...current.values, [fieldKey]: nextValue } }));
-  }
 
   function submit(rejected: boolean) {
     if (!rejected && requiredMissing) {
       return;
     }
-    if (request.intent === "collect_secret") {
-      const intent = createMutationIntent({ contextId: context.contextId, messageId: event.messageId });
-      void run(() => dashboardInteractionsRespondSecret(
-        context.contextId,
-        {
-          channel_id: event.channel,
-          reply_to_message_id: event.messageId,
-          answers: rejected ? [] : request.fields.map((field) => ({ field_key: field.key, value: values[field.key] ?? "" })),
-          scope: rejected ? null : "context",
-          rejected,
-          comment: "",
-        },
-        mutationRequestOptions(intent),
-        api.fetch,
-      ));
-      return;
-    }
     // A decline answers nothing: prefilled defaults are suggestions the person
     // did not accept, so only a submit carries the field values.
-    void run(() => submitInteractionResponse(api, context.contextId, event, {
-      intent: "collect_input",
-      answers: rejected ? [] : request.fields.map((field) => ({ field_key: field.key, value: values[field.key] ?? "" })),
-      rejected,
-      comment: comment.trim(),
-    }));
+    const answers = rejected ? [] : request.fields.map((field) => ({ field_key: field.key, value: values[field.key] ?? "" }));
+    void answer.run(() => secret
+      ? dashboardInteractionsRespondSecret(
+        context.contextId,
+        { channel_id: event.channel, reply_to_message_id: event.messageId, answers, scope: rejected ? null : "context", rejected, comment: "" },
+        mutationRequestOptions(createMutationIntent({ contextId: context.contextId, messageId: event.messageId })),
+        context.api.fetch,
+      )
+      : answer.send({ intent: "collect_input", answers, rejected, comment: comment.trim() }));
   }
   const prefilled = request.intent === "collect_input" && request.fields.some((field) => "default" in field && field.default !== "");
 
   return (
-    <CardShell
-      badge={request.intent === "collect_secret"
-        ? t("chat.interactionCards.secretRequestBadge")
-        : t("chat.interactionCards.inputRequestBadge")}
-      event={event}
-      footer={footer}
-      pending={!resolved}
-      secret={request.intent === "collect_secret"}
+    <QuestionCard
+      card={card}
+      answer={answer}
+      badge={t(secret ? "chat.interactionCards.secretRequestBadge" : "chat.interactionCards.inputRequestBadge")}
+      resolved={resolved}
+      secret={secret}
+      note={secret ? undefined : { onChange: comment => answer.change(() => ({ comment })), value: comment }}
+      onSubmit={() => submit(false)}
+      actions={<>
+        <Button disabled={answer.closed || requiredMissing} onClick={() => submit(false)} size="sm" variant="primary">
+          {request.submit_label === "" ? t("chat.interactionCards.submit") : request.submit_label}
+        </Button>
+        <Button disabled={answer.closed} onClick={() => submit(true)} size="sm" variant="secondary">
+          {t("chat.interactionCards.declineForm")}
+        </Button>
+      </>}
     >
-      <Grid columns="single" className="agent-ask-status">
-        {resolved ? (
-          <Text role="metadata" className="agent-ask-meta">{t("chat.interactionCards.resolved")}</Text>
-        ) : (
-          <InteractionResponseForm onSubmit={() => submit(false)}>
-            {request.intent === "collect_secret" ? <Text as="p" role="metadata" className="agent-ask-meta">{t("personal.contextScope")}</Text> : null}
-            {request.fields.map((field) => (
-              <Grid as="label" columns="implicit" gap="tight" className="field-block" key={field.key}>
-                <span>{field.label}</span>
-                {field.description ? <small>{field.description}</small> : null}
-                {request.intent === "collect_input" && "multiline" in field && field.multiline ? (
-                  <textarea
-                    className="field field--area"
-                    onChange={(changeEvent) => {
-                      updateField(field.key, changeEvent.currentTarget.value);
-                    }}
-                    rows={3}
-                    value={values[field.key] ?? ""}
-                  />
-                ) : (
-                  <input
-                    className="field"
-                    onChange={(changeEvent) => {
-                      updateField(field.key, changeEvent.currentTarget.value);
-                    }}
-                    type={request.intent === "collect_secret" ? "password" : "text"}
-                    value={values[field.key] ?? ""}
-                  />
-                )}
-              </Grid>
-            ))}
-            {prefilled ? <Text as="p" role="metadata" className="agent-ask-meta">{t("chat.interactionCards.prefilledHint")}</Text> : null}
-            <FailureNote failure={error} />
-            {submitted ? <p role="status">{t("chat.interactionCards.responseSent")}</p> : null}
-            <InteractionActions note={request.intent === "collect_input" ? {
-              onChange: (comment) => setDraft(current => ({ ...current, comment })),
-              value: comment,
-            } : undefined}>
-              <Button disabled={busy || submitted || requiredMissing} onClick={() => submit(false)} size="sm" variant="primary">
-                {request.submit_label === "" ? t("chat.interactionCards.submit") : request.submit_label}
-              </Button>
-              <Button disabled={busy || submitted} onClick={() => submit(true)} size="sm" variant="secondary">
-                {t("chat.interactionCards.declineForm")}
-              </Button>
-            </InteractionActions>
-          </InteractionResponseForm>
-        )}
-      </Grid>
-    </CardShell>
+      {secret ? <Text as="p" role="metadata" className="agent-ask-meta">{t("personal.contextScope")}</Text> : null}
+      {request.fields.map((field) => {
+        const control = {
+          onChange: (change: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            const { value } = change.currentTarget;
+            answer.change(current => ({ values: { ...current.values, [field.key]: value } }));
+          },
+          value: values[field.key] ?? "",
+        };
+        return (
+          <Grid as="label" columns="implicit" gap="tight" className="field-block" key={field.key}>
+            <span>{field.label}</span>
+            {field.description ? <small>{field.description}</small> : null}
+            {"multiline" in field && field.multiline
+              ? <textarea className="field field--area" rows={3} {...control} />
+              : <input className="field" type={secret ? "password" : "text"} {...control} />}
+          </Grid>
+        );
+      })}
+      {prefilled ? <Text as="p" role="metadata" className="agent-ask-meta">{t("chat.interactionCards.prefilledHint")}</Text> : null}
+    </QuestionCard>
   );
 }
 
-function ChoiceRequestCard({
-  inline = false,
-  context,
-  event,
-  footer,
-  request,
-  resolved,
-}: {
-  inline?: boolean;
-  context: InteractionContext;
-  event: ChannelChatEventViewModel;
-  footer: ReactNode;
+function ChoiceRequestCard({ inline, request, resolved, ...card }: RequestCardProps & {
+  inline: boolean;
   request: Extract<InteractionRequestView, { intent: "choose_one" | "choose_many" }>;
   resolved: boolean;
 }) {
-  const draftKey = responseDraftKey(context.contextId, event.channel, event.messageId);
-  const { api, busy, error, submitted, run } = useInteractionSubmit(context.api, draftKey, context.contextId);
-  const [draft, setDraft] = useInteractionResponseDraft(context.api, draftKey, emptyInteractionResponseDraft(), true);
-  const { selectedValues, customText } = draft;
-  const setCustomText = (customText: string) => setDraft(current => ({ ...current, customText }));
-  useRetainFlowRowWhile(
-    !resolved && !submitted && (selectedValues.length > 0 || customText !== ""),
-  );
+  const answer = useInteractionAnswer(card);
+  const { selectedValues, customText } = answer.draft;
+  useRetainFlowRowWhile(!resolved && !answer.submitted && (selectedValues.length > 0 || customText !== ""));
+  const one = request.intent === "choose_one";
+  const Control = one ? RadioControl : CheckboxControl;
 
   function select(value: string) {
-    setDraft(current => ({ ...current, selectedValues: request.intent === "choose_one" ? [value] : current.selectedValues.includes(value) ? current.selectedValues.filter(item => item !== value) : [...current.selectedValues, value] }));
+    answer.change(({ selectedValues: current }) => ({ selectedValues: one ? [value] : current.includes(value) ? current.filter(item => item !== value) : [...current, value] }));
   }
 
   const typedText = customText.trim();
@@ -747,55 +674,40 @@ function ChoiceRequestCard({
     if (!answered) {
       return;
     }
-    const response: InteractionResponseView = request.intent === "choose_one"
+    void answer.run(() => answer.send(one
       ? { intent: "choose_one", selected_value: selectedValues[0] ?? null, custom_text: typedText }
-      : { intent: "choose_many", selected_values: selectedValues, custom_text: typedText };
-    void run(() => submitInteractionResponse(api, context.contextId, event, response));
+      : { intent: "choose_many", selected_values: selectedValues, custom_text: typedText }));
   }
 
   return (
-    <CardShell
-      badge={request.intent === "choose_one"
-        ? t("chat.interactionCards.chooseOneRequestBadge")
-        : t("chat.interactionCards.chooseManyRequestBadge")}
-      event={event}
-      footer={footer}
-      pending={!resolved}
+    <QuestionCard
+      card={card}
+      answer={answer}
+      badge={t(one ? "chat.interactionCards.chooseOneRequestBadge" : "chat.interactionCards.chooseManyRequestBadge")}
+      resolved={resolved}
+      note={{ label: t("chat.interactionCards.customInputLabelDefault"), onChange: customText => answer.change(() => ({ customText })), value: customText }}
+      onSubmit={submit}
+      actions={<Button disabled={answer.closed || !answered} onClick={submit} size="sm" variant="primary">
+        {t("chat.interactionCards.submit")}
+      </Button>}
     >
-      <Grid columns="single" className="agent-ask-status">
-        {resolved ? <Text role="metadata" className="agent-ask-meta">{t("chat.interactionCards.resolved")}</Text> : (
-          <InteractionResponseForm onSubmit={submit}>
-            {request.question.trim() === interactionTitle(request.title).trim() || request.question.trim() === (request.body ?? "").trim() ? null : <Text as="div" role="prose" tone="secondary" className="agent-choice-question">{request.question}</Text>}
-            <Row align="center" gap="normal" role={request.intent === "choose_one" ? "radiogroup" : "group"} aria-label={request.question} className={inline ? "personal-inline-metadata-actions" : "agent-form-options"}>
-              {request.options.map((option) => {
-                const selected = selectedValues.includes(option.value);
-                return (
-                  <Row as="label" align="center" gap="normal" className={inline ? "personal-inline-metadata" : `agent-form-option${selected ? " is-selected" : ""}`} key={option.value}>
-                    {request.intent === "choose_many" ? (
-                      <CheckboxControl checked={selected} onChange={() => select(option.value)} wrapperClassName="agent-form-option-control" />
-                    ) : (
-                      <RadioControl checked={selected} onChange={() => select(option.value)} wrapperClassName="agent-form-option-control" />
-                    )}
-                    <Grid as="span" columns="single" gap="tight" className="agent-form-option-copy">
-                      <span className="agent-form-option-label">{option.label}</span>
-                      {option.description ? <Text role="prose" tone="tertiary" className="agent-form-option-consequence">{option.description}</Text> : null}
-                      {option.preview ? <Text role="prose" tone="tertiary" className="agent-form-option-preview">{option.preview}</Text> : null}
-                    </Grid>
-                  </Row>
-                );
-              })}
+      {request.question.trim() === interactionTitle(request.title).trim() || request.question.trim() === (request.body ?? "").trim() ? null : <Text as="div" role="prose" tone="secondary" className="agent-choice-question">{request.question}</Text>}
+      <Row align="center" gap="normal" role={one ? "radiogroup" : "group"} aria-label={request.question} className={inline ? "personal-inline-metadata-actions" : "agent-form-options"}>
+        {request.options.map((option) => {
+          const selected = selectedValues.includes(option.value);
+          return (
+            <Row as="label" align="center" gap="normal" className={inline ? "personal-inline-metadata" : `agent-form-option${selected ? " is-selected" : ""}`} key={option.value}>
+              <Control checked={selected} onChange={() => select(option.value)} wrapperClassName="agent-form-option-control" />
+              <Grid as="span" columns="single" gap="tight" className="agent-form-option-copy">
+                <span className="agent-form-option-label">{option.label}</span>
+                {option.description ? <Text role="prose" tone="tertiary" className="agent-form-option-consequence">{option.description}</Text> : null}
+                {option.preview ? <Text role="prose" tone="tertiary" className="agent-form-option-preview">{option.preview}</Text> : null}
+              </Grid>
             </Row>
-            <FailureNote failure={error} />
-            {submitted ? <p role="status">{t("chat.interactionCards.responseSent")}</p> : null}
-            <InteractionActions note={{ label: t("chat.interactionCards.customInputLabelDefault"), onChange: setCustomText, value: customText }}>
-              <Button disabled={busy || submitted || !answered} onClick={submit} size="sm" variant="primary">
-                {t("chat.interactionCards.submit")}
-              </Button>
-            </InteractionActions>
-          </InteractionResponseForm>
-        )}
-      </Grid>
-    </CardShell>
+          );
+        })}
+      </Row>
+    </QuestionCard>
   );
 }
 
@@ -856,18 +768,9 @@ export function InteractionReplyCard({
     const review: RefusalReviewTarget | null = context === null || parent.messageId === "" ? null : { channelId: parent.channel, context, requestMessageId: parent.messageId };
     return <ApprovalDecisionRow event={event} footer={requestFooter} request={request} requestEvent={parent} response={response} review={response.decision === "deny" ? review : null} />;
   }
-  if (request.intent === "choose_one" && response.intent === "choose_one") {
-    const selectedValue = response.selected_value ?? null;
-    if (selectedValue !== null && !request.options.some((option) => option.value === selectedValue)) {
-      return <InvalidResponseCard event={event} detail={t("chat.interactionCards.unknownChoice", { value: selectedValue })} footer={footer} />;
-    }
-  }
-  if (request.intent === "choose_many" && response.intent === "choose_many") {
-    const knownValues = new Set(request.options.map((option) => option.value));
-    const unknown = response.selected_values.find((value) => !knownValues.has(value));
-    if (unknown !== undefined) {
-      return <InvalidResponseCard event={event} detail={t("chat.interactionCards.unknownChoice", { value: unknown })} footer={footer} />;
-    }
+  const unknown = "options" in request ? chosenValues(response).find((value) => !request.options.some((option) => option.value === value)) : undefined;
+  if (unknown !== undefined) {
+    return <InvalidResponseCard event={event} detail={t("chat.interactionCards.unknownChoice", { value: unknown })} footer={footer} />;
   }
   return (
     <CardShell badge={resultBadge(response)} event={event} footer={requestFooter} pending={false} secret={response.intent === "collect_secret"} summary={requestTitle(request)}>
@@ -905,81 +808,37 @@ function resultBadge(response: InteractionResponseView): string {
   return t("chat.interactionCards.formAnsweredBadge");
 }
 
-function ResultRow({ label, value }: { label: string; value: string }) {
-  return (
-    <Grid columns="implicit" gap="tight" className="agent-form-reply-item">
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </Grid>
-  );
+function chosenValues(response: InteractionResponseView): readonly string[] {
+  if (response.intent === "choose_one") return response.selected_value == null ? [] : [response.selected_value];
+  return response.intent === "choose_many" ? response.selected_values : [];
 }
 
-function InteractionResult({
-  request,
-  response,
-}: {
-  request: InteractionRequestView;
-  response: InteractionResponseView;
-}) {
-  if (request.intent === "confirmation" && response.intent === "confirmation") {
-    return (
-      <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        <ResultRow label={t("chat.interactionCards.decisionLabel")} value={response.confirmed ? t("chat.interactionCards.yesLabel") : t("chat.interactionCards.noLabel")} />
-        {response.comment ? <ResultRow label={t("chat.interactionCards.commentLabel")} value={response.comment} /> : null}
-      </Grid>
-    );
+/** What the person answered, one labelled value for each thing the request asked. */
+function resultRows(request: InteractionRequestView, response: InteractionResponseView): { key: string; label: string; value: string }[] {
+  if (response.intent === "confirmation") {
+    return [{ key: "decision", label: t("chat.interactionCards.decisionLabel"), value: t(response.confirmed ? "chat.interactionCards.yesLabel" : "chat.interactionCards.noLabel") }];
   }
-  if (request.intent === "collect_input" && response.intent === "collect_input") {
-    const answers = new Map(response.answers.map((answer) => [answer.field_key, answer.value]));
-    return (
-      <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        {request.fields.map((field) => <ResultRow key={field.key} label={field.label} value={response.rejected ? t("chat.interactionCards.rejectedValue") : answers.get(field.key) || t("chat.interactionCards.noAnswerProvided")} />)}
-        {response.comment ? <ResultRow label={t("chat.interactionCards.commentLabel")} value={response.comment} /> : null}
-      </Grid>
-    );
+  if ("fields" in request && "answers" in response) {
+    const answers = new Map(response.answers.map((answer) => [answer.field_key, "value" in answer ? answer.value : t("chat.interactionCards.secretStoredValue")]));
+    return request.fields.map((field) => ({ key: field.key, label: field.label, value: response.rejected ? t("chat.interactionCards.rejectedValue") : answers.get(field.key) || t("chat.interactionCards.noAnswerProvided") }));
   }
-  if (request.intent === "collect_secret" && response.intent === "collect_secret") {
-    const submitted = new Set(response.answers.map((answer) => answer.field_key));
-    return (
-      <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        {request.fields.map((field) => (
-          <ResultRow
-            key={field.key}
-            label={field.label}
-            value={response.rejected
-              ? t("chat.interactionCards.rejectedValue")
-              : submitted.has(field.key)
-                ? t("chat.interactionCards.secretStoredValue")
-                : t("chat.interactionCards.noAnswerProvided")}
-          />
-        ))}
-        {response.comment ? <ResultRow label={t("chat.interactionCards.commentLabel")} value={response.comment} /> : null}
-      </Grid>
-    );
-  }
-  if (request.intent === "choose_one" && response.intent === "choose_one") {
-    const selectedValue = response.selected_value ?? null;
-    const option = request.options.find((item) => item.value === selectedValue);
-    return (
-      <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        {selectedValue !== null ? (
-          <ResultRow label={request.question} value={option?.label ?? t("chat.interactionCards.unknownChoice", { value: selectedValue })} />
-        ) : null}
-        {response.custom_text ? <ResultRow label={t("chat.interactionCards.customInputLabelDefault")} value={response.custom_text} /> : null}
-      </Grid>
-    );
-  }
-  if (request.intent === "choose_many" && response.intent === "choose_many") {
-    const selectedValues = response.selected_values ?? [];
-    const labels = selectedValues.map((value) => request.options.find((item) => item.value === value)?.label ?? t("chat.interactionCards.unknownChoice", { value }));
-    return (
-      <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        {labels.length > 0 ? <ResultRow label={request.question} value={labels.join(", ")} /> : null}
-        {response.custom_text ? <ResultRow label={t("chat.interactionCards.customInputLabelDefault")} value={response.custom_text} /> : null}
-      </Grid>
-    );
-  }
-  throw new Error(
-    `InteractionCards.InteractionResult: unreachable intent pairing; request=${request.intent} response=${response.intent}`,
+  if (!("options" in request)) return [];
+  const labels = chosenValues(response).flatMap((value) => request.options.filter((option) => option.value === value).map((option) => option.label));
+  return labels.length === 0 ? [] : [{ key: "choice", label: request.question, value: labels.join(", ") }];
+}
+
+function InteractionResult({ request, response }: { request: InteractionRequestView; response: InteractionResponseView }) {
+  const rows = resultRows(request, response);
+  if ("comment" in response && response.comment) rows.push({ key: "comment", label: t("chat.interactionCards.commentLabel"), value: response.comment });
+  if ("custom_text" in response && response.custom_text) rows.push({ key: "custom", label: t("chat.interactionCards.customInputLabelDefault"), value: response.custom_text });
+  return (
+    <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
+      {rows.map(({ key, label, value }) => (
+        <Grid columns="implicit" gap="tight" className="agent-form-reply-item" key={key}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </Grid>
+      ))}
+    </Grid>
   );
 }
