@@ -47,6 +47,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.kernel.communication.transform import MESSAGE_PREVIEW_CHARS
 from perdura.kernel.context.code_run_state import (
+    CodeRunId,
     CodeRunSettlement,
     CodeRunSubmission,
 )
@@ -74,6 +75,7 @@ from perdura.kernel.context.routing import (
     ClaimMessageForSubscription,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CODE_RUN_SETTLEMENT,
     EVENT_OCCURRENCE,
     INPUT,
@@ -437,10 +439,10 @@ def firing_chain(subscription_id: SubscriptionId) -> str:
     return f"subscription:{subscription_id}"
 
 
-def last_judged_firing(
+def _settled_firings(
     rows: RowReader, subscription_id: SubscriptionId
-) -> CodeRunSettlement | None:
-    """The latest firing that counted; `_firing_progress` says which do not."""
+) -> Iterator[tuple[int, CodeRunSettlement]]:
+    """The firings of a subscription that ended, the last to end first."""
 
     chain = ("chain", firing_chain(subscription_id))
     before = None
@@ -449,10 +451,49 @@ def last_judged_firing(
         RowPage(lookup=chain, before=before, limit=_JUDGED_PAGE, newest_first=True),
     ):
         before = page[-1][0]
-        for _number, settlement in page:
-            if settlement.progress is not None or settlement.progress_limited:
-                return settlement
-    return None
+        yield from page
+
+
+def last_judged_firing(
+    rows: RowReader, subscription_id: SubscriptionId
+) -> CodeRunSettlement | None:
+    """The latest firing that counted; `_firing_progress` says which do not."""
+
+    return next(
+        (
+            settlement
+            for _number, settlement in _settled_firings(rows, subscription_id)
+            if settlement.progress is not None or settlement.progress_limited
+        ),
+        None,
+    )
+
+
+def ran_beside_a_pause(
+    rows: RowReader, subscription_id: SubscriptionId, code_run_id: CodeRunId
+) -> bool:
+    """Whether the code of a firing began before its subscription last paused.
+
+    It belongs to the series that the pause ended, also after a resume. No code
+    of a paused subscription begins, and only a settlement pauses, so the order
+    in which the two rows were put says it. A firing that waited through the
+    pause begins after it and counts.
+    """
+
+    if (record := rows.get(SUBSCRIPTION, str(subscription_id))) is None:
+        return False
+    if record.hold is not None:
+        # An upgraded store holds its settlements before its open CodeRuns.
+        return True
+    began = rows.number(CODE_RUN, str(code_run_id))
+    if began is None:
+        return False
+    for number, settlement in _settled_firings(rows, subscription_id):
+        if number < began:
+            return False
+        if settlement.progress_limited:
+            return True
+    return False
 
 
 def hold_subscription(
@@ -522,6 +563,8 @@ __all__ = [
     "event_source",
     "fire_for_work",
     "hold_subscription",
+    "last_judged_firing",
+    "ran_beside_a_pause",
     "startable_firings",
     "subscription_row",
     "take_pending_firing",

@@ -63,9 +63,7 @@ from perdura.kernel.context.events.source_failure import (
     UnavailableSource,
     decide_record_source_failure,
 )
-from perdura.kernel.context.inference_commands import next_number
 from perdura.kernel.context.rows import (
-    CODE_RUN_RECORD,
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
     ContextTransaction,
@@ -220,10 +218,7 @@ def resume_subscription(tx: ContextTransaction, data: ResumeEventSubscription) -
             f"status={record.status.value!r}"
         )
     due = resumed_timer_due(record, data.occurred_at)
-    counts_from = next_number(tx, CODE_RUN_RECORD, lambda row: row.seq)
-    resumed = record.model_copy(
-        update={"hold": None, "due_at": due, "counts_from": counts_from}
-    )
+    resumed = record.model_copy(update={"hold": None, "due_at": due})
     tx.put(resumed)
     _state(
         tx,
