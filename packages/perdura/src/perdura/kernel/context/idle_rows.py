@@ -23,7 +23,6 @@ from perdura.kernel.communication.pending_requests import (
     unanswered_requests,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN_ARCHIVE,
@@ -160,9 +159,9 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
         return None
     if any(wakes(entry) for entry in rows.where(INPUT, "unclaimed", "1")):
         return INPUT.name
-    if _has_not_begun(rows, context):
+    if has_not_begun(rows):
         return "opening"
-    if _control_waits(rows, context):
+    if control_waits(rows):
         return "control"
     return None
 
@@ -235,9 +234,10 @@ def _holds_unseen(rows: RowReader) -> bool:
     return False
 
 
-def _has_not_begun(rows: RowReader, context: ContextMetadata) -> bool:
+def has_not_begun(rows: RowReader) -> bool:
     """Whether it was created to do something and no Inference ran yet."""
 
+    context = context_of(rows)
     if context.creation_message_id is None and (
         context.creation_requires_activation
         or context.layer is AgentRole.PERSONAL
@@ -247,10 +247,16 @@ def _has_not_begun(rows: RowReader, context: ContextMetadata) -> bool:
     return latest(rows, INFERENCE) is None
 
 
-def _control_waits(rows: RowReader, context: ContextMetadata) -> bool:
+def control_waits(rows: RowReader) -> bool:
     """Whether a person asked an Inference to go on and none has yet."""
 
-    if context.control_action is None:
+    context = context_of(rows)
+    if context.control_action is None or rows.where(
+        # A message that arrived with the control may lead that Inference.
+        INFERENCE,
+        "request",
+        str(context.control_message_id),
+    ):
         return False
     ended = _GOES_ON.get(context.control_action)
     named = (
@@ -266,4 +272,4 @@ def _control_waits(rows: RowReader, context: ContextMetadata) -> bool:
     )
 
 
-__all__ = ["person_waits", "work_at_hand"]
+__all__ = ["control_waits", "has_not_begun", "person_waits", "work_at_hand"]

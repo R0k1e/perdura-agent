@@ -384,6 +384,8 @@ INFERENCE = RowKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
+        # The message, event or control that started it.
+        "request": lambda row: _text(row.request_message_id),
         "figures": _naming_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "owes_results": lambda row: _when(

@@ -71,7 +71,6 @@ from perdura.primitive.identities import (
     ContextId,
     LogPosition,
     MessageId,
-    OccurredAt,
     OperationId,
     SchemaVersion,
 )
@@ -148,7 +147,7 @@ def receive_own_fact(tx: ContextTransaction) -> None:
     receive_input(
         tx,
         message,
-        position=LogPosition(tx.start_position + len(tx.facts)),
+        position=tx.position,
         schema_version=context_message_version(message.meta.name),
     )
 
@@ -240,7 +239,7 @@ def claimed_answer(
 def end_inputs(tx: ContextTransaction) -> None:
     """End every live input whose consumer can no longer act on it."""
 
-    told: OccurredAt | None = None
+    told: LogPosition | None = None
     asked = False
     for entry in tx.where(INPUT, "live", "1"):
         claim = entry.claimed_by
@@ -461,18 +460,20 @@ def _code_claim(wait: NativeOperationRecord) -> InputClaim:
 
 
 def _was_told(
-    tx: ContextTransaction, entry: InboxEntry, last: OccurredAt | None
+    tx: ContextTransaction, entry: InboxEntry, last: LogPosition | None
 ) -> bool:
-    """Whether a turn that ended after this input arrived told who took it."""
+    """Whether a turn that ended after this input arrived told who took it.
 
-    posted = tx.get(MESSAGE, str(entry.source_message_id))
-    return posted is None or (
-        last is not None and float(posted.occurred_at) <= float(last)
+    A Message can arrive long after it was sent, so its time does not say.
+    """
+
+    return tx.get(MESSAGE, str(entry.source_message_id)) is None or (
+        last is not None and entry.position <= last
     )
 
 
-def _last_turn_end(tx: ContextTransaction) -> OccurredAt | None:
-    """When the latest turn of the model that is no Maintenance ended.
+def _last_turn_end(tx: ContextTransaction) -> LogPosition | None:
+    """Where in the log the latest turn that is no Maintenance ended.
 
     One Inference is active at a time, so the latest admitted ended latest.
     """
@@ -480,7 +481,7 @@ def _last_turn_end(tx: ContextTransaction) -> OccurredAt | None:
     page = RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
     for _number, admission in tx.page(INFERENCE, page):
         if admission.lifecycle is not None:
-            return admission.lifecycle.settled_at
+            return admission.lifecycle.settled_position
     return None
 
 

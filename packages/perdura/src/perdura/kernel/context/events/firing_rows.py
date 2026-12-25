@@ -131,8 +131,9 @@ def pending_timers(
 
     pending = tuple(
         schedule
-        for schedule in rows.where(SCHEDULE, "subscription", str(subscription_id))
-        if schedule.phase is SchedulePhase.PENDING
+        for schedule in rows.where(SCHEDULE, "live", "1")
+        if isinstance(schedule.target, EventTimerTarget)
+        and schedule.target.subscription_id == subscription_id
     )
     if len(pending) > 1:
         raise ValueError("event subscription has multiple pending timer schedules")
@@ -145,12 +146,22 @@ def arm_timer(
     due_at: OccurredAt,
     target: EventTimerTarget,
 ) -> ScheduleRecord:
-    """Wait for one time of a subscription's timer."""
+    """Wait for one time of a subscription's timer.
+
+    The ended times before it go. While none is armed the last one stays,
+    since a resumed interval counts on from it.
+    """
 
     if tx.get(SCHEDULE, str(schedule_id)) is not None:
         raise ValueError(
             f"event timer schedule already exists; schedule_id={schedule_id!r}"
         )
+    ended = [
+        held
+        for held in tx.where(SCHEDULE, "subscription", str(target.subscription_id))
+        if held.phase is not SchedulePhase.PENDING
+    ]
+    tx.delete(*ended)
     schedule = ScheduleRecord(
         schedule_id=schedule_id,
         purpose=SchedulePurpose.EVENT_TIMER,
@@ -177,12 +188,8 @@ def due_timer(
     """A pending time that has come, and the subscription it is for."""
 
     schedule = rows.get(SCHEDULE, str(schedule_id))
-    if schedule is None:
-        raise KeyError(
-            "ScheduleState.require: schedule does not exist; "
-            f"schedule_id={schedule_id!r}"
-        )
-    if schedule.phase is not SchedulePhase.PENDING:
+    # A time that ended is gone as soon as the next one is armed.
+    if schedule is None or schedule.phase is not SchedulePhase.PENDING:
         raise ValueError(f"{needs} a pending schedule")
     if not isinstance(target := schedule.target, EventTimerTarget):
         raise ValueError(f"{needs} an event timer target")

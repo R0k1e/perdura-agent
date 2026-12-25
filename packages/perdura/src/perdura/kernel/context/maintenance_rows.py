@@ -20,6 +20,7 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.context.section_rows import sections_head
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.primitive.identities import MessageId, OccurredAt
@@ -91,18 +92,23 @@ def maintenance_to_start(
 
 
 def work_waits(rows: RowReader) -> bool:
-    """Whether the work of a full Inference goes on only after its Maintenance.
+    """Whether the work of a full Inference goes on only after its Maintenance."""
+
+    return any(
+        work_waits_for(rows, entry) for entry in rows.where(INPUT, "unclaimed", "1")
+    )
+
+
+def work_waits_for(rows: RowReader, entry: InboxEntry) -> bool:
+    """Whether this input hands on work whose Maintenance has not ended.
 
     Maintenance answers the request that Inference made or, failing, drops it;
     the work goes on either way.
     """
 
-    requested = {request.request_id for request in sections_head(rows).requests}
-    return any(
+    return entry.name == INFERENCE_CONTEXT_FULL and (
         InferenceContextFull.model_validate(entry.body).maintenance_request_id
-        in requested
-        for entry in rows.where(INPUT, "unclaimed", "1")
-        if entry.name == INFERENCE_CONTEXT_FULL
+        in {request.request_id for request in sections_head(rows).requests}
     )
 
 
@@ -116,4 +122,5 @@ __all__ = [
     "idle_maintenance",
     "maintenance_to_start",
     "work_waits",
+    "work_waits_for",
 ]

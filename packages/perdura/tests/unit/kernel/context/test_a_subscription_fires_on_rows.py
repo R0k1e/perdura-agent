@@ -192,6 +192,8 @@ async def test_a_timer_fires_at_its_time_and_keeps_its_rhythm(tmp_path) -> None:
     )
     # The next time counts from the time it was due, not from when it fired.
     assert await _times(store) == {_SECOND: 120.0}
+    # A time that fired leaves no row once the next one is waited for.
+    assert len(await store.read(lambda rows: rows.all(SCHEDULE))) == 1
     await refuse(
         store,
         _COMMANDS,

@@ -1,6 +1,7 @@
 """An input is claimed by one consumer, given back unread, and then ended."""
 
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.work_rows import queued_inference
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import (
@@ -22,7 +23,12 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    InferencePhase,
+)
+from perdura.kernel.context.inference_commands import end_lifecycle
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     INPUT,
@@ -217,4 +223,41 @@ async def test_an_input_ends_with_the_code_that_read_it(tmp_path) -> None:
     assert (await _entry(store, "answer")).ended
     assert await store.read(lambda rows: rows.where(INPUT, "live", "1")) == ()
     assert await store.read(lambda rows: rows.where(OPERATION, "open", "1")) == ()
+    await store.log.close()
+
+
+async def test_a_late_message_is_told_by_a_turn_that_ended_after_it(tmp_path) -> None:
+    """When it was sent says nothing: another Context can deliver it much later."""
+
+    store = await open_context_store(tmp_path / "domain.db")
+    turn = queued_inference("turn")
+
+    def end(tx: ContextTransaction, name: str) -> None:
+        end_lifecycle(
+            tx,
+            turn,
+            InferencePhase.SUCCEEDED,
+            fact_id=MessageId(name),
+            # After every time a message here was sent.
+            at=OccurredAt(50.0),
+        )
+
+    await store.step(lambda tx: end(tx, "before"))
+
+    def arrive(tx: ContextTransaction) -> None:
+        _receive(tx, "late")
+        late = tx.get(INPUT, "late")
+        assert late is not None
+        tx.put(
+            late.model_copy(
+                update={"claimed_by": _SUBSCRIPTION, "position": tx.position}
+            )
+        )
+
+    await store.step(lambda _tx: None)
+    await store.step(arrive)
+    await store.step(end_inputs)
+    assert not (await _entry(store, "late")).ended
+    await store.step(lambda tx: end(tx, "after"))
+    assert (await _entry(store, "late")).ended
     await store.log.close()

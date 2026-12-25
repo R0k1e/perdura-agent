@@ -8,10 +8,10 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_INFERENCE: PersistedStructure(
-        digest="567e7a4e6aba289fde813e50c7f4a22b9d80e700107abfd3be7e6c3b6782457c"  # pragma: allowlist secret
+        digest="e7d80693eb05367900e44c036908c7216e2b799ad62874dd9c6bece86604d1e5"  # pragma: allowlist secret
     ),
     MessageName("inference.admitted"): PersistedStructure(
-        digest="ebfd97336cb138046c6e2fa621903188ef34f61310fc82b63d6644aecd71ce68"  # pragma: allowlist secret
+        digest="edfdf78dac0b463217bfc022d5360cbd0948568fad61b038a8856c37ed434f1c"  # pragma: allowlist secret
     ),
     MessageName("inference.terminated"): PersistedStructure(
         digest="8db524e39daff8f087c74d015ef150c7bc0c01902cbe694fd4e86c3ebc02e9fc"  # pragma: allowlist secret

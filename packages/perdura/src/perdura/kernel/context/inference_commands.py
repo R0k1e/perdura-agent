@@ -157,6 +157,7 @@ def end_lifecycle(
                     phase=phase,
                     terminal_message_id=fact_id,
                     settled_at=at,
+                    settled_position=tx.position,
                     failure=None if failure is None else failure.failure,
                 )
             }

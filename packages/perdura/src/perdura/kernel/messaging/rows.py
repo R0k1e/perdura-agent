@@ -281,11 +281,17 @@ class Transaction(RowReader):
             self._store.delete(kind.name, key)
             self.changes[kind.name, key] = None
 
+    @property
+    def position(self) -> LogPosition:
+        """The position of the last fact, those of this Command included."""
+
+        return LogPosition(self.start_position + len(self.facts))
+
     def append(self, message: Message) -> LogPosition:
         """Append one fact; the position it is committed at."""
 
         self.facts.append(message)
-        return LogPosition(self.start_position + len(self.facts))
+        return self.position
 
 
 __all__ = [
