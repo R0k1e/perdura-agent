@@ -64,19 +64,18 @@ class InferencesAtArrival:
     ) -> InferenceAdmission | None:
         """The Inference in flight when an input arrived, if one was.
 
-        One that took the input is its reader, not the one it arrived beside.
-        What the input set off is admitted at its time or later.
+        A Context runs one Inference after another, so it is the first that had
+        not ended by then. A later one may carry an earlier admission time, that
+        of the fact it answers. One that took the input is its reader, not the
+        one it arrived beside.
         """
 
-        for admission in reversed(self._ran):
-            if (
-                admission.lifecycle is None
-                or admission.admitted_at >= arrived
-                or _took(admission, received)
-            ):
+        for admission in self._ran:
+            if admission.lifecycle is None or _ended_before(admission, arrived):
                 continue
-            settled = admission.lifecycle.settled_at
-            return admission if settled is None or settled >= arrived else None
+            if admission.admitted_at >= arrived or _took(admission, received):
+                return None
+            return admission
         return None
 
 
@@ -240,6 +239,11 @@ def _failed(admission: InferenceAdmission) -> bool:
     )
 
 
+def _ended_before(admission: InferenceAdmission, at: OccurredAt) -> bool:
+    settled = None if admission.lifecycle is None else admission.lifecycle.settled_at
+    return settled is not None and settled < at
+
+
 def _admitted_before(
     rows: RowReader, number: int | None
 ) -> Iterator[InferenceAdmission]:
@@ -262,11 +266,14 @@ def _running_between(
     """The Agent's own Inferences from the one in flight at `since` to `until`."""
 
     first = _first_admitted_at(rows, since)
-    before = next(
-        (item for item in _admitted_before(rows, first) if not item.maintenance), None
-    )
-    if before is not None:
-        yield before
+    before: list[InferenceAdmission] = []
+    for item in _admitted_before(rows, first):
+        if item.maintenance:
+            continue
+        if item.lifecycle is None or _ended_before(item, since):
+            break
+        before.append(item)
+    yield from reversed(before)
     if first is None:
         return
     after = first - 1
