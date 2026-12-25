@@ -406,7 +406,6 @@ def compose_context_services(
                 runtime.state.settings, host.registry.resolve_provider_capability
             ),
             inference_diagnostic=host.diagnostics.latest_native_inference_record,
-            read_inference_configuration=owners.actors.read_inference_configuration,
         ),
         runtime=context_access,
         provisioning=provisioner,

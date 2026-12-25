@@ -123,7 +123,7 @@ class ContextHostRuntime:
         return await self.contexts.read(context_id, question)
 
     def resident_state(self, context_id: ContextId) -> ContextNow:
-        return self.contexts.resident_state(context_id)
+        return self.contexts.now_at_once(context_id)
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline

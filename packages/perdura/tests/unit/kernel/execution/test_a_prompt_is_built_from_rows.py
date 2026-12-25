@@ -1,0 +1,100 @@
+"""The request an Inference sends is laid out from the rows of its Context."""
+
+import json
+from pathlib import Path
+
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
+from perdura.kernel.context.configuration_rows import kept_configuration
+from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.execution.inference_prompt import (
+    RenderedInference,
+    render_inference_prompt,
+)
+
+
+async def _rendered(
+    context: LivedContext, admission: InferenceAdmission, **asked: object
+) -> RenderedInference:
+    def render(rows):
+        return render_inference_prompt(
+            rows,
+            InferenceExecution(
+                admission=admission,
+                configuration=kept_configuration(rows, admission.configuration_ref),
+            ),
+            admission.origin,
+            **asked,
+        )
+
+    return await context.store.read(render)
+
+
+def _volatile(rendered: RenderedInference) -> str:
+    segments = rendered.snapshot.context_segments
+    assert segments is not None
+    return segments.volatile
+
+
+def _tail(rendered: RenderedInference) -> str:
+    return _volatile(rendered).split("[Tail]\n", 1)[1].split("[Current state]", 1)[0]
+
+
+def _input(rendered: RenderedInference) -> dict[str, object]:
+    line = _volatile(rendered).split("[Input]\n", 1)[1].splitlines()[0]
+    return json.loads(line)
+
+
+async def test_a_persons_message_stands_in_the_tail_and_is_named_as_input(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        message = await context.hears("What is six times seven?")
+        rendered = await _rendered(context, await context.answers(message))
+        assert _input(rendered)["message_id"] == str(message)
+        assert "What is six times seven?" in _tail(rendered)
+    finally:
+        await context.close()
+
+
+async def test_code_that_ran_on_is_the_input_of_the_next_inference(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        first = await context.answers(await context.hears("Count the files"))
+        claim = await context.runs("r_count", first, code="print(42)")
+        await context.concludes(first, turn=1)
+        await context.ends(claim)
+        record = await context.store.read(
+            lambda rows: rows.get(CODE_RUN_RECORD, "r_count")
+        )
+        assert record is not None and record.settled_message_id is not None
+        wake = record.settled_message_id
+        following = await context.goes_on(wake)
+        named = _input(await _rendered(context, following))
+        assert named["code_run_settled"] == "r_count"
+    finally:
+        await context.close()
+
+
+async def test_the_oldest_of_the_tail_is_left_out_over_the_budget(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        for number in range(20):
+            await context.hears(f"note {number} " + "x" * 90)
+        last = await context.hears("Which note came first?")
+        admission = await context.answers(last)
+        whole = await _rendered(context, admission)
+        size = len(_volatile(whole))
+        cut = await _rendered(context, admission, budget_chars=size)
+        assert whole.omitted == ()
+        assert cut.omitted
+        assert "Which note came first?" in _tail(cut)
+        assert "note 0 x" in _tail(whole)
+        assert "note 0 x" not in _tail(cut)
+    finally:
+        await context.close()

@@ -31,17 +31,13 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
+    AgentViewContext,
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import render_capability_catalog
-from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_definitions import (
-    continued_inference,
-    inference_reply_input,
-)
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -53,7 +49,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
     InferenceExecution,
 )
-from perdura.kernel.context.context_editing import context_view
+from perdura.kernel.context.context_editing import instructions_entry
 from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.context_tail import (
     MESSAGE_KIND,
@@ -61,18 +57,32 @@ from perdura.kernel.context.context_tail import (
     fact_entry_id,
 )
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.inference_commands import continued_inference
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    INPUT,
+    MESSAGE,
+    OPERATION,
+    TURN,
+    WORK_ITEM,
+    context_of,
+    latest,
+)
+from perdura.kernel.context.section_rows import read_sections, sections_head
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
     DELIVERY_SUCCEEDED,
     DeliveryAbandoned,
     DeliverySucceeded,
 )
-from perdura.kernel.delivery.transform import native_delivery_projection
+from perdura.kernel.delivery.transform import (
+    project_delivery_failure,
+    project_delivery_success,
+)
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -87,21 +97,21 @@ from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     render_data_plane_sections,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
-from perdura.kernel.execution.context_state_elements import (
+from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceReading,
     current_state_entries,
     overridden,
 )
-from perdura.kernel.execution.conversation_model import previous_conversation_model
-from perdura.kernel.inbox.entries import (
-    require_inbox_entry,
+from perdura.kernel.inbox.claims import find_input, is_opening_input
+from perdura.kernel.inbox.said_rows import (
+    inference_reply_input,
     require_said_input,
     said_input,
 )
-from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict
 
 EXECUTION_PROTOCOL = """\
@@ -258,10 +268,10 @@ def _system_text(facts: InferenceFacts) -> str:
     return f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\n{catalog}"
 
 
-def _agent_section(state: ContextState, facts: InferenceFacts) -> str:
+def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
     """This Agent: its role, what ``me`` holds and what its code may do."""
 
-    record = state.record
+    record = context_of(rows)
     text = f"[Agent]\nContext {record.context_id}, role {record.layer.value}."
     if record.layer is AgentRole.PERSONAL:
         text += _PERSONAL_PROTOCOL
@@ -368,7 +378,7 @@ def _fit_tail(
 
 
 def render_inference_prompt(
-    state: ContextState,
+    rows: RowReader,
     execution: InferenceExecution,
     origin: ContextInferenceOrigin,
     *,
@@ -389,26 +399,25 @@ def render_inference_prompt(
     observed namespace with its Handles as they are now.
     """
 
-    view = context_view(state, now=now)
+    view = read_sections(rows)
     reading = StateReading(
-        state,
+        rows,
         now=now,
-        current_run=execution.admission.origin.run_id,
         current_inference=execution.admission.origin.operation_id,
         workspaces=workspaces,
         namespace=namespace,
     )
     current_state = overridden(
-        current_state_entries(reading),
-        state.context_sections.head.state_overrides,
+        current_state_entries(reading), view.head.state_overrides
     )
-    staged = state.context_sections.head.maintenance
+    staged = view.head.maintenance
     tail = staged.tail if maintenance and staged is not None else view.tail
     system = _system_text(facts)
-    agent = _agent_section(state, facts)
+    agent = _agent_section(rows, facts)
     contributed = _contributed_sections(facts)
+    last_turn = latest(rows, TURN)
     changed_model = model_change_section(
-        previous_conversation_model(state), execution.admission.model_id
+        None if last_turn is None else last_turn.model_id, execution.admission.model_id
     )
     standing = SEGMENT_SEPARATOR.join(
         filter(
@@ -418,17 +427,22 @@ def render_inference_prompt(
                     tuple(item for item in contributed if _is_standing(item)),
                     describe=False,
                 ),
-                _section("Standing context", _render_entries(view.standing)),
+                _section(
+                    "Standing context",
+                    _render_entries(
+                        (instructions_entry(context_of(rows)), *view.standing)
+                    ),
+                ),
             ),
         )
     )
     history = _section("Work history", _render_entries(view.history))
     state_text = _section("Current state", _render_state(current_state))
     current = (
-        _maintenance_input(state, changed_sources)
+        _maintenance_input(rows, changed_sources)
         if maintenance
         else _current_input(
-            state, execution, origin, conversation_anchor=conversation_anchor
+            rows, execution, origin, conversation_anchor=conversation_anchor
         )
     )
     input_text = "\n".join(
@@ -462,7 +476,7 @@ def render_inference_prompt(
     # goes before the tail: as much as fits, in order, and the rest named so
     # the model can show it again.
     undelivered = (
-        () if maintenance else undelivered_shown(state, origin.input_message_id)
+        () if maintenance else undelivered_shown(rows, origin.input_message_id)
     )
     delivery = shown_delivery(
         undelivered,
@@ -479,7 +493,7 @@ def render_inference_prompt(
         None
         if maintenance
         else inference_reply_input(
-            state,
+            rows,
             origin.input_message_id
             if conversation_anchor is None
             else conversation_anchor,
@@ -533,8 +547,8 @@ def render_inference_prompt(
     return RenderedInference(snapshot=snapshot, omitted=() if maintenance else omitted)
 
 
-def _maintenance_input(state: ContextState, sources: tuple[ChangedSource, ...]) -> str:
-    staged = state.context_sections.head.maintenance
+def _maintenance_input(rows: RowReader, sources: tuple[ChangedSource, ...]) -> str:
+    staged = sections_head(rows).maintenance
     requests = () if staged is None else staged.requests
     reasons = [request.reason for request in requests] or ["idle"]
     changed = [reason for reason in reasons if reason.startswith("source changed")]
@@ -598,13 +612,13 @@ def _still_running_view(reminder: CodeRunStillRunning) -> dict[str, object]:
     return view
 
 
-def _idle_reminder_view(state: ContextState, body: object) -> dict[str, object]:
+def _idle_reminder_view(rows: RowReader, body: object) -> dict[str, object]:
     """The open WorkItems an idle reminder names, each with its goal."""
 
     reminder = WorkIdleReminded.model_validate(body)
     items: list[dict[str, object]] = []
     for work_item_id in reminder.open_work_item_ids:
-        item = state.work.get(work_item_id)
+        item = rows.get(WORK_ITEM, str(work_item_id))
         items.append(
             {"id": str(work_item_id)}
             if item is None
@@ -617,10 +631,10 @@ def _idle_reminder_view(state: ContextState, body: object) -> dict[str, object]:
     return {"idle_with_open_work": items}
 
 
-def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
+def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
-    said = require_said_input(state, message_id)
+    said = require_said_input(rows, message_id)
     body = said.body
     if said.name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(body)
@@ -637,15 +651,19 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
         return {
             "kind": str(said.name),
             "message_id": str(message_id),
-            "body": _idle_reminder_view(state, body),
+            "body": _idle_reminder_view(rows, body),
         }
     if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         payload_type = (
             DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned
         )
-        body = native_delivery_projection(
-            Message(meta=said.meta, data=payload_type.model_validate(body)), state
-        ).data
+        fact = Message(meta=said.meta, data=payload_type.model_validate(body))
+        project = (
+            project_delivery_success
+            if said.name == DELIVERY_SUCCEEDED
+            else project_delivery_failure
+        )
+        body = project(fact, AgentViewContext()).data
     return {
         "kind": str(said.name),
         "message_id": str(message_id),
@@ -654,7 +672,7 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
 
 
 def _current_input(
-    state: ContextState,
+    rows: RowReader,
     execution: InferenceExecution,
     origin: ContextInferenceOrigin,
     *,
@@ -665,7 +683,7 @@ def _current_input(
     current: dict[str, object]
     communication_origin = execution.admission.communication_origin
     original = inference_reply_input(
-        state,
+        rows,
         origin.input_message_id if conversation_anchor is None else conversation_anchor,
     )
     if communication_origin is not None:
@@ -676,14 +694,14 @@ def _current_input(
                 "channel_id": str(original.channel_id),
             }
         else:
-            current = {"message": _inbox_input(state, origin.input_message_id)}
-    elif is_opening_input(state, origin.input_message_id):
+            current = {"message": _inbox_input(rows, origin.input_message_id)}
+    elif is_opening_input(rows, origin.input_message_id):
         # The Context was just opened: its instructions, above, are the input.
         current = {"opening": {"message_id": str(origin.input_message_id)}}
-    elif (continued := continued_inference(state, origin.input_message_id)) is not None:
-        current = _continued_input(state, origin, continued)
+    elif (continued := continued_inference(rows, origin.input_message_id)) is not None:
+        current = _continued_input(rows, origin, continued)
     else:
-        current = _wake_input(state, origin)
+        current = _wake_input(rows, origin)
     if (
         conversation_anchor is not None
         and communication_origin is None
@@ -693,13 +711,13 @@ def _current_input(
             "channel_id": str(original.channel_id),
             "message_id": str(original.message_id),
         }
-    if claimed := _claimed_beside(state, execution, origin):
+    if claimed := _claimed_beside(rows, execution, origin):
         current["claimed"] = claimed
     return json.dumps(current, ensure_ascii=False)
 
 
 def _claimed_beside(
-    state: ContextState, execution: InferenceExecution, origin: ContextInferenceOrigin
+    rows: RowReader, execution: InferenceExecution, origin: ContextInferenceOrigin
 ) -> list[dict[str, object]]:
     """The inputs this inference claimed beside its own, each as it reads.
 
@@ -711,11 +729,11 @@ def _claimed_beside(
     for input_id in dict.fromkeys(execution.admission.additional_input_ids):
         if input_id == origin.input_message_id:
             continue
-        item = conversation_input(state, input_id)
+        item = rows.get(INPUT, str(input_id))
         if item is not None and item.channel_id is not None:
-            original = inference_reply_input(state, input_id)
+            original = inference_reply_input(rows, input_id)
             claimed.append(
-                {"message": _inbox_input(state, input_id)}
+                {"message": _inbox_input(rows, input_id)}
                 if original is None
                 else {
                     "message_id": str(original.message_id),
@@ -723,7 +741,7 @@ def _claimed_beside(
                 }
             )
             continue
-        entry = said_input(state, input_id)
+        entry = said_input(rows, input_id)
         if entry is None:
             continue
         if entry.name == CODE_RUN_SETTLED:
@@ -737,12 +755,12 @@ def _claimed_beside(
                 }
             )
         else:
-            claimed.append({"input": _inbox_input(state, input_id)})
+            claimed.append({"input": _inbox_input(rows, input_id)})
     return claimed
 
 
 def _continued_input(
-    state: ContextState,
+    rows: RowReader,
     origin: ContextInferenceOrigin,
     continued: InferenceContextFull,
 ) -> dict[str, object]:
@@ -750,18 +768,18 @@ def _continued_input(
 
     message_id = continued.input_message_id
     work: dict[str, object]
-    if (original := inference_reply_input(state, message_id)) is not None:
+    if (original := inference_reply_input(rows, message_id)) is not None:
         work = {
             "message_id": str(original.message_id),
             "channel_id": str(original.channel_id),
         }
-    elif is_opening_input(state, message_id):
+    elif is_opening_input(rows, message_id):
         work = {"opening": {"message_id": str(message_id)}}
-    elif message_by_id(state.communication, message_id) is not None:
-        work = {"message": _inbox_input(state, message_id)}
+    elif rows.get(MESSAGE, str(message_id)) is not None:
+        work = {"message": _inbox_input(rows, message_id)}
     else:
         work = _wake_input(
-            state, origin.model_copy(update={"input_message_id": message_id})
+            rows, origin.model_copy(update={"input_message_id": message_id})
         )
     return {
         "continue": work,
@@ -773,17 +791,19 @@ def _continued_input(
     }
 
 
-def _claimed_code_run(state: ContextState, claim_id: MessageId) -> str:
+def _claimed_code_run(rows: RowReader, claim_id: MessageId) -> str:
     """The r_ id of the CodeRun that ran under one claim."""
 
-    record = state.code_runs.record_for_claim(claim_id)
-    return str(claim_id) if record is None else str(record.code_run_id)
+    ran = rows.where(CODE_RUN_RECORD, "claim", str(claim_id))
+    return str(ran[-1].code_run_id) if ran else str(claim_id)
 
 
-def _wake_input(
-    state: ContextState, origin: ContextInferenceOrigin
-) -> dict[str, object]:
-    entry = require_inbox_entry(state, origin.input_message_id)
+def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, object]:
+    entry = find_input(rows, origin.input_message_id)
+    if entry is None:
+        raise ValueError(
+            f"Inbox input does not exist; message_id={origin.input_message_id!r}"
+        )
     if entry.name == CONTEXT_METADATA_CHANGED:
         revised = ContextMetadataChanged.model_validate(entry.body)
         return {
@@ -794,9 +814,9 @@ def _wake_input(
         }
     if entry.name in CALL_END_MESSAGE_NAMES:
         # A call waited for an approval longer than its code lived.
-        ended = _inbox_input(state, origin.input_message_id)
+        ended = _inbox_input(rows, origin.input_message_id)
         operation = (
-            state.operations.get(OperationId(str(entry.body["operation_id"])))
+            rows.get(OPERATION, str(entry.body["operation_id"]))
             if isinstance(entry.body, dict)
             else None
         )
@@ -807,7 +827,7 @@ def _wake_input(
         return {
             "call_settled": {
                 "name": operation.request.name,
-                "code_run": _claimed_code_run(state, operation.origin.claim_message_id),
+                "code_run": _claimed_code_run(rows, operation.origin.claim_message_id),
                 "code_ended": True,
                 "outcome": operation.outcome,
                 **ended,
@@ -816,7 +836,7 @@ def _wake_input(
     if entry.name != CODE_RUN_SETTLED:
         # A handle result, a child's result, a cross-Agent message: one typed
         # input, shown as it was committed.
-        return {"input": _inbox_input(state, origin.input_message_id)}
+        return {"input": _inbox_input(rows, origin.input_message_id)}
     settlement = CodeRunSettlement.model_validate(entry.body)
     if settlement.decision is not None:
         decision: dict[str, object] = {
@@ -825,7 +845,7 @@ def _wake_input(
         claimed = (
             None
             if settlement.claimed_message_id is None
-            else message_by_id(state.communication, settlement.claimed_message_id)
+            else rows.get(MESSAGE, str(settlement.claimed_message_id))
         )
         if claimed is not None:
             # A subscription handed over the message it claimed. Its text is
@@ -858,8 +878,17 @@ def _wake_input(
                     else {}
                 ),
             }
-            for operation in state.operations.recent_of_code_run(
-                settlement.claim.claim_id, limit=16
+            for _number, operation in reversed(
+                tuple(
+                    rows.page(
+                        OPERATION,
+                        RowPage(
+                            lookup=("claim", str(settlement.claim.claim_id)),
+                            limit=16,
+                            newest_first=True,
+                        ),
+                    )
+                )
             )
             if operation.request.name != FILE_READ_OPERATION
         ]

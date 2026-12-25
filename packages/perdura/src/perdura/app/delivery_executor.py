@@ -33,7 +33,7 @@ from perdura.abi.plugin.security import (
     contains_secret_reference,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.app.context_runtime_queries import ContextSnapshotPort
+from perdura.app.context_runtime_queries import ContextQuestions
 from perdura.app.im_activation_completion import (
     has_im_activation_delivery,
     im_activation_completion,
@@ -253,7 +253,7 @@ async def restore_email_connections(
     runtime: InstanceRuntimeConfigState,
     email: EmailOperationPort,
     configuration: Callable[[EmailDeliveryRoute], Awaitable[EmailOperationContext]],
-    contexts: ContextSnapshotPort,
+    contexts: ContextQuestions,
     connections: EmailConnectionLifecyclePort,
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
@@ -301,7 +301,7 @@ async def retry_email_restores(
     runtime: InstanceRuntimeConfigState,
     email: EmailOperationPort,
     configuration: Callable[[EmailDeliveryRoute], Awaitable[EmailOperationContext]],
-    contexts: ContextSnapshotPort,
+    contexts: ContextQuestions,
     connections: EmailConnectionLifecyclePort,
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
@@ -377,7 +377,7 @@ async def _restore_email_connection(
     runtime: InstanceRuntimeConfigState,
     email: EmailOperationPort,
     configuration: Callable[[EmailDeliveryRoute], Awaitable[EmailOperationContext]],
-    contexts: ContextSnapshotPort,
+    contexts: ContextQuestions,
     connections: EmailConnectionLifecyclePort,
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]

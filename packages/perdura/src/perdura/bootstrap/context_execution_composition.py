@@ -143,7 +143,7 @@ def compose_context_scheduler(
             workspace_routes=code_runtime_factory.workspace_routes,
             changed_sources=code_runtime_factory.changed_sources,
             facts=ContextInferenceFacts(python_runtime),
-            state_access=context.actors,
+            contexts=context.actors,
             code_windows=code_windows,
             open_requests=context.open_requests,
         ),

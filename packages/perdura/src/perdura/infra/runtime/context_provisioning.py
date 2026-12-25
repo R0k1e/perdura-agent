@@ -63,7 +63,7 @@ class LocalContextProvisioning:
         return self._instance.state.contexts
 
     async def record(self, context_id: ContextId) -> ContextRecord:
-        return (await self._contexts.snapshot(context_id)).record
+        return (await self._contexts.now(context_id)).record
 
     async def authorize_provision(self, parent_context_id: ContextId | None) -> None:
         await self._authorize(parent_context_id)

@@ -207,6 +207,20 @@ def _approval_goal(row: PostedCommunicationMessage) -> str | None:
     )
 
 
+def _connects_to(row: NativeOperationRecord) -> str | None:
+    """The MCP server a call of code connects; the prompt tells how it went."""
+
+    asked = row.request.arguments
+    if (
+        row.request.name != "mcp.connect"
+        or not isinstance(row.origin, CodeRunOperationOrigin)
+        or not isinstance(asked, dict)
+    ):
+        return None
+    server = asked.get("connect_id")
+    return server if isinstance(server, str) else None
+
+
 def _sent_message(row: NativeOperationRecord) -> str | None:
     value = None if row.result is None else row.result.value
     named = value.get("message_id") if isinstance(value, dict) else None
@@ -299,6 +313,7 @@ MESSAGE = RowKind(
         "sender": lambda row: row_key(row.channel_id, row.sender_endpoint_id),
         "reply_to": lambda row: _text(row.reply_to),
         "figures": _message_figures,
+        "attached": lambda row: _when(bool(row.attachments)),
         # Who wrote a text to the Agent, not beside the conversation.
         "writer": lambda row: (
             str(row.sender_endpoint_id)
@@ -455,6 +470,7 @@ OPERATION = RowKind(
         "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        "connects_to": _connects_to,
         # The Operation whose result a call read and returned.
         "read_result_of": _operation_read,
         **SEND_LOOKUPS,

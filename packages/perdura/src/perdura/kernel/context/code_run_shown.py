@@ -30,8 +30,14 @@ from perdura.kernel.context.code_run_state import (
     CodeRunShown,
     InferenceContextFull,
 )
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    INPUT,
+    TURN,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.entries import inbox_entry
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
 
 # The images and PDF pages one request carries of one CodeRun at most. The Step
@@ -96,16 +102,16 @@ def record_code_run_shown(state: ContextState, message: Message) -> ContextState
 
 
 def code_run_shown(
-    state: ContextState, settlement: CodeRunSettlement
+    rows: RowReader, settlement: CodeRunSettlement
 ) -> tuple[CodeRunShown, ...]:
     """What the code of a settled CodeRun showed, in the order it showed it."""
 
-    record = state.code_runs.record(settlement.claim.code_run_id)
+    record = rows.get(CODE_RUN_RECORD, str(settlement.claim.code_run_id))
     return () if record is None else record.shown
 
 
 def undelivered_shown(
-    state: ContextState, input_message_id: MessageId
+    rows: RowReader, input_message_id: MessageId
 ) -> tuple[CodeRunShown, ...]:
     """What an inference's input has shown that no answered request carried.
 
@@ -116,30 +122,30 @@ def undelivered_shown(
     input brought.
     """
 
-    entry = inbox_entry(state, input_message_id)
+    entry = rows.get(INPUT, str(input_message_id))
     if entry is None:
         return ()
     if entry.name == CODE_RUN_SETTLED:
-        return code_run_shown(state, CodeRunSettlement.model_validate(entry.body))
+        return code_run_shown(rows, CodeRunSettlement.model_validate(entry.body))
     if entry.name != INFERENCE_CONTEXT_FULL:
         return ()
     origin = InferenceContextFull.model_validate(entry.body).inference_origin
     answered = [
         turn
-        for turn in state.code_runs.turns_for_inference(origin.operation_id)
-        if turn.inference_id == origin.operation_id and turn.finish_reason != "error"
+        for turn in rows.where(TURN, "inference", str(origin.operation_id))
+        if turn.finish_reason != "error"
     ]
     if not answered:
-        return undelivered_shown(state, origin.input_message_id)
+        return undelivered_shown(rows, origin.input_message_id)
     last = max(answered, key=lambda turn: turn.turn)
     settlement = (
         None
         if last.code_run_id is None
-        else state.code_runs.settlement(last.code_run_id)
+        else rows.get(CODE_RUN_SETTLEMENT, str(last.code_run_id))
     )
     if settlement is None or not settlement.claimed_inline:
         return ()
-    return code_run_shown(state, settlement)
+    return code_run_shown(rows, settlement)
 
 
 @dataclass(frozen=True)

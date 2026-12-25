@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.ownership import contribution_owner_chain
@@ -25,21 +25,28 @@ from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.code_run_definitions import (
-    continuation_progress_limited,
-    continued_inference,
-    inference_reply_input,
-)
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
+    InferenceAdmission,
+    InferenceContextFull,
     InferenceExecution,
     InferencePhase,
+    NamespaceView,
 )
-from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
+from perdura.kernel.context.context_sections import (
+    BUDGET_REASON_PREFIX,
+    ContextSections,
+)
+from perdura.kernel.context.inference_commands import (
+    continuation_progress_limited,
+    continued_inference,
+)
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.context_state_elements import WorkspaceReading
+from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW
+from perdura.kernel.context.section_rows import sections_head
+from perdura.kernel.execution.current_state_rows import WorkspaceReading
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
 from perdura.kernel.execution.inference_prompt import (
     ChangedSource,
@@ -48,9 +55,10 @@ from perdura.kernel.execution.inference_prompt import (
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
-from perdura.kernel.inbox.entries import require_inbox_entry
-from perdura.kernel.inbox.inputs import is_opening_input
+from perdura.kernel.inbox.claims import goal_revision, is_opening_input
+from perdura.kernel.inbox.said_rows import inference_reply_input
 from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure
@@ -65,7 +73,7 @@ class GatherInferenceFacts(Protocol):
 
     async def __call__(
         self,
-        state: ContextState,
+        context_id: ContextId,
         inference: InferenceExecution,
         input_message_id: MessageId,
         *,
@@ -80,6 +88,78 @@ class GatherInferenceFacts(Protocol):
         previous: tuple[ExecutionSkillPin, ...],
         current: tuple[ExecutionSkillPin, ...],
     ) -> str: ...
+
+
+class InferenceContexts(CodeRunReads, Protocol):
+    async def now(self, context_id: ContextId) -> ContextNow: ...
+
+
+class _InferenceInput(NamedTuple):
+    """What the rows say of the input one admitted inference took."""
+
+    anchor: MessageId | None
+    # A continued inference still works on the input it began with.
+    work_input: MessageId
+    continues: bool
+    progress_limited: bool
+    namespace: NamespaceView | None
+
+
+def _inference_input(
+    rows: RowReader, *, admission: InferenceAdmission, progress_limit: int
+) -> _InferenceInput:
+    origin = admission.origin
+    current = rows.get(INFERENCE, str(origin.operation_id))
+    if (
+        current is None
+        or current.origin != origin
+        or current.lifecycle is None
+        or current.lifecycle.phase is not InferencePhase.QUEUED
+    ):
+        raise ValueError("Inference dispatch requires its exact admitted input")
+    if admission.goal_revision != goal_revision(rows):
+        raise ValueError("Inference admission belongs to a superseded goal")
+    continued = continued_inference(rows, origin.input_message_id)
+    return _InferenceInput(
+        anchor=None
+        if admission.maintenance
+        else _conversation_anchor(rows, admission, continued),
+        work_input=origin.input_message_id
+        if continued is None
+        else continued.input_message_id,
+        continues=continued is not None,
+        progress_limited=continued is not None
+        and continuation_progress_limited(
+            rows, continued, progress_limit=progress_limit
+        ),
+        namespace=rows.get(NAMESPACE_VIEW, "singleton"),
+    )
+
+
+def _conversation_anchor(
+    rows: RowReader,
+    admission: InferenceAdmission,
+    continued: InferenceContextFull | None,
+) -> MessageId | None:
+    """The person's or the parent's message that this inference's code answers."""
+
+    taken = admission.origin.input_message_id
+    if continued is not None:
+        return continued.conversation_reply_to
+    if admission.communication_origin is not None:
+        # Any other message is an input like the rest.
+        return None if inference_reply_input(rows, taken) is None else taken
+    if is_opening_input(rows, taken):
+        return None
+    entry = rows.get(INPUT, str(taken))
+    if entry is None:
+        raise ValueError(f"Inbox input does not exist; message_id={taken!r}")
+    if entry.name != CODE_RUN_SETTLED:
+        return None
+    settlement = CodeRunSettlement.model_validate(entry.body)
+    if settlement.claim.goal_revision != admission.goal_revision:
+        raise ValueError("Code outcome belongs to a superseded goal")
+    return settlement.conversation_reply_to
 
 
 # Characters per token when a request's size is judged before it is sent.
@@ -113,31 +193,29 @@ class ContextCodeInferenceExecutor:
     admission_deadline: Callable[[], LocalDeadline]
     execution: ExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
-    changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
+    changed_sources: Callable[[ContextNow], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts
-    state_access: CodeRunReads | None = None
+    contexts: InferenceContexts
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
 
     async def __call__(
-        self, state: ContextState, execution: InferenceExecution
+        self, context_id: ContextId, execution: InferenceExecution
     ) -> None:
         admission = execution.admission
         origin = admission.origin
-        current = state.code_runs.inference_admission(origin.operation_id)
-        if (
-            current is None
-            or current.origin != origin
-            or current.lifecycle is None
-            or current.lifecycle.phase is not InferencePhase.QUEUED
-        ):
-            raise ValueError("Inference dispatch requires its exact admitted input")
-        if admission.goal_revision != state.code_runs.goal_revision.value:
-            raise ValueError("Inference admission belongs to a superseded goal")
+        committed = await self.contexts.now(context_id)
+        asked = await self.contexts.read(
+            context_id,
+            partial(
+                _inference_input,
+                admission=admission,
+                progress_limit=self.execution.max_code_runs_without_progress,
+            ),
+        )
         model_id = admission.model_id
         configuration = execution.configuration
         goal_revision = admission.goal_revision
-        communication_origin = admission.communication_origin
         if model_id is None:
             raise ValueError("Context inference has no selected model")
         configured = self.inference()
@@ -150,7 +228,7 @@ class ContextCodeInferenceExecutor:
                 diagnostic_sink=self.diagnostics,
                 capture=self.capture,
             ),
-            context_id=state.record.context_id,
+            context_id=context_id,
             chain=contribution_owner_chain(
                 context_lineage=tuple(item.context_id for item in configuration.lineage)
             ),
@@ -159,38 +237,16 @@ class ContextCodeInferenceExecutor:
             clock=self.clock,
             secret_values=self.secret_values,
             retry=configured.retry,
-            state_access=self.state_access,
+            state_access=self.contexts,
             code_windows=self.code_windows,
             open_requests=self.open_requests,
             skill_update=partial(self.facts.skill_update, execution),
         )
         maintenance = admission.maintenance
-        continued = continued_inference(state, origin.input_message_id)
-        if maintenance:
-            anchor = None
-        elif continued is not None:
-            anchor = continued.conversation_reply_to
-        elif communication_origin is not None:
-            # Only the owner's Dashboard and a parent handoff anchor the code
-            # this inference submits; any other message is an input like the rest.
-            anchor = (
-                origin.input_message_id
-                if inference_reply_input(state, origin.input_message_id) is not None
-                else None
-            )
-        elif is_opening_input(state, origin.input_message_id) or (
-            (settled := require_inbox_entry(state, origin.input_message_id)).name
-            != CODE_RUN_SETTLED
-        ):
-            anchor = None
-        else:
-            settlement = CodeRunSettlement.model_validate(settled.body)
-            if settlement.claim.goal_revision != goal_revision:
-                raise ValueError("Code outcome belongs to a superseded goal")
-            anchor = settlement.conversation_reply_to
+        anchor = asked.anchor
         workspaces = (
-            await self.workspace_routes(state.record.context_id)
-            if state.record.layer is AgentRole.PERSONAL and not maintenance
+            await self.workspace_routes(context_id)
+            if committed.record.layer is AgentRole.PERSONAL and not maintenance
             else ()
         )
         now = self.clock()
@@ -198,44 +254,49 @@ class ContextCodeInferenceExecutor:
             admission.model_copy(update={"current_execution_skills": None}),
             configuration,
         )
-        observed = state.code_runs.namespace_view
-        rendered = render_inference_prompt(
-            state,
-            initial,
-            origin,
+        shown = partial(
+            render_inference_prompt,
+            execution=initial,
+            origin=origin,
             conversation_anchor=anchor,
             maintenance=maintenance,
             workspaces=workspaces,
             now=now,
             budget_chars=_budget_chars(configured, model_id),
-            changed_sources=await self.changed_sources(state) if maintenance else (),
+            changed_sources=await self.changed_sources(committed)
+            if maintenance
+            else (),
             facts=await self.facts(
-                state,
+                context_id,
                 initial,
-                # A continued inference still works on the input it began with.
-                origin.input_message_id
-                if continued is None
-                else continued.input_message_id,
+                asked.work_input,
                 anchor=anchor,
                 maintenance=maintenance,
                 now=now,
             ),
             namespace=None
-            if observed is None
+            if asked.namespace is None
             else await handles_as_now(
-                observed.observed(),
-                self.reader,
-                state.record.context_id,
+                asked.namespace.observed(),
+                self.contexts,
+                context_id,
                 handle_classes=registry.handle_classes,
                 messages=self.reader,
                 observed_at=now,
                 holding_run_id=origin.run_id,
             ),
         )
-        if rendered.omitted and state.context_sections.wants_budget_request():
+        rendered, wants_maintenance = await self.contexts.read(
+            context_id,
+            lambda rows: (
+                shown(rows),
+                ContextSections(head=sections_head(rows)).wants_budget_request(),
+            ),
+        )
+        if rendered.omitted and wants_maintenance:
             await request_maintenance(
                 self.writer,
-                context_id=state.record.context_id,
+                context_id=context_id,
                 request_id=MessageId(
                     derive_intent_digest(
                         "context.maintenance.budget", str(origin.operation_id)
@@ -262,14 +323,9 @@ class ContextCodeInferenceExecutor:
             maintenance=maintenance,
             budget_chars=_budget_chars(configured, model_id),
             progress_limit=self.execution.max_code_runs_without_progress,
-            continues=continued is not None,
+            continues=asked.continues,
             skill_pins=admission.execution_skills,
-            progress_limited=continued is not None
-            and continuation_progress_limited(
-                state,
-                continued,
-                progress_limit=self.execution.max_code_runs_without_progress,
-            ),
+            progress_limited=asked.progress_limited,
             progress_reminder=configuration.settings.progress_reminder,
         )
         if isinstance(result, Failure):

@@ -7,7 +7,7 @@ a transport never loads a Context's Messages or Steps.
 
 from __future__ import annotations
 
-from perdura.app.context_runtime_queries import ContextCurrentPort
+from perdura.app.context_runtime_queries import ContextQuestions
 from perdura.app.context_transport_preparation import ContextDeliveryTarget
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, DeliveryId
@@ -16,7 +16,7 @@ from perdura.primitive.identities import ContextId, DeliveryId
 class ContextDeliveryTargets:
     """The delivery targets and transport owners of running Contexts."""
 
-    def __init__(self, contexts: ContextCurrentPort) -> None:
+    def __init__(self, contexts: ContextQuestions) -> None:
         self._contexts = contexts
 
     async def delivery_target(

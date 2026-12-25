@@ -620,13 +620,8 @@ class ContextDashboardQueries:
         inference_diagnostic: Callable[
             [ContextId, OperationId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _inference: None,
-        read_inference_configuration: Callable[
-            [ContextId, OperationId], Awaitable[ResolvedContext]
-        ]
-        | None = None,
     ) -> None:
         self._port = port
-        self._read_inference_configuration = read_inference_configuration
         self._clock = clock
         self._results = result_queries
         self._work_handoffs = work_handoffs
@@ -2860,12 +2855,8 @@ class ContextDashboardQueries:
             raise LookupError(
                 f"Inference does not exist in Context {context_id}: {inference_id}"
             )
-        configuration = (
-            state.inference_configuration(admission.configuration_ref.sha256)
-            if self._read_inference_configuration is None
-            else await self._read_inference_configuration(
-                context_id, admission.origin.operation_id
-            )
+        configuration = state.inference_configuration(
+            admission.configuration_ref.sha256
         )
         display = next(
             display

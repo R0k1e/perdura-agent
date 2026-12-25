@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
     OperationOutcome,
 )
 from perdura.abi.plugin.runtime_settings import (
     MCPSettingsView,
     ToolRuntimeConfigServicePort,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.messaging.rows import RowPage, RowReader
 
 _MCP_HANDLE_TYPE = "MCPHandle"
 _TOOL_MCP_PLUGIN = "tool-mcp"
@@ -45,7 +45,7 @@ def mcp_servers_connected_ahead(
 
 
 def mcp_connected_ahead_lines(
-    state: ContextState, servers: dict[str, str]
+    rows: RowReader, servers: dict[str, str]
 ) -> tuple[str, ...]:
     """Each pre-connected Handle, its server and how its connection went.
 
@@ -55,18 +55,8 @@ def mcp_connected_ahead_lines(
 
     lines: list[str] = []
     for public_name, server in servers.items():
-        first = min(
-            (
-                operation
-                for operation in state.operations.operations
-                if isinstance(operation.origin, CodeRunOperationOrigin)
-                and operation.request.name == "mcp.connect"
-                and isinstance(arguments := operation.request.arguments, dict)
-                and arguments.get("connect_id") == server
-            ),
-            key=lambda operation: operation.requested_at,
-            default=None,
-        )
+        page = RowPage(lookup=("connects_to", server), limit=1)
+        first = next((made for _number, made in rows.page(OPERATION, page)), None)
         if first is None:
             status = "connects when this Agent's code first runs"
         elif first.outcome is None:

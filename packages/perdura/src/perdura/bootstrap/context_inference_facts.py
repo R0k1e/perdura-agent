@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from anyio import to_thread
 from perdura.abi.execution.reference_input import StepReferenceInput
@@ -47,7 +48,9 @@ from perdura.infra.coderun.source_checks import (
     host_file_authority_held,
 )
 from perdura.infra.runtime.execution.attachment_materialization import (
-    materialize_context_attachments,
+    HeldAttachment,
+    context_attachments,
+    materialize_attachments,
 )
 from perdura.infra.runtime.execution.data_plane_resolution import (
     inference_data_plane_declarations,
@@ -63,10 +66,10 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.flag_rows import limit_beside_running_code
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.rows import INPUT, MESSAGE, RESOURCE, context_of
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
     instruction_changes_body,
     render_instruction_entries,
@@ -74,11 +77,17 @@ from perdura.kernel.execution.agent_prompt_instruction_entries import (
 )
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
-from perdura.kernel.inbox.entries import inbox_entry
-from perdura.kernel.inbox.inputs import is_opening_input
+from perdura.kernel.inbox.claims import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import instance_flags
-from perdura.primitive.identities import MessageId, OccurredAt, PluginName, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    PluginName,
+    RunId,
+)
 
 # What a Provider reads as an image. Another file is named with its path, and
 # code opens it.
@@ -158,7 +167,7 @@ class ContextInferenceFacts:
 
     async def __call__(
         self,
-        state: ContextState,
+        context_id: ContextId,
         inference: InferenceExecution,
         input_message_id: MessageId,
         *,
@@ -170,7 +179,6 @@ class ContextInferenceFacts:
         async with runtime.coordinator.hold():
             # A permission may change after the inference was dispatched. What
             # its code may do is read from the Context as it is now.
-            context_id = state.record.context_id
             current = await runtime.contexts.now(context_id)
             requested = inference.admission.request_flags
             limit = await runtime.contexts.read(
@@ -192,14 +200,30 @@ class ContextInferenceFacts:
             )
         registry = runtime.configurations.runtime_for(authority.configuration).registry
         tool_docs = code_run_tool_docs(registry, authority.configuration)
+        servers = mcp_servers_connected_ahead(
+            project_context_runtime_config(
+                PluginName("tool-mcp"),
+                configuration=authority.configuration,
+                registry=registry,
+                secret_backend=runtime.secret_backend,
+            )
+        )
+        held = await runtime.contexts.read(
+            context_id,
+            partial(
+                _held_facts,
+                input_message_id=input_message_id,
+                anchor=None if maintenance else anchor,
+                servers=servers,
+            ),
+        )
         await to_thread.run_sync(
             partial(
-                materialize_context_attachments,
-                state=state,
+                materialize_attachments,
+                held.attachments,
                 instance_root=runtime.instance_root,
-                context_id=state.record.context_id,
+                context_id=context_id,
                 private_root=authority.filesystem.shared_root,
-                only_missing=True,
             )
         )
         policy = authority.policy
@@ -213,12 +237,7 @@ class ContextInferenceFacts:
             )
         )
         plane = await self._plane(
-            state, inference, authority, references, tool_docs, memory
-        )
-        messages = (
-            ()
-            if maintenance
-            else tuple(_input_messages(state, input_message_id, anchor))
+            current.record, inference, authority, references, tool_docs, memory
         )
         return InferenceFacts(
             capabilities=code_run_capabilities(tool_docs, module_order=_MODULE_ORDER),
@@ -238,21 +257,11 @@ class ContextInferenceFacts:
             ),
             recalled=()
             if maintenance
-            else await self._recalled(
-                memory, _input_text(state, input_message_id, messages), now=now
-            ),
-            media=tuple(self._images(state, authority, messages)),
-            mcp_connected_ahead=mcp_connected_ahead_lines(
-                state,
-                mcp_servers_connected_ahead(
-                    project_context_runtime_config(
-                        PluginName("tool-mcp"),
-                        configuration=authority.configuration,
-                        registry=registry,
-                        secret_backend=runtime.secret_backend,
-                    )
-                ),
-            ),
+            else await self._recalled(memory, held.text, now=now),
+            media=()
+            if maintenance
+            else tuple(self._images(context_id, authority, held.images)),
+            mcp_connected_ahead=held.connected_ahead,
         )
 
     def skill_update(
@@ -277,7 +286,7 @@ class ContextInferenceFacts:
 
     async def _plane(
         self,
-        state: ContextState,
+        context: ContextRecord,
         inference: InferenceExecution,
         authority: HostFileAuthority,
         references: tuple[StepReferenceInput, ...],
@@ -301,14 +310,14 @@ class ContextInferenceFacts:
             ),
             context_shared_root=filesystem.shared_root,
             run_workdir_root=filesystem.workdir,
-            context_id=state.record.context_id,
+            context_id=context.context_id,
             run_id=RunId(str(inference.admission.origin.operation_id)),
             continued_by=lambda path: f"open({path!r}).read()",
         )
         return AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=state.record.context_id,
-                instructions=state.record.instructions,
+                context_id=context.context_id,
+                instructions=context.instructions,
                 reference_inputs=references,
             ),
             filesystem=AgentDataPlaneFilesystem(
@@ -352,51 +361,78 @@ class ContextInferenceFacts:
 
     def _images(
         self,
-        state: ContextState,
+        context_id: ContextId,
         authority: HostFileAuthority,
-        messages: tuple[PostedCommunicationMessage, ...],
+        images: tuple[HeldAttachment, ...],
     ) -> Iterator[MediaRefBlock]:
-        stored = self.runtime.authorities.resources(state.record.context_id)
-        for message in messages:
-            for attachment in message.attachments:
-                record = state.resources.get(attachment.resource_id)
-                if record is None or str(record.media_type) not in _IMAGE_TYPES:
-                    continue
-                yield MediaRefBlock(
-                    path=stored.content_path(record),
-                    filename=attachment.name,
-                    media_type=str(record.media_type),
-                    sha256=str(record.digest),
-                    source_path=str(
-                        attachment_absolute_path(
-                            authority.filesystem.shared_root,
-                            str(attachment.resource_id),
-                            attachment.name,
-                        )
-                    ),
-                    resource_id=str(attachment.resource_id),
-                )
+        stored = self.runtime.authorities.resources(context_id)
+        for attachment, record in images:
+            yield MediaRefBlock(
+                path=stored.content_path(record),
+                filename=attachment.name,
+                media_type=str(record.media_type),
+                sha256=str(record.digest),
+                source_path=str(
+                    attachment_absolute_path(
+                        authority.filesystem.shared_root,
+                        str(attachment.resource_id),
+                        attachment.name,
+                    )
+                ),
+                resource_id=str(attachment.resource_id),
+            )
+
+
+class _HeldFacts(NamedTuple):
+    """What the Context's own rows give one inference beside its sections."""
+
+    attachments: tuple[HeldAttachment, ...]
+    images: tuple[HeldAttachment, ...]
+    text: str
+    connected_ahead: tuple[str, ...]
+
+
+def _held_facts(
+    rows: RowReader,
+    *,
+    input_message_id: MessageId,
+    anchor: MessageId | None,
+    servers: dict[str, str],
+) -> _HeldFacts:
+    messages = _input_messages(rows, input_message_id, anchor)
+    return _HeldFacts(
+        attachments=context_attachments(rows),
+        images=tuple(
+            (attachment, record)
+            for message in messages
+            for attachment in message.attachments
+            if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
+            and str(record.media_type) in _IMAGE_TYPES
+        ),
+        text=_input_text(rows, input_message_id, messages),
+        connected_ahead=mcp_connected_ahead_lines(rows, servers),
+    )
 
 
 def _input_messages(
-    state: ContextState, input_message_id: MessageId, anchor: MessageId | None
-) -> Iterator[PostedCommunicationMessage]:
+    rows: RowReader, input_message_id: MessageId, anchor: MessageId | None
+) -> tuple[PostedCommunicationMessage, ...]:
     """The message this inference answers, and the one it took as input.
 
     Code's settlement brings the conversation it answers with it, so the
     message stays the subject until the conversation ends.
     """
 
-    for message_id in dict.fromkeys((anchor, input_message_id)):
-        if message_id is None:
-            continue
-        message = message_by_id(state.communication, message_id)
-        if message is not None:
-            yield message
+    return tuple(
+        message
+        for message_id in dict.fromkeys((anchor, input_message_id))
+        if message_id is not None
+        and (message := rows.get(MESSAGE, str(message_id))) is not None
+    )
 
 
 def _input_text(
-    state: ContextState,
+    rows: RowReader,
     input_message_id: MessageId,
     messages: tuple[PostedCommunicationMessage, ...],
 ) -> str:
@@ -409,16 +445,13 @@ def _input_text(
     ]
     if said:
         return said[0]
-    if is_opening_input(state, input_message_id):
-        return state.record.instructions
-    entry = inbox_entry(state, input_message_id)
-    if entry is None:
-        return ""
-    payload = entry.body
-    if not isinstance(payload, dict):
+    if is_opening_input(rows, input_message_id):
+        return context_of(rows).instructions
+    entry = rows.get(INPUT, str(input_message_id))
+    if entry is None or not isinstance(entry.body, dict):
         return ""
     for key in ("text", "content"):
-        value = payload.get(key)
+        value = entry.body.get(key)
         if isinstance(value, str) and value.strip():
             return value
     return ""

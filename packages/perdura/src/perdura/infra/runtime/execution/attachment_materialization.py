@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from perdura.abi.execution.workdir import attachment_absolute_path
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.resource_attachment import (
     ResourceAttachment,
     context_input_attachments,
@@ -22,8 +23,61 @@ from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.plugin.artifact_materializer import materialize_confined_file
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.communication.queries import context_channels
+from perdura.kernel.context.rows import (
+    CHANNEL,
+    MEMBERSHIP,
+    MESSAGE,
+    RESOURCE,
+    context_of,
+)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId
+
+HeldAttachment = tuple[ResourceAttachment, ResourceRecord]
+
+
+def context_attachments(rows: RowReader) -> tuple[HeldAttachment, ...]:
+    """The stored attachments of every Channel this Context takes part in."""
+
+    own = context_endpoint_id(context_of(rows).context_id)
+    channels = {
+        row.channel_id
+        for row in rows.where(MEMBERSHIP, "endpoint", str(own))
+        if (channel := rows.get(CHANNEL, str(row.channel_id))) is not None
+        and channel.is_open
+    }
+    return tuple(
+        (attachment, record)
+        for message in rows.where(MESSAGE, "attached", "1")
+        if message.channel_id in channels
+        for attachment in message.attachments
+        if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
+    )
+
+
+def materialize_attachments(
+    held: tuple[HeldAttachment, ...],
+    *,
+    instance_root: Path,
+    context_id: ContextId,
+    private_root: Path,
+) -> None:
+    """Write each attachment that is not yet in the Agent's own directory."""
+
+    root = private_root.resolve()
+    store = ContentAddressedResourceStore(
+        context_resources_root(instance_root, context_id).resolve()
+    )
+    for attachment, record in held:
+        target = attachment_absolute_path(
+            root, str(attachment.resource_id), attachment.name
+        )
+        if not target.is_file():
+            materialize_confined_file(
+                root=root, target=target, content=store.read(record)
+            )
 
 
 def materialize_context_attachments(
@@ -92,4 +146,8 @@ def materialize_context_attachments(
         )
 
 
-__all__ = ["materialize_context_attachments"]
+__all__ = [
+    "context_attachments",
+    "materialize_attachments",
+    "materialize_context_attachments",
+]
