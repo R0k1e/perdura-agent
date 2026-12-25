@@ -83,9 +83,9 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
     JobSpend,
-    ModelCall,
     ModelPrices,
     UsageTally,
+    UsageTotal,
     spend_of,
     sum_failed_calls,
     turn_calls,
@@ -197,27 +197,43 @@ class InstanceReports:
         prices = await self._reads.model_prices()
         outside = () if context_id is not None else await self._reads.outside_calls()
         if since is None:
-            calls: dict[ContextId | None, list[ModelCall]] = {
-                None: [call for made in outside for call in made.calls]
-            }
+            outside_tally = UsageTally()
+            for made in outside:
+                outside_tally.add_calls(made.calls)
+            total_tally = UsageTally()
+            total_tally.add_totals(outside_tally.totals())
+            by_workspace: defaultdict[ContextId, UsageTally] = defaultdict(UsageTally)
+            context_counts: defaultdict[ContextId, int] = defaultdict(int)
             for item in intents if context_id is None else (context_id,):
+                owner = _workspace_or_root(item, intents)
                 try:
-                    requests = await self._reads.read(item, recorded_requests)
+                    totals = await self._reads.read(item, _context_usage_totals)
                 except ContextRuntimeUnavailableError:
                     unavailable.append(item)
                     continue
-                calls[item] = [call for request in requests for call in request.calls]
+                by_workspace[owner].add_totals(totals)
+                total_tally.add_totals(totals)
+                context_counts[owner] += 1
 
-            def stated(
-                owners: Iterable[ContextId | None],
-            ) -> InstanceUsageTotalsView:
-                held = (call for owner in owners for call in calls[owner])
-                spend = spend_of(held, prices)
+            def stated_tally(tally: UsageTally) -> InstanceUsageTotalsView:
+                spend = tally.spend(prices)
                 return InstanceUsageTotalsView(
                     **_spent(spend), total_cost=spend.total_cost
                 )
 
-            counted = tuple(item for item in calls if item is not None)
+            rows = tuple(
+                WorkspaceUsageView(
+                    context_id=owner,
+                    title=intents[owner].title if owner in intents else None,
+                    context_count=count,
+                    usage=stated_tally(by_workspace[owner]),
+                )
+                for owner, count in sorted(context_counts.items())
+            )
+            total = stated_tally(total_tally)
+            outside_usage = (
+                None if context_id is not None else stated_tally(outside_tally)
+            )
         else:
             start = hour_of(since)
             kept: defaultdict[ContextId | None, list[UsageSums]] = defaultdict(list)
@@ -231,7 +247,7 @@ class InstanceReports:
                     kept[owner].append(bucket)
                     hours[hour].append(bucket)
 
-            def stated(
+            def stated_buckets(
                 owners: Iterable[ContextId | None],
             ) -> InstanceUsageTotalsView:
                 return _bucket_totals(
@@ -239,24 +255,26 @@ class InstanceReports:
                 )
 
             counted = tuple(item for item in kept if item is not None)
-        grouped: defaultdict[ContextId, list[ContextId]] = defaultdict(list)
-        for item in counted:
-            # A Context deleted since its hours were written has no entry left.
-            owner = _workspace_or_root(item, intents) if item in intents else item
-            grouped[owner].append(item)
-        rows = tuple(
-            WorkspaceUsageView(
-                context_id=owner,
-                title=intents[owner].title if owner in intents else None,
-                context_count=len(members),
-                usage=stated(members),
+            grouped: defaultdict[ContextId, list[ContextId]] = defaultdict(list)
+            for item in counted:
+                # A Context deleted since its hours were written has no entry left.
+                owner = _workspace_or_root(item, intents) if item in intents else item
+                grouped[owner].append(item)
+            rows = tuple(
+                WorkspaceUsageView(
+                    context_id=owner,
+                    title=intents[owner].title if owner in intents else None,
+                    context_count=len(members),
+                    usage=stated_buckets(members),
+                )
+                for owner, members in sorted(grouped.items())
             )
-            for owner, members in sorted(grouped.items())
-        )
+            total = stated_buckets((*counted, None))
+            outside_usage = None if context_id is not None else stated_buckets((None,))
         return InstanceUsageReportView(
             since=None if since is None else _iso(hour_of(since)),
-            total=stated((*counted, None)),
-            outside_contexts=None if context_id is not None else stated((None,)),
+            total=total,
+            outside_contexts=outside_usage,
             workspaces=rows,
             hours=tuple(
                 InstanceUsageHourView(
@@ -326,6 +344,13 @@ def resource_report(samples: tuple[ResourceSample, ...]) -> ResourceReportView:
 
 def _iso(at: float) -> str:
     return render_iso_timestamp(at, timezone_name="UTC")
+
+
+def _context_usage_totals(rows: ContextRows) -> tuple[UsageTotal, ...]:
+    tally = UsageTally()
+    for request in recorded_requests(rows):
+        tally.add_calls(request.calls)
+    return tally.totals()
 
 
 def _workspace_or_root(

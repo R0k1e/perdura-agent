@@ -4,6 +4,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
+from helpers.context_execution import responsible_descriptor
+from helpers.held_contexts import HeldContext
 from helpers.lived_context import open_lived_context
 from helpers.stored_context import StoredContext
 from perdura.abi.observability import (
@@ -14,20 +16,39 @@ from perdura.abi.observability import (
     UsageSummaryView,
     UsageView,
 )
+from perdura.abi.plugin.provider import CostBasis, ProviderModelMetadata, UsageMetrics
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.diagnostics_queries import DiagnosticsQueries
-from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.infra.diagnostics.observability_query import (
+    InstanceReports,
+    ObservabilityQueryProvider,
+)
+from perdura.infra.telemetry.usage_file import OutsideCalls
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceTurnRecord,
+)
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.execution.usage import ModelPrices
+from perdura.kernel.execution.usage import ModelCall, ModelPrices
+from perdura.kernel.instance.context_provisioning import (
+    ContextDirectory,
+    ContextDirectoryEntry,
+    ContextProvisioningIntent,
+    ContextProvisioningPhase,
+)
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
+    MessageId,
+    OperationId,
     PrincipalId,
     RequestId,
 )
@@ -85,6 +106,9 @@ class _Reads:
 
     async def model_prices(self) -> ModelPrices:
         return ModelPrices()
+
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+        return ()
 
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
@@ -167,3 +191,143 @@ async def test_native_filtered_reads_preserve_exact_owner() -> None:
         ("traces", (CONTEXT_ID, RUN_ID, 7)),
         ("attention", (CONTEXT_ID, RUN_ID, 12)),
     ]
+
+
+@pytest.mark.asyncio
+async def test_instance_reports_streams_workspace_outside_and_total_tallies() -> None:
+    personal = ContextId("personal")
+    workspace = ContextId("workspace")
+    child = ContextId("child")
+    missing = ContextId("missing")
+    held: dict[ContextId, HeldContext] = {}
+    for owner, parent, layer in (
+        (personal, None, AgentRole.PERSONAL),
+        (workspace, personal, AgentRole.WORKSPACE),
+        (child, workspace, AgentRole.CHILD),
+    ):
+        context = HeldContext(
+            ContextRecord(
+                context_id=owner,
+                parent_context_id=parent,
+                layer=layer,
+                instructions="work",
+            )
+        )
+        if owner is not personal:
+            tokens = 100 if owner == workspace else 250
+            context.write(
+                lambda tx, t=tokens, cid=owner: tx.put(
+                    InferenceTurnRecord(
+                        seq=0,
+                        message_id=MessageId(f"msg-{cid}"),
+                        inference_id=OperationId(f"inf-{cid}"),
+                        turn=0,
+                        model_id="m1",
+                        completed_at=100.0,
+                        finish_reason="stop",
+                        usages=(UsageMetrics(input_tokens=t, output_tokens=10),),
+                    )
+                )
+            )
+        held[owner] = context
+
+    directory = ContextDirectory(
+        personal_context_id=personal,
+        entries=tuple(
+            ContextDirectoryEntry(
+                intent=ContextProvisioningIntent(
+                    context_id=owner,
+                    parent_context_id=parent,
+                    layer=layer,
+                    operation_id=OperationId(f"op-{owner}"),
+                    instructions="work",
+                    initial_responsible=responsible_descriptor(owner),
+                    initial_declarations=ContextDeclarations(),
+                    parent_endpoint=None
+                    if parent is None
+                    else responsible_descriptor(parent),
+                ),
+                phase=ContextProvisioningPhase.READY,
+                provisioning_message_id=MessageId(f"prov-{owner}"),
+                opened_message_id=MessageId(f"open-{owner}"),
+            )
+            for owner, parent, layer in (
+                (personal, None, AgentRole.PERSONAL),
+                (workspace, personal, AgentRole.WORKSPACE),
+                (child, workspace, AgentRole.CHILD),
+                (missing, personal, AgentRole.WORKSPACE),
+            )
+        ),
+    )
+
+    class _InstanceReads(_Reads):
+        async def read[AnswerT](
+            self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+        ) -> AnswerT:
+            if context_id == missing:
+                raise ContextRuntimeUnavailableError(context_id)
+            return held[context_id].ask(question)
+
+        async def model_prices(self) -> ModelPrices:
+            return ModelPrices(
+                {
+                    "m1": ProviderModelMetadata(
+                        model_name="m1",
+                        provider="openai",
+                        input_price_per_1m=1000.0,
+                        output_price_per_1m=2000.0,
+                    )
+                }
+            )
+
+        async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+            return (
+                OutsideCalls(
+                    at=200.0,
+                    calls=(
+                        ModelCall(
+                            model_id="m1",
+                            usage=UsageMetrics(input_tokens=50, output_tokens=5),
+                        ),
+                    ),
+                ),
+            )
+
+    async def no_buckets() -> Mapping[tuple[ContextId, int], object]:
+        return {}
+
+    async def no_samples() -> tuple[()]:
+        return ()
+
+    reports = InstanceReports(
+        reads=_InstanceReads(),
+        directory=lambda: directory,
+        buckets=no_buckets,
+        samples=no_samples,
+    )
+
+    whole = await reports.instance_usage(context_id=None, since=None)
+    assert whole.unavailable_context_ids == (missing,)
+    assert whole.outside_contexts is not None
+    assert whole.outside_contexts.model_call_count == 1
+    assert whole.outside_contexts.input_tokens == 50
+    assert whole.outside_contexts.total_cost == pytest.approx(0.06)
+    rows = {row.context_id: row for row in whole.workspaces}
+    assert set(rows) == {personal, workspace}
+    assert rows[personal].context_count == 1
+    assert rows[personal].usage.model_call_count == 0
+    assert rows[workspace].context_count == 2
+    assert rows[workspace].usage.input_tokens == 350
+    assert rows[workspace].usage.output_tokens == 20
+    assert rows[workspace].usage.cost_basis is CostBasis.ESTIMATED
+    assert whole.total.model_call_count == 3
+    assert whole.total.input_tokens == 400
+    assert whole.total.output_tokens == 25
+    assert whole.total.total_cost == pytest.approx(0.45)
+
+    single = await reports.instance_usage(context_id=child, since=None)
+    assert single.outside_contexts is None
+    assert single.total.input_tokens == 250
+    assert len(single.workspaces) == 1
+    assert single.workspaces[0].context_id == workspace
+    assert single.workspaces[0].context_count == 1
