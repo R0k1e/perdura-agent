@@ -26,7 +26,11 @@ from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    SyscallResult,
+)
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
@@ -51,13 +55,14 @@ from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.result_storage import ResultValueRef
 from perdura.kernel.resource.models import canonical_resource_locator
-from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
     MessageId,
+    OperationId,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -406,10 +411,18 @@ def _committed_transaction_prefix(
     )
 
 
+class _SettledCall(BaseModel):
+    """What the row of a call with a large result says of it."""
+
+    operation_id: OperationId
+    result: SyscallResult
+    value_ref: ResultValueRef
+
+
 def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
     store_body = object_rows.stored_body
     commit = aiosqlite.Connection.commit
-    published: SyscallSucceeded | None = None
+    published: _SettledCall | None = None
 
     def store_at_cut(body: str, *, database: Path) -> str:
         """The row of a call is written before its fact, and its body with it."""
@@ -418,7 +431,7 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
         settled = json.loads(body) if published is None else {}
         if settled.get("value_ref") is None:
             return store_body(body, database=database)
-        fact = SyscallSucceeded.model_validate(
+        fact = _SettledCall.model_validate(
             {name: settled[name] for name in ("operation_id", "result", "value_ref")}
         )
         if cut == "before-publish":
@@ -472,11 +485,10 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
     tmp_path: Path, cut: str
 ) -> None:
     root = tmp_path / "instance"
-    proposed = SyscallSucceeded.model_validate_json(
+    proposed = _SettledCall.model_validate_json(
         await kill_host_at_cut(_result_body_writer, root, cut)
     )
     reference = proposed.value_ref
-    assert reference is not None
     interrupted = _reply_operation(root, str(proposed.operation_id))
     assert interrupted is not None
     assert isinstance(interrupted.origin, CodeRunOperationOrigin)

@@ -411,10 +411,9 @@ def _restate_notices(
 
 
 def _ending(operation: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """What the terminal fact of an Operation says."""
+    """What the terminal fact of an Operation says: which one ended."""
 
-    said = "result" if operation["outcome"] == "succeeded" else "error"
-    return {"operation_id": operation["operation_id"], said: operation[said]}
+    return {"operation_id": operation["operation_id"]}
 
 
 def _end_interrupted(

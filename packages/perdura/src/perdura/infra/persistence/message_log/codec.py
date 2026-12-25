@@ -47,7 +47,6 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
 )
 from perdura.kernel.run.step_storage import StoredStepExit
-from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -60,7 +59,6 @@ from perdura.primitive.json import canonical_json as encode_canonical_json
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from .payload_bytes import decode_payload_bytes
-from .result_bodies import hydrate_result_payload
 from .schema import CURRENT_MESSAGE_LOG_GENERATION, EXPECTED_COLUMNS
 
 _SOURCE_ADAPTER = TypeAdapter(MessageSource)
@@ -161,10 +159,6 @@ def decode_stored_message(
                 f"stored_scope={definition.scope!r} opened_scope={scope!r}"
             )
         raw_payload: object = json.loads(row.data_json)
-        if name == SYSCALL_SUCCEEDED and scope is MessageScope.CONTEXT:
-            raw_payload = hydrate_result_payload(
-                raw_payload, database=path, owner_database=owner_database
-            )
         if name == INFERENCE_PROMPT_RECORDED:
             if prompt_sections is None:
                 raise ValueError("A request record requires its owning section store")

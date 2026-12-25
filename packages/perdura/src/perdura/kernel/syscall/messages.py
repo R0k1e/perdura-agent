@@ -1,58 +1,22 @@
-"""Canonical Syscall facts and the deterministic operations reducer."""
+"""The facts a call of the log states. Its Operation row holds the call itself."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from typing import Annotated
+from collections.abc import Mapping
 
-from perdura.abi.execution.native_admission import NativeOperationAdmission
-from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
-    OperationAuthorizationState,
     OperationOrigin,
     OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallError,
-    SyscallRequest,
-    SyscallResult,
-    require_run_id,
-    validate_operation_run_owner,
+    SyscallName,
 )
-from perdura.abi.notice.message import (
-    ExternalProtocolData,
-    Message,
-    MessageAuthority,
-    require_closed_frozen_model_instance,
-)
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
-from perdura.abi.tool.results import ShellExecutionInterval
-from perdura.kernel.delivery.models import DeliveryError, OutboundDelivery
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
-from perdura.kernel.operation.lifecycle import (
-    transition_operation,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationRecord,
-    validate_native_source,
-)
-from perdura.kernel.operation.result_storage import ResultValueRef
+from perdura.kernel.delivery.models import DeliveryError
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
-)
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    JsonValue,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field
 
 SYSCALL_REQUESTED = parse_message_name("syscall.requested")
 SYSCALL_AUTHORIZATION_NOTED = parse_message_name("syscall.authorization_noted")
@@ -67,51 +31,21 @@ SYSCALL_CANCELLED = parse_message_name("syscall.cancelled")
 
 
 class SyscallRequested(BaseModel):
-    """One requested syscall with its compact Step prompt and shared front.
-
-    Decision requests carry a compact prompt and an optional new definition.
-    Other syscall requests carry neither.
-    """
+    """A call was asked for. Its row holds what was asked."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     operation_id: OperationId
-    context_id: ContextId
-    run_id: RunId | None
     origin: OperationOrigin
-    request: SyscallRequest
-    deadline_at: OccurredAt | None
-    host_handle_source_operation_id: OperationId | None
-    host_admission: NativeOperationAdmission | None = None
-    host_source_operation_id: OperationId | None = None
-    prompt: StepPromptRecord | None = None
-    definition: Annotated[
-        JsonValue,
-        ExternalProtocolData(protocol="syscall.prompt-definition"),
-    ] = None
-    delivery: OutboundDelivery | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    name: SyscallName
 
-    @field_validator("run_id")
     @classmethod
-    def _validate_run_id(cls, value: RunId | None) -> RunId | None:
-        return None if value is None else require_run_id(value)
-
-    @model_validator(mode="after")
-    def _validate_owner(self):
-        validate_operation_run_owner(self.origin, self.run_id)
-        validate_native_source(
-            self.request.name,
-            self.host_admission,
-            self.host_source_operation_id,
-            self.operation_id,
-            handle_source_operation_id=self.host_handle_source_operation_id,
-            context_id=self.context_id,
-            run_id=self.run_id,
-            origin=self.origin,
+    def of(cls, operation: NativeOperationRecord) -> SyscallRequested:
+        return cls(
+            operation_id=operation.operation_id,
+            origin=operation.origin,
+            name=operation.request.name,
         )
-        return self
 
 
 class SettledHandleReadiness(BaseModel):
@@ -122,25 +56,21 @@ class SettledHandleReadiness(BaseModel):
     owner_run_id: RunId
     operation: str = Field(min_length=1)
     content_authority: MessageAuthority
+    # What went wrong, unless the call succeeded.
+    error_summary: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
-class SyscallSucceeded(BaseModel):
+class SyscallEnded(BaseModel):
+    """A call ended. The Message name says how, and its row holds the rest."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     operation_id: OperationId
-    result: SyscallResult
-    shell_execution: ShellExecutionInterval | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    # Only released builds told a Run of a ready Handle here.
     handle_ready: SettledHandleReadiness | None = Field(
         default=None, exclude_if=lambda value: value is None
-    )
-    value_ref: ResultValueRef | None = Field(
-        default=None, exclude_if=lambda ref: ref is None
-    )
-    # The external sources the operation read, each with the version it read.
-    sources: tuple[SourceRead, ...] = Field(
-        default=(), exclude_if=lambda value: not value
     )
 
 
@@ -187,305 +117,32 @@ class SyscallAuthorizationNoted(BaseModel):
     authorization: OperationAuthorization
 
 
-class SyscallSettledInError(BaseModel):
-    """The payload every non-success terminal Syscall Message carries.
-
-    Which failure it was is carried by the Message name alone, so the four
-    names share one closed payload shape instead of four identical ones.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    operation_id: OperationId
-    error: SyscallError
-    shell_execution: ShellExecutionInterval | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    handle_ready: SettledHandleReadiness | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-
-SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
-    SYSCALL_FAILED: OperationOutcome.FAILED,
-    SYSCALL_OUTCOME_UNKNOWN: OperationOutcome.OUTCOME_UNKNOWN,
-    SYSCALL_TIMED_OUT: OperationOutcome.TIMED_OUT,
-    SYSCALL_CANCELLED: OperationOutcome.CANCELLED,
+END_MESSAGE_NAMES: Mapping[OperationOutcome, MessageName] = {
+    OperationOutcome.SUCCEEDED: SYSCALL_SUCCEEDED,
+    OperationOutcome.FAILED: SYSCALL_FAILED,
+    OperationOutcome.OUTCOME_UNKNOWN: SYSCALL_OUTCOME_UNKNOWN,
+    OperationOutcome.TIMED_OUT: SYSCALL_TIMED_OUT,
+    OperationOutcome.CANCELLED: SYSCALL_CANCELLED,
 }
-
-MESSAGE_BY_SETTLEMENT_OUTCOME: Mapping[OperationOutcome, MessageName] = {
-    outcome: name for name, outcome in SETTLEMENT_OUTCOME_BY_MESSAGE.items()
-}
-
-# Every Message that ends a recorded call.
-CALL_END_MESSAGE_NAMES: frozenset[MessageName] = frozenset(
-    (SYSCALL_SUCCEEDED, *SETTLEMENT_OUTCOME_BY_MESSAGE)
-)
-
-if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
-    OperationOutcome.SUCCEEDED
-} != frozenset(OperationOutcome):
+if frozenset(END_MESSAGE_NAMES) != frozenset(OperationOutcome):
     raise ValueError(
-        "kernel.syscall.messages: every OperationOutcome that carries an error "
-        "must have exactly one canonical Message name; "
-        f"mapped={sorted(outcome.value for outcome in SETTLEMENT_OUTCOME_BY_MESSAGE.values())!r} "
+        "kernel.syscall.messages: every OperationOutcome must have its Message name; "
+        f"named={sorted(outcome.value for outcome in END_MESSAGE_NAMES)!r} "
         f"declared={sorted(outcome.value for outcome in OperationOutcome)!r}"
     )
 
+OUTCOME_BY_END_NAME: Mapping[MessageName, OperationOutcome] = {
+    name: outcome for outcome, name in END_MESSAGE_NAMES.items()
+}
 
-def operation_after(
-    held: NativeOperationRecord | None, message: Message
-) -> NativeOperationRecord:
-    """One Operation after one fact about it; `held` is None before its request."""
-
-    if message.meta.name == SYSCALL_REQUESTED:
-        payload = _payload(message, SyscallRequested)
-        if held is not None:
-            raise ValueError(
-                "syscall reducer divergence: duplicate request; "
-                f"operation_id={payload.operation_id!r} "
-                f"message_id={message.meta.id!r}"
-            )
-        _require_derived_decision_id(payload, message)
-        return NativeOperationRecord(
-            operation_id=payload.operation_id,
-            context_id=payload.context_id,
-            run_id=payload.run_id,
-            origin=payload.origin,
-            request=payload.request,
-            request_message_id=message.meta.id,
-            requested_at=message.meta.at,
-            deadline_at=payload.deadline_at,
-            host_admission=payload.host_admission,
-            host_source_operation_id=payload.host_source_operation_id,
-            host_handle_source_operation_id=payload.host_handle_source_operation_id,
-            phase=OperationPhase.REQUEST_COMMITTED,
-            delivery=payload.delivery,
-        )
-    if held is None:
-        raise ValueError(
-            "syscall reducer divergence: the call has no prior request; "
-            f"operation_id={_operation_id(message)!r} message_id={message.meta.id!r}"
-        )
-    if message.meta.name == SYSCALL_AUTHORIZATION_NOTED:
-        noted = _payload(message, SyscallAuthorizationNoted).authorization
-        if held.phase is not OperationPhase.REQUEST_COMMITTED:
-            raise ValueError(
-                "syscall reducer divergence: authorization is pre-effect evidence; "
-                f"operation_id={held.operation_id!r} phase={held.phase.value!r} "
-                f"message_id={message.meta.id!r}"
-            )
-        if held.authorization == noted:
-            return held
-        if not _authorization_follows(held.authorization, noted):
-            raise ValueError(
-                "syscall reducer divergence: authorization note conflicts; "
-                f"operation_id={held.operation_id!r} "
-                f"message_id={message.meta.id!r}"
-            )
-        return held.model_copy(update={"authorization": noted})
-    if message.meta.name == SYSCALL_QUEUED:
-        queued = _payload(message, SyscallQueued)
-        if held.phase is not OperationPhase.REQUEST_COMMITTED:
-            raise ValueError("Only a call that has not started can be queued")
-        return held.model_copy(
-            update={"returned_handle": True, "deadline_at": queued.deadline_at}
-        )
-    if message.meta.name == SYSCALL_EXECUTION_STARTED:
-        started = _payload(message, SyscallExecutionStarted)
-        executing = _with_delivery(
-            transition_operation(held, OperationPhase.EXECUTING),
-            lambda delivery: {
-                "attempts": delivery.attempts + 1,
-                "next_attempt_at": None,
-            },
-        )
-        if not started.returned_handle:
-            return executing
-        return executing.model_copy(
-            update={"returned_handle": True, "deadline_at": started.deadline_at}
-        )
-    if message.meta.name == SYSCALL_POSTPONED:
-        postponed = _payload(message, SyscallPostponed)
-        return _with_delivery(
-            transition_operation(held, OperationPhase.REQUEST_COMMITTED),
-            lambda _: {
-                "next_attempt_at": postponed.next_attempt_at,
-                "last_error": postponed.error,
-            },
-        )
-    if message.meta.name == SYSCALL_SUCCEEDED:
-        succeeded = _payload(message, SyscallSucceeded)
-        settled = _settled(
-            held,
-            message,
-            outcome=OperationOutcome.SUCCEEDED,
-            result=succeeded.result,
-            error=None,
-            shell_execution=succeeded.shell_execution,
-        )
-        read = {
-            name: value
-            for name, value in (
-                ("value_ref", succeeded.value_ref),
-                ("sources", succeeded.sources),
-            )
-            if value
-        }
-        return settled.model_copy(update=read) if read else settled
-    outcome = SETTLEMENT_OUTCOME_BY_MESSAGE.get(message.meta.name)
-    if outcome is None:
-        raise ValueError(
-            "syscall.messages.operation_after: unexpected Message; "
-            f"message_id={message.meta.id!r} name={message.meta.name!r}"
-        )
-    failed = _payload(message, SyscallSettledInError)
-    return _settled(
-        held,
-        message,
-        outcome=outcome,
-        result=None,
-        error=failed.error,
-        shell_execution=failed.shell_execution,
-    )
-
-
-def _operation_id(message: Message) -> OperationId:
-    named = getattr(message.data, "operation_id", None)
-    if not isinstance(named, str):
-        raise ValueError(
-            "syscall.messages: the Message names no Operation; "
-            f"message_id={message.meta.id!r} name={message.meta.name!r}"
-        )
-    return OperationId(named)
-
-
-def _with_delivery(
-    operation: NativeOperationRecord,
-    changes: Callable[[OutboundDelivery], dict[str, object]],
-) -> NativeOperationRecord:
-    if operation.delivery is None:
-        return operation
-    delivery = operation.delivery
-    return operation.model_copy(
-        update={"delivery": delivery.model_copy(update=changes(delivery))}
-    )
-
-
-def _settled(
-    held: NativeOperationRecord,
-    message: Message,
-    *,
-    outcome: OperationOutcome,
-    result: SyscallResult | None,
-    error: SyscallError | None,
-    shell_execution: ShellExecutionInterval | None,
-) -> NativeOperationRecord:
-    if message.meta.caused_by != held.request_message_id:
-        raise ValueError(
-            "syscall reducer divergence: settlement caused_by must equal its "
-            "same-log request MessageId; "
-            f"operation_id={held.operation_id!r} "
-            f"expected={held.request_message_id!r} "
-            f"actual={message.meta.caused_by!r}"
-        )
-    settled = transition_operation(
-        held,
-        OperationPhase.SETTLED,
-        message_id=message.meta.id,
-        occurred_at=message.meta.at,
-        outcome=outcome,
-        result=result,
-        error=error,
-    )
-    if shell_execution is None:
-        return settled
-    if (
-        held.request.name != "shell.invocation"
-        or held.phase is not OperationPhase.EXECUTING
-    ):
-        raise ValueError("Shell execution timing requires a started invocation")
-    return settled.model_copy(update={"shell_execution": shell_execution})
-
-
-def _require_derived_decision_id(
-    payload: SyscallRequested,
-    message: Message,
-) -> None:
-    """Refuse a Step inference that is not the Step's own decision operation.
-
-    A Step holds at most one decision, and every reader finds it by the id
-    derived from the Step and the decision ordinal. Deciding that here, where
-    the operation is requested, is what makes the derived id the whole answer:
-    a second inference for the same Step can never be committed, so no reader
-    has to re-check the rule over the Step's operations.
-    """
-
-    if payload.request.name != MODEL_INFER_SYSCALL:
-        return
-    origin = payload.origin
-    if not isinstance(origin, StepOperationOrigin):
-        return
-    expected = OperationId(
-        derive_operation_id(
-            step_id=str(origin.step_id),
-            operation_ordinal=DECISION_OPERATION_ORDINAL,
-        )
-    )
-    if payload.operation_id != expected:
-        raise ValueError(
-            "syscall reducer divergence: a Step inference must carry the "
-            "decision OperationId derived from its Step; "
-            f"step_id={origin.step_id!r} "
-            f"operation_id={payload.operation_id!r} expected={expected!r} "
-            f"message_id={message.meta.id!r}"
-        )
-
-
-def _authorization_follows(
-    current: OperationAuthorization | None,
-    noted: OperationAuthorization,
-) -> bool:
-    """The same card may be granted. A later card may wait again before the effect.
-
-    The phase is already ``REQUEST_COMMITTED``. A grant is not reopened onto
-    the same card, and a different goal cannot replace the recorded wait.
-    """
-
-    if current is None:
-        return True
-    if current.goal_epoch != noted.goal_epoch:
-        return False
-    same_cards = current.request_message_ids == noted.request_message_ids
-    if (
-        current.state is OperationAuthorizationState.AWAITING
-        and noted.state is OperationAuthorizationState.GRANTED
-    ):
-        return same_cards
-    return (
-        noted.state is OperationAuthorizationState.AWAITING
-        and not same_cards
-        and current.state
-        in {OperationAuthorizationState.AWAITING, OperationAuthorizationState.GRANTED}
-    )
-
-
-def _payload[PayloadT: BaseModel](
-    message: Message,
-    model_type: type[PayloadT],
-) -> PayloadT:
-    return require_closed_frozen_model_instance(
-        message.data,
-        model_type=model_type,
-        location=(
-            f"syscall.messages.operation_after.data message_id={message.meta.id!r}"
-        ),
-    )
+# Every Message that ends a recorded call.
+CALL_END_MESSAGE_NAMES: frozenset[MessageName] = frozenset(OUTCOME_BY_END_NAME)
 
 
 __all__ = [
     "CALL_END_MESSAGE_NAMES",
-    "MESSAGE_BY_SETTLEMENT_OUTCOME",
+    "END_MESSAGE_NAMES",
+    "OUTCOME_BY_END_NAME",
     "SYSCALL_AUTHORIZATION_NOTED",
     "SYSCALL_CANCELLED",
     "SYSCALL_EXECUTION_STARTED",
@@ -496,12 +153,11 @@ __all__ = [
     "SYSCALL_REQUESTED",
     "SYSCALL_SUCCEEDED",
     "SYSCALL_TIMED_OUT",
+    "SettledHandleReadiness",
     "SyscallAuthorizationNoted",
+    "SyscallEnded",
     "SyscallExecutionStarted",
     "SyscallPostponed",
     "SyscallQueued",
     "SyscallRequested",
-    "SyscallSettledInError",
-    "SyscallSucceeded",
-    "operation_after",
 ]

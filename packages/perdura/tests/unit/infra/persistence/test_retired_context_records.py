@@ -87,6 +87,30 @@ def test_a_first_version_payload_reads_in_the_current_shape(name: str) -> None:
     )
 
 
+def test_a_ready_handle_keeps_what_the_error_of_its_call_said() -> None:
+    failed = _PAYLOADS["current"]["syscall.failed"]
+    ready: JsonObject = {
+        "context_id": "context-1",
+        "owner_run_id": "run-1",
+        "operation": "shell",
+        "content_authority": "runtime",
+    }
+    definition = next(
+        item
+        for item in context_message_definitions()
+        if str(item.name) == "syscall.failed"
+    )
+    current = definition.current_json(
+        {**failed, "handle_ready": ready}, from_version=_FIRST
+    )
+    error = failed["error"]
+    assert isinstance(error, dict)
+    assert current == {
+        "operation_id": failed["operation_id"],
+        "handle_ready": {**ready, "error_summary": error["agent_sentence"]},
+    }
+
+
 @pytest.mark.parametrize("name", sorted(_PAYLOADS["retired"]))
 def test_a_fact_about_a_retired_mechanism_is_recognized(name: str) -> None:
     assert may_be_retired_fact(name)

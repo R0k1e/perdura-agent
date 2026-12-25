@@ -62,8 +62,7 @@ def _materialize_wait_positions(
             elif version != context_message_version(SYSCALL_REQUESTED):
                 raise ValueError("Unsupported retained Work wait request version")
             fact = SyscallRequested.model_validate(body)
-            if (fact.context_id, fact.operation_id, fact.origin, fact.request.name) != (
-                owner,
+            if (fact.operation_id, fact.origin, fact.name) != (
                 operation.operation_id,
                 operation.origin,
                 operation.request.name,

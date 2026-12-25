@@ -868,16 +868,21 @@ class ContextTransaction(Transaction):
     def append(self, message: Message) -> LogPosition:
         """Append one fact, and index the bodies it is the first to name."""
 
+        self.index_values(message.data)
+        return super().append(message)
+
+    def index_values(self, named: BaseModel) -> None:
+        """Index the bodies a fact, or the row it leaves them to, names first."""
+
         self.put(
             *(
                 value
-                for value in message_values(message.data)
+                for value in message_values(named)
                 # One body can be named as a text and as a Python value. It
                 # stays what it was first, or cleanup would delete it.
                 if self.get(VALUE, *VALUE.identity(value)) is None
             )
         )
-        return super().append(message)
 
     def fact(
         self,

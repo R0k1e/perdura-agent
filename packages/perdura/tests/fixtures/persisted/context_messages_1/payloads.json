@@ -618,6 +618,337 @@
         "paused": null
       }
     },
+    "syscall.requested": {
+      "context_id": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "deadline_at": null,
+      "definition": null,
+      "host_admission": null,
+      "host_handle_source_operation_id": null,
+      "host_source_operation_id": null,
+      "operation_id": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e",
+      "origin": {
+        "kind": "step",
+        "step_id": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "prompt": {
+        "cache_prefix": {
+          "directive": {
+            "content_characters": 754,
+            "extended": null,
+            "fingerprint": "5050505050505050505050505050505050505050505050505050505050505050",
+            "message_index": 1,
+            "retained_tail": {
+              "content_characters": 129,
+              "fingerprint": "5151515151515151515151515151515151515151515151515151515151515151",
+              "message_index": 3
+            },
+            "transcript_presentation": null
+          },
+          "extended_prompt_characters": null,
+          "retained_tail_prompt_characters": 50021,
+          "stable_prompt_characters": 48222
+        },
+        "contract_version": 1,
+        "definition_digest": "5252525252525252525252525252525252525252525252525252525252525252",
+        "inbox_message_ids": [
+          "5353535353535353535353535353535353535353535353535353535353535353",
+          "5454545454545454545454545454545454545454545454545454545454545454"
+        ],
+        "media_digests": [],
+        "replay_retained_calls": true,
+        "sizes": {
+          "code_history_section_characters": 0,
+          "control_plane": {
+            "characters": 1748,
+            "utf8_bytes": 1748
+          },
+          "current_mailbox": {
+            "characters": 472,
+            "utf8_bytes": 472
+          },
+          "data_plane": {
+            "characters": 1278,
+            "utf8_bytes": 1278
+          },
+          "provider_messages": {
+            "characters": 50985,
+            "utf8_bytes": 50993
+          },
+          "retained_history": {
+            "characters": 1275,
+            "utf8_bytes": 1275
+          },
+          "static_prompt": {
+            "characters": 47468,
+            "utf8_bytes": 47476
+          }
+        },
+        "step_id": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+        "timezone_policy": {
+          "user_timezone": "Asia/Singapore"
+        },
+        "transcript_presentation": "state_projecting",
+        "turn": {
+          "mailbox_content": "[Mailbox] Step=1\n\nme.mailbox[1][0]\n# record name=run.suspend_deadline_reached authority=runtime at=2026-12-25T12:06:30\ngist = {\"timeout_seconds\": 2.0}\n\nme.mailbox[1][1]\n# record name=run.opening_brief authority=runtime at=2026-12-25T12:06:30\ngist = {\"statements\": [{\"contributor_id\": \"workdir\", \"statement\": \"These paths are currently in me.workspace. A listing does not say whether their content has been observed.\", \"subjects\": [\"marks.txt\"], \"subjects_not_listed\": 0}]}",
+          "mailbox_media": [],
+          "mailbox_segments": [
+            {
+              "media": [],
+              "text": "[Mailbox] Step=1\n\nme.mailbox[1][0]\n# record name=run.suspend_deadline_reached authority=runtime at=2026-12-25T12:06:30\ngist = {\"timeout_seconds\": 2.0}"
+            },
+            {
+              "media": [],
+              "text": "me.mailbox[1][1]\n# record name=run.opening_brief authority=runtime at=2026-12-25T12:06:30\ngist = {\"statements\": [{\"contributor_id\": \"workdir\", \"statement\": \"These paths are currently in me.workspace. A listing does not say whether their content has been observed.\", \"subjects\": [\"marks.txt\"], \"subjects_not_listed\": 0}]}"
+            }
+          ],
+          "observation_is_call_result": true,
+          "observation_segments": [
+            {
+              "media": [],
+              "text": "[Result] Step=0\noutcome: completed"
+            },
+            {
+              "media": [],
+              "text": "handles now reachable: UserChannelHandle, ChannelHandle, AgentHandle, EventSubscriptionHandle"
+            }
+          ],
+          "observations_content": "[Result] Step=0\noutcome: completed\n\nhandles now reachable: UserChannelHandle, ChannelHandle, AgentHandle, EventSubscriptionHandle",
+          "observations_media": [],
+          "state_context": {
+            "namespace_observation": {
+              "flat_handle_container_public_paths": [],
+              "functions": [],
+              "handles": [
+                {
+                  "handle_type": "UserChannelHandle",
+                  "lifecycle_kind": "resource",
+                  "operation": null,
+                  "public_path": "me.dashboard",
+                  "state": {
+                    "details": {},
+                    "identity": {
+                      "channel_id": "5555555555555555555555555555555555555555555555555555555555555555",
+                      "owner_context_id": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+                      "reply_to_message_id": ""
+                    },
+                    "kind": "user_channel",
+                    "reference": "present",
+                    "result": null,
+                    "session": null,
+                    "summary": "user_channel handle is present"
+                  }
+                },
+                {
+                  "handle_type": "ChannelHandle",
+                  "lifecycle_kind": "resource",
+                  "operation": null,
+                  "public_path": "me.parent",
+                  "state": {
+                    "details": {},
+                    "identity": {
+                      "channel_id": "5656565656565656565656565656565656565656565656565656565656565656",
+                      "owner_context_id": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+                      "reply_to_message_id": ""
+                    },
+                    "kind": "channel",
+                    "reference": "present",
+                    "result": null,
+                    "session": null,
+                    "summary": "channel handle is present"
+                  }
+                },
+                {
+                  "handle_type": "AgentHandle",
+                  "lifecycle_kind": "durable_control",
+                  "operation": null,
+                  "public_path": "me.context",
+                  "state": {
+                    "details": {
+                      "active_subscriptions": [
+                        {
+                          "action": {
+                            "call": {
+                              "command": [
+                                "bash",
+                                "-c",
+                                "echo x >> marks.txt"
+                              ],
+                              "env": [],
+                              "input": null,
+                              "timeout": 30
+                            },
+                            "kind": "spawn"
+                          },
+                          "fire_count": 3,
+                          "name": "Mark the ledger",
+                          "next_fire_at": 1798171592.365695,
+                          "origin": "agent",
+                          "source": {
+                            "kind": "timer",
+                            "max_fires": 20,
+                            "schedule": "every",
+                            "seconds": 1.0
+                          },
+                          "subscription_id": "event:5757575757575757575757575757575757575757575757575757575757575757"
+                        }
+                      ],
+                      "goal": "Mark the ledger on a timer.",
+                      "lifecycle": "open",
+                      "paused": false,
+                      "plan": [],
+                      "status": "pending"
+                    },
+                    "identity": {
+                      "context_id": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+                    },
+                    "kind": "agent",
+                    "reference": "present",
+                    "result": "pending",
+                    "session": null,
+                    "summary": "agent handle is present,pending"
+                  }
+                },
+                {
+                  "handle_type": "EventSubscriptionHandle",
+                  "lifecycle_kind": "durable_control",
+                  "operation": null,
+                  "public_path": "runs",
+                  "state": {
+                    "details": {
+                      "action": {
+                        "call": {
+                          "command": [
+                            "bash",
+                            "-c",
+                            "echo x >> marks.txt"
+                          ],
+                          "env": [],
+                          "input": null,
+                          "timeout": 30
+                        },
+                        "kind": "spawn"
+                      },
+                      "fire_count": 3,
+                      "source": {
+                        "kind": "timer",
+                        "max_fires": 20,
+                        "schedule": "every",
+                        "seconds": 1.0
+                      },
+                      "status": "active"
+                    },
+                    "identity": {
+                      "subscription_id": "event:5757575757575757575757575757575757575757575757575757575757575757"
+                    },
+                    "kind": "event_subscription",
+                    "reference": "present",
+                    "result": null,
+                    "session": null,
+                    "summary": "event_subscription handle is present"
+                  }
+                }
+              ],
+              "read_public_paths": [],
+              "variable_memory_total_bytes": 0,
+              "variables": []
+            },
+            "sections": [
+              {
+                "body": "# runs: Mark the ledger; timer every 1s; 2/20 fired; next 2026-12-25T12:06:31+08:00",
+                "kind": "subscriptions",
+                "placement": "state",
+                "title": "Subscriptions"
+              },
+              {
+                "body": "# status: pending",
+                "kind": "goal_state",
+                "placement": "state",
+                "title": "Goal"
+              },
+              {
+                "body": "me.dashboard: UserChannelHandle  # reference=present\nme.parent: ChannelHandle  # reference=present\nruns: EventSubscriptionHandle  # status=active fire_count=3 source={\"kind\": \"timer\", \"max_fires\": 20, \"schedule\": \"every\", \"seconds\": 1.0} action={\"call\": {\"command\": [\"bash\", \"-c\", \"echo x >> marks.txt\"], \"env\": [], \"input\": None, \"timeout\": 30}, \"kind\": \"spawn\"} reference=present",
+                "kind": "handles",
+                "placement": "state",
+                "title": "Handles"
+              }
+            ]
+          },
+          "state_form": "changes",
+          "state_rendered_text": "[State Changes @ Step 1]\n\n[Handles]\nruns: EventSubscriptionHandle  # status=active fire_count=3 source={\"kind\": \"timer\", \"max_fires\": 20, \"schedule\": \"every\", \"seconds\": 1.0} action={\"call\": {\"command\": [\"bash\", \"-c\", \"echo x >> marks.txt\"], \"env\": [], \"input\": None, \"timeout\": 30}, \"kind\": \"spawn\"} reference=present\n\n[Subscriptions]\n# runs: Mark the ledger; timer every 1s; 2/20 fired; next 2026-12-25T12:06:31+08:00"
+        },
+        "visible_messages": [
+          {
+            "data": {
+              "timeout_seconds": 2.0
+            },
+            "guide": [],
+            "media": [],
+            "memory": [],
+            "meta": {
+              "at": "2026-12-25T12:06:30+08:00",
+              "authority": "runtime",
+              "caused_by": "5858585858585858585858585858585858585858585858585858585858585858",
+              "message_id": "5353535353535353535353535353535353535353535353535353535353535353",
+              "name": "run.suspend_deadline_reached",
+              "reply_to": null,
+              "sender_context_id": null,
+              "source": {
+                "component_id": "actor:context:run",
+                "content_authority": "runtime",
+                "kind": "runtime"
+              }
+            }
+          },
+          {
+            "data": {
+              "statements": [
+                {
+                  "contributor_id": "workdir",
+                  "statement": "These paths are currently in me.workspace. A listing does not say whether their content has been observed.",
+                  "subjects": [
+                    "marks.txt"
+                  ],
+                  "subjects_not_listed": 0
+                }
+              ]
+            },
+            "guide": [],
+            "media": [],
+            "memory": [],
+            "meta": {
+              "at": "2026-12-25T12:06:30+08:00",
+              "authority": "runtime",
+              "caused_by": null,
+              "message_id": "5454545454545454545454545454545454545454545454545454545454545454",
+              "name": "run.opening_brief",
+              "reply_to": null,
+              "sender_context_id": null,
+              "source": {
+                "component_id": "actor:context:run",
+                "content_authority": "runtime",
+                "kind": "runtime"
+              }
+            }
+          }
+        ]
+      },
+      "request": {
+        "arguments": {
+          "driver": {
+            "description": "",
+            "kind": "llm",
+            "model_id": "fake-model"
+          },
+          "parser_version": "execute-python-tool-v1"
+        },
+        "invocation_key": null,
+        "name": "model.infer",
+        "result_authority": "runtime",
+        "tool_effect": null,
+        "tool_name": null
+      },
+      "run_id": "5959595959595959595959595959595959595959595959595959595959595959"
+    },
     "syscall.succeeded": {
       "operation_id": "handle:shell:2626262626262626262626262626262626262626262626262626262626262626:3030303030303030303030303030303030303030303030303030303030303030",
       "result": {

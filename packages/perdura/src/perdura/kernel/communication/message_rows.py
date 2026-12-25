@@ -9,7 +9,6 @@ awaits it, ends the waits it answers and appends it to the model context.
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
@@ -83,10 +82,9 @@ from perdura.kernel.messaging.row_commands import (
     row_command,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.syscall.messages import SYSCALL_REQUESTED
+from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import CommandName, EndpointId, MessageId
 
 
@@ -358,7 +356,7 @@ def _request_sends(
     for target in targets:
         if _reads_the_message_itself(target):
             continue
-        fact_id, request = send_request(
+        send = send_request(
             tx.context.context_id,
             data.message.message_id,
             OutboundDelivery(
@@ -366,30 +364,17 @@ def _request_sends(
                 provider_target=target.provider_target,
                 activation=data.greets_for,
             ),
+            at=data.message.occurred_at,
         )
         state_communication(
             tx,
-            fact_id,
+            send.request_message_id,
             SYSCALL_REQUESTED,
-            request,
-            at=data.message.occurred_at,
+            SyscallRequested.of(send),
+            at=send.requested_at,
             caused_by=data.message.message_id,
         )
-        tx.put(
-            NativeOperationRecord(
-                operation_id=request.operation_id,
-                context_id=request.context_id,
-                run_id=None,
-                host_handle_source_operation_id=None,
-                origin=request.origin,
-                request=request.request,
-                request_message_id=fact_id,
-                requested_at=data.message.occurred_at,
-                deadline_at=None,
-                phase=OperationPhase.REQUEST_COMMITTED,
-                delivery=request.delivery,
-            )
-        )
+        tx.put(send)
 
 
 def _reads_the_message_itself(target: DirectDeliveryTarget) -> bool:

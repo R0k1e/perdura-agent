@@ -70,6 +70,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
 )
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.rows import OPERATION
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -535,16 +536,12 @@ async def _committed_message_names(log: _Running) -> tuple[str, ...]:
 
 
 async def _recorded_failures(log: _Running) -> dict[str, dict[str, object]]:
-    committed = await log.held.store.log.read_after(LogPosition(0), limit=200)
-    failures: dict[str, dict[str, object]] = {}
-    for _, _, message in committed:
-        if str(message.meta.name) != "syscall.failed":
-            continue
-        data = message.model_dump(mode="json")["data"]
-        operation_id = str(data["operation_id"])
-        assert operation_id not in failures
-        failures[operation_id] = data["error"]
-    return failures
+    operations = await log.held.store.read(lambda rows: rows.all(OPERATION))
+    return {
+        str(operation.operation_id): operation.error.model_dump(mode="json")
+        for operation in operations
+        if operation.outcome is OperationOutcome.FAILED and operation.error is not None
+    }
 
 
 @pytest.mark.asyncio

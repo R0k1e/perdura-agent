@@ -1,32 +1,20 @@
 """Readiness carried by the same-owner terminal that caused it."""
 
-from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import Message, RuntimeMessageSource
 from perdura.abi.tool.handle_ready import HandleReady
 from perdura.kernel.messaging.projected_identity import projected_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
-from perdura.kernel.syscall.messages import (
-    SETTLEMENT_OUTCOME_BY_MESSAGE,
-    SYSCALL_SUCCEEDED,
-    SyscallSettledInError,
-    SyscallSucceeded,
-)
+from perdura.kernel.syscall.messages import OUTCOME_BY_END_NAME, SyscallEnded
 
 
 def terminal_readiness(anchor: Message) -> Message | None:
-    if (
-        anchor.meta.name not in SETTLEMENT_OUTCOME_BY_MESSAGE
-        and anchor.meta.name != SYSCALL_SUCCEEDED
-    ):
-        return None
     payload = anchor.data
-    if not isinstance(payload, SyscallSucceeded | SyscallSettledInError):
+    if not isinstance(payload, SyscallEnded):
         return None
     ready = payload.handle_ready
     source = anchor.meta.source
     if ready is None or not isinstance(source, RuntimeMessageSource):
         return None
-    succeeded = isinstance(payload, SyscallSucceeded)
     return Message(
         meta=anchor.meta.model_copy(
             update={
@@ -45,9 +33,7 @@ def terminal_readiness(anchor: Message) -> Message | None:
             owner_run_id=ready.owner_run_id,
             identity=ready.identity,
             operation=ready.operation,
-            status=OperationOutcome.SUCCEEDED
-            if succeeded
-            else SETTLEMENT_OUTCOME_BY_MESSAGE[anchor.meta.name],
-            error_summary=None if succeeded else payload.error.agent_sentence,
+            status=OUTCOME_BY_END_NAME[anchor.meta.name],
+            error_summary=ready.error_summary,
         ),
     )

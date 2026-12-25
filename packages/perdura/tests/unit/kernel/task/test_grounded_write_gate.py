@@ -11,39 +11,32 @@ from perdura.abi.execution.file_content_capture import (
 )
 from perdura.abi.execution.file_write_capture import GroundedWriteGrant
 from perdura.abi.execution.syscall import (
-    OperationOrigin,
+    OperationOutcome,
     StepOperationOrigin,
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
+from perdura.abi.json import JsonValue
+from perdura.abi.notice.message import MessageAuthority
 from perdura.kernel.execution.grounded_write_gate import (
     grants_for_known_versions,
     merge_grounded_write_versions,
     operation_grounded_write_versions,
 )
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.syscall.messages import (
-    SYSCALL_REQUESTED,
-    SYSCALL_SUCCEEDED,
-    SyscallExecutionStarted,
-    SyscallRequested,
-    SyscallSucceeded,
-    operation_after,
+from perdura.kernel.syscall.commands import (
+    OperationEnd,
+    RecordOperation,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
 )
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     StepId,
 )
 from perdura.primitive.operation_identity import derive_operation_id
@@ -72,42 +65,52 @@ def grounded_write_grants(
     return grants_for_known_versions(known, threshold_bytes=threshold_bytes)
 
 
-def _recorded(operations: Operations, messages: tuple[Message, ...]) -> Operations:
-    held = None
-    for message in messages:
-        held = operation_after(held, message)
-    assert held is not None
-    return (*operations, held)
+def _recorded(
+    operations: Operations,
+    *,
+    operation_id: OperationId,
+    context_id: ContextId,
+    run_id: RunId,
+    step_id: StepId,
+    request: SyscallRequest,
+    result: JsonValue,
+    asked_at: float = 1.0,
+    ended_at: float = 1.2,
+) -> Operations:
+    """These calls and one more, from its request to its result."""
+
+    write = RecordOperation(
+        operation_id=operation_id,
+        occurred_at=OccurredAt(ended_at),
+        request=RecordSyscallRequest(
+            host_handle_source_operation_id=None,
+            operation_id=operation_id,
+            context_id=context_id,
+            run_id=run_id,
+            origin=StepOperationOrigin(step_id=step_id),
+            request=request,
+            message_id=MessageId(f"{operation_id}-request"),
+            occurred_at=OccurredAt(asked_at),
+            deadline_at=None,
+        ),
+        started=RecordSyscallExecutionStarted(
+            operation_id=operation_id,
+            message_id=MessageId(f"{operation_id}-started"),
+            occurred_at=OccurredAt(ended_at),
+        ),
+        end=OperationEnd(
+            outcome=OperationOutcome.SUCCEEDED, result=SyscallResult(value=result)
+        ),
+        end_message_id=MessageId(f"{operation_id}-success"),
+    )
+    *_, (_fact, ended) = operation_stages(write, None)
+    return (*operations, ended)
 
 
 def _content_hash(text: str) -> str:
     """The same identity the write-capture path records for file content."""
 
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _message(
-    name: str,
-    message_id: str,
-    data: object,
-    at: float,
-    *,
-    caused_by: str | None = None,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:job:task"),
-            ),
-            at=OccurredAt(at),
-            caused_by=MessageId(caused_by) if caused_by is not None else None,
-        ),
-        data=data,
-    )
 
 
 def _operation_id(step_id: StepId) -> OperationId:
@@ -127,13 +130,11 @@ def _record_show(
     resolved_path: str | None = None,
 ) -> Operations:
     operation_id = _operation_id(step_id)
-    origin: OperationOrigin = StepOperationOrigin(step_id=step_id)
     request = SyscallRequest(
         name="file.show",
         result_authority=MessageAuthority.RUNTIME,
         arguments={"path": path, "source_path": path, "page": 1},
     )
-    request_message_id = f"{step_id}-request"
     result_value: dict[str, object] = {
         "kind": "text",
         "sha256": sha256,
@@ -143,40 +144,15 @@ def _record_show(
         result_value["content_bytes"] = content_bytes
     if observed_content is not None:
         result_value["observed_content"] = observed_content
-    messages = (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=origin,
-                request=request,
-                deadline_at=None,
-            ),
-            1.0,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            1.1,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value=result_value),
-            ),
-            1.2,
-            caused_by=request_message_id,
-        ),
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result=result_value,
     )
-    return _recorded(operations, messages)
 
 
 def _record_memory_write(
@@ -191,52 +167,25 @@ def _record_memory_write(
     extra: dict[str, object] | None = None,
 ) -> Operations:
     operation_id = _operation_id(step_id)
-    origin: OperationOrigin = StepOperationOrigin(step_id=step_id)
     request = SyscallRequest(
         name="memory.write_entry",
         result_authority=MessageAuthority.RUNTIME,
         arguments={"scope": "job", "entry": {"path": "notes/fact"}},
     )
-    request_message_id = f"{step_id}-memory-request"
     result_value: dict[str, object] = {"document_file": path, "sha256": sha256}
     if content_bytes is not None:
         result_value["content_bytes"] = content_bytes
     if extra:
         result_value.update(extra)
-    messages = (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=origin,
-                request=request,
-                deadline_at=None,
-            ),
-            1.0,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-memory-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            1.1,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-memory-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value=result_value),
-            ),
-            1.2,
-            caused_by=request_message_id,
-        ),
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result=result_value,
     )
-    return _recorded(operations, messages)
 
 
 def _record_write(
@@ -263,58 +212,35 @@ def _record_write(
     operation_id = OperationId(
         derive_operation_id(step_id=str(step_id), operation_ordinal=ordinal)
     )
-    request_message_id = f"{step_id}-write-{ordinal}-request"
-    messages = (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
-                request=SyscallRequest(
-                    name="file.write",
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "path": path,
-                        **(
-                            {"before_status": "absent"}
-                            if before_text is None
-                            else {
-                                "before_status": "captured",
-                                "before_text": before_text,
-                            }
-                        ),
-                        "after_status": "captured",
-                        "after_text": after_text,
-                        "after_sha256": _content_hash(after_text),
-                    },
-                ),
-                deadline_at=None,
+    request = SyscallRequest(
+        name="file.write",
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={
+            "path": path,
+            **(
+                {"before_status": "absent"}
+                if before_text is None
+                else {
+                    "before_status": "captured",
+                    "before_text": before_text,
+                }
             ),
-            at,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-write-{ordinal}-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            at,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-write-{ordinal}-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value={"ok": True}),
-            ),
-            at,
-            caused_by=request_message_id,
-        ),
+            "after_status": "captured",
+            "after_text": after_text,
+            "after_sha256": _content_hash(after_text),
+        },
     )
-    return _recorded(operations, messages)
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result={"ok": True},
+        asked_at=at,
+        ended_at=at,
+    )
 
 
 def test_two_same_step_writes_to_one_path_resolve_by_commit_order() -> None:

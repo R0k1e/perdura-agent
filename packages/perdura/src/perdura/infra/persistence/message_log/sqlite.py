@@ -37,7 +37,6 @@ from perdura.abi.notice.message_history import (
     MessageHistoryRecord,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.infra.persistence.instance.store_layout import store_resources_root
 from perdura.infra.persistence.message_log.named_objects import with_named_object
 from perdura.infra.persistence.message_log.store_publication import (
     MessageLogStoreAlreadyExists,
@@ -51,7 +50,6 @@ from perdura.infra.process.exhausted_resource import (
     failure_to_try_again,
     require_free_descriptors,
 )
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.change_views import (
     context_change_slot,
@@ -117,11 +115,7 @@ from perdura.kernel.run.messages import (
     RUN_IDLE,
     STEP_EXIT_RECORDED,
 )
-from perdura.kernel.syscall.messages import (
-    SETTLEMENT_OUTCOME_BY_MESSAGE,
-    SYSCALL_SUCCEEDED,
-    SyscallSucceeded,
-)
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
     CommandId,
@@ -153,7 +147,6 @@ from .operation import (
 )
 from .payload_bytes import encode_payload_bytes
 from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
-from .result_bodies import compacted_result_payload, publish_result_body
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     HIGH_WATER_QUERY,
@@ -243,7 +236,7 @@ class _AttemptOutcome(BaseModel):
 
 _LOGICAL_NAME_ANCHORS = {
     **{name: (STEP_EXIT_RECORDED,) for name in (*EXIT_RECEIPT_FIELDS, RUN_IDLE)},
-    HANDLE_READY: (HANDLE_READY, SYSCALL_SUCCEEDED, *SETTLEMENT_OUTCOME_BY_MESSAGE),
+    HANDLE_READY: (HANDLE_READY, *CALL_END_MESSAGE_NAMES),
     CONTEXT_CHANGED: (
         CONTEXT_CHANGED,
         WORK_CREATED,
@@ -1713,17 +1706,7 @@ class SQLiteMessageLog:
         for batch_index, message in enumerate(messages):
             definition = self._definitions.resolve_current(message.meta.name)
             data = message.data
-            if isinstance(data, SyscallSucceeded) and data.value_ref is not None:
-                # Publish before INSERT. If the process dies before COMMIT,
-                # owner-open reconciliation can reclaim unpinned bytes.
-                publish_result_body(
-                    ContentAddressedResourceStore(
-                        store_resources_root(self._path.parent)
-                    ),
-                    data,
-                )
-                payload_json = compacted_result_payload(data.model_dump(mode="json"))
-            elif isinstance(data, InferencePromptRecorded):
+            if isinstance(data, InferencePromptRecorded):
                 payload_json = store_prompt_sections_on(connection, data)
             else:
                 payload_json = encode_message_payload(message)
@@ -1908,8 +1891,6 @@ class SQLiteMessageLog:
                     prompt_sections=partial(hydrate_prompt_sections_on, connection)
                 ),
             )
-        if row.name == SYSCALL_SUCCEEDED and '"value_ref":' in row.data_json:
-            return await anyio.to_thread.run_sync(decode)
         if row.name not in RUN_CONFIGURATION_MESSAGE_NAMES:
             return decode()
         if configuration_cache is None:

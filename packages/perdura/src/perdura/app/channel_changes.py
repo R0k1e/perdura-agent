@@ -37,9 +37,9 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.syscall.messages import (
+    SYSCALL_SUCCEEDED,
+    SyscallEnded,
     SyscallRequested,
-    SyscallSettledInError,
-    SyscallSucceeded,
 )
 from perdura.primitive.identities import ChannelId, MessageId
 
@@ -87,12 +87,14 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
         return set() if payload.claimed_input is None else {payload.claimed_input}
     if isinstance(payload, InputRouted):
         return {payload.input_message_id}
-    if isinstance(payload, (SyscallRequested, SyscallSucceeded)):
+    if isinstance(payload, SyscallRequested) or (
+        isinstance(payload, SyscallEnded) and fact.meta.name == SYSCALL_SUCCEEDED
+    ):
         return {
             entry.source_message_id
             for entry in rows.where(INPUT, "claimed_by", str(payload.operation_id))
         }
-    if isinstance(payload, SyscallSettledInError):
+    if isinstance(payload, SyscallEnded):
         # A wait that ended without its answer gives back what it took.
         call = rows.get(OPERATION, str(payload.operation_id))
         awaited = None if call is None else awaited_message_id(call)

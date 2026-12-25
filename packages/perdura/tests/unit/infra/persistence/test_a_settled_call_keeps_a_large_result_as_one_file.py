@@ -1,7 +1,8 @@
 """A call that ends with a large result stores the result once, as a file.
 
 The command that settles the call writes its row and appends its fact in one
-commit. Both keep a reference to the file, and both read the whole result back.
+commit. The row refers to the file and reads the whole result back; the fact
+only names the call.
 """
 
 import sqlite3
@@ -19,12 +20,13 @@ from perdura.kernel.syscall.commands import (
     OperationEnd,
     RecordOperation,
 )
+from perdura.kernel.syscall.messages import SyscallEnded
 from perdura.primitive.identities import MessageId, OccurredAt
 
 pytestmark = pytest.mark.anyio
 
 
-async def test_the_row_and_the_fact_of_a_settled_call_refer_to_one_file(
+async def test_the_row_of_a_settled_call_refers_to_one_file(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "domain.db"
@@ -61,8 +63,8 @@ async def test_the_row_and_the_fact_of_a_settled_call_refer_to_one_file(
 
     assert row.result == SyscallResult(value=value)
     assert logged is not None
-    assert logged[2].data.result == SyscallResult(value=value)
-    assert logged[2].data.value_ref == result_value_ref("web.request", value)
+    assert logged[2].data == SyscallEnded(operation_id=call.operation_id)
+    assert row.value_ref == result_value_ref("web.request", value)
 
     (body,) = (item for item in (tmp_path / "resources").rglob("*") if item.is_file())
     whole = body.stat().st_size
@@ -70,8 +72,4 @@ async def test_the_row_and_the_fact_of_a_settled_call_refer_to_one_file(
         (row_size,) = connection.execute(
             "SELECT length(body) FROM object WHERE kind = 'operation'"
         ).fetchone()
-        (fact_size,) = connection.execute(
-            "SELECT length(data_json) FROM message_log WHERE message_id = 'settled'"
-        ).fetchone()
     assert row_size < whole / 8
-    assert fact_size < whole / 8

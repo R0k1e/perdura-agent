@@ -105,12 +105,12 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.syscall.commands import (
     RecordOperation,
-    operation_stages,
 )
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,

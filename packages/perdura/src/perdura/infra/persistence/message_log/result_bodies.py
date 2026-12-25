@@ -1,4 +1,4 @@
-"""Keep a large call result once, as a file its fact and its row refer to."""
+"""Keep a large call result once, as a file its row refers to."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from perdura.abi.json import is_string_object_dict
 from perdura.infra.persistence.instance.store_layout import store_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.operation.result_storage import HistoryBlob, ResultValueRef
-from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.json import canonical_json
 from pydantic import JsonValue, TypeAdapter
 
@@ -17,14 +16,7 @@ _REFERENCE = '"value_ref":'
 _VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 
-def publish_result_body(
-    store: ContentAddressedResourceStore, fact: SyscallSucceeded
-) -> None:
-    if fact.value_ref is not None:
-        store.put(fact.value_ref.checked_body(fact.result.value))
-
-
-def compacted_result_payload(payload: dict[str, object]) -> str:
+def _compacted_result(payload: dict[str, object]) -> str:
     result = payload.get("result")
     if not is_string_object_dict(result) or "value" not in result:
         raise ValueError("Referenced syscall payload has no result value")
@@ -73,7 +65,7 @@ def stored_body(body: str, *, database: Path) -> str:
         ContentAddressedResourceStore(store_resources_root(database.parent)).put(
             reference.checked_body(_VALUE.validate_python(result["value"]))
         )
-    return compacted_result_payload(payload)
+    return _compacted_result(payload)
 
 
 def whole_body(body: str, *, database: Path) -> str:

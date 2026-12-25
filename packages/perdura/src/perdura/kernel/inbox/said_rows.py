@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from perdura.abi.notice.message_name import MessageName
@@ -16,13 +17,24 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import MESSAGE, context_of
+from perdura.kernel.context.rows import MESSAGE, OPERATION, context_of
 from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallEnded
 from perdura.primitive.identities import MessageId
 from pydantic import JsonValue
+
+_SAID_OF_AN_END = (
+    "operation_id",
+    "result",
+    "error",
+    "shell_execution",
+    "value_ref",
+    "sources",
+)
 
 
 class SaidInput(NamedTuple):
@@ -33,10 +45,17 @@ class SaidInput(NamedTuple):
 
 
 def what_input_says(rows: RowReader, entry: InboxEntry) -> SaidInput:
-    """What an input says: a Message of a Channel is read from its row."""
+    """What an input says: what it names is read from its row."""
 
-    if entry.name not in {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}:
+    by_row = _SAID_BY_ITS_ROW.get(entry.name)
+    if by_row is None:
         return SaidInput(entry.name, entry.body)
+    return by_row(rows, entry)
+
+
+def _message(rows: RowReader, entry: InboxEntry) -> SaidInput:
+    """A Message of a Channel, whether it was posted here or received."""
+
     message = input_message(rows, entry)
     # Its id, its time and what it answers are said beside what it holds.
     return SaidInput(
@@ -45,6 +64,33 @@ def what_input_says(rows: RowReader, entry: InboxEntry) -> SaidInput:
             mode="json", exclude={"message_id", "reply_to", "occurred_at"}
         ),
     )
+
+
+def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
+    """How a call ended. An end that a released build recorded says it itself."""
+
+    if entry.schema_version != context_message_version(entry.name):
+        return SaidInput(entry.name, entry.body)
+    ended = SyscallEnded.model_validate(entry.body)
+    operation = rows.get(OPERATION, str(ended.operation_id))
+    if operation is None or operation.outcome is None:
+        raise LookupError(
+            "An input names a call that has not ended here; "
+            f"message_id={entry.message_id!r} operation_id={ended.operation_id!r}"
+        )
+    said = operation.model_dump(mode="json", include=set(_SAID_OF_AN_END))
+    return SaidInput(
+        entry.name,
+        {name: said[name] for name in _SAID_OF_AN_END if said.get(name) is not None},
+    )
+
+
+# How an input that names a row is said. Any other says what its own body holds.
+_SAID_BY_ITS_ROW: Mapping[MessageName, Callable[[RowReader, InboxEntry], SaidInput]] = {
+    MESSAGE_POSTED: _message,
+    CONTEXT_MESSAGE_RECEIVED: _message,
+    **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_end),
+}
 
 
 def inference_reply_input(

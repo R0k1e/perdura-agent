@@ -21,9 +21,9 @@ from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
     RecordSyscallRequest,
-    operation_stages,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import ContextId
 
 

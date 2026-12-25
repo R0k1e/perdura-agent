@@ -25,9 +25,10 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    child tasks, syscalls and output are attributed to it.
 3. Every external operation crosses the typed syscall boundary. The ContextActor
    first commits `syscall.requested`, records execution start, executes once,
-   and settles the operation with one typed outcome. A tool call submits its
-   Operation at once and returns a Handle; `await` on the Handle returns the
-   result or raises the business exception. An operation's own timeout raises
+   and settles the operation with one typed outcome. The Operation row holds the
+   request and the outcome; the facts and the Inbox entry of an end name it. A
+   tool call submits its Operation at once and returns a Handle; `await` on the
+   Handle returns the result or raises the business exception. An operation's own timeout raises
    `TimeoutError` in the awaiting code; an unknown outcome raises
    `OperationOutcomeUnknown`. Context-owned object requirements authorize the
    prepared effects dispatched to Host-owned executors.

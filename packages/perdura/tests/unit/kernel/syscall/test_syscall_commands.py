@@ -18,8 +18,6 @@ from perdura.kernel.syscall.commands import (
     RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    decide_record_request,
-    operation_stages,
 )
 from perdura.kernel.syscall.messages import (
     SYSCALL_CANCELLED,
@@ -29,6 +27,7 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
 )
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -95,11 +94,6 @@ def test_commands_emit_request_then_terminal_with_exact_causality() -> None:
     assert request_message.meta.name == SYSCALL_REQUESTED
     assert success_message.meta.name == SYSCALL_SUCCEEDED
     assert success_message.meta.caused_by == request_message.meta.id
-
-
-def test_request_requires_active_run_step() -> None:
-    with pytest.raises(ValueError, match="active Step, Code, or Event origin"):
-        decide_record_request(_request_command(), origin_is_active=False)
 
 
 def test_request_rejects_empty_run_identity_at_input_boundary() -> None:

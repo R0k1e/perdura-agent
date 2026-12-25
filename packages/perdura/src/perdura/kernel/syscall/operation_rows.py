@@ -67,8 +67,8 @@ from perdura.kernel.syscall.commands import (
     OperationEnd,
     RecordOperation,
     RecordSyscallRequest,
-    operation_stages,
 )
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import CommandName, MessageId
 
 
@@ -97,6 +97,7 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
         held = operation
     if held is None:
         return
+    tx.index_values(held)
     if isinstance(data.end, OperationEnd):
         _write_end(tx, held)
     elif data.queued is not None or data.started is not None:

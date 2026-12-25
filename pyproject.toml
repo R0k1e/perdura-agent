@@ -814,7 +814,6 @@ type = "protected"
 protected_modules = [
     "perdura.kernel.run.projections",
     "perdura.kernel.run.step_storage",
-    "perdura.kernel.execution.step_prompt_record",
 ]
 allowed_importers = [
     "perdura.kernel.legacy",

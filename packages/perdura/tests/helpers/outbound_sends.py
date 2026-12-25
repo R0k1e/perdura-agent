@@ -249,16 +249,7 @@ def _state_requests(
         tx.fact(
             row.request_message_id,
             SYSCALL_REQUESTED,
-            SyscallRequested(
-                operation_id=row.operation_id,
-                context_id=row.context_id,
-                run_id=None,
-                origin=row.origin,
-                request=row.request,
-                deadline_at=None,
-                host_handle_source_operation_id=None,
-                delivery=row.delivery,
-            ),
+            SyscallRequested.of(row),
             at=row.requested_at,
             source=SOURCE,
         )

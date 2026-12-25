@@ -16,6 +16,7 @@ from perdura.kernel.syscall.commands import (
     RecordOperation,
     RecordSyscallRequest,
 )
+from perdura.kernel.syscall.messages import SyscallRequested
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
@@ -45,7 +46,7 @@ async def _calling(context: LivedContext) -> NativeOperationRecord:
     return await context.calls(await context.runs("code"), "mcp.call", {})
 
 
-async def test_host_handle_source_survives_native_command_message_and_record(
+async def test_host_handle_source_survives_native_command_and_record(
     tmp_path: Path,
 ) -> None:
     context = await open_lived_context(tmp_path / "domain.db")
@@ -62,15 +63,13 @@ async def test_host_handle_source_survives_native_command_message_and_record(
         ),
     )
 
-    fact = await context.message(MessageId("produced-handle:requested"))
-    assert getattr(fact.data, "host_handle_source_operation_id", None) == (
-        source.operation_id
-    )
     assert (
         await context.call(source.operation_id)
     ).host_handle_source_operation_id is (None)
     target = await context.call(request.operation_id)
     assert target.host_handle_source_operation_id == source.operation_id
+    fact = await context.message(MessageId("produced-handle:requested"))
+    assert fact.data == SyscallRequested.of(target)
     assert "host_handle_source_operation_id" not in target.public_record().model_dump()
     await context.close()
 

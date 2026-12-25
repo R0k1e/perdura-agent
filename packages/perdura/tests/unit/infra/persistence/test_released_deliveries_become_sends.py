@@ -46,7 +46,7 @@ from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.outbound_rows import delivered_message, latest_activation
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.syscall.messages import SyscallSettledInError
+from perdura.kernel.syscall.messages import SyscallEnded
 from perdura.primitive.identities import ChannelId, EndpointId, LogPosition
 from pydantic import JsonValue
 
@@ -406,7 +406,7 @@ def test_the_sender_has_one_unread_notice_for_each_unknown_end(
     appended = {
         str(message_id): (
             int(seq),
-            SyscallSettledInError.model_validate_json(decode_payload_bytes(payload)),
+            SyscallEnded.model_validate_json(decode_payload_bytes(payload)),
         )
         for seq, message_id, payload in released.execute(
             "SELECT seq, message_id, data_json FROM message_log WHERE seq > ?",
@@ -443,7 +443,7 @@ def test_a_stored_notice_names_the_end_of_its_send(
         if row.message_id == "abandoned-y-refused"
     ]
     assert notice.frame.meta.name == "syscall.failed"
-    ended = SyscallSettledInError.model_validate(notice.frame.payload)
+    ended = SyscallEnded.model_validate(notice.frame.payload)
     assert ended.operation_id == "y-refused"
 
 

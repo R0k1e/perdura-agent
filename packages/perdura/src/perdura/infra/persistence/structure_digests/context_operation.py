@@ -22,16 +22,16 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="36eb4de3e7b1c631c2a60f66f693603386a405dced732b63776fccf4e2c729ee"
     ),
     MessageName("syscall.cancelled"): PersistedStructure(
-        digest="647928bbcecffce702ebc63fced6b89cfddcc8fcee6f011c61d820288f14d9f2"
+        digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"
     ),
     MessageName("syscall.execution_started"): PersistedStructure(
         digest="6facc200b017c5b63cc5c8c62fefc026f38869f1bd4129deac15dfd18759ba53"
     ),
     MessageName("syscall.failed"): PersistedStructure(
-        digest="647928bbcecffce702ebc63fced6b89cfddcc8fcee6f011c61d820288f14d9f2"
+        digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"
     ),
     MessageName("syscall.outcome_unknown"): PersistedStructure(
-        digest="647928bbcecffce702ebc63fced6b89cfddcc8fcee6f011c61d820288f14d9f2"
+        digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"
     ),
     MessageName("syscall.postponed"): PersistedStructure(
         digest="99e43a295ab740c84190e5a54003e93bb03ff53bf9a8f8fdd002a41341a90098"
@@ -40,12 +40,12 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="9f7e503062556534f2b8b542ed3cee41d530aeb6b78ac89cfbc72ec8f9ffe00f"
     ),
     MessageName("syscall.requested"): PersistedStructure(
-        digest="cf4dae11e597a1bf78779b70d2f5ee017dc155c613ae5768a35640ed78ddb09d"
+        digest="bb89c957fd6ddd95a391f0298990a9553106062fbb8ee5784d96723c8722068e"
     ),
     MessageName("syscall.succeeded"): PersistedStructure(
-        digest="20aad0e1a9814b03c9b50cdc941d81e2bf175da9a46d03780d1721036a202d6b"
+        digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"
     ),
     MessageName("syscall.timed_out"): PersistedStructure(
-        digest="647928bbcecffce702ebc63fced6b89cfddcc8fcee6f011c61d820288f14d9f2"
+        digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"
     ),
 }

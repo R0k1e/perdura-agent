@@ -10,10 +10,20 @@ from perdura.abi.notice.message_history import MessageHistoryRecord, NamedObject
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import DELEGATION, MESSAGE, WORK_ITEM, WORK_TERMINAL
+from perdura.kernel.context.rows import (
+    DELEGATION,
+    MESSAGE,
+    OPERATION,
+    WORK_ITEM,
+    WORK_TERMINAL,
+)
 from perdura.kernel.context.work.messages import WORK_COMPLETED, WORK_CREATED
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader, StoredKind
+from perdura.kernel.syscall.messages import (
+    CALL_END_MESSAGE_NAMES,
+    SYSCALL_REQUESTED,
+)
 from pydantic import BaseModel
 
 
@@ -51,6 +61,10 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
         WORK_CREATED: _Names(WORK_ITEM, _created_item, since=2),
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
         WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
+        **dict.fromkeys(
+            (SYSCALL_REQUESTED, *CALL_END_MESSAGE_NAMES),
+            _Names(OPERATION, _field("operation_id"), since=2),
+        ),
     }
 )
 

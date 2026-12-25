@@ -3,7 +3,7 @@
 Schema version 1 of most of these Messages could state mechanisms that no longer
 exist: a WorkItem wait, a timed suspend, an event subscription's `msg`,
 `spawn` or `code` action, and the notice a spawned command left. Version 1 of a
-posted or received Message repeated what its row holds. Version 2 is the current
+posted or received Message, and of a call, repeated what its row holds. Version 2 is the current
 shape, and each chain reads version 1 as version 2. The stored
 bytes never change, so raw history still shows what was recorded.
 
@@ -204,6 +204,25 @@ def _named_channel(payload: JsonObject) -> JsonObject:
     return {**payload, "channel_id": channel.get("channel_id")}
 
 
+def _named_call(payload: JsonObject) -> JsonObject:
+    request = payload.get("request")
+    if not isinstance(request, dict):
+        raise ValueError("A recorded call states its request")
+    return {**payload, "name": request.get("name")}
+
+
+def _told_handle(payload: JsonObject) -> JsonObject:
+    """A ready Handle says what went wrong, which only the end's error said."""
+
+    ready, error = payload.get("handle_ready"), payload.get("error")
+    if not isinstance(ready, dict) or not isinstance(error, dict):
+        return payload
+    return {
+        **payload,
+        "handle_ready": {**ready, "error_summary": error.get("agent_sentence")},
+    }
+
+
 def _chain(
     name: str,
     *removes: JsonFieldPath,
@@ -243,7 +262,20 @@ _CHANGE_LINE_FIELDS: tuple[JsonFieldPath, ...] = tuple(
     for field in _RETIRED_LINE_FIELDS
 )
 _RUN_WAIT_TIMEOUT: JsonFieldPath = ("run", "wait_reason", "timeout_seconds")
-_SPAWN_NOTICE: JsonFieldPath = ("spawn_notice",)
+# What the row of a call holds; version 1 of its facts repeated it.
+_FIELDS_OF_A_REQUEST = (
+    "context_id",
+    "run_id",
+    "request",
+    "deadline_at",
+    "host_handle_source_operation_id",
+    "host_admission",
+    "host_source_operation_id",
+    "prompt",
+    "definition",
+)
+_FIELDS_OF_AN_END = ("result", "error", "shell_execution", "value_ref", "spawn_notice")
+_CALL_ENDS = ("cancelled", "failed", "outcome_unknown", "succeeded", "timed_out")
 
 CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingProxyType(
     dict(
@@ -282,11 +314,20 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 migrate=_step_exit,
             ),
             _chain("step.report", migrate=_step_report),
-            _chain("syscall.cancelled", _SPAWN_NOTICE),
-            _chain("syscall.failed", _SPAWN_NOTICE),
-            _chain("syscall.outcome_unknown", _SPAWN_NOTICE),
-            _chain("syscall.succeeded", _SPAWN_NOTICE),
-            _chain("syscall.timed_out", _SPAWN_NOTICE),
+            _chain(
+                "syscall.requested",
+                *((field,) for field in _FIELDS_OF_A_REQUEST),
+                introduces=(("name",),),
+                migrate=_named_call,
+            ),
+            *(
+                _chain(
+                    f"syscall.{end}",
+                    *((field,) for field in _FIELDS_OF_AN_END),
+                    migrate=_told_handle,
+                )
+                for end in _CALL_ENDS
+            ),
             _chain("work.completed", *_CHANGE_LINE_FIELDS),
             _chain("work.created", *_CHANGE_LINE_FIELDS),
             _chain("work.started", *_CHANGE_LINE_FIELDS),

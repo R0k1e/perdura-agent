@@ -19,7 +19,7 @@ from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.run.commands import RunTransitionKind
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
-from perdura.kernel.syscall.messages import SyscallSettledInError, SyscallSucceeded
+from perdura.kernel.syscall.messages import SyscallEnded
 
 STEP_EXIT_CONTINUED = parse_message_name("step.exit_recorded.continued")
 
@@ -32,10 +32,7 @@ def projected_change_names(message: Message) -> tuple[MessageName, ...]:
             for name, field in EXIT_RECEIPT_FIELDS.items()
             if getattr(payload, field) is not None
         )
-    if (
-        isinstance(payload, SyscallSucceeded | SyscallSettledInError)
-        and payload.handle_ready is not None
-    ):
+    if isinstance(payload, SyscallEnded) and payload.handle_ready is not None:
         return (HANDLE_READY,)
     if context_change_views(message):
         return (CONTEXT_CHANGED,)
