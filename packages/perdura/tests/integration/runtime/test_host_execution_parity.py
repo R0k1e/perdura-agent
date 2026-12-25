@@ -71,7 +71,6 @@ def _python_environment(
         runtime_identity=derive_run_runtime_identity(
             ContextId("context-host-execution-parity"), RunId("run-a"), 1
         ),
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=_captured_layers(shared, workdir),
         workdir=workdir,
