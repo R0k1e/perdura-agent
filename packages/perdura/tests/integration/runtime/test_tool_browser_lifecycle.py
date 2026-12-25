@@ -961,7 +961,8 @@ async def _delivered_waits_facet(
             "outcome": None if operation.outcome is None else operation.outcome.value,
             "deadline": None
             if operation.deadline_at is None
-            else float(operation.deadline_at) - float(operation.requested_at),
+            # The limit counts from the start, a moment after the request.
+            else round(float(operation.deadline_at) - float(operation.requested_at)),
         }
     return {
         "report": report,
@@ -1378,7 +1379,7 @@ _LATE_BUTTON_MS = IN_STEP_BOUND_MS + 2000
 # gets the in-call ceiling.
 _NATIVE_DEFAULT_WAIT_SECONDS = IN_STEP_BOUND_MS / 1000
 
-_TIMEOUT_MESSAGE = re.compile(r"Timeout (\d+)ms exceeded")
+_WAIT_TIMEOUT = re.compile(r"timed out after ([\d.]+) seconds")
 
 
 @local_launch_effect(
@@ -1609,11 +1610,11 @@ async def _observed_browser_step_budget(
 
 
 def _timeout_named(message: object) -> float:
-    """The seconds Playwright was given, read from its millisecond message."""
+    """The limit of a browser wait, read from the sentence of its end."""
     assert isinstance(message, str), message
-    found = _TIMEOUT_MESSAGE.search(message)
+    found = _WAIT_TIMEOUT.search(message)
     assert found is not None, message
-    return int(found.group(1)) / 1000
+    return float(found.group(1))
 
 
 @pytest.mark.xdist_group("browser-step-budget")
@@ -2843,7 +2844,8 @@ report = {"title": page_title, "value": condition_value["value"]}
                             (pending,) = (
                                 item
                                 for item in parked.operations
-                                if str(item.operation_id).startswith("handle:browser:")
+                                if item.returned_handle
+                                and str(item.request.name).startswith("browser.")
                             )
                             assert pending.phase is not OperationPhase.SETTLED
                     completed = await wait_for_context_state(
@@ -2864,7 +2866,8 @@ report = {"title": page_title, "value": condition_value["value"]}
                     (settled_wait,) = (
                         item
                         for item in completed.operations
-                        if str(item.operation_id).startswith("handle:browser:")
+                        if item.returned_handle
+                        and str(item.request.name).startswith("browser.")
                     )
                     assert settled_wait.outcome is OperationOutcome.SUCCEEDED
                     assert await read_written_json_object(
@@ -3222,19 +3225,21 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     raise AssertionError(fact.error)
                             parents = tuple(
                                 item
-                                for item in current.operations
+                                for item in (
+                                    current.recent_operations
+                                    if native_child
+                                    else current.operations
+                                )
                                 if str(item.request.name)
                                 == (
                                     "browser.page.wait_for_function"
                                     if native_child
                                     else "browser.page.evaluate"
                                 )
-                                and item.host_handle_source_operation_id is None
                                 and (native_child or expression_of(item) == scheduled)
                             )
-                            if (
-                                len(parents) != 1
-                                or parents[0].outcome is not OperationOutcome.SUCCEEDED
+                            if len(parents) != 1 or parents[0].outcome is not (
+                                None if native_child else OperationOutcome.SUCCEEDED
                             ):
                                 return False
                             parent = parents[0]
@@ -3246,9 +3251,10 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                 for item in current.code_run_ends
                             )
                             if not native_child:
-                                return current.code_runs.running_claim(
-                                    claim_id
-                                ) is not None and any(
+                                return any(
+                                    claim.claim_id == claim_id
+                                    for claim in current.running_code
+                                ) and any(
                                     item.phase is OperationPhase.EXECUTING
                                     and str(item.request.name)
                                     == "browser.page.evaluate"
@@ -3260,11 +3266,10 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     != parent.request.arguments.get("browser_id")
                                     for item in current.operations
                                 )
-                            return code_settled and any(
-                                item.phase is OperationPhase.EXECUTING
-                                and item.host_handle_source_operation_id
-                                == parent.operation_id
-                                for item in current.operations
+                            return (
+                                code_settled
+                                and parent.returned_handle
+                                and parent.phase is OperationPhase.EXECUTING
                             )
 
                         ready = await wait_for_context_state(
@@ -3326,7 +3331,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     tmp_path,
                                     ContextId(context.context_id),
                                     lambda current: any(
-                                        item.host_handle_source_operation_id is not None
+                                        item.returned_handle
                                         and item.outcome is OperationOutcome.SUCCEEDED
                                         and str(item.request.name)
                                         == "browser.page.wait_for_function"

@@ -21,6 +21,7 @@ from perdura.abi.execution.handle_work import (
     PreparedHandleWork,
 )
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -50,6 +51,7 @@ from perdura.primitive.identities import (
     StepId,
 )
 
+from helpers.native_work import with_code
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -219,6 +221,8 @@ class NativeHandleWorkHost(HandleWorkHost):
     def __init__(self, boundary: "NativeRunOperationBoundary") -> None:
         super().__init__()
         self._boundary = boundary
+        if not boundary.state.code_runs.running:
+            boundary.state = with_code(boundary.state)
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         state, call = self._boundary.resident_state(context_id), unrecorded_call()
@@ -240,7 +244,7 @@ class NativeHandleWorkHost(HandleWorkHost):
         return self._boundary.state.operations.operations
 
     def _row(self, record: OperationRecord) -> EffectRow:
-        template = self._boundary.template
+        running = self._boundary.state.code_runs.running
         return EffectRow(
             self,
             record.context_id,
@@ -249,8 +253,8 @@ class NativeHandleWorkHost(HandleWorkHost):
                 host_handle_source_operation_id=None,
                 operation_id=record.operation_id,
                 context_id=record.context_id,
-                run_id=template.run_id,
-                origin=StepOperationOrigin(step_id=template.step_id),
+                run_id=None,
+                origin=CodeRunOperationOrigin(claim_message_id=running[-1].claim_id),
                 request=record.request,
                 message_id=record.request_message_id,
                 occurred_at=record.requested_at,
