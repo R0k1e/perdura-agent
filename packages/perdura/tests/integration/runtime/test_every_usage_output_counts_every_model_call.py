@@ -6,18 +6,32 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
-from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import CutAfterUsageTurn, ProviderRefusal
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    personal_context_id,
+)
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import (
+    CutAfterUsageTurn,
+    ProviderRefusal,
+    QueuedInferenceServer,
+    ScriptedModel,
+    code_tool_turn,
+    write_scripted_models,
+)
 from helpers.usage_outputs import (
     Output,
+    PricedModel,
     cli_usage_outputs,
     host_usage_outputs,
     priced_inference,
 )
 from perdura.abi.observability import (
+    ContextObservabilityView,
     FailedCallReason,
     FailedModelCallsView,
+    InferenceObservabilityView,
     InstanceUsageReportView,
     MeasuredCostView,
     UsageTotalsView,
@@ -278,3 +292,130 @@ async def test_an_hour_written_before_failed_calls_were_counted_stays_readable(
     assert before.usage.failed_calls is None
     assert before.usage.cost_basis is CostBasis.PRICE_TABLE
     assert after.usage.failed_calls == FailedModelCallsView()
+
+
+_TWO_ITEMS = """
+first = await work.create("Write the report")
+second = await work.create("Write the index")
+await first.complete(result="Report done.")
+await second.complete(result="Index done.")
+""".strip()
+
+
+async def test_priced_and_unpriced_contexts_agree_across_every_usage_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One mixed history agrees across Context, Inference, receipt, observability, Instance and CLI."""
+    root = tmp_path / "instance"
+    root.mkdir()
+    script = (
+        "Ready.",
+        CutAfterUsageTurn(input_tokens=100, output_tokens=7),
+        code_tool_turn("Writing both.", _TWO_ITEMS),
+        "Both are written.",
+        503,
+        ProviderRefusal(status=400, body={"error": {"message": "refused"}}),
+    )
+    with QueuedInferenceServer(script) as inference:
+        await write_scripted_models(
+            root,
+            inference.port,
+            (PricedModel(), ScriptedModel(model_id="unpriced-model")),
+        )
+        async with open_lane_host(root) as host:
+            priced = await permitted_workspace_context(host)
+            created = await host.http.post(
+                "/api/v1/contexts",
+                json={
+                    "instructions": "Wait for a message.",
+                    "spec": {"model_id": "unpriced-model", "mcp_servers": []},
+                },
+                headers=headers("unpriced-ws", "unpriced-ws"),
+            )
+            assert created.status_code == 200, created.text
+            unpriced = str(created.json()["context_id"])
+            await converse(host, unpriced, "Acknowledge")
+            worked = await converse(host, priced, "Write the report and its index")
+            refused = await converse(host, priced, "Say it once more")
+            outputs = await host_usage_outputs(host, priced, worked)
+            refused_obs = await host.http.get(
+                f"/ui-api/v1/contexts/{priced}/inferences/{refused}/observability"
+            )
+            assert refused_obs.status_code == 200, refused_obs.text
+            unpriced_obs = await host.http.get(
+                f"/ui-api/v1/contexts/{unpriced}/observability"
+            )
+            assert unpriced_obs.status_code == 200, unpriced_obs.text
+            unpriced_summary = await host.http.get(
+                f"/ui-api/v1/contexts/{unpriced}/summary"
+            )
+            assert unpriced_summary.status_code == 200, unpriced_summary.text
+            whole_diag = await host.http.get("/ui-api/v1/diagnostics/usage")
+            assert whole_diag.status_code == 200, whole_diag.text
+        offline = await cli_usage_outputs(root, priced, capsys)
+        assert len(inference.received_payloads) == len(script)
+
+    # Priced workspace: 3 measured calls (100+10+10 in, 7+5+5 out -> 0.154),
+    # 2 unmeasured failed calls (503 + 400). Two WorkItems from one CodeRun count once.
+    context_obs = ContextObservabilityView.model_validate(outputs["observability"])
+    worked_obs = InferenceObservabilityView.model_validate(
+        outputs["inference_observability"]
+    )
+    refused_view = InferenceObservabilityView.model_validate(refused_obs.json())
+    worked_diag = UsageView.model_validate(outputs["inference_diagnostics"]).summary
+    assert worked_obs.summary is not None
+    assert refused_view.summary is not None
+    assert worked_obs.summary.usage.total_cost == pytest.approx(0.154)
+    assert worked_obs.summary.usage.cost_basis is CostBasis.ESTIMATED
+    assert worked_obs.summary.usage.total_cost == pytest.approx(worked_diag.total_cost)
+    assert refused_view.summary.usage.model_call_count == 2
+    assert refused_view.summary.usage.unmeasured_call_count == 2
+    assert refused_view.summary.usage.cost_basis is CostBasis.NONE
+    assert refused_view.summary.usage.measured_cost == MeasuredCostView(
+        includes_subscription=False
+    )
+    assert context_obs.usage.model_call_count == 5
+    assert context_obs.usage.input_tokens == 120
+    assert context_obs.usage.output_tokens == 17
+    assert context_obs.usage.cost_basis is CostBasis.NONE
+    assert context_obs.usage.measured_cost.total_cost == pytest.approx(0.154)
+    assert context_obs.usage.measured_cost.cost_basis is CostBasis.ESTIMATED
+    assert context_obs.usage.measured_cost.includes_subscription is False
+
+    # Unpriced workspace: cost stays unknown (never zero as a priced cost).
+    unpriced_view = ContextObservabilityView.model_validate(unpriced_obs.json())
+    unpriced_receipt = _Receipt.model_validate(unpriced_summary.json())
+    assert unpriced_view.usage.cost_basis is CostBasis.NONE
+    assert unpriced_view.usage.measured_cost == MeasuredCostView(
+        includes_subscription=False
+    )
+    assert unpriced_receipt.cost is None
+    assert unpriced_receipt.measured_cost == MeasuredCostView(
+        includes_subscription=False
+    )
+
+    # Whole Instance combines priced + unpriced from one sum: unknown cost states
+    # includes_subscription=False, matching diagnostics/usage and offline CLI.
+    whole_summary = UsageView.model_validate(whole_diag.json()).summary
+    assert whole_summary.model_call_count == 6
+    assert whole_summary.total_input_tokens == 130
+    assert whole_summary.total_output_tokens == 22
+    assert whole_summary.cost_basis is CostBasis.NONE
+    assert whole_summary.measured_cost == MeasuredCostView(includes_subscription=False)
+    for name in ("instance", "cli_instance"):
+        report = InstanceUsageReportView.model_validate(
+            outputs[name] if name == "instance" else offline[name]
+        )
+        assert report.total.model_call_count == 6, name
+        assert report.total.input_tokens == 130, name
+        assert report.total.output_tokens == 22, name
+        assert report.total.total_cost is None, name
+        assert report.total.cost_basis is CostBasis.NONE, name
+        assert report.total.measured_cost == MeasuredCostView(
+            includes_subscription=False
+        ), name
+        rows = {str(row.context_id): row.usage for row in report.workspaces}
+        assert rows[priced].measured_cost == context_obs.usage.measured_cost, name
+        assert rows[unpriced].measured_cost == MeasuredCostView(
+            includes_subscription=False
+        ), name

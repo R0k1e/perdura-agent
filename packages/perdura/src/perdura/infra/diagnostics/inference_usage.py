@@ -10,14 +10,17 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from functools import partial
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 from perdura.abi.observability import (
+    FailedModelCallsView,
+    MeasuredCostView,
     UsageHistoryBucketView,
     UsageModelRowView,
     UsageSummaryView,
     UsageView,
 )
+from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.request_rows import recorded_requests
@@ -82,12 +85,18 @@ async def build_usage_view(
             bucket = history.get(int(request.completed_at // _HISTORY_BUCKET_SECONDS))
             if bucket is not None:
                 bucket.add_calls(request.calls)
+    spend = total.spend(prices)
     rows = [
-        _model_row(provider, model_name, tally.spend(prices))
+        UsageModelRowView(
+            provider=provider, model_name=model_name, **_stated(tally.spend(prices))
+        )
         for (provider, model_name), tally in by_model.items()
     ]
     return UsageView(
-        summary=_summary(total.spend(prices)),
+        summary=UsageSummaryView(
+            **_stated(spend),
+            total_uncached_input_tokens=spend.usage.uncached_input_tokens or 0,
+        ),
         history=tuple(
             _history_bucket(index * _HISTORY_BUCKET_SECONDS, tally.spend())
             for index, tally in history.items()
@@ -102,26 +111,41 @@ async def build_usage_view(
     )
 
 
+class _StatedSpend(TypedDict):
+    model_call_count: int
+    unmeasured_call_count: int
+    failed_calls: FailedModelCallsView
+    cache_hit_count: int
+    total_input_tokens: int
+    total_cached_input_tokens: int
+    total_cache_write_input_tokens: int
+    total_output_tokens: int
+    cache_hit_rate: float
+    total_cost: float
+    cost_basis: CostBasis
+    includes_subscription: bool
+    measured_cost: MeasuredCostView
+
+
 # A display aggregate: a count no provider reported reads as 0 here, while the
 # recorded usage keeps the honest None.
-def _summary(spend: JobSpend) -> UsageSummaryView:
+def _stated(spend: JobSpend) -> _StatedSpend:
     usage = spend.usage
-    return UsageSummaryView(
-        model_call_count=spend.model_calls,
-        unmeasured_call_count=spend.unmeasured_calls,
-        failed_calls=spend.failed,
-        cache_hit_count=spend.cache_hits,
-        total_input_tokens=usage.input_tokens or 0,
-        total_cached_input_tokens=usage.cached_input_tokens or 0,
-        total_cache_write_input_tokens=usage.cache_write_input_tokens or 0,
-        total_uncached_input_tokens=usage.uncached_input_tokens or 0,
-        total_output_tokens=usage.output_tokens or 0,
-        cache_hit_rate=usage.cache_hit_rate or 0.0,
-        total_cost=spend.total_cost or 0.0,
-        cost_basis=spend.cost_basis,
-        includes_subscription=spend.includes_subscription,
-        measured_cost=spend.measured_cost,
-    )
+    return {
+        "model_call_count": spend.model_calls,
+        "unmeasured_call_count": spend.unmeasured_calls,
+        "failed_calls": spend.failed,
+        "cache_hit_count": spend.cache_hits,
+        "total_input_tokens": usage.input_tokens or 0,
+        "total_cached_input_tokens": usage.cached_input_tokens or 0,
+        "total_cache_write_input_tokens": usage.cache_write_input_tokens or 0,
+        "total_output_tokens": usage.output_tokens or 0,
+        "cache_hit_rate": usage.cache_hit_rate or 0.0,
+        "total_cost": spend.total_cost or 0.0,
+        "cost_basis": spend.cost_basis,
+        "includes_subscription": spend.includes_subscription,
+        "measured_cost": spend.measured_cost,
+    }
 
 
 def _history_bucket(start: int, spend: JobSpend) -> UsageHistoryBucketView:
@@ -137,26 +161,6 @@ def _history_bucket(start: int, spend: JobSpend) -> UsageHistoryBucketView:
         uncached_input_tokens=usage.uncached_input_tokens or 0,
         output_tokens=usage.output_tokens or 0,
         cache_hit_rate=usage.cache_hit_rate or 0.0,
-    )
-
-
-def _model_row(provider: str, model_name: str, spend: JobSpend) -> UsageModelRowView:
-    usage = spend.usage
-    return UsageModelRowView(
-        provider=provider,
-        model_name=model_name,
-        model_call_count=spend.model_calls,
-        unmeasured_call_count=spend.unmeasured_calls,
-        failed_calls=spend.failed,
-        cache_hit_count=spend.cache_hits,
-        total_input_tokens=usage.input_tokens or 0,
-        total_cached_input_tokens=usage.cached_input_tokens or 0,
-        total_cache_write_input_tokens=usage.cache_write_input_tokens or 0,
-        cache_hit_rate=usage.cache_hit_rate or 0.0,
-        total_cost=spend.total_cost or 0.0,
-        cost_basis=spend.cost_basis,
-        includes_subscription=spend.includes_subscription,
-        measured_cost=spend.measured_cost,
     )
 
 

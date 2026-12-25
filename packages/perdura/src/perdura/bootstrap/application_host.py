@@ -1521,9 +1521,7 @@ async def _build_application_services(
     )
     observability_query_provider = ObservabilityQueryProvider(observability_reads)
     instance_reports = InstanceReports(
-        usage=lambda context_id: observability_reads.usage(
-            context_id=context_id, inference_id=None
-        ),
+        reads=observability_reads,
         directory=lambda: lifecycle.state.contexts,
         buckets=observation.usage_buckets,
         samples=observation.resource_samples,

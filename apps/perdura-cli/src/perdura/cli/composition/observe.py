@@ -10,7 +10,6 @@ from pathlib import Path
 import httpx
 from anyio import to_thread
 from perdura.abi.json import JsonValue
-from perdura.abi.observability import UsageView
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.cli.composition.state_snapshot import read_committed_instance_state
@@ -73,9 +72,6 @@ async def open_recorded_diagnostics(
     )
     provider = ObservabilityQueryProvider(reads)
 
-    async def recorded_usage(context_id: ContextId) -> UsageView:
-        return await reads.usage(context_id=context_id, inference_id=None)
-
     async def recorded_buckets() -> Mapping[BucketKey, UsageBucket]:
         return await to_thread.run_sync(
             read_usage_buckets, resolve_usage_file_path(store_root)
@@ -90,7 +86,7 @@ async def open_recorded_diagnostics(
         DiagnosticsQueries(
             provider,
             instance_reports=InstanceReports(
-                usage=recorded_usage,
+                reads=reads,
                 directory=lambda: instance.contexts,
                 buckets=recorded_buckets,
                 samples=recorded_samples,

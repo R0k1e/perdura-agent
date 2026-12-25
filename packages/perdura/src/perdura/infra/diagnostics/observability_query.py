@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, TypedDict
 
 from anyio import to_thread
 from perdura.abi.execution.syscall import OperationOutcome
@@ -34,7 +34,6 @@ from perdura.abi.observability import (
     SpanRecord,
     StoreBytesView,
     TraceSummary,
-    UsageSummaryView,
     UsageTotalsView,
     UsageView,
     WorkspaceUsageView,
@@ -78,6 +77,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
     JobSpend,
+    ModelCall,
     ModelPrices,
     UsageTally,
     spend_of,
@@ -164,12 +164,12 @@ class InstanceReports:
     def __init__(
         self,
         *,
-        usage: Callable[[ContextId], Awaitable[UsageView]],
+        reads: ObservabilityReadPort,
         directory: Callable[[], ContextDirectory],
         buckets: Callable[[], Awaitable[Mapping[_UsageKey, UsageBucket]]],
         samples: Callable[[], Awaitable[tuple[ResourceSample, ...]]],
     ) -> None:
-        self._usage = usage
+        self._reads = reads
         self._directory = directory
         self._buckets = buckets
         self._samples = samples
@@ -184,27 +184,43 @@ class InstanceReports:
         }
         if context_id is not None and context_id not in intents:
             raise ValueError(f"Unknown Context: {context_id}")
-        usage: dict[ContextId, InstanceUsageTotalsView] = {}
         unavailable: list[ContextId] = []
-        hours: dict[int, list[UsageBucket]] = defaultdict(list)
+        hours: defaultdict[int, list[UsageBucket]] = defaultdict(list)
         if since is None:
+            calls: dict[ContextId, list[ModelCall]] = {}
             for item in intents if context_id is None else (context_id,):
                 try:
-                    view = await self._usage(item)
+                    requests = await self._reads.read(item, recorded_requests)
                 except ContextRuntimeUnavailableError:
                     unavailable.append(item)
                     continue
-                usage[item] = _summary_totals(view.summary)
+                calls[item] = [call for request in requests for call in request.calls]
+            prices = await self._reads.model_prices()
+
+            def stated(owners: Iterable[ContextId]) -> InstanceUsageTotalsView:
+                held = (call for owner in owners for call in calls[owner])
+                spend = spend_of(held, prices)
+                return InstanceUsageTotalsView(
+                    **_spent(spend), total_cost=spend.total_cost
+                )
+
+            counted = tuple(calls)
         else:
             start = hour_of(since)
-            kept: dict[ContextId, list[UsageBucket]] = defaultdict(list)
+            kept: defaultdict[ContextId, list[UsageBucket]] = defaultdict(list)
             for (owner, hour), bucket in (await self._buckets()).items():
                 if hour >= start and (context_id is None or owner == context_id):
                     kept[owner].append(bucket)
                     hours[hour].append(bucket)
-            usage = {owner: _bucket_totals(items) for owner, items in kept.items()}
-        grouped: dict[ContextId, list[ContextId]] = defaultdict(list)
-        for item in usage:
+
+            def stated(owners: Iterable[ContextId]) -> InstanceUsageTotalsView:
+                return _bucket_totals(
+                    [bucket for owner in owners for bucket in kept[owner]]
+                )
+
+            counted = tuple(kept)
+        grouped: defaultdict[ContextId, list[ContextId]] = defaultdict(list)
+        for item in counted:
             # A Context deleted since its hours were written has no entry left.
             owner = _workspace_or_root(item, intents) if item in intents else item
             grouped[owner].append(item)
@@ -213,13 +229,13 @@ class InstanceReports:
                 context_id=owner,
                 title=intents[owner].title if owner in intents else None,
                 context_count=len(members),
-                usage=_sum_totals(tuple(usage[member] for member in members)),
+                usage=stated(members),
             )
             for owner, members in sorted(grouped.items())
         )
         return InstanceUsageReportView(
             since=None if since is None else _iso(hour_of(since)),
-            total=_sum_totals(tuple(row.usage for row in rows)),
+            total=stated(counted),
             workspaces=rows,
             hours=tuple(
                 InstanceUsageHourView(
@@ -304,20 +320,33 @@ def _workspace_or_root(
     return chain[-1] if owner is None else owner
 
 
-def _summary_totals(summary: UsageSummaryView) -> InstanceUsageTotalsView:
-    priced = summary.cost_basis is not CostBasis.NONE
-    return InstanceUsageTotalsView(
-        model_call_count=summary.model_call_count,
-        unmeasured_call_count=summary.unmeasured_call_count,
-        failed_calls=summary.failed_calls,
-        input_tokens=summary.total_input_tokens,
-        cached_input_tokens=summary.total_cached_input_tokens,
-        cache_write_input_tokens=summary.total_cache_write_input_tokens,
-        output_tokens=summary.total_output_tokens,
-        total_cost=summary.total_cost if priced else None,
-        cost_basis=summary.cost_basis,
-        measured_cost=summary.measured_cost,
-    )
+class _Spent(TypedDict):
+    """What the views of an Instance, a Context and an Inference all state."""
+
+    model_call_count: int
+    unmeasured_call_count: int
+    failed_calls: FailedModelCallsView
+    input_tokens: int
+    cached_input_tokens: int
+    cache_write_input_tokens: int
+    output_tokens: int
+    cost_basis: CostBasis
+    measured_cost: MeasuredCostView
+
+
+def _spent(spend: JobSpend) -> _Spent:
+    usage = spend.usage
+    return {
+        "model_call_count": spend.model_calls,
+        "unmeasured_call_count": spend.unmeasured_calls,
+        "failed_calls": spend.failed,
+        "input_tokens": usage.input_tokens or 0,
+        "cached_input_tokens": usage.cached_input_tokens or 0,
+        "cache_write_input_tokens": usage.cache_write_input_tokens or 0,
+        "output_tokens": usage.output_tokens or 0,
+        "cost_basis": spend.cost_basis,
+        "measured_cost": spend.measured_cost,
+    }
 
 
 def _basis(priced: bool, estimated: bool) -> CostBasis:
@@ -376,32 +405,6 @@ def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
             bucket.measured_cost
             for bucket in buckets
             if bucket.model_calls > (bucket.unmeasured_calls or 0)
-        ),
-    )
-
-
-def _sum_totals(
-    totals: tuple[InstanceUsageTotalsView, ...],
-) -> InstanceUsageTotalsView:
-    """Sum usage; the cost is known only when every part that made calls has one."""
-    called = tuple(item for item in totals if item.model_call_count)
-    priced = bool(called) and all(item.total_cost is not None for item in called)
-    return InstanceUsageTotalsView(
-        model_call_count=sum(item.model_call_count for item in totals),
-        unmeasured_call_count=_sum_known(item.unmeasured_call_count for item in totals),
-        failed_calls=_sum_failed_known(item.failed_calls for item in totals),
-        input_tokens=sum(item.input_tokens for item in totals),
-        cached_input_tokens=sum(item.cached_input_tokens for item in totals),
-        cache_write_input_tokens=sum(item.cache_write_input_tokens for item in totals),
-        output_tokens=sum(item.output_tokens for item in totals),
-        total_cost=sum(item.total_cost or 0.0 for item in called) if priced else None,
-        cost_basis=_basis(
-            priced, any(item.cost_basis is CostBasis.ESTIMATED for item in called)
-        ),
-        measured_cost=_sum_measured_cost(
-            item.measured_cost
-            for item in totals
-            if item.model_call_count > (item.unmeasured_call_count or 0)
         ),
     )
 
@@ -1076,22 +1079,13 @@ def _severity_count(
 
 
 def _usage_totals(spend: JobSpend) -> UsageTotalsView:
-    usage = spend.usage
     return UsageTotalsView(
-        model_call_count=spend.model_calls,
-        unmeasured_call_count=spend.unmeasured_calls,
-        failed_calls=spend.failed,
-        input_tokens=usage.input_tokens or 0,
-        cached_input_tokens=usage.cached_input_tokens or 0,
-        cache_write_input_tokens=usage.cache_write_input_tokens or 0,
-        uncached_input_tokens=usage.uncached_input_tokens or 0,
-        output_tokens=usage.output_tokens or 0,
+        **_spent(spend),
+        uncached_input_tokens=spend.usage.uncached_input_tokens or 0,
         cache_hit_count=spend.cache_hits,
-        cache_hit_rate=usage.cache_hit_rate or 0.0,
+        cache_hit_rate=spend.usage.cache_hit_rate or 0.0,
         total_cost=spend.total_cost or 0.0,
-        cost_basis=spend.cost_basis,
         includes_subscription=spend.includes_subscription,
-        measured_cost=spend.measured_cost,
     )
 
 
