@@ -944,8 +944,10 @@ value is not; the fingerprint is not rendered into the prompt. The observation
 is produced at every settlement and is part of the namespace snapshot.
 
 An unexpected process exit settles every running CodeRun as `interrupted`
-with a stable location and summary that carry no return code,
-pending-future list or stderr. The next CodeRun runs in a fresh process
+with a summary of how the process ended, including its signal or exit status,
+and no pending-future list or stderr. When the process died on its own, the
+error of the CodeRun also states a stable location; a Host stop, a cancellation
+and a stop at a declared limit record none. The next CodeRun runs in a fresh process
 restored from the latest commit. Repeated failures with one signature from the
 same inference are repeated observations and reach the no-progress ceiling; an
 firing lost with its process or a killed Host pauses its subscription at once if

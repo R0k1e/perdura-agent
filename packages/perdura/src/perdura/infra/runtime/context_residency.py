@@ -32,7 +32,7 @@ from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.legacy.runs import open_runs
@@ -75,9 +75,9 @@ class ContextResidencyView(Protocol):
 
 class ContextResidencyConfigurations(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
-    async def configuration_for(self, state: ContextState) -> ResolvedContext: ...
-    async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
-    def runtime_for(self, configuration: ResolvedContext) -> ContextResidencyView: ...
+    async def configuration_for(self, state: ContextState) -> BuiltContext: ...
+    async def prepare_configuration(self, configuration: ResolvedContext) -> object: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextResidencyView: ...
     async def release_views(self, context_id: ContextId) -> None: ...
 
 
@@ -311,7 +311,7 @@ class ContextResidencyCoordinator:
 
     async def _configuration_for_current_state(
         self, context_id: ContextId, state: ContextState
-    ) -> tuple[ContextState, ResolvedContext | None]:
+    ) -> tuple[ContextState, BuiltContext | None]:
         for attempt in range(3):
             if state.record.lifecycle is ContextLifecycle.CLOSING:
                 return state, None

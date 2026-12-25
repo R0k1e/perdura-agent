@@ -47,7 +47,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
@@ -335,7 +339,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 goal_revision=0,
                 responsible_endpoint_id=context_endpoint_id(context_id),
             )
-            execution = InferenceExecution(admission, configuration)
+            execution = InferenceExecution(admission, BuiltContext(configuration))
             for index, phase in enumerate(PHASES):
                 render_started = time.monotonic()
                 # A Skill activated by the first phase's code is active after it.

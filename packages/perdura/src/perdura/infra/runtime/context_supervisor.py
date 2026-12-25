@@ -42,7 +42,10 @@ from perdura.app.context_actor_access import (
     require_context_metadata_owner,
     require_context_store_owner,
 )
-from perdura.app.context_builtin_upgrade import ContextBuiltinSnapshot
+from perdura.app.context_builtin_upgrade import (
+    ContextBuiltinSnapshot,
+    UnfinishedInference,
+)
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
@@ -82,7 +85,7 @@ from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
@@ -841,7 +844,7 @@ class ContextSupervisor:
             ),
             unfinished_inference=None
             if inference is None
-            else InferenceExecution(
+            else UnfinishedInference(
                 admission=inference,
                 configuration=configurations[inference.configuration_ref.sha256],
             ),

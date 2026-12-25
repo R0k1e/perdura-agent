@@ -84,7 +84,7 @@ from perdura.kernel.context.filesystem_sources import (
     source_binding,
 )
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.legacy.runs import run_by_id
@@ -107,7 +107,7 @@ type _ProfileInputs = tuple[
 
 type _ObservationInputs = tuple[
     ContextState,
-    ResolvedContext,
+    BuiltContext,
     CurrentFilePolicy,
     tuple[EventSubscriptionRecord, ...],
 ]
@@ -754,7 +754,7 @@ class FileWatchAuthority:
     async def _storage_profile(
         self,
         state: ContextState,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         policy: CurrentFilePolicy,
     ) -> SandboxProfile:
@@ -850,7 +850,7 @@ class FileWatchAuthority:
                     yield None
                     return
                 if self.configurations.materialized_runtime(configuration) is not None:
-                    yield current, configuration, policy, active
+                    yield current, BuiltContext(configuration), policy, active
                     return
             if attempt == 2:
                 break

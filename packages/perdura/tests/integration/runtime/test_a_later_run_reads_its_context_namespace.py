@@ -285,7 +285,8 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
     first_turns: tuple[ScriptedTurn, ...] = {
         "returned": (install_pandas, _BIND_FRAME, _RETURN_ROWS),
         "failed": (install_pandas, _BIND_FRAME, _FAIL, "The code failed."),
-        "cancelled": (install_pandas, _BIND_FRAME, _SLEEP),
+        # The cancelled code's settlement wakes the model once more.
+        "cancelled": (install_pandas, _BIND_FRAME, _SLEEP, "Stopped."),
     }[first_outcome]
     read_total = execute_python_turn(
         "Reading the total from the frame an earlier execution bound.",
@@ -320,6 +321,17 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
                     idempotency_key=IdempotencyKey("context:bind-then-wait-cancel"),
                 )
                 assert isinstance(cancelled, Success), cancelled
+                # A message posted before the woken inference ends could be
+                # taken for its input.
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda snapshot: (
+                        [fact.phase for fact in inference_read_facts(snapshot)]
+                        == [RunPhase.CANCELLED, RunPhase.SUCCEEDED]
+                    ),
+                    what="the inference that the cancelled code's end woke",
+                )
             else:
                 await _outcome(host, context_id)
             await wait_for_context_state(

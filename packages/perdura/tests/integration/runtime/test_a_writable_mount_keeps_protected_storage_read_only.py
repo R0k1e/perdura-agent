@@ -347,6 +347,7 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
                 lineage=lineage,
             ),
         ),
+        configuration=run_by_id(state, run_id).configuration,
         projection=projection,
         runtime_root=layout.runtime_root,
         environment_root=layout.workdir / "environment",
