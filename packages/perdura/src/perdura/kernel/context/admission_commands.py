@@ -30,6 +30,7 @@ from perdura.kernel.context.commands import (
     AdmitInference,
     ContextCommandRefused,
 )
+from perdura.kernel.context.configuration_rows import keep_configuration
 from perdura.kernel.context.flag_rows import carried_flags
 from perdura.kernel.context.inference_admission import InferenceAdmitted
 from perdura.kernel.context.inference_commands import active_inference, work_input
@@ -41,7 +42,6 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.rows import (
-    CONFIGURATION,
     ENDPOINT,
     INFERENCE,
     INPUT,
@@ -64,10 +64,6 @@ from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMITTED
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowReader
-from perdura.kernel.run.configuration_parts import (
-    configuration_parts,
-    stored_configuration,
-)
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.kernel.run.runtime_projection import explicit_run_security
@@ -265,7 +261,7 @@ def _admit(
         execution_skills=skills,
     )
     _claim(tx, admission, entry, extra, handed_on=frozenset(left))
-    _keep_configuration(tx, data.configuration)
+    keep_configuration(tx, data.configuration)
     tx.put(admission.model_copy(update={"lifecycle": InferenceLifecycle()}))
     tx.fact(
         data.message_id,
@@ -436,16 +432,6 @@ def _left_by_failed_inferences(
         ):
             left.append(entry.message_id)
     return tuple(left)
-
-
-def _keep_configuration(tx: ContextTransaction, configuration: ResolvedContext) -> None:
-    """Keep the body an Inference names, once however many name it."""
-
-    reference = configuration_ref(configuration)
-    if tx.get(CONFIGURATION, reference.sha256) is None:
-        tx.put(
-            stored_configuration(configuration), *configuration_parts((configuration,))
-        )
 
 
 def _skills(
