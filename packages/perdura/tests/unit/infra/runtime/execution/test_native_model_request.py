@@ -279,7 +279,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         async def read(self, context_id: ContextId, question: Callable) -> object:
             (command,) = submitted
             assert context_id == owner and isinstance(command, SubmitCodeRun)
-            return question(SimpleNamespace(get=lambda _kind, _key: command.submission))
+            held = {str(command.submission.code_run_id): command.submission}
+            return question(SimpleNamespace(named=lambda _kind, _names: held))
 
     writer = Writer()
     inference = RegistryCodeInference(

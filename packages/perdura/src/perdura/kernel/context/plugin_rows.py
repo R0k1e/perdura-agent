@@ -9,7 +9,7 @@ configuration of the unfinished Inference, because the old content is gone.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import OperationOutcome, SyscallResult
@@ -465,6 +465,9 @@ class _DraftRows:
 
     def get(self, kind: str, key: str) -> StoredRow | None:
         return self._rows.get((kind, key))
+
+    def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
+        return tuple(row for key in keys if (row := self.get(kind, key)) is not None)
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
         if page != RowPage():

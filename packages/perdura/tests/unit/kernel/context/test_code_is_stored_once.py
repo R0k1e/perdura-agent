@@ -210,3 +210,49 @@ async def test_damaged_code_is_named_and_other_code_still_runs(tmp_path: Path) -
         ) == ["whole = 1", "later = 1"]
     finally:
         await context.close()
+
+
+async def test_an_edit_reads_no_code_it_leaves_as_it_was(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    try:
+        inference = await context.answers(await context.hears("Go"))
+        await context.ends(await context.runs("one", inference, code=_CODE, turn=0))
+        claim = await context.runs("two", inference, code=_CODE, turn=1)
+        before = await context.store.read(read_sections)
+        held = await context.store.read(lambda rows: rows.all(SECTION_ENTRY))
+        shown = {entry.id: len(entry.text) for entry in before.tail}
+        assert {row.entry.id: row.chars for row in held} == shown
+
+        # What a row no longer holds cannot be read.
+        await context.store.step(lambda tx: tx.delete(tx.get(CODE_RUN, "one")))
+        said = before.tail[0]
+        await context.ends(
+            claim,
+            edit=ContextEdit(
+                version=before.head.version,
+                tail=ContextSegmentEdit(
+                    base=tuple(
+                        ContextEntryRead(id=entry.id, digest=text_sha256(entry.text))
+                        for entry in before.tail
+                    ),
+                    entries=tuple(
+                        ContextEditEntry(
+                            id=entry.id, text="Asked to go." if entry is said else None
+                        )
+                        for entry in before.tail
+                    ),
+                ),
+            ),
+        )
+
+        after = {
+            row.entry.id: row.entry
+            for row in await context.store.read(lambda rows: rows.all(SECTION_ENTRY))
+        }
+        rewritten = after[said.id]
+        assert isinstance(rewritten, ContextEntry) and rewritten.text == "Asked to go."
+        assert isinstance(await _stored(context, "one"), CodeEntry)
+        with pytest.raises(ValueError, match="names code this Context does not hold"):
+            await context.store.read(read_sections)
+    finally:
+        await context.close()

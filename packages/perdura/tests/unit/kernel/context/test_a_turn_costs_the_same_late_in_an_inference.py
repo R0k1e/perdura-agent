@@ -35,8 +35,10 @@ from perdura.kernel.execution.models import text_sha256
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _FILE = "/work/a.txt"
-PER_ENTRY = 40
-"""Steps to read one entry of the list twice, and the code half of them name."""
+PER_ENTRY = 50
+"""Steps to read one entry of the list twice, and to look for its row."""
+PER_SETTLED_ENTRY = 20
+"""Steps to read one entry as it is stored, once."""
 
 
 def _version(name: str) -> SourceRead:
@@ -141,18 +143,19 @@ async def _costs(
     meter: SQLiteWorkMeter,
     inference: InferenceAdmission,
     turn: int,
-) -> tuple[int, int, int]:
-    """The list's length, and the steps of an edit and of a rejected answer."""
+) -> tuple[int, int, int, int]:
+    """The list's length, and the steps of an edit, its settlement and a rejected answer."""
 
     claim = await context.runs(f"turn-{turn}", inference, turn=turn)
     listed = len((await context.store.read(read_sections)).tail)
-    edit = await _rewritten(context, f"noted {turn}")
     meter.reset()
+    edit = await _rewritten(context, f"noted {turn}")
+    read = meter.steps
     await context.ends(claim, edit=edit)
     edited = meter.steps
     meter.reset()
     await _rejected(context, inference, turn + 1)
-    return listed, edited, meter.steps
+    return listed, edited, edited - read, meter.steps
 
 
 async def test_a_turn_reads_no_turn_before_it(
@@ -162,15 +165,19 @@ async def test_a_turn_reads_no_turn_before_it(
     context = await open_lived_context(tmp_path / "context.db")
     inference = await _long_inference(context)
     await _turns(context, inference, 1, 10)
-    listed, edit, rejected = await _costs(context, meter, inference, 10)
+    listed, edit, settled, rejected = await _costs(context, meter, inference, 10)
     await _turns(context, inference, 12, 100)
-    later, late_edit, late_rejected = await _costs(context, meter, inference, 100)
+    later, late_edit, late_settled, late_rejected = await _costs(
+        context, meter, inference, 100
+    )
 
     # The version its last code read, though this code read nothing.
     assert (await _note(context)).reads == (_version("v99"),)
     assert late_rejected < rejected * 1.2
     # The code sends its whole list, and each entry of it costs a little.
     assert late_edit - edit < PER_ENTRY * (later - listed)
+    # Its settlement reads the text of no entry that the code left as it was.
+    assert late_settled - settled < PER_SETTLED_ENTRY * (later - listed)
     await context.close()
 
 

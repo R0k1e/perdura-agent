@@ -73,6 +73,7 @@ from perdura.kernel.context.context_editing import (
     ContextEdited,
     apply_context_edit,
     instructions_entry,
+    staged_revision,
 )
 from perdura.kernel.context.context_sections import ContextSegment
 from perdura.kernel.context.context_tail import (
@@ -115,12 +116,12 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.section_rows import (
     append_to_tail,
-    read_sections,
+    read_tail,
     sections_head,
-    write_sections,
+    write_edited,
 )
 from perdura.kernel.context.source_rows import edit_sources
-from perdura.kernel.context.stored_entries import code_reference
+from perdura.kernel.context.stored_entries import code_reference, shown_entry
 from perdura.kernel.context.submitted_code import code_of, submitted_fact
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import source_reads_record
@@ -707,8 +708,9 @@ def _apply_context_edit(
                 )
             }
         )
-    before = read_sections(tx)
-    origin, staged = submission.inference_origin, before.head.maintenance
+    head, stored = sections_head(tx), read_tail(tx)
+    tail = tuple(item.entry for item in stored)
+    origin, staged = submission.inference_origin, head.maintenance
     maintaining = (
         staged.inference_id
         if submission.maintenance
@@ -717,10 +719,21 @@ def _apply_context_edit(
         and staged.inference_id == origin.operation_id
         else None
     )
-    sources = edit_sources(tx, before, edit, fact.claim, submission)
-    after, notes = apply_context_edit(
-        before,
+    revision = staged_revision(head, inference_id=maintaining)
+    sources = edit_sources(
+        tx,
+        tail
+        if revision is None
+        else (*revision.standing, *revision.history, *revision.tail),
         edit,
+        fact.claim,
+        submission,
+    )
+    after = apply_context_edit(
+        head,
+        tail,
+        edit,
+        shown=lambda entry: shown_entry(tx, entry),
         instructions=instructions_entry(tx.context),
         current_state=lambda: current_state_entries(
             StateReading(tx, now=data.occurred_at)
@@ -742,8 +755,8 @@ def _apply_context_edit(
         at=data.occurred_at,
         source=data.source,
     )
-    write_sections(tx, before, after)
-    return fact.model_copy(update={"context_notes": notes})
+    write_edited(tx, head, stored, after)
+    return fact.model_copy(update={"context_notes": after.notes})
 
 
 def _commit_namespace(

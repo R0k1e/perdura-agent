@@ -7,8 +7,11 @@ revision and a prompt read them whole.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from perdura.abi.notice.message import MessageMeta
 from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.context_editing import EditedContext
 from perdura.kernel.context.context_sections import (
     STORED_SEGMENTS,
     CodeEntry,
@@ -24,7 +27,7 @@ from perdura.kernel.context.context_sections import (
 from perdura.kernel.context.context_tail import discard_maintenance
 from perdura.kernel.context.maintenance_effect import publish_maintenance
 from perdura.kernel.context.rows import SECTION_ENTRY, SECTIONS, ContextTransaction
-from perdura.kernel.context.stored_entries import shown_entry, stored_entry
+from perdura.kernel.context.stored_entries import shown_entries, stored_entry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import MessageId, OperationId
 
@@ -37,26 +40,36 @@ def read_sections(rows: RowReader) -> ContextSections:
     """The whole snapshot, for an edit, a published revision or a prompt."""
 
     ordered = sorted(rows.all(SECTION_ENTRY), key=lambda item: item.order)
+    shown = shown_entries(rows, [item.entry for item in ordered])
     return ContextSections(
         head=sections_head(rows),
         **{
             segment.value: tuple(
-                shown_entry(rows, item) for item in ordered if item.segment is segment
+                entry
+                for item, entry in zip(ordered, shown, strict=True)
+                if item.segment is segment
             )
             for segment in STORED_SEGMENTS
         },
     )
 
 
+def read_tail(rows: RowReader) -> tuple[StoredContextEntry, ...]:
+    """The tail as it is stored, for an edit that needs few of its texts.
+
+    Most entries are of the tail, so all are read: that costs less than a lookup.
+    """
+
+    tail = (
+        item for item in rows.all(SECTION_ENTRY) if item.segment is ContextSegment.TAIL
+    )
+    return tuple(sorted(tail, key=lambda item: item.order))
+
+
 def write_sections(
     tx: ContextTransaction, before: ContextSections, after: ContextSections
 ) -> None:
-    """Store what changed between two snapshots.
-
-    A row's number is the order it was first put in, and appending relies on
-    the last tail row being the last entry. So a list keeps the rows up to its
-    first moved entry, and every later one is put again.
-    """
+    """Store what changed between two snapshots."""
 
     stored = {item.entry.id: item for item in tx.all(SECTION_ENTRY)}
     shown = {
@@ -72,6 +85,53 @@ def write_sections(
         for segment in STORED_SEGMENTS
         for order, entry in enumerate(after.segment(segment))
     ]
+    _place(tx, stored, placed)
+    _put_head(tx, before.head, after.head)
+
+
+def write_edited(
+    tx: ContextTransaction,
+    before: ContextSectionsHead,
+    tail: tuple[StoredContextEntry, ...],
+    after: EditedContext,
+) -> None:
+    """Store what one edit left of this tail. It reads the text of what changed."""
+
+    segment = ContextSegment.TAIL
+    stored = {item.entry.id: item for item in tail}
+    _place(
+        tx,
+        stored,
+        [
+            stored_entry(tx, segment, order, entry)
+            if isinstance(entry, ContextEntry)
+            and (entry.id not in stored or stored[entry.id].entry != entry)
+            else StoredContextEntry(segment=segment, order=order, entry=entry)
+            for order, entry in enumerate(after.tail)
+        ],
+    )
+    _put_head(tx, before, after.head)
+
+
+def _put_head(
+    tx: ContextTransaction, before: ContextSectionsHead, after: ContextSectionsHead
+) -> None:
+    if after != before or tx.get(SECTIONS, "singleton") is None:
+        tx.put(after)
+
+
+def _place(
+    tx: ContextTransaction,
+    stored: Mapping[str, StoredContextEntry],
+    placed: Sequence[StoredContextEntry],
+) -> None:
+    """Make these entries the stored ones of their lists, writing what changed.
+
+    A row's number is the order it was first put in, and appending relies on
+    the last tail row being the last entry. So a list keeps the rows up to its
+    first moved entry, and every later one is put again.
+    """
+
     kept = {item.entry.id for item in placed}
     tx.delete(*(item for key, item in stored.items() if key not in kept))
     for segment in STORED_SEGMENTS:
@@ -93,12 +153,10 @@ def write_sections(
             if moved or wanted != held:
                 tx.put(wanted)
             last = order
-    if after.head != before.head or tx.get(SECTIONS, "singleton") is None:
-        tx.put(after.head)
 
 
 def append_to_tail(
-    tx: ContextTransaction, entry: ContextEntry | MessageEntry | CodeEntry
+    tx: ContextTransaction, entry: MessageEntry | CodeEntry | ContextEntry
 ) -> None:
     """Append one fact to the tail at a new version, once per id."""
 
@@ -193,8 +251,10 @@ __all__ = [
     "close_maintenance",
     "open_maintenance",
     "read_sections",
+    "read_tail",
     "request_for_changed_work",
     "request_maintenance",
     "sections_head",
+    "write_edited",
     "write_sections",
 ]

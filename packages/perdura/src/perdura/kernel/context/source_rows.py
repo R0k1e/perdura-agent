@@ -29,10 +29,11 @@ from perdura.kernel.context.context_sections import (
     CitedReads,
     ContextEdit,
     ContextEntry,
-    ContextSections,
     ContextSegment,
     EditSources,
+    HeldEntry,
 )
+from perdura.kernel.context.context_tail import CODE_KIND
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -49,7 +50,6 @@ from perdura.kernel.context.source_basis import (
     SourceNotRecorded,
     is_path,
     is_url,
-    maintained_entries,
 )
 from perdura.kernel.context.stored_entries import shown_entry
 from perdura.kernel.context.work.end_rows import last_end
@@ -183,12 +183,15 @@ def entry_reads(rows: RowReader, entry: ContextEntry) -> tuple[SourceRead, ...]:
 
 def edit_sources(
     rows: RowReader,
-    sections: ContextSections,
+    entries: Iterable[HeldEntry],
     edit: ContextEdit,
     claim: CodeRunClaim,
     submission: CodeRunSubmission,
 ) -> EditSources:
-    """What the entries this edit writes rest on, from the recorded reads."""
+    """What the entries this edit writes rest on, from the recorded reads.
+
+    `entries` are those it may change. One that names an object rests on no read.
+    """
 
     changed = [
         item
@@ -204,8 +207,10 @@ def edit_sources(
     held = (
         dict.fromkeys(
             read.source
-            for entry in maintained_entries(sections)
+            for entry in entries
             if entry.id in edited
+            and isinstance(entry, ContextEntry)
+            and entry.kind != CODE_KIND
             for read in entry.reads
         )
         if edited
@@ -322,7 +327,7 @@ def _entry(rows: RowReader, entry_id: str) -> ContextEntry | None:
     held = rows.get(SECTION_ENTRY, entry_id)
     if held is None or (staged is not None and held.segment is not ContextSegment.TAIL):
         return None
-    return shown_entry(rows, held)
+    return shown_entry(rows, held.entry)
 
 
 def _immutable(rows: RowReader, reference: str) -> bool:

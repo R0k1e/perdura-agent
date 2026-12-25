@@ -13,6 +13,7 @@ keeps that other change.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import NamedTuple
 
 from perdura.abi.notice.message import RuntimeMessageSource
 from perdura.abi.notice.message_name import parse_message_name
@@ -23,11 +24,13 @@ from perdura.kernel.context.context_sections import (
     NO_EDIT_SOURCES,
     ContextEdit,
     ContextEntry,
-    ContextSections,
+    ContextSectionsHead,
     ContextSegment,
     ContextSegmentEdit,
     EditSources,
+    HeldEntry,
     MaintenanceRequest,
+    StagedMaintenance,
     StateOverride,
     context_entry_id,
 )
@@ -140,21 +143,24 @@ def _segment_edit(
     return getattr(edit, segment.value)
 
 
-def _apply_segment(
-    current: tuple[ContextEntry, ...],
+def _apply_segment[EntryT: HeldEntry](
+    current: tuple[EntryT, ...],
     change: ContextSegmentEdit,
     *,
+    shown: Callable[[EntryT], ContextEntry],
     segment: ContextSegment,
     base_version: int,
     version: int,
     author: str,
     links: EditSources = NO_EDIT_SOURCES,
     notes: list[str],
-) -> tuple[ContextEntry, ...]:
+) -> tuple[EntryT | ContextEntry, ...]:
+    """The list after one edit. `shown` gives the text of an entry it rewrites."""
+
     base = {item.id: item.digest for item in change.base}
     by_id = {entry.id: entry for entry in current}
     position = {entry.id: index for index, entry in enumerate(current)}
-    listed: list[ContextEntry] = []
+    listed: list[EntryT | ContextEntry] = []
     seen: set[str] = set()
     for index, item in enumerate(change.entries):
         if item.id is not None and item.id in base and item.id not in seen:
@@ -186,15 +192,16 @@ def _apply_segment(
                 notes.append(f"Your edit of {item.id} did not apply: {limit}")
                 listed.append(present)
                 continue
+            read = shown(present)
             listed.append(
-                present.model_copy(
+                read.model_copy(
                     update={
-                        "text": present.text if item.text is None else item.text,
-                        "kind": present.kind if item.kind is None else item.kind,
-                        "sources": present.sources
+                        "text": read.text if item.text is None else item.text,
+                        "kind": read.kind if item.kind is None else item.kind,
+                        "sources": read.sources
                         if item.sources is None
                         else item.sources,
-                        "reads": links.reads_for(present.reads, item.sources),
+                        "reads": links.reads_for(read.reads, item.sources),
                         "version": version,
                     }
                 )
@@ -220,7 +227,7 @@ def _apply_segment(
                 version=version,
             )
         )
-    kept: list[ContextEntry] = []
+    kept: list[EntryT] = []
     for entry_id in base:
         if entry_id in seen or entry_id not in by_id:
             continue
@@ -288,15 +295,15 @@ def _strip_instructions(
 
 def _apply_state(
     entries: tuple[ContextEntry, ...],
-    sections: ContextSections,
+    head: ContextSectionsHead,
     change: ContextSegmentEdit,
     *,
     base_version: int,
     version: int,
     notes: list[str],
-) -> ContextSections:
+) -> ContextSectionsHead:
     facts = {entry.id: entry for entry in entries}
-    overrides = {item.id: item for item in sections.head.state_overrides}
+    overrides = {item.id: item for item in head.state_overrides}
     listed = {item.id: item for item in change.entries if item.id is not None}
     if any(
         item.id is None or item.id not in {b.id for b in change.base}
@@ -345,47 +352,63 @@ def _apply_state(
             text=None if item is None else item.text,
             version=version,
         )
-    return sections.model_copy(
+    return head.model_copy(
         update={
-            "head": sections.head.model_copy(
-                update={
-                    "state_overrides": tuple(
-                        item
-                        for item in overrides.values()
-                        if item.id in facts
-                        or item.id.startswith(WORKSPACE_ENTRY_PREFIX)
-                    )
-                }
+            "state_overrides": tuple(
+                item
+                for item in overrides.values()
+                if item.id in facts or item.id.startswith(WORKSPACE_ENTRY_PREFIX)
             )
         }
     )
 
 
+class EditedContext(NamedTuple):
+    """What one edit leaves; the live standing and history lists stay as they are."""
+
+    head: ContextSectionsHead
+    tail: tuple[HeldEntry, ...]
+    notes: tuple[str, ...]
+
+
+def staged_revision(
+    head: ContextSectionsHead,
+    *,
+    run_id: RunId | None = None,
+    inference_id: OperationId | None = None,
+) -> StagedMaintenance | None:
+    """The revision this Maintenance edits instead of the live lists."""
+
+    staged = head.maintenance
+    if staged is None or not staged.matches(run_id, inference_id=inference_id):
+        return None
+    return staged
+
+
 def apply_context_edit(
-    before: ContextSections,
+    head: ContextSectionsHead,
+    tail: tuple[HeldEntry, ...],
     edit: ContextEdit,
     *,
+    shown: Callable[[HeldEntry], ContextEntry],
     instructions: ContextEntry,
     current_state: Callable[[], tuple[ContextEntry, ...]],
     author: str,
     maintenance_run: RunId | None,
     maintenance_inference: OperationId | None = None,
     links: EditSources = NO_EDIT_SOURCES,
-) -> tuple[ContextSections, tuple[str, ...]]:
-    """The sections after one edit, and what the Agent is told about it.
+) -> EditedContext:
+    """The head and the tail after one edit, and what the Agent is told about it.
 
-    `current_state` is read only by an edit of the current state.
+    `shown` is asked only for an entry the edit rewrites, and `current_state`
+    only by an edit of the current state.
     """
 
     notes: list[str] = []
-    sections, version = before.bumped()
-    staged = (
-        sections.head.maintenance
-        if sections.head.maintenance is not None
-        and sections.head.maintenance.matches(
-            maintenance_run, inference_id=maintenance_inference
-        )
-        else None
+    version = head.version + 1
+    head = head.model_copy(update={"version": version})
+    staged = staged_revision(
+        head, run_id=maintenance_run, inference_id=maintenance_inference
     )
     for segment in (
         ContextSegment.STANDING,
@@ -401,14 +424,10 @@ def apply_context_edit(
             if _differs(change):
                 notes.append(OUTSIDE_MAINTENANCE_NOTE)
             continue
-        current = (
-            sections.segment(segment)
-            if staged is None
-            else getattr(staged, segment.value)
-        )
         updated = _apply_segment(
-            current,
+            tail if staged is None else getattr(staged, segment.value),
             change,
+            shown=shown,
             segment=segment,
             base_version=edit.version,
             version=version,
@@ -417,23 +436,21 @@ def apply_context_edit(
             notes=notes,
         )
         if staged is None:
-            sections = sections.model_copy(update={segment.value: updated})
+            tail = updated
         else:
             staged = staged.model_copy(update={segment.value: updated})
     if staged is not None:
-        sections = sections.model_copy(
-            update={"head": sections.head.model_copy(update={"maintenance": staged})}
-        )
+        head = head.model_copy(update={"maintenance": staged})
     if edit.state is not None:
-        sections = _apply_state(
+        head = _apply_state(
             current_state(),
-            sections,
+            head,
             edit.state,
             base_version=edit.version,
             version=version,
             notes=notes,
         )
-    return sections, tuple(dict.fromkeys(notes))
+    return EditedContext(head, tail, tuple(dict.fromkeys(notes)))
 
 
 def _differs(change: ContextSegmentEdit) -> bool:
@@ -462,7 +479,9 @@ __all__ = [
     "REQUEST_MAINTENANCE",
     "ContextEdited",
     "ContextView",
+    "EditedContext",
     "RequestMaintenance",
     "apply_context_edit",
     "instructions_entry",
+    "staged_revision",
 ]

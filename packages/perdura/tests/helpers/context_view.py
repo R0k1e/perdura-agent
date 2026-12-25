@@ -6,7 +6,7 @@ its calls. How the product stores them is known here alone.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
@@ -151,6 +151,9 @@ class _StoredRows:
 
     def get(self, kind: str, key: str) -> StoredRow | None:
         return next((row for row in self.held.get(kind, ()) if row.key == key), None)
+
+    def named(self, kind: str, keys: Sequence[str]) -> tuple[StoredRow, ...]:
+        return tuple(row for key in keys if (row := self.get(kind, key)) is not None)
 
     def select(self, kind: str, page: RowPage) -> tuple[StoredRow, ...]:
         rows = tuple(

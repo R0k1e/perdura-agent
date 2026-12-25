@@ -7,12 +7,14 @@ is stored as the one it shows, and its text is made again from that row.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.context_sections import (
     CodeEntry,
     ContextEntry,
     ContextSegment,
+    HeldEntry,
     MessageEntry,
     StoredContextEntry,
 )
@@ -23,14 +25,22 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     context_of,
 )
-from perdura.kernel.context.submitted_code import titled_code
+from perdura.kernel.context.submitted_code import (
+    TitledCode,
+    titled_code,
+    titled_codes,
+)
 from perdura.kernel.messaging.rows import RowReader
 
 
 def code_entry(rows: RowReader, code_run_id: CodeRunId) -> ContextEntry:
     """Submitted code as the model reads it in its context."""
 
-    title, code = titled_code(rows, code_run_id)
+    return _code_entry(code_run_id, titled_code(rows, code_run_id))
+
+
+def _code_entry(code_run_id: CodeRunId, submitted: TitledCode) -> ContextEntry:
+    title, code = submitted
     head = str(code_run_id)
     if title is not None:
         head += f" {json.dumps(title, ensure_ascii=False)}"
@@ -55,7 +65,7 @@ def stored_entry(
     """An entry in its place: one that shows an object as it is only names it."""
 
     named = _named(rows, entry)
-    keeps_text = named is None or _shown(rows, named) != entry
+    keeps_text = named is None or shown_entry(rows, named) != entry
     return StoredContextEntry(
         segment=segment, order=order, entry=entry if keeps_text else named
     )
@@ -86,25 +96,59 @@ def _named(rows: RowReader, entry: ContextEntry) -> MessageEntry | CodeEntry | N
     return None
 
 
-def shown_entry(rows: RowReader, held: StoredContextEntry) -> ContextEntry:
+def shown_entry(rows: RowReader, entry: HeldEntry) -> ContextEntry:
     """A stored entry with its text."""
 
-    entry = held.entry
-    return entry if isinstance(entry, ContextEntry) else _shown(rows, entry)
+    return shown_entries(rows, (entry,))[0]
 
 
-def _shown(rows: RowReader, entry: MessageEntry | CodeEntry) -> ContextEntry:
-    if isinstance(entry, CodeEntry):
-        shown = code_entry(rows, CodeRunId(entry.code_run_id))
-    else:
-        posted = rows.get(MESSAGE, str(entry.message_id))
-        if posted is None:
-            raise ValueError(
-                "A context entry names a Message this Context does not hold; "
-                f"message_id={entry.message_id!r}"
-            )
-        shown = message_entry(context_of(rows), posted)
-    return shown.model_copy(update={"version": entry.version})
+def shown_entries(
+    rows: RowReader, entries: Sequence[HeldEntry]
+) -> tuple[ContextEntry, ...]:
+    """Stored entries with their texts, which one question for each kind reads."""
+
+    posted = rows.named(
+        MESSAGE,
+        [str(entry.message_id) for entry in entries if isinstance(entry, MessageEntry)],
+    )
+    submitted = titled_codes(
+        rows,
+        [
+            CodeRunId(entry.code_run_id)
+            for entry in entries
+            if isinstance(entry, CodeEntry)
+        ],
+    )
+
+    def shown(entry: HeldEntry) -> ContextEntry:
+        if isinstance(entry, ContextEntry):
+            return entry
+        if isinstance(entry, MessageEntry):
+            message = posted.get(str(entry.message_id))
+            if message is None:
+                raise ValueError(
+                    "A context entry names a Message this Context does not hold; "
+                    f"message_id={entry.message_id!r}"
+                )
+            text = message_entry(context_of(rows), message)
+        else:
+            code_run_id = CodeRunId(entry.code_run_id)
+            code = submitted.get(code_run_id)
+            if code is None:
+                raise ValueError(
+                    "A context entry names code this Context does not hold; "
+                    f"code_run_id={entry.code_run_id!r}"
+                )
+            text = _code_entry(code_run_id, code)
+        return text.model_copy(update={"version": entry.version})
+
+    return tuple(shown(entry) for entry in entries)
 
 
-__all__ = ["code_entry", "code_reference", "shown_entry", "stored_entry"]
+__all__ = [
+    "code_entry",
+    "code_reference",
+    "shown_entries",
+    "shown_entry",
+    "stored_entry",
+]

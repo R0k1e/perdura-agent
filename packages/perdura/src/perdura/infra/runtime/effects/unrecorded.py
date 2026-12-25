@@ -8,7 +8,7 @@ request first. The view is seen by the task of the call alone.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from sys import maxsize
@@ -44,6 +44,9 @@ class _WithCall:
         if (kind, key) == (self._row.kind, self._row.key):
             return self._row
         return self._stored.get(kind, key)
+
+    def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
+        return tuple(row for key in keys if (row := self.get(kind, key)) is not None)
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
         rows = tuple(self._stored.select(kind, page))

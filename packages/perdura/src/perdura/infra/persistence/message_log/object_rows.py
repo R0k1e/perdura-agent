@@ -61,6 +61,12 @@ SELECT number, key, body, checksum FROM object
 WHERE kind = ? AND number > ? AND number < ?
 ORDER BY number {order} LIMIT ?
 """
+# CROSS JOIN reads each wanted row by its key.
+_NAMED_SQL: Final[str] = """
+SELECT o.number, o.key, o.body, o.checksum
+FROM json_each(?) AS wanted CROSS JOIN object AS o
+ON o.kind = ? AND o.key = wanted.value
+"""
 # CROSS JOIN fixes the order: the lookup's index bounds what is read.
 _LOOKUP_PAGE_SQL: Final[str] = """
 SELECT o.number, o.key, o.body, o.checksum
@@ -208,6 +214,12 @@ class SQLiteRows:
         if row is None:
             return None
         return _read_row(row[0], kind, key, row[1], row[2], self._database)
+
+    def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
+        for number, key, body, checksum in self._connection.execute(
+            _NAMED_SQL, (json.dumps(keys), kind)
+        ).fetchall():
+            yield _read_row(number, kind, key, body, checksum, self._database)
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
         order = "DESC" if page.newest_first else "ASC"
@@ -401,6 +413,13 @@ class CommandRows(SQLiteRows):
         # A new row comes after every stored one; its number is not given yet.
         number = _MAX_NUMBER if stored is None else stored.number
         return StoredRow(number, kind, key, put.body)
+
+    def named(self, kind: str, keys: Sequence[str]) -> tuple[StoredRow, ...]:
+        unread = [key for key in keys if (kind, key) not in self._read]
+        if unread:
+            found = {row.key: row for row in super().named(kind, unread)}
+            self._read.update(((kind, key), found.get(key)) for key in unread)
+        return tuple(row for key in keys if (row := self.get(kind, key)) is not None)
 
     def select(self, kind: str, page: RowPage) -> tuple[StoredRow, ...]:
         self._write_kind(kind)

@@ -29,6 +29,7 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     ContextSegmentEdit,
     EditSources,
+    HeldEntry,
     MaintenanceRequest,
     StagedMaintenance,
     StateOverride,
@@ -78,14 +79,23 @@ def _apply(
 ) -> tuple[ContextSections, tuple[str, ...]]:
     """Apply one edit to a Context whose current state shows nothing."""
 
-    return apply_context_edit(
-        sections,
+    edited = apply_context_edit(
+        sections.head,
+        sections.tail,
         edit,
+        shown=_with_text,
         instructions=instructions_entry(_RECORD),
         current_state=tuple,
         author=author,
         maintenance_run=maintenance_run,
     )
+    tail = tuple(_with_text(entry) for entry in edited.tail)
+    return sections.model_copy(update={"head": edited.head, "tail": tail}), edited.notes
+
+
+def _with_text(entry: HeldEntry) -> ContextEntry:
+    assert isinstance(entry, ContextEntry)
+    return entry
 
 
 async def _view(path: Path, sections: ContextSections) -> ContextView:

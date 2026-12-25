@@ -116,6 +116,10 @@ class CodeEntry(BaseModel):
     version: int = Field(default=0, ge=0)
 
 
+# An entry as it is stored: with its own text, or naming the object that holds it.
+HeldEntry = ContextEntry | MessageEntry | CodeEntry
+
+
 class StoredContextEntry(BaseModel):
     """One stored entry of the standing, history or tail list, in its place."""
 
@@ -123,7 +127,7 @@ class StoredContextEntry(BaseModel):
 
     segment: ContextSegment
     order: int = Field(ge=0)
-    entry: ContextEntry | MessageEntry | CodeEntry
+    entry: HeldEntry
 
     @property
     def chars(self) -> int:
@@ -504,6 +508,7 @@ __all__ = [
     "ContextSegment",
     "ContextSegmentEdit",
     "EditSources",
+    "HeldEntry",
     "MaintenanceRequest",
     "MessageEntry",
     "StagedMaintenance",

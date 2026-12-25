@@ -1,11 +1,12 @@
 """The code of a CodeRun, which its row alone holds.
 
-`titled_code` is the one reader of it. The model's answer in the log leaves the code
+`titled_codes` is the one reader of it. The model's answer in the log leaves the code
 out when the row says it as the model wrote it, and `whole_answer` puts it back.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
@@ -25,12 +26,23 @@ class TitledCode(NamedTuple):
 
 
 def titled_code(rows: RowReader, code_run_id: CodeRunId) -> TitledCode:
-    """The program this CodeRun was submitted with, as it runs. It reads one row."""
+    """The program this CodeRun was submitted with, as it runs."""
 
-    submission = rows.get(CODE_RUN, str(code_run_id))
-    if submission is None:
+    found = titled_codes(rows, (code_run_id,)).get(code_run_id)
+    if found is None:
         raise LookupError(f"This Context holds no such code; {code_run_id=}")
-    return TitledCode(submission.title, submission.canonical_code)
+    return found
+
+
+def titled_codes(
+    rows: RowReader, code_run_ids: Iterable[CodeRunId]
+) -> dict[CodeRunId, TitledCode]:
+    """The programs of those of these CodeRuns that this Context holds."""
+
+    return {
+        CodeRunId(name): TitledCode(submission.title, submission.canonical_code)
+        for name, submission in rows.named(CODE_RUN, map(str, code_run_ids)).items()
+    }
 
 
 def code_of(rows: RowReader, code_run_id: CodeRunId) -> str:
@@ -82,4 +94,11 @@ def _saying(answer: JsonValue, code: str | None) -> JsonValue:
     return {**answer, "tool_calls": [said, *calls[1:]]}
 
 
-__all__ = ["TitledCode", "code_of", "submitted_fact", "titled_code", "whole_answer"]
+__all__ = [
+    "TitledCode",
+    "code_of",
+    "submitted_fact",
+    "titled_code",
+    "titled_codes",
+    "whole_answer",
+]

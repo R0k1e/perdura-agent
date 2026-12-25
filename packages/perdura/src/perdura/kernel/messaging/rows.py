@@ -10,7 +10,7 @@ what a Command costs depends on the rows it names, never on how many exist.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar, NamedTuple, Protocol
@@ -178,6 +178,10 @@ class RowStore(Protocol):
 
     def get(self, kind: str, key: str) -> StoredRow | None: ...
 
+    def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
+        """The rows of a kind that have these keys, in no order."""
+        ...
+
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]: ...
 
     def kinds(self) -> Iterable[str]: ...
@@ -217,6 +221,17 @@ class RowReader:
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         stored = self._store.get(kind.name, row_key(*key))
         return None if stored is None else _decoded(kind, stored)
+
+    def named[RowT: BaseModel](
+        self, kind: StoredKind[RowT], names: Iterable[str]
+    ) -> dict[str, RowT]:
+        """The rows with these names, by name, for a kind that one name identifies."""
+
+        keys = {row_key(name): name for name in names}
+        if not keys:
+            return {}
+        found = self._store.named(kind.name, tuple(keys))
+        return {keys[stored.key]: _decoded(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put."""

@@ -16,6 +16,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.message_log.object_rows import (
     OBJECT_SCHEMA_SQL,
+    CommandRows,
     SQLiteRows,
 )
 from perdura.infra.persistence.message_log.schema import validate_existing_store
@@ -124,6 +125,33 @@ def test_rows_are_found_by_key_by_lookup_and_in_the_order_they_were_put() -> Non
     assert [number for number, _task in newest] == [9, 8]
     older = RowPage(lookup=("owner", "1"), before=8, limit=5, newest_first=True)
     assert [number for number, _task in rows.page(_TASK, older)] == [5, 2]
+
+
+def test_rows_are_read_by_their_names_in_one_question(tmp_path: Path) -> None:
+    connection = _database()
+    rows = _rows(connection)
+    names = ("plain", "a\\b", "é")
+    for name in names:
+        rows.put(_Task(name=name, owner="me"))
+    asked: list[str] = []
+    connection.set_trace_callback(asked.append)
+    found = rows.named(_TASK, (*names, "absent", "plain"))
+    assert found == {name: _Task(name=name, owner="me") for name in names}
+    assert rows.named(_TASK, ()) == {}
+    assert len(asked) == 1
+
+    # A Command also finds what it wrote, and not what it deleted.
+    command = _Rows(
+        CommandRows(connection, LogPosition(2), owner_database=tmp_path / "domain.db"),
+        LogPosition(1),
+    )
+    command.put(_Task(name="new", owner="me"), _Task(name="plain", owner="you"))
+    command.delete(command.get(_TASK, "é"))
+    assert command.named(_TASK, (*names, "new")) == {
+        "plain": _Task(name="plain", owner="you"),
+        "a\\b": _Task(name="a\\b", owner="me"),
+        "new": _Task(name="new", owner="me"),
+    }
 
 
 def test_rows_are_counted_and_named_without_their_bodies() -> None:

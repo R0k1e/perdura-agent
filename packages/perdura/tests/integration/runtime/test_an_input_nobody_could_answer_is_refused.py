@@ -37,6 +37,7 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CONFIGURATION,
     CONFIGURATION_PART,
     INFERENCE,
@@ -152,6 +153,50 @@ async def test_a_damaged_row_that_no_answer_needs_blocks_nothing(
                         _facts(root, workspace, "fact", "inference.reply_recorded") < 2
                     ):
                         await anyio.sleep(0.05)
+
+
+async def test_damaged_code_refuses_the_input_and_leaves_the_rest_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    counts = code_tool_turn("Counting.", "total = 6 * 7", title="Count")
+    async with scripted_inference(
+        root, monkeypatch, [counts, *["Noted."] * 6]
+    ) as inference:
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            personal = await personal_context_id(host)
+            await converse(host, workspace, "Count it")
+            stored = _facts(root, workspace, "command", _POST)
+
+            with damaged_rows(root, workspace, CODE_RUN.name):
+                refused = await _post(host, workspace, "Still there?", "ask")
+                assert refused.status_code == 503, refused.text
+                assert refused.json()["detail"]["detail"] == {
+                    "context_id": workspace,
+                    "cause": "owner_failed",
+                    "failure": "records_invalid",
+                    "plugins": [],
+                }
+                assert _facts(root, workspace, "command", _POST) == stored
+
+                # Its history is readable, and another Context works on.
+                channel = operator_channel_id(ContextId(workspace))
+                activity = await host.http.get(
+                    f"/ui-api/v1/contexts/{workspace}/channels/{channel}/activity",
+                    params={"limit": 50},
+                )
+                assert activity.status_code == 200, activity.text
+                ran = [
+                    item["code_run"]["title"]
+                    for item in activity.json()["items"]
+                    if item["kind"] == "code_run"
+                ]
+                assert ran == ["Count"]
+                inference.answer_when("beside it", "I still answer.")
+                await converse(host, personal, "beside it")
+
+            await converse(host, workspace, "Readable again?")
 
 
 @local_launch_effect(
