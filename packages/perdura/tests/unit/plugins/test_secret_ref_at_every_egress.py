@@ -6,9 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.code_call_operations import call_channel, open_code_call_context
 from helpers.direct_tool_invoker import direct_tool_invoker
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
-from helpers.prepared_communication import prepared_native_channel
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.json import project_boundary_model
@@ -20,6 +19,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.context.rows import MESSAGE
 from perdura.plugins.builtin.browser.locator_chain import (
     dump_wire_arguments,
 )
@@ -41,14 +41,11 @@ def _direct_tool_invoker():
 async def test_channel_send_stores_the_placeholder_and_returns_the_message_id(
     tmp_path,
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
-    context = boundary.family
+    context = await open_code_call_context(tmp_path)
     channel_id = operator_channel_id(context.context_id)
 
     async def syscall(operation: str, payload):
-        return await prepared_native_channel(
-            boundary, ChannelOperation(operation), payload
-        )
+        return await call_channel(context, operation, payload)
 
     ctx = MagicMock()
     ctx.sys_call = AsyncMock(side_effect=syscall)
@@ -60,15 +57,14 @@ async def test_channel_send_stores_the_placeholder_and_returns_the_message_id(
     (operation, payload), _ = ctx.sys_call.call_args
     assert operation == ChannelOperation.SEND.value
     assert payload["text"] == project_boundary_model(ref)
-    posted = context.state.communication.posted_message(handle.message_id)
+    posted = await context.rows(lambda rows: rows.get(MESSAGE, str(handle.message_id)))
     assert posted.content == TextMessageContent(
         kind=MessageContentKind.TEXT, text=str(ref)
     )
-    assert posted.origin is not None
-    assert posted.origin.context_id == boundary.template.context_id
-    assert posted.origin.run_id == boundary.template.run_id
-    assert posted.origin.step_id == boundary.template.step_id
+    assert posted.origin is None
+    assert posted.code_run_id == context.claim.code_run_id
     assert handle.message_id == str(posted.message_id)
+    await context.held.close()
 
 
 @pytest.mark.anyio

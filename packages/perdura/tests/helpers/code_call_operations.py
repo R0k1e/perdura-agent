@@ -9,10 +9,13 @@ from pathlib import Path
 from typing import cast
 
 import anyio
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.channel import ChannelOperation
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
@@ -25,17 +28,21 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, LogPosition, OccurredAt
+from perdura.primitive.identities import ContextId, LogPosition, OccurredAt, OperationId
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.held_code_call import NoExternalInteraction, NoIMSessions
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.permission_call import CallLineage
+from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.stored_context import StoredContext
 
 
@@ -201,3 +208,81 @@ async def open_code_call_context(
     inference = await held.answers(await held.hears("Do it"))
     claim = await held.runs("code", inference)
     return CodeCallContext(root, held, inference, claim)
+
+
+class _NoReclaimedWorkspaces:
+    def workspace_sender(self, caller: object) -> None:
+        """No Channel here belongs to a workspace Perdura could have reclaimed."""
+
+        del caller
+
+
+def communication_services(context: CodeCallContext) -> dict[str, object]:
+    """The collaborators a call that talks in the Context's own Channels reaches."""
+
+    return {
+        "context_messages": _NoReclaimedWorkspaces(),
+        "filesystem_projection": ContextFilesystemProjection(
+            context_id=context.context_id,
+            run_id=None,
+            workdir=context.root,
+            workspace_access=FileAccess.READ_WRITE,
+            shared_root=context.root / "shared",
+            user_root=context.root,
+            workspace_namespace=FilesystemNamespace.HOST,
+            user_namespace=FilesystemNamespace.HOST,
+        ),
+        "im_admission": NoIMSessions(),
+        "interaction_support": NoExternalInteraction(),
+        "requester_targets": UnexpectedRequesterApprovalTargets(),
+    }
+
+
+class CodeCallProviderContext:
+    """What a Channel or provider effect reads of the call that runs it."""
+
+    instance_id = LOCAL_INSTANCE_ID
+
+    def __init__(self, executor: RunOwnedOperationExecutor) -> None:
+        self.run_owned_operations = executor
+
+    @property
+    def context_id(self) -> ContextId:
+        return self.run_owned_operations.context_id
+
+    @property
+    def operation_id(self) -> OperationId:
+        return self.run_owned_operations.operation_id
+
+    @property
+    def live_permissions(self) -> object:
+        return self.run_owned_operations.services.live_permissions
+
+    async def require_permissions(self, requirements: object, **asked: object) -> None:
+        asked.setdefault("reason", "Permission required for this effect")
+        asked.pop("display", None)
+        await self.run_owned_operations.require_permissions(requirements, **asked)
+
+
+async def call_channel(
+    context: CodeCallContext, operation: str, arguments: JsonObject
+) -> object:
+    """Running code makes one Channel call, prepared and run as the Host does."""
+
+    call = await context.records_call(
+        operation, arguments, phase=OperationPhase.EXECUTING
+    )
+    executor = context.executor(call, services=communication_services(context))
+    ctx = CodeCallProviderContext(executor)
+    prepared = await executor.prepare_channel(
+        ChannelOperation(operation), arguments, ctx
+    )
+    try:
+        await ctx.require_permissions(
+            prepared.requirements,
+            ownership=prepared.ownership,
+            refusal_aliases=prepared.refusal_aliases,
+        )
+        return await prepared.invoke(ctx)
+    finally:
+        prepared.close()
