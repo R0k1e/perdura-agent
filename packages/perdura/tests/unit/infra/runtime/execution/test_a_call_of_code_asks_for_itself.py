@@ -616,7 +616,7 @@ def _arrives(
         answer.message_id,
         source_context_id=state.record.context_id,
         channel_id=answer.channel_id,
-        body=answer,
+        payload=answer.model_dump(mode="json"),
     )
     communication = state.communication
     arrived = state.model_copy(
@@ -646,7 +646,17 @@ def _fails(state: ContextState, operation_id: OperationId) -> ContextState:
         source_context_id=state.record.context_id,
         name=str(SYSCALL_FAILED),
     ).frame.meta
-    return settle_awaited_inputs(state, Message(meta=meta, data=data))
+    settled = with_operation(
+        state,
+        state.operations.require(operation_id).model_copy(
+            update={
+                "phase": OperationPhase.SETTLED,
+                "outcome": OperationOutcome.FAILED,
+                "terminal_at": OccurredAt(11),
+            }
+        ),
+    )
+    return settle_awaited_inputs(settled, Message(meta=meta, data=data))
 
 
 def _readers(state: ContextState) -> list[str | None]:

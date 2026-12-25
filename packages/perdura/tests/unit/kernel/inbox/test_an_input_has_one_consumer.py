@@ -22,6 +22,12 @@ from perdura.abi.plugin.interaction_protocol import (
     ApprovalResponse,
     InteractionIntent,
 )
+from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
+    PermissionLevel,
+    PermissionRequest,
+    PermissionRequirement,
+)
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -46,6 +52,7 @@ from perdura.kernel.inbox.claims import (
     take_awaited_input,
 )
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
@@ -282,7 +289,19 @@ def _answer_card(tx: ContextTransaction, card_id: str, answer_id: str) -> None:
                 goal_epoch=1,
                 intent=InteractionIntent.APPROVAL,
                 title="Reach a host",
-                permissions=(),
+                permissions=(
+                    PermissionRequest(
+                        requirements=(
+                            PermissionRequirement(
+                                object=ContextPermissionObject(
+                                    instance_id=LOCAL_INSTANCE_ID, context_id=CONTEXT
+                                ),
+                                level=PermissionLevel.READ,
+                            ),
+                        ),
+                        reason="Reach a host",
+                    ),
+                ),
             ),
             in_flight_operation_id=OperationId("command"),
         ),
