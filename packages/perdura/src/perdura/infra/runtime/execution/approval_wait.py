@@ -1,6 +1,6 @@
 """Wait for posted sandbox-leaving cards without holding Context admission."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import NamedTuple
 
 import anyio
@@ -34,9 +34,9 @@ from perdura.app.context_actor_access import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.kernel.communication.card_queries import (
-    answered_for_the_goal,
     approval_answer,
     approval_card,
+    covered_by_a_standing_grant,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import CodeRunCancelled
@@ -104,16 +104,11 @@ class _Answer(NamedTuple):
 
 
 def _answer_to(rows: ContextRows, card_id: MessageId) -> _Answer | None:
-    """The card's own answer, or the lasting answer to another card."""
+    """The card's own answer; None while the card is open."""
 
     answer = approval_answer(rows, card_id)
     if answer is None:
-        covered = answered_for_the_goal(rows, rows.context, card_id)
-        return (
-            None
-            if covered is None
-            else _Answer(ApprovalDecision.APPROVE, None, covered)
-        )
+        return None
     card = approval_card(rows.get(MESSAGE, str(card_id)))
     denied = answer.decision is ApprovalDecision.DENY
     return _Answer(
@@ -138,16 +133,16 @@ async def finish_posted_approvals(
     message_ids: tuple[MessageId, ...],
     requirements: tuple[PermissionRequirement, ...],
     disclosure: PermissionDisclosureContext,
-    remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-    | None = None,
+    standing: Callable[[], tuple[AlwaysAllowEntry, ...]] = tuple,
 ) -> None:
     """Wait outside admission until the pending call may continue.
 
     The admission lock is held only while reading. Allow once admits this
     call only. A task answer is held by the requesting Host for this
-    Context's current goal. Always allow is persisted when
-    ``remember_always`` is wired. Deny raises a final refusal that names the
-    boundary and carries what the person told the Agent.
+    Context's current goal. An answer for good grants nothing here: this call
+    and later ones read its entry in Settings, which ``standing`` reads for
+    a card that another answer covers. Deny raises a final refusal that names
+    the boundary and carries what the person told the Agent.
 
     A Host stop, or the end of the code that asks, suspends only this wait:
     the call and its card stay open, and a later decision continues the call.
@@ -156,12 +151,15 @@ async def finish_posted_approvals(
     pending = message_ids
     answered: dict[MessageId, _Answer] = {}
 
-    def answers(rows: ContextRows) -> dict[MessageId, _Answer]:
+    def answers(rows: ContextRows) -> dict[MessageId, _Answer | None]:
+        """Each card that waits no more; None for one the grants in force cover."""
+
         validate_source(rows)
         return {
             message_id: answer
             for message_id in pending
             if (answer := _answer_to(rows, message_id)) is not None
+            or covered_by_a_standing_grant(rows, rows.context, message_id, standing())
         }
 
     while pending:
@@ -171,7 +169,7 @@ async def finish_posted_approvals(
             )
         async with coordinator.hold():
             try:
-                answered.update(await contexts.read(context_id, answers))
+                read = await contexts.read(context_id, answers)
             except CodeRunCancelled as error:
                 raise _suspended_with_its_code() from error
             except (ContextCommandRefused, ContextAccessDenied) as error:
@@ -180,7 +178,8 @@ async def finish_posted_approvals(
                     disclosure=disclosure,
                     reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
                 ) from error
-            pending = tuple(item for item in pending if item not in answered)
+            answered.update((item, answer) for item, answer in read.items() if answer)
+            pending = tuple(item for item in pending if item not in read)
             if any(
                 answer.decision is ApprovalDecision.DENY for answer in answered.values()
             ):
@@ -218,8 +217,9 @@ async def finish_posted_approvals(
         raise PermissionDeniedError(
             requirements, disclosure=disclosure, refusal=refusal
         )
-    # Allow once admits this call and spends its cards; a task or always
-    # answer admits the current goal within the scope the person chose.
+    # Allow once admits this call and spends its cards; a task answer admits
+    # the current goal within the scope the person chose. The caller resolves
+    # its requirements again, which reads what Settings allow for good.
     note_allow_once(
         tuple(
             entry
@@ -237,18 +237,10 @@ async def finish_posted_approvals(
         tuple(
             entry
             for answer in answered.values()
-            if answer.decision is not ApprovalDecision.APPROVE
+            if answer.decision is ApprovalDecision.TASK
             for entry in answer.entries
         )
     )
-    durable = tuple(
-        entry
-        for answer in answered.values()
-        if answer.decision is ApprovalDecision.ALWAYS
-        for entry in answer.entries
-    )
-    if durable and remember_always is not None:
-        await remember_always(durable, ",".join(str(item) for item in message_ids))
 
 
 def _domain_denial_sentence(requirements: tuple[PermissionRequirement, ...]) -> str:

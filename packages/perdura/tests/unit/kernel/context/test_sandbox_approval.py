@@ -32,6 +32,7 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import SyscallErrorCategory
+from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -1510,7 +1511,12 @@ def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() ->
     lineage = _lineage()
     host = HostApprovalGrants()
     record_answer_grants(
-        host, "ctx-1", 1, message_id="card", once=True, entries=(entry,)
+        host,
+        "ctx-1",
+        1,
+        message_id="card",
+        decision=ApprovalDecision.APPROVE,
+        entries=(entry,),
     )
 
     def fire() -> bool:

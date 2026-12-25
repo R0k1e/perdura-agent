@@ -40,6 +40,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     PERMISSION_RULE,
     SUBSCRIPTION,
+    WORKSPACE_GRANTS,
     context_of,
 )
 from perdura.kernel.messaging.rows import RowReader
@@ -266,25 +267,29 @@ def unspent_approval(
     return None
 
 
-def answered_for_the_goal(
-    rows: RowReader, context: ContextMetadata, card_id: MessageId
-) -> tuple[AlwaysAllowEntry, ...] | None:
-    """The leavings a lasting answer to another card allows a call of code.
+def covered_by_a_standing_grant(
+    rows: RowReader,
+    context: ContextMetadata,
+    card_id: MessageId,
+    always_allow: tuple[AlwaysAllowEntry, ...],
+) -> bool:
+    """Whether the grants in force now allow all that this open card asks.
 
-    None while this card still needs its own answer. An object a lasting
-    answer allows is a rule by then, which the call's next check reads.
+    ``always_allow`` is what Settings hold now. An earlier answer for good
+    allows nothing by itself: its entry may have been removed since. An
+    object a lasting answer allows is a rule by then.
     """
 
     asked = approval_card(rows.get(MESSAGE, str(card_id)))
     if asked is None or asked.content.run_id is not None or asked.request.blocks:
-        return None
-    granted = [
-        entry
-        for other in cards_of_goal(rows, asked.request.goal_epoch)
-        if (answer := approval_answer(rows, other.message_id)) is not None
-        and answer.decision not in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
-        for entry in other.request.sandbox_entries_for(answer)
-    ]
+        return False
+    held = rows.get(WORKSPACE_GRANTS, "singleton")
+    workspace = (
+        held.entries
+        if held is not None
+        and context.permission_goal_epoch == asked.request.goal_epoch
+        else ()
+    )
     rules = tuple(
         rule
         for rule in rows.all(PERMISSION_RULE)
@@ -293,7 +298,7 @@ def answered_for_the_goal(
         )
     )
     covered = all(
-        any(allow_covers(entry, item) for entry in granted)
+        any(allow_covers(entry, item) for entry in (*workspace, *always_allow))
         for item in asked.request.always_allow
     )
     ruled = all(
@@ -306,7 +311,7 @@ def answered_for_the_goal(
         for requirement in permission.requirements
         if is_domain_authorization(requirement)
     )
-    return asked.request.always_allow if covered and ruled else None
+    return covered and ruled
 
 
 def approval_refusal(
@@ -380,7 +385,6 @@ def unanswered_cards(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
 __all__ = [
     "ApprovalCard",
     "allowed_once_for_call",
-    "answered_for_the_goal",
     "approval_answer",
     "approval_card",
     "approval_refusal",
@@ -389,6 +393,7 @@ __all__ = [
     "cards_of_call",
     "cards_of_goal",
     "code_waits_on_card",
+    "covered_by_a_standing_grant",
     "denied_card",
     "pending_card",
     "unanswered_cards",

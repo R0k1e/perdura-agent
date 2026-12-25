@@ -397,6 +397,10 @@ async def test_queries_over_a_bounded_context_page_the_store(
                 predicate=lambda state: _took(state, reply) and _idle(state),
                 what="Personal to read the reply and go idle",
             )
+            context = ContextId(personal_id)
+            said = await _answers(host, context, (channel, side), oldest.message_id)
+            said_of_child = await _receipts(host, child)
+            said_in_directory = await _directory_row(host, context)
     (report,) = _report_copies(root)
     report.unlink()
 
@@ -419,6 +423,12 @@ async def test_queries_over_a_bounded_context_page_the_store(
             held_child = await _receipts(host, child)
             assert runtime.contexts.history_loads(child) == 0
             held_row = await _directory_row(host, context)
+            # A restart changes no answer.
+            assert not _differences(said, held), _differences(said, held)
+            assert held_child == said_of_child
+            assert not _differences(said_in_directory, held_row), _differences(
+                said_in_directory, held_row
+            )
             reads = await runtime.contexts.stored_messages(
                 context, through=current.communication.message_count
             )

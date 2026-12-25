@@ -21,7 +21,11 @@ from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
 )
-from helpers.host_context_observation import PARK_PROGRAM, wait_for_parked
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    wait_for_context_state,
+    wait_for_parked,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
@@ -32,7 +36,10 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.permission import AuthorizationBlock
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from starlette.responses import StreamingResponse
@@ -319,3 +326,124 @@ async def test_a_call_on_a_held_server_does_not_reach_it_after_its_grant_is_revo
                     release_stream.set()
                 assert {block.object.kind for block in blocks[0]} == {"mcp_server"}
                 assert calls == [41]
+
+
+_CALL_AROUND_THE_BLOCK = f"""import asyncio
+
+go_on = []
+server = await mcp.connect({_SERVER_NAME!r})
+await server.call("add_one", value=41)
+await me.dashboard.send("Called.")
+while not go_on:
+    await asyncio.sleep(0.05)
+try:
+    await server.call("add_one", value=1)
+    ended = "called"
+except (OperationFailed, PermissionError):
+    ended = "refused"
+await me.dashboard.send(f"Then: {{ended}}")
+"""
+_CALL_AFTER_RESTART = f"""try:
+    server = await mcp.connect({_SERVER_NAME!r})
+    await server.call("add_one", value=2)
+    ended = "called"
+except (OperationFailed, PermissionError):
+    ended = "refused"
+await me.dashboard.send(f"Later: {{ended}}")
+"""
+
+
+def _said(state: ContextView, start: str) -> str | None:
+    return next(
+        (
+            text
+            for message in state.messages
+            if (text := getattr(message.content, "text", "")).startswith(start)
+        ),
+        None,
+    )
+
+
+def _open_cards(state: ContextView) -> list[PostedCommunicationMessage]:
+    return [
+        message
+        for message in state.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+        and message.content.request.waits_for_decision
+        and state.answer_to(message.message_id) is None
+    ]
+
+
+async def _refused_for_the_server(host: LaneHost, context_id: str, start: str) -> None:
+    """The call is refused; a card that names the blocked server may come first."""
+
+    state = host_server_state(host.app)
+    while True:
+        seen = await wait_for_context_state(
+            state,
+            context_id=context_id,
+            predicate=lambda current: (
+                bool(_open_cards(current)) or _said(current, start) is not None
+            ),
+            what="the call to meet the blocked server",
+        )
+        if (said := _said(seen, start)) is not None:
+            assert said == f"{start} refused"
+            return
+        card = _open_cards(seen)[0]
+        assert isinstance(card.content, InteractionRequestContent)
+        assert isinstance(card.content.request, ApprovalRequest)
+        kinds = {block.object.kind for block in card.content.request.blocks}
+        assert kinds == {"mcp_server"}
+        answered = await host.http.post(
+            f"/api/v1/contexts/{context_id}/channels/messages/respond",
+            json={
+                "channel_id": str(card.channel_id),
+                "reply_to_message_id": str(card.message_id),
+                "response": {"intent": "approval", "decision": "deny"},
+            },
+            headers=headers(f"deny-{card.message_id}", f"deny-{card.message_id}"),
+        )
+        assert answered.status_code == 200, answered.text
+
+
+async def test_a_blocked_server_refuses_running_code_and_after_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    server = FastMCP("counted", stateless_http=True)
+
+    @server.tool()
+    def add_one(value: int) -> int:
+        calls.append(value)
+        return value + 1
+
+    store = tmp_path / "instance"
+    async with (
+        running_mcp_fixture(server) as url,
+        scripted_inference(store, monkeypatch, ["Noted."] * 8) as inference,
+    ):
+        for marker, code in (
+            ("call-around", _CALL_AROUND_THE_BLOCK),
+            ("go-on", "go_on.append(True)"),
+            ("call-later", _CALL_AFTER_RESTART),
+        ):
+            inference.answer_when(marker, execute_python_turn("Run it.", code))
+        async with open_lane_host(store) as host:
+            workspace = await permitted_workspace_context(host)
+            await _declare_server(host, workspace, url)
+            await post_directed_message(host, workspace, "call-around")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=workspace,
+                predicate=lambda state: _said(state, "Called.") is not None,
+                what="the first call",
+            )
+            await _set_server_level(host, workspace, url, "none")
+            await post_directed_message(host, workspace, "go-on")
+            await _refused_for_the_server(host, workspace, "Then:")
+        async with open_lane_host(store) as host:
+            await post_directed_message(host, workspace, "call-later")
+            await _refused_for_the_server(host, workspace, "Later:")
+        assert calls == [41]

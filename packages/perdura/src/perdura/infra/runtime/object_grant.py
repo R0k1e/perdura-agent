@@ -90,8 +90,7 @@ async def grant_with_approval[Granted](
     contexts: ApprovalSubscriber,
     context_id: ContextId,
     validate_source: Callable[[RowReader], None],
-    remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-    | None,
+    standing: Callable[[], tuple[AlwaysAllowEntry, ...]],
     note: Callable[
         [tuple[MessageId, ...], OperationAuthorizationState], Awaitable[None]
     ],
@@ -124,7 +123,7 @@ async def grant_with_approval[Granted](
                     message_ids=message_ids,
                     requirements=pending_requirements,
                     disclosure=pending_disclosure,
-                    remember_always=remember_always,
+                    standing=standing,
                 )
             async with coordinator.hold():
                 await note(message_ids, OperationAuthorizationState.GRANTED)

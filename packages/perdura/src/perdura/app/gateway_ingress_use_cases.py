@@ -234,6 +234,7 @@ class _AnswerSource(NamedTuple):
     refusal: str | None
 
 
+_CONTROL_COMMAND = "control_command"
 _CONTROL_COMMAND_PREFIX = "/"
 
 
@@ -257,7 +258,7 @@ def ingress_rejection_reason(event: IMEvent) -> str | None:
     if event.role is IMRole.AGENT:
         return "self_authored"
     if event.text.strip().startswith(_CONTROL_COMMAND_PREFIX):
-        return "control_command"
+        return _CONTROL_COMMAND
     return None
 
 
@@ -468,6 +469,8 @@ class CommunicationIngressService:
                 event.chat_id,
                 event.message_id,
             )
+            if rejection == _CONTROL_COMMAND:
+                await self._state_refused_reply(profile, event)
             return None
         if event.source_account_identity is None:
             raise InboundEventRefused(
@@ -1002,7 +1005,7 @@ class CommunicationIngressService:
                 HostApprovalGrants,
                 int,
                 tuple[AlwaysAllowEntry, ...],
-                bool,
+                ApprovalDecision,
             ]
             | None
         ) = None
@@ -1056,7 +1059,7 @@ class CommunicationIngressService:
                     grants,
                     request.goal_epoch,
                     sandbox_entries,
-                    response.decision is ApprovalDecision.APPROVE,
+                    response.decision,
                 )
             always_entries = (
                 sandbox_entries if response.decision is ApprovalDecision.ALWAYS else ()
@@ -1185,13 +1188,13 @@ class CommunicationIngressService:
                 request_reference=_request_reference(envelope),
             ) from error
         if answered_grants is not None and reply_to is not None:
-            grants, epoch, entries, once = answered_grants
+            grants, epoch, entries, decision = answered_grants
             record_answer_grants(
                 grants,
                 str(context_id),
                 epoch,
                 message_id=str(reply_to),
-                once=once,
+                decision=decision,
                 entries=entries,
             )
         if always_entries and self._remember_always is not None:
@@ -1203,6 +1206,40 @@ class CommunicationIngressService:
             route_count=1,
             submitted_effect_count=1,
         )
+
+    async def _state_refused_reply(
+        self, profile: GatewayProfile, event: IMEvent
+    ) -> None:
+        """Tell each Context whose message a refused command answered."""
+
+        reply_to = event.reply_to_message_id
+        if reply_to is None or not event.provider_key:
+            return
+        endpoint_id = im_session_endpoint_id(
+            profile.platform, profile.connection_name, event.chat_id
+        )
+        for context_id, _channel_id in await self._ingress_routes(endpoint_id):
+            answered = await self._runtime.read(
+                context_id, lambda rows: delivered_message(rows, endpoint_id, reply_to)
+            )
+            if answered is None:
+                continue
+            await state_source_failure(
+                self._runtime,
+                context_id=context_id,
+                source=SourceIdentity(
+                    kind=SourceKind.IM,
+                    platform=profile.platform,
+                    name=profile.connection_name,
+                ),
+                handling=SourceHandling.ITEM_REFUSED,
+                occurrence=f"{endpoint_id}:{event.provider_key}",
+                item=f"reply to your message {answered}",
+                reason=(
+                    'It begins with "/", so it was read as a command and not '
+                    "delivered. A reply that begins with other text arrives."
+                ),
+            )
 
     async def _state_refused_items(
         self,

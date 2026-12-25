@@ -188,7 +188,7 @@ the item: allowing one script for this task does not allow a different one. A
 program that runs any code it is given (a shell, a language interpreter, an
 Agent CLI or a package runner's `run`) offers only **Allow once**, **Allow,
 don't ask again in this task** for that exact command and input, and deny. A
-command run as root offers only **Allow once** and deny. Requests
+`shell.sudo` command offers only **Allow once** and deny. Requests
 that arrive while a card for the same run is waiting join that card as a
 checklist; unticked items are denied. A denied or cancelled card stays as
 history, and you can still grant that permission from it for later work; the

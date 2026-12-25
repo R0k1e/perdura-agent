@@ -27,6 +27,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
@@ -55,20 +56,26 @@ from perdura.infra.persistence.message_log.released_upgrade.retired_work import 
     convert_retired_work,
     model_call_turn,
 )
+from perdura.infra.persistence.message_log.released_upgrade.workspace_delegations import (
+    delegate_open_hand_offs,
+)
 from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
 from perdura.kernel.context.carried_steps import carried_sections, steps_to_carry
+from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
 from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
     assemble_current_context_state,
 )
+from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     InferenceTerminated,
 )
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.execution.conversation_model import previous_conversation_model
 from perdura.kernel.execution.usage import job_spend, recorded_requests, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
@@ -105,6 +112,14 @@ _SETTLEMENT_NAMES = {
     INFERENCE_TERMINATED,
     SYSCALL_CANCELLED,
     SYSCALL_OUTCOME_UNKNOWN,
+}
+# The facts of a delegation an open released hand-off becomes.
+_HAND_OFF_NAMES = {
+    WORK_DELEGATED,
+    WORK_CREATED,
+    WORK_STARTED,
+    CONTEXT_CHANGED,
+    MESSAGE_POSTED,
 }
 
 # How the Host that stopped left each scenario's Inferences, once settled. A
@@ -161,7 +176,8 @@ async def _unconverted(
             tuple(
                 transform
                 for transform in released_upgrade.RELEASED_UPGRADE_TRANSFORMS
-                if transform is not convert_retired_work
+                # The hand-offs become delegations from the converted work.
+                if transform not in (convert_retired_work, delegate_open_hand_offs)
             ),
         )
         return await _upgraded(tmp_path, scenario)
@@ -268,7 +284,17 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
     ended: set[InferencePhase] = set()
     for source, store in zip(sources, stores, strict=True):
         state = _state(store)
-        appended = {message.meta.id: message for message in _appended(store, source)}
+        # What the upgrade appended besides the delegations of open hand-offs.
+        delegated = {
+            message.meta.id
+            for message in _appended(store, source)
+            if message.meta.name in _HAND_OFF_NAMES
+        }
+        appended = {
+            message.meta.id: message
+            for message in _appended(store, source)
+            if message.meta.id not in delegated
+        }
         logged = {str(row[6]) for row in _log(source)}
         open_runs = {
             str(run.invocation.run_id)
@@ -325,7 +351,8 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
         assert {
             entry.message_id
             for entry in state.inbox.entries
-            if entry.claimed_by is None or entry.claimed_by.consumer_id not in held
+            if entry.message_id not in delegated
+            and (entry.claimed_by is None or entry.claimed_by.consumer_id not in held)
         } <= {entry.message_id for entry in _state(source).inbox.entries}
     assert ended == _ENDED[scenario]
 

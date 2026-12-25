@@ -205,6 +205,8 @@ class InferenceFacts(BaseModel):
     # beyond it while this Host runs.
     permissions: tuple[str, ...] = ()
     granted: tuple[str, ...] = ()
+    # Each installed Skill that is not active, and when to use it.
+    inactive_skills: tuple[str, ...] = ()
     # Each MCP Handle the first code connects ahead, with its server and state.
     mcp_connected_ahead: tuple[str, ...] = ()
     # Memory found for this inference's input.
@@ -265,20 +267,28 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
     """This Agent: its role, what ``me`` holds and what its code may do."""
 
     record = context_of(rows)
+    calls = {
+        f"{module.name}.{call.name}"
+        for module in facts.capabilities
+        for call in module.members
+    }
     text = f"[Agent]\nContext {record.context_id}, role {record.layer.value}."
     if record.layer is AgentRole.PERSONAL:
         text += _PERSONAL_PROTOCOL
-    elif any(
-        member.name == "agents.create"
-        for capability in facts.capabilities
-        for member in capability.members
-    ):
+    elif "agents.create" in calls:
         text += _HELPER_PROTOCOL
     parts = [text]
     if facts.plane is not None:
         parts.append("[Me]\n" + "\n".join(me_binding_lines(facts.plane)))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
+    if facts.inactive_skills and "skill.activate" in calls:
+        parts.append(
+            "[Skills not active]\n"
+            "Before work that one of these covers, call "
+            "`await skill.activate(name)` and read its instructions.\n"
+            + "\n".join(facts.inactive_skills)
+        )
     if facts.mcp_connected_ahead:
         parts.append(
             "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)

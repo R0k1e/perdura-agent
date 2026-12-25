@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-commands-read-typed-records"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: the conversion of released commands reads the stored JSON through narrow types, so the product type-checks again."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "adc080f94226b450401f75189f3b6311c1173cca" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "retired_waits_and_actions_upgrade.py reads the released subscription, operation and spawn-call records through narrow types, without casts or ignore comments."
+acceptance = ["The product type check reports no error.", "The released-command tests pass unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Choose the record shapes"]
+requires_confirmation = ["Changing what the conversion does"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the stored records through pydantic shapes in retired_waits_and_actions_upgrade.py."

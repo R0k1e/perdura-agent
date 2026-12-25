@@ -47,6 +47,7 @@ from perdura.app.code_tool_loop import (
     await_code_result,
     code_run_name_collisions,
     messages_waiting,
+    one_before_the_limit,
     render_code_tool_result,
     render_rejected_answer,
     settled_code_run_shown,
@@ -386,7 +387,11 @@ class RegistryCodeInference:
                     told = answer_messages(
                         _rejected_answer(recorded.completion),
                         render_rejected_answer(
-                            request.problem or "", closed=not tools_open
+                            request.problem or "",
+                            closed=not tools_open,
+                            last_one=one_before_the_limit(
+                                request.progress, progress_limit
+                            ),
                         ),
                     )
                     messages.extend(to_llm_message(message) for message in told)
@@ -452,6 +457,8 @@ class RegistryCodeInference:
                     skill_update,
                     waiting,
                     ended,
+                    settlement is not None
+                    and one_before_the_limit(settlement.progress, progress_limit),
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)

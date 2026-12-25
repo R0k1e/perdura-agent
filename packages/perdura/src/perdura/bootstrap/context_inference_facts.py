@@ -261,6 +261,9 @@ class ContextInferenceFacts:
             media=()
             if maintenance
             else tuple(self._images(context_id, authority, held.images)),
+            inactive_skills=runtime.capabilities.inactive_skill_lines(
+                inference.configuration, inference.admission.effective_skills
+            ),
             mcp_connected_ahead=held.connected_ahead,
         )
 

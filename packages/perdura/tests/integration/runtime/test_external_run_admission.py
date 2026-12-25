@@ -140,10 +140,6 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
         committed = await view_context(opened.contexts, owner)
         binding = committed.record.declarations.plugin_bindings[0]
         assert binding is not None
-        assert tuple(
-            (pin.name, pin.version, pin.content_digest)
-            for pin in committed.definition_pins
-        ) == ((binding.name, binding.version, binding.content_digest),)
     async with native_external_runs(tmp_path, recover=True) as reopened:
         assert await view_context(reopened.contexts, owner) == committed
         replay = await reopened.client.post(

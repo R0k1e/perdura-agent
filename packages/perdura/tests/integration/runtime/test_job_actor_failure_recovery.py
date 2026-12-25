@@ -121,6 +121,20 @@ def _runtime(host: LaneHost) -> ContextHostRuntime:
     return runtime
 
 
+def _code_and_inferences(view: ContextView) -> tuple[object, ...]:
+    return (
+        view.code_runs,
+        view.code_run_ends,
+        view.open_code_runs,
+        view.running_code,
+        view.inferences,
+        view.turns,
+        view.notes,
+        view.goal_revision,
+        view.namespace_view,
+    )
+
+
 async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -315,8 +329,8 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
 
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
-            reopened = await _runtime(host).current(owner)
-            assert reopened.code_runs == settled.code_runs
+            reopened = await view_context(_runtime(host), owner)
+            assert _code_and_inferences(reopened) == _code_and_inferences(settled)
         assert inference.request_count == 0
 
 

@@ -376,9 +376,10 @@ class _RunOperations:
         return self._delivery(identity) if identity in self.owned else None
 
     async def post_owned_message(
-        self, *, channel_id: str, identity: str, text: str, account
+        self, *, channel_id: str, identity: str, text: str, account, activation_id
     ) -> SentMessageDelivery:
         del channel_id
+        assert activation_id is not None
         self.greeting_texts.append(text)
         if self.fail_post:
             raise RuntimeError("the greeting could not be posted")

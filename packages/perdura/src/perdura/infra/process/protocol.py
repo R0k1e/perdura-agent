@@ -55,11 +55,11 @@ class ProcessOutputChannel(StrEnum):
 class ReapSource(StrEnum):
     """Which mechanism produced a ProcessExited outcome.
 
-    `OS_WAIT` is the ordinary path: `asyncio.subprocess.Process.wait()`
-    resolved from the OS's own child-exit notification. `LIVENESS_FALLBACK`
-    names the exceptional path: that call did not resolve within its bounded
-    poll window, and an independent process-identity check confirmed the
-    process was gone anyway (see `perdura.infra.process.process_liveness`).
+    `OS_WAIT` is the ordinary path: the OS's own notice of the child's exit
+    arrived. `LIVENESS_FALLBACK` names the exceptional path: no notice arrived
+    within the bounded poll window, and an independent process-identity check
+    confirmed the process was gone anyway (see
+    `perdura.infra.process.process_liveness`). Its exit status is unknown.
     Diagnostic only -- no consumer branches control flow on this value.
     """
 

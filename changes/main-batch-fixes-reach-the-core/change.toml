@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "main-batch-fixes-reach-the-core"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the architecture consolidation plan: the core takes the later members of the main batch in small steps. The coordinator named the tip to take under that approval."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "b3077220f66d1c591f11afe37a3d3dac3a27e76a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The core batch holds what the main batch delivered since both were joined."
+acceptance = ["Every fix of the main batch that touched a file the core replaced stands in the form that replaced it.", "No name the core deleted is used again."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An answer for good grants through its entry in Settings alone, also for a call that continues after a wait and for the question the rows answer."
+acceptance = ["After the entry is removed in Settings, the next call asks again.", "A card is settled by the grants in force and not by an earlier answer."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts by meaning", "Port a fix to the code that replaced its place", "Adjust the tests of both"]
+requires_confirmation = ["Leaving out a fix of the main batch", "Losing a user-visible feature"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Take the core batch, then the main batch, and look for uses of deleted names."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Port the permission fix to the runner of calls and to the row query, with its tests."

@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle
@@ -99,6 +99,9 @@ class _MemoryAuthority:
             )
         if decision.missing:
             raise PermissionUnavailableError(decision.missing)
+
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        return self.policy.protects_nothing_in(PurePath(directory.path))
 
 
 class MemorySharingContexts(ContextReads, Protocol):

@@ -779,8 +779,10 @@ def _granted_entries(rows: ContextRows, operation_id: OperationId) -> _GrantedEn
     """The sandbox grants a call's recorded cards were answered with.
 
     Domain grants are already durable rules. An Allow once answer admits this
-    call and spends its card; a task answer holds for the goal. The entries
-    cannot authorize an account.
+    call and spends its card; a task answer holds for the goal. An answer for
+    good, and a card that another grant settled, restore nothing: the grants in
+    force admit the call, or it asks again. The entries cannot authorize an
+    account.
     """
 
     operation = rows.get(OPERATION, str(operation_id))
@@ -796,15 +798,11 @@ def _granted_entries(rows: ContextRows, operation_id: OperationId) -> _GrantedEn
             continue
         answer = approval_answer(rows, message_id)
         if answer is None:
-            if (
-                authorization is not None
-                and authorization.state is OperationAuthorizationState.GRANTED
-            ):
-                once.extend(card.request.always_allow)
-        elif answer.decision is ApprovalDecision.APPROVE:
+            continue
+        if answer.decision is ApprovalDecision.APPROVE:
             once.extend(card.request.sandbox_entries_for(answer))
             spent.append(str(message_id))
-        elif answer.decision is not ApprovalDecision.DENY:
+        elif answer.decision is ApprovalDecision.TASK:
             goal.extend(card.request.sandbox_entries_for(answer))
     return _GrantedEntries(
         tuple(dict.fromkeys(once)), tuple(spent), tuple(dict.fromkeys(goal))

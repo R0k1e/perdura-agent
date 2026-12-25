@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 
+import { untilObserved } from "@/__tests__/observedUpdate";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
+import { t } from "@/infra/i18n/t";
 import { DesktopRuntimeGate } from "./DesktopRuntimeGate";
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const checkHealthMock = vi.fn(async (
   _payload: unknown,
@@ -157,6 +166,46 @@ describe("DesktopRuntimeGate", () => {
     expect(markup).not.toContain("xattr -dr com.apple.quarantine");
     expect(checkHealthMock).not.toHaveBeenCalled();
     expect(markup).not.toContain("main app content");
+  });
+
+  const stopped = "/usr/bin/xattr did not finish within 60 s and was stopped";
+  it.each([
+    [Locale.EN, { kind: "not_in_applications" }, "notInApplications", null],
+    [Locale.ZH_CN, { kind: "not_in_applications" }, "notInApplications", null],
+    [Locale.EN, { kind: "command_failed", detail: stopped }, "allowOpeningFailed", stopped],
+    [Locale.ZH_CN, { kind: "command_failed", detail: stopped }, "allowOpeningFailed", stopped],
+    [Locale.EN, new Error("no such command"), "allowOpeningFailed", "no such command"],
+  ] as const)("shows in %s why allowing to open failed, given %o", async (locale, failure, reason, detail) => {
+    const previous = getLocale();
+    setLocale(locale);
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    runtimeStatus = { refusal: { kind: "translocated", command: "" }, exit: null, output: [] };
+    invoke.mockReset().mockRejectedValue(failure);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<DesktopRuntimeGate><div>main app content</div></DesktopRuntimeGate>));
+      const button = container.querySelector("button");
+      expect(button?.textContent).toBe(t("app.desktopRuntimeGate.allowOpeningButton"));
+      expect(container.querySelector("[role=alert]")).toBeNull();
+
+      await act(async () => button?.click());
+      await act(async () => {
+        await vi.waitFor(() => {
+          expect(container.querySelector("[role=alert]")).not.toBeNull();
+          expect(button?.disabled).toBe(false);
+        }, untilObserved);
+      });
+
+      expect(invoke).toHaveBeenCalledWith("clear_download_quarantine");
+      expect(container.querySelector(".failure-note__statement")?.textContent).toBe(t(`app.desktopRuntimeGate.${reason}`));
+      const details = container.querySelector(".failure-note__details");
+      if (detail === null) expect(details).toBeNull();
+      else expect(details?.textContent).toContain(detail);
+    } finally {
+      await act(async () => root.unmount());
+      setLocale(previous);
+    }
   });
 
   it("opens the dashboard when the shell attached to a running Host", () => {

@@ -70,6 +70,8 @@ export const zhCNApp = {
     "translocatedBody": "此副本仍带有下载隔离属性，macOS 正从一个临时只读位置运行它。请将 Perdura Dashboard 移到 /Applications，然后点允许打开。",
     "translocatedReopen": "Perdura Dashboard 会从 Applications 重新打开。",
     "allowOpeningButton": "允许打开",
+    "notInApplications": "Perdura Dashboard 还不在 Applications 中。请先移过去，再允许打开。",
+    "allowOpeningFailed": "未能清除下载警告。请重试，或自行从 Applications 打开 Perdura Dashboard。",
     "versionMismatchTitle": "已有另一个版本的 Perdura 在运行。",
     "versionMismatchBody": "请先退出另一份 Perdura，再打开此应用。这个窗口不会再起一个 Runtime。",
     "retryButton": "重试启动检查",

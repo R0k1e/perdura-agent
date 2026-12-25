@@ -17,6 +17,7 @@ from helpers.config_service import (
     build_test_bootstrap_config,
     build_test_runtime_config,
 )
+from helpers.context_view import view_context
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.queued_inference import (
@@ -84,7 +85,6 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -477,11 +477,12 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         subscription = first.runtime.subscribe(context_id)
         try:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                snapshot = first.runtime.resident_state(context_id)
-                while not snapshot.code_runs.admissions:
+                while not (
+                    admitted := (
+                        await view_context(first.runtime, context_id)
+                    ).inferences
+                ):
                     await subscription.receive()
-                    snapshot = first.runtime.resident_state(context_id)
-            historical_pins = snapshot.definition_pins
         finally:
             await subscription.aclose()
 
@@ -496,20 +497,16 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         second_binding = second.runtime.state.plugins.binding(PluginName("email"))
         assert second_binding is not None
         assert second_binding.content_digest != first_digest
-        assert any(
-            pin.name == PluginName("email") and pin.content_digest == first_digest
-            for pin in historical_pins
-        )
         # The facts recorded before the restart name a configuration with the
         # older email digest, and it stays readable beside the inference's
         # current one.
-        reopened = await second.runtime.snapshot(context_id)
-        store = context_store_path(store_root, context_id)
+        reopened = await view_context(second.runtime, context_id)
         recorded = tuple(
-            read_stored_run_configuration(store, configuration.sha256)
-            if isinstance(configuration, UnreadRunConfiguration)
-            else configuration
-            for configuration in reopened.run_configurations()
+            read_stored_run_configuration(
+                context_store_path(store_root, context_id),
+                inference.configuration_ref.sha256,
+            )
+            for inference in admitted
         )
         assert any(
             item.binding is not None
@@ -518,7 +515,9 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
             for configuration in recorded
             for item in configuration.plugins
         )
-        assert set(historical_pins) <= set(reopened.definition_pins)
+        assert {item.origin for item in admitted} <= {
+            item.origin for item in reopened.inferences
+        }
         second_plugins = second.runtime.state.plugins
         second_instance_log_position = second.runtime.state.log_position
 

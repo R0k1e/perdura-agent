@@ -903,7 +903,7 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
         media_inputs_root=Path("media-inputs"),
         shared_dir=None,
         effective_sandbox_profile=SandboxProfile(profile_id="test"),
-        process_boundary=ResolvedProcessBoundary(
+        process_boundary_resolver=lambda: ResolvedProcessBoundary(
             kind=ProcessBoundaryKind.MANAGED_PROCESS,
             guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
         ),

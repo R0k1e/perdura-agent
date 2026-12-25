@@ -67,6 +67,7 @@ from perdura.abi.plugin.mcp_oauth import McpOAuthAuthorizationRequired
 from perdura.abi.plugin.media import MediaBoundaryError
 from perdura.abi.plugin.runtime_settings import classify_mcp_http_endpoint
 from perdura.abi.plugin.security import SecretMaskedError
+from perdura.abi.plugin.shell_runtime import ShellCommandOutcomeUnknown
 from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.abi.plugin.webhook import WebhookEndpointRefusal
 from perdura.abi.tool.resource_closed import ResourceClosed
@@ -696,6 +697,22 @@ def work_stopped_error(operation_id: OperationId) -> SyscallError:
         "handle_work_cancelled",
         "This work was cancelled",
         operation_id,
+    )
+
+
+def unknown_command_error(
+    unknown: ShellCommandOutcomeUnknown, *, operation_id: OperationId, call: str
+) -> SyscallError:
+    return SyscallError(
+        category=SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode("shell_invocation_outcome_unknown"),
+        developer=DeveloperDiagnostic(
+            summary=f"The command has an unknown outcome: {unknown}"
+        ),
+        agent_sentence=call_outcome_sentence(
+            call, CallOutcome.OUTCOME_UNKNOWN, str(unknown)
+        ),
+        details={"operation_id": str(operation_id)},
     )
 
 

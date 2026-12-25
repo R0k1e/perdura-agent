@@ -213,3 +213,13 @@ async def test_an_open_activation_waits_for_its_person(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+async def test_a_greeting_whose_activation_was_lost_finds_none(tmp_path: Path) -> None:
+    store = await open_context_store(
+        tmp_path / "context.sqlite3",
+        _send("hello", target=_target(person="ada"), activation="lost"),
+    )
+
+    assert await _latest(store, sender_id="ada") is None
+    assert await _awaited(store) is None

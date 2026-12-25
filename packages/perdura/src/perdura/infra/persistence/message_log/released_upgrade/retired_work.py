@@ -1578,6 +1578,7 @@ def _recount(
 
 __all__ = [
     "RetiredWork",
+    "append_settlements",
     "convert_retired_work",
     "model_call_turn",
     "read_retired_work",

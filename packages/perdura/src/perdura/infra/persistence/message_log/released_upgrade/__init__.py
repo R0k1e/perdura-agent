@@ -7,11 +7,12 @@ step runs every transform below on the unpublished upgrade copy, in this fixed
 order. Every log row stays as it was, at its position; only the facts that
 settle work a stopped Host left open are appended. Each transform is its own module and acts
 only on a store whose scope it concerns. The first transforms bring the
-retired Run and Step records to the shapes the later ones read. The Inbox
-settles once every released Run has become an Inference, and the deliveries
-become Operations after it. The grants of released Contexts become
-always-allow entries of the Instance, and their rules leave each Context.
-Every object of the store becomes a row last.
+retired Run and Step records to the shapes the later ones read. Each hand-off a
+released Agent left open becomes its delegation once every released Run has
+become an Inference. The Inbox settles after that, and the deliveries become
+Operations after it. The grants of released Contexts become always-allow
+entries of the Instance, and their rules leave each Context. Every object of
+the store becomes a row last.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from .seal import seal_released_upgrade
 from .settled_inbox import settle_inbox
 from .value_index import index_values
 from .work_terminal_index import materialize_work_terminal_index
+from .workspace_delegations import delegate_open_hand_offs
 
 RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     release_settled_input_and_prompt_copies,
@@ -58,6 +60,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_legacy_execution,
     activate_created_work_items,
     convert_retired_work,
+    delegate_open_hand_offs,
     settle_inbox,
     convert_deliveries,
     drop_rules_that_decide_nothing,
