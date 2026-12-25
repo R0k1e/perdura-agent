@@ -14,6 +14,7 @@ from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.models import CommunicationEndpoint
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
+from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
@@ -57,6 +58,7 @@ INGRESS_COMMANDS = {
     **INTERACTION_COMMANDS,
     **DECLARATION_COMMANDS,
     **SUBSCRIPTION_COMMANDS,
+    **FIRING_COMMANDS,
 }
 
 
