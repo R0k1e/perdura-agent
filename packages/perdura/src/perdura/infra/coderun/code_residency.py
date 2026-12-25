@@ -15,7 +15,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
-    ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.expected_failure import expected_syscall_error
@@ -77,6 +76,7 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import (
     ContextConversationDispatcher,
+    call_target,
     sent_message_id,
 )
 from perdura.app.context_delegation import (
@@ -1216,13 +1216,8 @@ class ContextCodeEffects:
 
         return any(
             operation.request.name == ContextHostOperation.SEND.value
-            and sent_message_id(
-                self.context_id,
-                ContextSendRequest.model_validate(
-                    operation.request.arguments
-                ).context_id,
-                operation.operation_id,
-            )
+            and (receiver_id := call_target(operation)) is not None
+            and sent_message_id(self.context_id, receiver_id, operation.operation_id)
             == anchor
             for operation in rows.where(OPERATION, "sent", str(anchor))
         )

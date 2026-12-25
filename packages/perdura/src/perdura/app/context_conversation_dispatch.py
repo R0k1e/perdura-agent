@@ -16,7 +16,6 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
     OperationOrigin,
     OperationPhase,
 )
@@ -181,6 +180,14 @@ def sent_message_id(
     """The message one ``send`` operation posts into its receiver."""
 
     return derive_message_id(_send_command_id(sender_id, receiver_id, operation_id), 0)
+
+
+def call_target(operation: NativeOperationRecord) -> ContextId | None:
+    """The Agent a recorded call names; an identity is always recorded whole."""
+
+    arguments = operation.request.arguments
+    target = arguments.get("context_id") if isinstance(arguments, dict) else None
+    return ContextId(target) if isinstance(target, str) else None
 
 
 @dataclass(frozen=True)
@@ -402,13 +409,12 @@ class ContextConversationDispatcher:
 
         async def admit() -> tuple[_CodeCall, ContextId]:
             call = await self.require_code_operation_held(
-                context_id, origin, operation_id, ContextHostOperation.SEND
+                context_id,
+                origin,
+                operation_id,
+                ContextHostOperation.SEND,
+                target=receiver_id,
             )
-            if (
-                ContextSendRequest.model_validate(call.operation.request.arguments)
-                != request
-            ):
-                raise ContextAccessDenied("send requires its current CodeRun operation")
             target = await self._contexts.now(receiver_id)
             if target.record.parent_context_id != context_id:
                 raise ContextAccessDenied(
@@ -504,14 +510,12 @@ class ContextConversationDispatcher:
 
         async def admit() -> tuple[_CodeCall, ContextId | None]:
             call = await self.require_code_operation_held(
-                context_id, origin, operation_id, ContextHostOperation.DELEGATE
+                context_id,
+                origin,
+                operation_id,
+                ContextHostOperation.DELEGATE,
+                target=request.context_id,
             )
-            if ContextDelegateRequest.model_validate(
-                call.operation.request.arguments
-            ) != request or not isinstance(origin, CodeRunOperationOrigin):
-                raise ContextAccessDenied(
-                    "delegate requires its current CodeRun operation"
-                )
             try:
                 target = await self._contexts.now(request.context_id)
             except ContextNotFoundError:
@@ -557,7 +561,14 @@ class ContextConversationDispatcher:
         origin: OperationOrigin,
         operation_id: OperationId,
         name: ContextHostOperation,
+        *,
+        target: ContextId | None = None,
     ) -> _CodeCall:
+        """The running call with this identity, made to ``target`` when named.
+
+        Its other arguments are not compared: the record keeps a long text apart.
+        """
+
         self._coordinator.require_held()
         await self._configurations.require_context_access_held(context_id)
         call = await self._contexts.read(
@@ -568,6 +579,7 @@ class ContextConversationDispatcher:
             or call.operation.origin != origin
             or call.operation.phase is not OperationPhase.EXECUTING
             or call.operation.request.name != name
+            or (target is not None and call_target(call.operation) != target)
         ):
             raise ContextAccessDenied(f"{name} requires its current CodeRun operation")
         return call
