@@ -323,7 +323,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/change.py",
     "packages/perdura/src/perdura/kernel/context/commands.py",
     "packages/perdura/src/perdura/kernel/context/conversation.py",
-    "packages/perdura/src/perdura/kernel/context/current_state.py",
     "packages/perdura/src/perdura/kernel/context/current_state_records.py",
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
@@ -335,20 +334,15 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/messages.py",
     "packages/perdura/src/perdura/kernel/context/metadata_commands.py",
     "packages/perdura/src/perdura/kernel/context/models.py",
-    "packages/perdura/src/perdura/kernel/context/partitions/**",
-    "packages/perdura/src/perdura/kernel/context/goal.py",
     "packages/perdura/src/perdura/kernel/context/plugin_commands.py",
-    "packages/perdura/src/perdura/kernel/context/references.py",
     "packages/perdura/src/perdura/kernel/context/resolution.py",
     "packages/perdura/src/perdura/kernel/context/scheduling/models.py",
     "packages/perdura/src/perdura/kernel/context/security_commands.py",
     "packages/perdura/src/perdura/kernel/context/settings_commands.py",
     "packages/perdura/src/perdura/kernel/context/skill/commands.py",
-    "packages/perdura/src/perdura/kernel/context/state.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
     "packages/perdura/src/perdura/kernel/context/work/terminal.py",
-    "packages/perdura/src/perdura/kernel/delivery/messages.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_media.py",
@@ -360,7 +354,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/execution/namespace_observation.py",
     "packages/perdura/src/perdura/kernel/execution/opening_brief.py",
     "packages/perdura/src/perdura/kernel/execution/opening_statement.py",
-    "packages/perdura/src/perdura/kernel/execution/prompt_definition_state.py",
     "packages/perdura/src/perdura/kernel/execution/public_value_projection.py",
     "packages/perdura/src/perdura/kernel/execution/runtime_context.py",
     "packages/perdura/src/perdura/kernel/execution/skill.py",
@@ -389,9 +382,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/instance/webhooks.py",
     "packages/perdura/src/perdura/kernel/legacy/stored_execution.py",
     "packages/perdura/src/perdura/kernel/messaging/actor_current_state.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_partitions.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_planning.py",
     "packages/perdura/src/perdura/kernel/messaging/payload_digest.py",
     "packages/perdura/src/perdura/kernel/messaging/rows.py",
     "packages/perdura/src/perdura/kernel/plugin_activation.py",
@@ -807,7 +797,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # leaves that point unknown, so they declare no durable meaning.
                 "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py",
-                "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/isolation.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/"
@@ -1311,9 +1300,9 @@ def validate_message_migration_fixture_coverage(
     """Require retained source-version fixture coverage for every historical step
     a core MessageDefinition's `migration_chain` claims to read.
 
-    The fixture-coverage rule is scoped to Messages: a persisted Actor-state
-    partition carries no migration chain (`ActorStatePartitionContract`
-    shapes advance with their containing artifact's root revision), so
+    The fixture-coverage rule is scoped to Messages: a persisted row
+    carries no migration chain (its shape advances with the revision of the
+    store that holds it), so
     `MessageDefinition` is the one persisted-artifact kind that carries a
     chain, and a core immutable Message's exact (name, schema_version)
     stays authoritative in MessageDefinition history.

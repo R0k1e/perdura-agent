@@ -8,18 +8,9 @@ from perdura.abi.execution.python_value import PythonValueId
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.kernel.context.rows import VALUE
 from perdura.kernel.context.value_index import VALUE_KEY
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.rows import key_parts, row_key
 
 from .schema import readonly_uri
-
-# Partitions whose Operation records keep a referenced result body out of line.
-RESULT_BODY_PARTITIONS = frozenset(
-    (
-        ActorStatePartition.CONTEXT_OPERATION,
-        ActorStatePartition.CONTEXT_OPERATION_HISTORY,
-    )
-)
 
 
 def read_indexed_value_digest(

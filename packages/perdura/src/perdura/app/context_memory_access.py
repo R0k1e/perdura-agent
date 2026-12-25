@@ -14,7 +14,6 @@ from perdura.abi.plugin.memory_provider import (
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 
@@ -31,17 +30,6 @@ class NativeMemoryCaller:
     claim_id: MessageId | None = None
 
 
-type MemoryCaller = RunRecord | NativeMemoryCaller
-
-
-def memory_caller_context(caller: MemoryCaller) -> ContextId:
-    return (
-        caller.context_id
-        if isinstance(caller, NativeMemoryCaller)
-        else caller.invocation.context_id
-    )
-
-
 class ContextMemoryAccess(Protocol):
     def bind_resource(
         self, target: ContextId, root: Path
@@ -49,7 +37,7 @@ class ContextMemoryAccess(Protocol):
 
     async def prepare(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         resource: MemoryFilesystemResource,
         access: FileAccess,
@@ -57,7 +45,7 @@ class ContextMemoryAccess(Protocol):
 
     def hold(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         access: FileAccess,
         *,
@@ -67,12 +55,12 @@ class ContextMemoryAccess(Protocol):
         """Hold current source authorization across the actual resource operation."""
         ...
 
-    async def targets(self, run: MemoryCaller) -> tuple[ContextId, ...]:
+    async def targets(self, run: NativeMemoryCaller) -> tuple[ContextId, ...]:
         """Return local, workspace-root and explicitly granted memory owners."""
         ...
 
     async def authorize(
-        self, run: MemoryCaller, target: ContextId, access: FileAccess
+        self, run: NativeMemoryCaller, target: ContextId, access: FileAccess
     ) -> ResolvedContext:
         """Recheck live owner/resource access and return the exact configuration."""
         ...

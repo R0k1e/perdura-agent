@@ -30,7 +30,7 @@ from perdura.kernel.execution.usage import (
     ModelPrices,
     UsageTally,
 )
-from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
+from perdura.primitive.identities import InferenceAddress, WorkItemId
 
 
 def _range(values: tuple[float, ...], since: float, until: float) -> int:
@@ -108,13 +108,6 @@ class ReceiptPeriodFacts:
             owner: (first[1], last[1])
             for owner, (first, last) in self.sums.bounds.items()
         }
-
-    @property
-    def latest_code_run_at(self) -> OccurredAt | None:
-        times = [fact.started_at for fact in self.sums.live]
-        if self.sums.latest_settled_at is not None:
-            times.append(self.sums.latest_settled_at)
-        return OccurredAt(max(times)) if times else None
 
     @property
     def latest_recorded_at(self) -> float | None:

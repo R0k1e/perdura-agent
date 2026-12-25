@@ -31,7 +31,6 @@ from .deliveries import convert_deliveries
 from .inbox import build_inbox
 from .instance_rows import write_instance_rows
 from .legacy_execution import move_legacy_execution
-from .message_index import index_context_messages
 from .object_tables import create_object_tables
 from .pending_event_firings import materialize_pending_event_firings
 from .permission_entries import (
@@ -53,7 +52,6 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     materialize_grounded_write_versions,
     materialize_pending_event_firings,
     materialize_work_terminal_index,
-    index_context_messages,
     build_inbox,
     move_results,
     index_values,

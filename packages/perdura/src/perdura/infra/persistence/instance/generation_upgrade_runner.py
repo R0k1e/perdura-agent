@@ -70,25 +70,6 @@ async def run_message_log_generation_upgrades(
     )
 
 
-async def run_message_log_generation_upgrade(
-    instance_root: Path,
-    database_path: Path,
-    *,
-    chain: GenerationMigratorChain | None = None,
-) -> GenerationUpgradeRecord | None:
-    """Upgrade one already-declared live MessageLog under the Instance lock."""
-
-    resolved_chain = default_generation_migrator_chain() if chain is None else chain
-    return await to_thread.run_sync(
-        partial(
-            upgrade_message_log_generation,
-            instance_root,
-            database_path,
-            chain=resolved_chain,
-        )
-    )
-
-
 def upgrade_message_log_generation(
     instance_root: Path,
     database_path: Path,
@@ -224,7 +205,6 @@ def _rejection_violation(
 __all__ = [
     "GenerationUpgradeRecord",
     "GenerationUpgradeReport",
-    "run_message_log_generation_upgrade",
     "run_message_log_generation_upgrades",
     "upgrade_message_log_generation",
     "upgrade_message_log_generations",

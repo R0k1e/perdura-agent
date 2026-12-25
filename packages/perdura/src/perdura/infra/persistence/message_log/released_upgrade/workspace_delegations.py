@@ -102,7 +102,6 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from ...context.layout import context_store_path
 from ...instance.store_layout import instance_private_root, store_message_log_path
-from ..message_index import rebuild_message_index_on
 from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
@@ -401,7 +400,6 @@ def _receive(
         ),
         LogPosition(end),
     )
-    rebuild_message_index_on(connection, RetiredPartition.COMMUNICATION_MESSAGE)
     consumer = _goal_inference(connection, metadata)
     _append(
         connection,

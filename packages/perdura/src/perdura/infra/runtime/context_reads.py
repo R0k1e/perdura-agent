@@ -34,7 +34,6 @@ from perdura.kernel.communication.pending_requests import answerable, open_reque
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -45,7 +44,6 @@ from perdura.kernel.messaging.message_log import (
     MessageTimeKey,
     PositionedMessage,
 )
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
@@ -55,7 +53,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     WorkItemId,
 )
@@ -172,18 +169,6 @@ class LocalOperatorContextReads:
             before=before,
             limit=limit,
             not_before=not_before,
-        )
-
-    async def read_operation(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        operation_id: OperationId,
-    ) -> NativeOperationRecord | None:
-        self.authorize_operator_call(call)
-        await self._require_served(context_id)
-        return await self._contexts.read(
-            context_id, lambda rows: rows.get(OPERATION, operation_id)
         )
 
     async def receipt_positions(

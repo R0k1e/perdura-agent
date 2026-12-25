@@ -10,12 +10,8 @@ from pathlib import Path
 import aiosqlite
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.messaging.actor_current_state import (
-    ActorStateInitialPlan,
     ActorStateOwnerId,
-    ActorStatePartitionDescriptor,
-    digest_partition_descriptors,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND, RowStore
 from perdura.primitive.identities import LogPosition
@@ -27,19 +23,9 @@ from .history_check import (
     record_rows_checked_on,
     rows_checked_through_on,
 )
-from .message_index import (
-    MESSAGE_CHANNEL_TABLE,
-    MESSAGE_CHANNEL_TABLE_SQL,
-    MESSAGE_INDEX_INDEX_SQL,
-    MESSAGE_INDEX_TABLE,
-    MESSAGE_INDEX_TABLE_SQL,
-    message_index_row,
-    write_message_index_on,
-)
 from .object_rows import OBJECT_SCHEMA_SQL, OBJECT_TABLES, SQLiteRows
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
 from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
-from .record_payload import pack_record_payload
 from .work_terminal import (
     WORK_TERMINAL_INDEX,
     WORK_TERMINAL_INDEX_SQL,
@@ -77,7 +63,9 @@ CREATE TABLE message_log (
 # The position of the latest fact.
 HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
 
-ACTOR_STATE_ROOT_TABLE_SQL = """
+
+# The tables a released store kept its current state in.
+_RELEASED_ROOT_TABLE_SQL = """
 CREATE TABLE actor_state_root (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     scope TEXT NOT NULL CHECK (scope IN ('instance', 'context')),
@@ -91,7 +79,7 @@ CREATE TABLE actor_state_root (
 )
 """
 
-ACTOR_STATE_PARTITION_TABLE_SQL = """
+_RELEASED_PARTITION_TABLE_SQL = """
 CREATE TABLE actor_state_partition (
     partition TEXT PRIMARY KEY CHECK (length(partition) >= 1),
     record_count INTEGER NOT NULL CHECK (record_count >= 0),
@@ -99,7 +87,7 @@ CREATE TABLE actor_state_partition (
 )
 """
 
-ACTOR_STATE_RECORD_TABLE_SQL = """
+_RELEASED_RECORD_TABLE_SQL = """
 CREATE TABLE actor_state_record (
     partition TEXT NOT NULL CHECK (length(partition) >= 1),
     record_key TEXT NOT NULL CHECK (length(record_key) >= 1),
@@ -159,9 +147,8 @@ _RELEASED_TABLES = (
     "actor_state_root",
     "message_log",
 )
-CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
-# A store of rows holds its objects and its log, next to derived tables.
-ROW_TABLES = ("message_log", *OBJECT_TABLES)
+# A store holds its objects and its log, next to derived tables.
+CURRENT_EXPECTED_TABLES = ("message_log", *OBJECT_TABLES)
 # Totals a released Context kept for its receipts. Receipts are summed from the
 # rows, so the next open drops these tables.
 _RELEASED_RECEIPT_TABLES = {
@@ -201,7 +188,6 @@ async def initialize_store(
     connection: aiosqlite.Connection,
     *,
     owner_id: ActorStateOwnerId,
-    plan: ActorStateInitialPlan | None,
     first_rows: Callable[[RowStore], object] | None,
     path: Path,
 ) -> None:
@@ -212,18 +198,10 @@ async def initialize_store(
         await connection.execute(TABLE_SQL)
         for statement in OBJECT_SCHEMA_SQL.values():
             await connection.execute(statement)
-        if plan is not None:
-            await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
-            await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
-            await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
-        if plan is not None or first_rows is not None:
+        if first_rows is not None:
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_INDEX_SQL)
-            await connection.execute(MESSAGE_CHANNEL_TABLE_SQL)
-            await connection.execute(MESSAGE_INDEX_TABLE_SQL)
-            for statement in MESSAGE_INDEX_INDEX_SQL.values():
-                await connection.execute(statement)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -235,8 +213,6 @@ async def initialize_store(
                 generation=CURRENT_MESSAGE_LOG_GENERATION,
             ),
         )
-        if plan is not None:
-            await _initialize_actor_state(connection, plan)
         if first_rows is not None:
             await run_on_connection_thread(
                 connection, partial(_write_first_rows, first_rows, owner_id)
@@ -348,76 +324,6 @@ def stored_scope_on(connection: sqlite3.Connection) -> MessageScope | None:
     return None if row is None else MessageScope(row[0])
 
 
-async def _initialize_actor_state(
-    connection: aiosqlite.Connection,
-    plan: ActorStateInitialPlan,
-) -> None:
-    descriptors: list[ActorStatePartitionDescriptor] = []
-    for delta in plan.partition_deltas:
-        await connection.execute(
-            """
-            INSERT INTO actor_state_partition (
-                partition, record_count, last_changed_position
-            ) VALUES (?, ?, 0)
-            """,
-            (
-                delta.partition.value,
-                delta.record_count,
-            ),
-        )
-        descriptors.append(
-            ActorStatePartitionDescriptor(
-                partition=delta.partition,
-                record_count=delta.record_count,
-                last_changed_position=LogPosition(0),
-            )
-        )
-        for record in delta.upserts:
-            await connection.execute(
-                """
-                INSERT INTO actor_state_record (
-                    partition, record_key, ordinal, payload_json, payload_sha256,
-                    last_changed_position
-                ) VALUES (?, ?, ?, ?, ?, 0)
-                """,
-                (
-                    delta.partition.value,
-                    str(record.record_key),
-                    record.ordinal,
-                    pack_record_payload(str(record.payload_json)),
-                    str(record.payload_sha256),
-                ),
-            )
-        if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
-            await run_on_connection_thread(
-                connection,
-                partial(
-                    write_message_index_on,
-                    rows=tuple(
-                        message_index_row(
-                            record.ordinal,
-                            str(record.record_key),
-                            str(record.payload_json),
-                        )
-                        for record in delta.upserts
-                    ),
-                ),
-            )
-    descriptor_tuple = tuple(descriptors)
-    await connection.execute(
-        """
-        INSERT INTO actor_state_root (
-            singleton, scope, owner_id, position, root_sha256
-        ) VALUES (1, ?, ?, 0, ?)
-        """,
-        (
-            plan.scope.value,
-            str(plan.owner_id),
-            str(digest_partition_descriptors(descriptor_tuple)),
-        ),
-    )
-
-
 def read_store_generation(path: Path) -> int:
     """Return the store generation from a read-only, structurally valid SQLite file."""
 
@@ -501,10 +407,6 @@ def _validate_store_on_connection(
                 f"actual={actual_generation} expected={generation}"
             ),
         )
-    if generation == CURRENT_MESSAGE_LOG_GENERATION and (
-        "actor_state_root" not in tables
-    ):
-        expected_tables = ROW_TABLES
     auxiliary_tables = {
         # Derived rows a released Instance kept; the upgrade drops them.
         "run_projection": (
@@ -528,9 +430,6 @@ def _validate_store_on_connection(
         # What recorded requests said; unlike the rows above, nothing rebuilds it.
         PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
         WORK_TERMINAL_TABLE: (WORK_TERMINAL_TABLE_SQL, MessageScope.CONTEXT),
-        # Derived from the Message records; written with them.
-        MESSAGE_INDEX_TABLE: (MESSAGE_INDEX_TABLE_SQL, MessageScope.CONTEXT),
-        MESSAGE_CHANNEL_TABLE: (MESSAGE_CHANNEL_TABLE_SQL, MessageScope.CONTEXT),
     }
     if (
         tuple(table for table in tables if table not in auxiliary_tables)
@@ -582,23 +481,6 @@ def _validate_store_on_connection(
                     actual_generation=actual_generation,
                     reason="work_terminal_projection_schema_mismatch",
                 )
-            message_indexes = connection.execute(
-                "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
-                "AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
-                (MESSAGE_INDEX_TABLE,),
-            ).fetchall()
-            if MESSAGE_INDEX_TABLE not in tables or {
-                str(name): _normalize_sql(sql) for name, sql in message_indexes
-            } != {
-                name: _normalize_sql(sql)
-                for name, sql in MESSAGE_INDEX_INDEX_SQL.items()
-            }:
-                _raise_legacy(
-                    path=path,
-                    tables=tables,
-                    actual_generation=actual_generation,
-                    reason="message_index_schema_mismatch",
-                )
     _validate_message_log_schema(
         connection,
         path=path,
@@ -611,7 +493,7 @@ def _validate_store_on_connection(
         generation=actual_generation,
     )
     if "actor_state_root" in tables:
-        _validate_actor_current_state_schema(
+        _validate_released_state_schema(
             connection,
             path=path,
             generation=actual_generation,
@@ -826,7 +708,7 @@ def _validate_message_log_rows(
         )
 
 
-def _validate_actor_current_state_schema(
+def _validate_released_state_schema(
     connection: sqlite3.Connection,
     *,
     path: Path,
@@ -834,7 +716,7 @@ def _validate_actor_current_state_schema(
 ) -> None:
     expected = {
         "actor_state_root": (
-            ACTOR_STATE_ROOT_TABLE_SQL,
+            _RELEASED_ROOT_TABLE_SQL,
             (
                 "singleton",
                 "scope",
@@ -844,7 +726,7 @@ def _validate_actor_current_state_schema(
             ),
         ),
         "actor_state_partition": (
-            ACTOR_STATE_PARTITION_TABLE_SQL,
+            _RELEASED_PARTITION_TABLE_SQL,
             (
                 "partition",
                 "record_count",
@@ -852,7 +734,7 @@ def _validate_actor_current_state_schema(
             ),
         ),
         "actor_state_record": (
-            ACTOR_STATE_RECORD_TABLE_SQL,
+            _RELEASED_RECORD_TABLE_SQL,
             (
                 "partition",
                 "record_key",
@@ -884,7 +766,7 @@ def _validate_actor_current_state_schema(
             tables=CURRENT_EXPECTED_TABLES,
             actual_generation=generation,
             reason=(
-                "actor_current_state_schema_mismatch "
+                "released_state_schema_mismatch "
                 f"invalid_tables={tuple(invalid_tables)!r}"
             ),
         )
@@ -946,9 +828,6 @@ def _normalize_sql(statement: str) -> str:
 
 
 __all__ = [
-    "ACTOR_STATE_PARTITION_TABLE_SQL",
-    "ACTOR_STATE_RECORD_TABLE_SQL",
-    "ACTOR_STATE_ROOT_TABLE_SQL",
     "AUXILIARY_INDEX_SQL",
     "CURRENT_EXPECTED_TABLES",
     "CURRENT_MESSAGE_LOG_GENERATION",
@@ -957,7 +836,6 @@ __all__ = [
     "NAMED_TIME_INDEX",
     "PERSISTENCE_FORMAT_ID",
     "PERSISTENCE_FORMAT_REVISION",
-    "ROW_TABLES",
     "TABLE_SQL",
     "initialize_auxiliary_storage",
     "initialize_store",

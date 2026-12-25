@@ -31,7 +31,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_memory_access import (
     ContextMemoryAccess,
-    MemoryCaller,
     NativeMemoryCaller,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -203,7 +202,7 @@ class _HeldMemory:
 class AuthorizedMemoryRuntime:
     runtime: MemoryRuntime
     owner: ContextId
-    run: MemoryCaller
+    run: NativeMemoryCaller
     access: ContextMemoryAccess
     resource: MemoryFilesystemResource
 
@@ -431,7 +430,7 @@ class RunMemoryResolver:
         self,
         memory: BoundMemory | None,
         *,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         access: ContextMemoryAccess,
     ) -> None:
         self._memory = memory
@@ -630,7 +629,7 @@ class MemoryRuntimes:
             await self.native_binding(caller), run=caller, access=self._access
         )
 
-    async def _binding(self, run: MemoryCaller) -> BoundMemory | None:
+    async def _binding(self, run: NativeMemoryCaller) -> BoundMemory | None:
         memory_owner = (
             run.configuration.workspace_id or run.configuration.lineage[0].context_id
         )

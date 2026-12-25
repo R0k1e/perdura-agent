@@ -30,9 +30,7 @@ from perdura.app.context_actor_access import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_memory_access import (
-    MemoryCaller,
     NativeMemoryCaller,
-    memory_caller_context,
 )
 from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
@@ -58,7 +56,6 @@ from perdura.kernel.context.resource_access import (
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId
 
@@ -116,21 +113,18 @@ class LocalContextMemoryAccess:
     coordinator: ContextAdmissionCoordinator
     directories: ContextDirectories
 
-    async def _caller(self, run: MemoryCaller) -> ContextNow:
-        if isinstance(run, RunRecord):
-            # Only a released build recorded Runs, and every one has ended.
-            raise ContextAccessDenied("Memory caller does not match its admitted Run")
-        context_id = memory_caller_context(run)
+    async def _caller(self, run: NativeMemoryCaller) -> ContextNow:
+        context_id = run.context_id
         now = await self.contexts.read(
             context_id, partial(admitted_memory_caller, caller=run)
         )
         await self.configurations.require_context_access_held(context_id)
         return now
 
-    async def targets(self, run: MemoryCaller) -> tuple[ContextId, ...]:
+    async def targets(self, run: NativeMemoryCaller) -> tuple[ContextId, ...]:
         async with self.coordinator.hold():
             await self._caller(run)
-            caller = memory_caller_context(run)
+            caller = run.context_id
             personal = run.configuration.lineage[0].context_id
             root = run.configuration.workspace_id or personal
             targets = [root]
@@ -160,7 +154,7 @@ class LocalContextMemoryAccess:
             return tuple(targets)
 
     async def authorize(
-        self, run: MemoryCaller, target: ContextId, access: FileAccess
+        self, run: NativeMemoryCaller, target: ContextId, access: FileAccess
     ) -> ResolvedContext:
         if self.coordinator.held_by_current_task():
             return await self._authorize_held(run, target, access)
@@ -170,7 +164,7 @@ class LocalContextMemoryAccess:
     @asynccontextmanager
     async def hold(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         access: FileAccess,
         *,
@@ -192,7 +186,7 @@ class LocalContextMemoryAccess:
     @asynccontextmanager
     async def _hold_held(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         access: FileAccess,
         prepared: MemoryAccessTarget,
@@ -206,8 +200,7 @@ class LocalContextMemoryAccess:
             raise ContextAccessDenied("Memory store source authority changed")
         caller = await self._caller(run)
         policy = await self.configurations.runtime_file_policy(caller)
-        if isinstance(run, NativeMemoryCaller):
-            policy = with_run_security(policy, run.security)
+        policy = with_run_security(policy, run.security)
         authority = _MemoryAuthority(policy, actual.ownership, self.coordinator, access)
         try:
             authority.authorize(actual.requirement, actual.refusal_aliases)
@@ -294,7 +287,7 @@ class LocalContextMemoryAccess:
 
     async def prepare(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         resource: MemoryFilesystemResource,
         access: FileAccess,
@@ -306,7 +299,7 @@ class LocalContextMemoryAccess:
 
     async def _prepare_held(
         self,
-        run: MemoryCaller,
+        run: NativeMemoryCaller,
         target: ContextId,
         resource: MemoryFilesystemResource,
         access: FileAccess,
@@ -334,7 +327,7 @@ class LocalContextMemoryAccess:
         )
 
     async def _authorize_held(
-        self, run: MemoryCaller, target: ContextId, access: FileAccess
+        self, run: NativeMemoryCaller, target: ContextId, access: FileAccess
     ) -> ResolvedContext:
         caller = await self._caller(run)
         source = (
@@ -347,7 +340,7 @@ class LocalContextMemoryAccess:
         if access is FileAccess.READ_WRITE:
             if source.record.lifecycle is not ContextLifecycle.OPEN:
                 raise ContextAccessDenied("A closed memory owner does not admit writes")
-            if not isinstance(run, NativeMemoryCaller) or run.operation_id is None:
+            if run.operation_id is None:
                 raise ContextAccessDenied("Memory writes require a live CodeRun call")
         admitted = context_resource_access(
             source.record, caller.record.context_id, SharedContextResource.MEMORY

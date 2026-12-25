@@ -232,12 +232,6 @@ def build_generation_migrator_chain(
     )
 
 
-def registered_generation_steps() -> frozenset[int]:
-    """The source revision of every registered root step."""
-
-    return frozenset(_REGISTERED_MIGRATORS)
-
-
 def default_generation_migrator_chain() -> GenerationMigratorChain:
     return build_generation_migrator_chain(
         tuple(_REGISTERED_MIGRATORS.values()),
@@ -258,5 +252,4 @@ __all__ = [
     "build_generation_migrator_chain",
     "default_generation_migrator_chain",
     "register_generation_migrator",
-    "registered_generation_steps",
 ]

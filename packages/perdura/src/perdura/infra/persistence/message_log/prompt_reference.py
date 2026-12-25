@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from hashlib import sha256
 
 from perdura.primitive.json import canonical_json
 
@@ -47,20 +46,6 @@ def _request_prompt_text(connection: sqlite3.Connection, seq: int) -> str | None
     return None if prompt is None else canonical_json(prompt)
 
 
-def resolve_prompt_reference(connection: sqlite3.Connection, payload_json: str) -> str:
-    """The recorded prompt body a reference stands for, digest-checked."""
-
-    reference = json.loads(payload_json)[_REFERENCE_KEY]
-    seq, digest = reference["seq"], reference["sha256"]
-    body = _request_prompt_text(connection, seq)
-    if body is None or sha256(body.encode("utf-8")).hexdigest() != digest:
-        raise PromptReferenceUnresolved(
-            "prompt reference does not resolve to its recorded body; "
-            f"seq={seq!r} sha256={digest!r}"
-        )
-    return body
-
-
 def referencing_payload(
     connection: sqlite3.Connection, *, seq: int, body: str, digest: str
 ) -> str | None:
@@ -76,5 +61,4 @@ __all__ = [
     "is_prompt_reference",
     "prompt_reference_payload",
     "referencing_payload",
-    "resolve_prompt_reference",
 ]

@@ -6,12 +6,10 @@ from contextlib import AbstractAsyncContextManager
 from typing import NamedTuple, Protocol
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.plugin.channel import (
     InteractionDeliveryErrorView,
-    InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
 )
 from perdura.abi.plugin.interaction_protocol import (
@@ -83,12 +81,10 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
     AdvanceChannelReadCursor,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.now import ContextNow, context_now
@@ -100,7 +96,6 @@ from perdura.kernel.context.permissions import (
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
-from perdura.kernel.delivery.sends import sends_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -114,7 +109,6 @@ from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     PositionedMessage,
 )
-from perdura.kernel.operation.records import NativeOperationState
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -127,77 +121,6 @@ from perdura.primitive.identities import (
     SecretName,
 )
 from returns.result import Result
-
-
-def _host_policy_refusal(
-    communication: CommunicationState, request_message_id: MessageId
-) -> bool:
-    """An approval the Host already refused is not waiting on an operator."""
-
-    posted = message_by_id(communication, request_message_id)
-    if posted is None or not isinstance(posted.content, InteractionRequestContent):
-        return False
-    request = posted.content.request
-    return isinstance(request, ApprovalRequest) and not request.waits_for_decision
-
-
-def interaction_request_lifecycle(
-    *,
-    communication: CommunicationState,
-    operations: NativeOperationState,
-    request_message_id: MessageId,
-    owning_run_phase: RunPhase | None,
-    owned_without_run: bool = False,
-    applies: bool = True,
-) -> InteractionRequestLifecycleView:
-    """Project the request's durable delivery and answer evidence.
-
-    A card a subscription raised or a CodeRun asked has no owning Run and
-    stays answerable.
-    ``applies`` is false for a waiting approval no positive answer can
-    allow any more; such a request reads as unanswerable.
-    """
-    found = sends_of(operations, request_message_id)
-    if len(found) > 1:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.INVALID
-        )
-    response = interaction_response_for(communication, request_message_id)
-    if response is not None:
-        # Answered before the Run ended is still answered; that reply happened.
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.ANSWERED
-        )
-    if (owning_run_phase is None and not owned_without_run) or not applies:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.UNANSWERABLE
-        )
-    if _host_policy_refusal(communication, request_message_id):
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.POLICY_REFUSED
-        )
-    if not found:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.AWAITING_RESPONSE
-        )
-    send = found[0]
-    receipt, error = send.receipt, send.error
-    if not send.settled:
-        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_PENDING
-    elif send.delivered:
-        lifecycle_state = InteractionRequestLifecycleState.AWAITING_RESPONSE
-    else:
-        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_FAILED
-    return InteractionRequestLifecycleView(
-        state=lifecycle_state,
-        delivery_id=str(send.operation.operation_id),
-        provider_message_id="" if receipt is None else receipt.receipt_id,
-        error=None
-        if error is None
-        else InteractionDeliveryErrorView(
-            category=error.category.value, detail=error.detail
-        ),
-    )
 
 
 def agent_interaction_request_lifecycle(

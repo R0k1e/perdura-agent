@@ -14,12 +14,10 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
-    Sequence,
 )
 from contextlib import asynccontextmanager
 from enum import StrEnum, unique
 from functools import partial
-from hashlib import sha256
 from itertools import batched
 from math import isfinite
 from pathlib import Path
@@ -30,7 +28,6 @@ import anyio
 import anyio.to_thread
 from anyio.lowlevel import checkpoint
 from loguru import logger
-from perdura.abi.json import is_string_object_dict
 from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
@@ -53,10 +50,8 @@ from perdura.kernel.context.change_views import (
     context_change_slot,
     context_change_views,
 )
-from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_KINDS,
-    CONTEXT_HISTORY_PARTITIONS,
-)
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.inference_prompt_record import (
     INFERENCE_PROMPT_RECORDED,
     InferencePromptRecorded,
@@ -65,9 +60,6 @@ from perdura.kernel.context.message_migrations import (
     context_message_version,
     is_retired_fact,
     may_be_retired_fact,
-)
-from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_STEP_PROMPT,
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
@@ -79,16 +71,7 @@ from perdura.kernel.context.work.messages import (
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorStateCommitPlan,
-    ActorStateInitialPlan,
     ActorStateOwnerId,
-    ActorStatePartitionDescriptor,
-    digest_partition_descriptors,
-)
-from perdura.kernel.messaging.actor_state_partitions import (
-    ActorStatePartition,
-    accepts_partition_catalog,
 )
 from perdura.kernel.messaging.command import (
     Command,
@@ -108,7 +91,6 @@ from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
     CommandIdReuseDetected,
-    ConcurrentWriterDetected,
     MessageLogCapabilityUnavailable,
     MessageLogClosed,
     MessageLogDecodeFailed,
@@ -121,9 +103,8 @@ from perdura.kernel.messaging.message_log import (
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.messaging.projected_identity import projected_slot
 from perdura.kernel.messaging.row_commands import CommittedCommand
-from perdura.kernel.messaging.rows import RowStore, Transaction
+from perdura.kernel.messaging.rows import RowReader, RowStore, Transaction
 from perdura.kernel.operation.handle_ready import HANDLE_READY
-from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.messages import (
@@ -134,7 +115,6 @@ from perdura.kernel.syscall.messages import (
     SETTLEMENT_OUTCOME_BY_MESSAGE,
     SYSCALL_SUCCEEDED,
     SyscallSucceeded,
-    requested_step_prompt,
 )
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
@@ -158,11 +138,7 @@ from .codec import (
     encode_message_payload,
     stored_row,
 )
-from .current_state_record import (
-    read_current_state_on,
-)
 from .history_check import record_typed_checked_on, typed_checked_through_on
-from .message_index import message_index_row, write_message_index_on
 from .object_rows import SQLiteRows
 from .operation import (
     run_on_connection_thread,
@@ -171,12 +147,8 @@ from .operation import (
     translate_sqlite_errors,
 )
 from .payload_bytes import encode_payload_bytes
-from .prompt_reference import referencing_payload
 from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
-from .record_payload import pack_record_payload
-from .result_blobs import RESULT_BODY_PARTITIONS
 from .result_bodies import compacted_result_payload, publish_result_body
-from .run_configuration import read_run_configuration
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     HIGH_WATER_QUERY,
@@ -196,25 +168,25 @@ from .work_terminal import (
     write_work_terminal_on,
 )
 
-# `commit_batch` retries only a locked-database condition (`sqlite3.
+# `execute` retries only a locked-database condition (`sqlite3.
 # OperationalError`), and only this many total attempts. This bound is a fixed
 # contract (spec: a-transient-write-failure-is-retried), not a runtime-tunable
 # setting: it is deliberately not a constructor parameter, config field, or
 # environment variable. Every other `sqlite3.DatabaseError` (IntegrityError, a
 # malformed disk image, ...) is durable damage and is never retried.
-_COMMIT_BATCH_MAX_ATTEMPTS: Final[int] = 3
-_COMMIT_BATCH_RETRY_BASE_SECONDS: Final[float] = 0.1
-_COMMIT_BATCH_RETRY_MULTIPLIER: Final[float] = 2.0
-_COMMIT_BATCH_RETRY_CAP_SECONDS: Final[float] = 0.5
+_COMMIT_MAX_ATTEMPTS: Final[int] = 3
+_COMMIT_RETRY_BASE_SECONDS: Final[float] = 0.1
+_COMMIT_RETRY_MULTIPLIER: Final[float] = 2.0
+_COMMIT_RETRY_CAP_SECONDS: Final[float] = 0.5
 
 # Jitter only needs to decorrelate retrying Jobs, not resist prediction, but
 # `random.Random`'s default MT19937 instance is still the wrong tool to reach
 # for: `random.SystemRandom` draws from `os.urandom` and is not flagged by the
 # static gate's `S311` rule, so no `noqa` is needed to bypass it.
-_COMMIT_BATCH_RETRY_JITTER = random.SystemRandom()
+_COMMIT_RETRY_JITTER = random.SystemRandom()
 
 
-def _commit_batch_retry_delay_seconds(completed_attempt: int) -> float:
+def _commit_retry_delay_seconds(completed_attempt: int) -> float:
     """Bounded exponential backoff with full jitter for one failed attempt.
 
     `completed_attempt` is the 1-indexed attempt that just failed. Jitter is
@@ -222,11 +194,11 @@ def _commit_batch_retry_delay_seconds(completed_attempt: int) -> float:
     do not re-collide in lockstep.
     """
 
-    raw_delay = _COMMIT_BATCH_RETRY_BASE_SECONDS * (
-        _COMMIT_BATCH_RETRY_MULTIPLIER ** max(0, completed_attempt - 1)
+    raw_delay = _COMMIT_RETRY_BASE_SECONDS * (
+        _COMMIT_RETRY_MULTIPLIER ** max(0, completed_attempt - 1)
     )
-    capped_delay = min(_COMMIT_BATCH_RETRY_CAP_SECONDS, raw_delay)
-    return _COMMIT_BATCH_RETRY_JITTER.uniform(0.0, capped_delay)
+    capped_delay = min(_COMMIT_RETRY_CAP_SECONDS, raw_delay)
+    return _COMMIT_RETRY_JITTER.uniform(0.0, capped_delay)
 
 
 async def _sleep_before_commit_retry(seconds: float) -> None:
@@ -268,23 +240,6 @@ class _AttemptOutcome(BaseModel):
 
     receipt: AppendReceipt
     commit_pending: bool
-
-
-class _StoredCommitFacts(BaseModel):
-    """What the commit attempt's one read found, before any check looked at it.
-
-    Each field is raw stored data; the attempt checks each where its check
-    has always run, so the order of refusals does not depend on this read.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    receipt_rows: tuple[tuple[object, ...], ...]
-    high_water: object
-    root_row: tuple[object, ...] | None
-    descriptor_rows: tuple[tuple[object, ...], ...]
-    committed_messages: tuple[tuple[str, object], ...]
-    existing_record_keys: frozenset[tuple[str, str]]
 
 
 _LOGICAL_NAME_ANCHORS = {
@@ -467,58 +422,6 @@ class SQLiteMessageLog:
     ) -> SQLiteMessageLog:
         """Open an exact current store, optionally refusing absent storage."""
 
-        message_log, _ = await cls._open(
-            path,
-            definitions=definitions,
-            scope=scope,
-            owner_id=owner_id,
-            validate_history=validate_history,
-            existing_only=existing_only,
-            retain_state=False,
-        )
-        return message_log
-
-    @classmethod
-    async def open_with_state(
-        cls,
-        path: Path,
-        *,
-        definitions: EffectiveMessageDefinitionRegistry,
-        scope: MessageScope,
-        owner_id: ActorStateOwnerId,
-        validate_history: bool = True,
-    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization]:
-        """Return the validated materialization used to admit the writable owner."""
-
-        message_log, materialization = await cls._open(
-            path,
-            definitions=definitions,
-            scope=scope,
-            owner_id=owner_id,
-            validate_history=validate_history,
-            existing_only=False,
-            retain_state=True,
-        )
-        if materialization is None:
-            try:
-                materialization = await message_log.read_current_state()
-            except BaseException as failure:
-                await shielded_close_after_failure(message_log._connection, failure)
-                raise
-        return message_log, materialization
-
-    @classmethod
-    async def _open(
-        cls,
-        path: Path,
-        *,
-        definitions: EffectiveMessageDefinitionRegistry,
-        scope: MessageScope,
-        owner_id: ActorStateOwnerId,
-        validate_history: bool,
-        existing_only: bool,
-        retain_state: bool,
-    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization | None]:
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
                 "SQLiteMessageLog.open: expected the closed stable effective "
@@ -528,13 +431,12 @@ class SQLiteMessageLog:
         resolved_path = path.parent.resolve() / path.name
         if not existing_only and not resolved_path.exists():
             try:
-                message_log = await cls.create_exclusive(
+                return await cls.create_exclusive(
                     resolved_path,
                     definitions=definitions,
                     scope=scope,
                     owner_id=owner_id,
                 )
-                return message_log, None
             except MessageLogStoreAlreadyExists:
                 pass
             except MessageLogOperationFailed as error:
@@ -581,9 +483,7 @@ class SQLiteMessageLog:
         try:
             if validate_history:
                 await message_log._validate_typed_history()
-            materialization = await message_log._admit_owner()
-            if not retain_state:
-                materialization = None
+            await message_log._admit_owner()
             with translate_sqlite_errors(
                 location="SQLiteMessageLog.open",
                 path=resolved_path,
@@ -592,7 +492,7 @@ class SQLiteMessageLog:
         except BaseException as failure:
             await shielded_close_after_failure(connection, failure)
             raise
-        return message_log, materialization
+        return message_log
 
     @classmethod
     async def create_exclusive(
@@ -602,7 +502,6 @@ class SQLiteMessageLog:
         definitions: EffectiveMessageDefinitionRegistry,
         scope: MessageScope,
         owner_id: ActorStateOwnerId,
-        initial_plan: ActorStateInitialPlan | None = None,
         first_rows: Callable[[RowStore], object] | None = None,
     ) -> SQLiteMessageLog:
         """Exclusively create one exact current store and return its owner.
@@ -617,16 +516,10 @@ class SQLiteMessageLog:
                 "effective MessageDefinition resolver before filesystem access; "
                 f"path={str(path)!r} scope={scope.value!r}"
             )
-        starts = (initial_plan is not None) + (first_rows is not None)
-        if starts != (scope is MessageScope.CONTEXT):
+        if (first_rows is not None) != (scope is MessageScope.CONTEXT):
             raise ValueError(
-                "A Context store starts with its provisioned state, "
-                "an Instance store empty"
+                "A Context store starts with its rows, an Instance store empty"
             )
-        if initial_plan is not None and (
-            initial_plan.scope is not scope or initial_plan.owner_id != owner_id
-        ):
-            raise ValueError("Initial store plan must name its exact scope and owner")
         resolved_path = path.parent.resolve() / path.name
         reservation_path, reservation_identity = await anyio.to_thread.run_sync(
             reserve_store_exclusively,
@@ -645,7 +538,6 @@ class SQLiteMessageLog:
                 await connection.execute("PRAGMA synchronous=NORMAL")
                 await initialize_store(
                     connection,
-                    plan=initial_plan,
                     first_rows=first_rows,
                     owner_id=owner_id,
                     path=resolved_path,
@@ -724,95 +616,6 @@ class SQLiteMessageLog:
         installed the exact definitions pinned by that state.
         """
 
-        log, _ = await cls._open_read_only(
-            path,
-            definitions=definitions,
-            scope=scope,
-            owner_id=owner_id,
-            validate_history=validate_history,
-            owner_database=owner_database,
-        )
-        return log
-
-    @classmethod
-    async def open_read_only_with_state(
-        cls,
-        path: Path,
-        *,
-        definitions: EffectiveMessageDefinitionRegistry,
-        scope: MessageScope,
-        owner_id: ActorStateOwnerId,
-        validate_history: bool = True,
-        owner_database: Path | None = None,
-    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization]:
-        """Return the same validated materialization used to admit the snapshot."""
-
-        log, materialization = await cls._open_read_only(
-            path,
-            definitions=definitions,
-            scope=scope,
-            owner_id=owner_id,
-            validate_history=validate_history,
-            owner_database=owner_database,
-        )
-        if materialization is None:
-            await log.close()
-            raise ValueError(f"A store of rows has no root to read; path={path}")
-        return log, materialization
-
-    async def _admit_owner(self) -> ActorCurrentStateMaterialization | None:
-        """Refuse a store of another owner.
-
-        Of a Context store this checks every current record; history records
-        are not read. An Instance store's rows are checked by what holds them.
-        """
-
-        stored_scope = await run_on_connection_thread(self._connection, stored_scope_on)
-        if stored_scope is not self._scope:
-            raise ActorCurrentStateInvalid(
-                path=self._path,
-                scope=self._scope,
-                reason=f"the store belongs to another scope; stored={stored_scope!r}",
-            )
-        if self._scope is MessageScope.INSTANCE:
-            return None
-        row_owner = await run_on_connection_thread(self._connection, row_owner_on)
-        if row_owner is not None:
-            if row_owner != self._owner_id:
-                raise ActorCurrentStateInvalid(
-                    path=self._path,
-                    scope=self._scope,
-                    reason=(
-                        "the store belongs to another Context; "
-                        f"requested={self._owner_id!r} stored={row_owner!r}"
-                    ),
-                )
-            return None
-        materialization = await self.read_current_state()
-        root = materialization.root
-        if root is None or root.owner_id != self._owner_id:
-            raise ActorCurrentStateInvalid(
-                path=self._path,
-                scope=self._scope,
-                reason=(
-                    "opened root owner does not match requested Actor; "
-                    f"requested_owner={self._owner_id!r} "
-                    f"stored_owner={None if root is None else root.owner_id!r}"
-                ),
-            )
-        return materialization
-
-    @classmethod
-    async def _open_read_only(
-        cls,
-        path: Path,
-        *,
-        definitions: EffectiveMessageDefinitionRegistry,
-        scope: MessageScope,
-        owner_id: ActorStateOwnerId,
-        validate_history: bool,
-        owner_database: Path | None,
-    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization | None]:
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
                 "SQLiteMessageLog.open_read_only: expected the closed stable "
@@ -843,11 +646,35 @@ class SQLiteMessageLog:
             )
             if validate_history:
                 await message_log._validate_typed_history()
-            return message_log, await message_log._admit_owner()
+            await message_log._admit_owner()
+            return message_log
         except BaseException as failure:
             if connection is not None:
                 await shielded_close_after_failure(connection, failure)
             raise
+
+    async def _admit_owner(self) -> None:
+        """Refuse a store of another scope or Context."""
+
+        stored_scope = await run_on_connection_thread(self._connection, stored_scope_on)
+        if stored_scope is not self._scope:
+            raise ActorCurrentStateInvalid(
+                path=self._path,
+                scope=self._scope,
+                reason=f"the store belongs to another scope; stored={stored_scope!r}",
+            )
+        if self._scope is MessageScope.INSTANCE:
+            return
+        row_owner = await run_on_connection_thread(self._connection, row_owner_on)
+        if row_owner != self._owner_id:
+            raise ActorCurrentStateInvalid(
+                path=self._path,
+                scope=self._scope,
+                reason=(
+                    "the store belongs to another Context; "
+                    f"requested={self._owner_id!r} stored={row_owner!r}"
+                ),
+            )
 
     async def first_work_terminal_after(
         self, work_item_id: WorkItemId, *, after: LogPosition, through: LogPosition
@@ -901,41 +728,6 @@ class SQLiteMessageLog:
         """Validate every retained Message against the installed registry."""
 
         await self._validate_typed_history()
-
-    async def commit_batch(
-        self,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...] = (),
-    ) -> AppendReceipt:
-        """Atomically commit one Message batch and its bounded current-state delta.
-
-        `tombstones` rewrite committed Messages in the same transaction with
-        `secure_delete` on, and the WAL is truncated after the commit, so the
-        replaced content survives in no freed page and no WAL frame.
-        """
-
-        _require_fingerprint(command_fingerprint)
-        async with self._locked("SQLiteMessageLog.commit_batch"):
-            receipt = await self._commit_with_retry_locked(
-                command_id,
-                partial(
-                    self._attempt_on_connection,
-                    command_id=command_id,
-                    command_name=command_name,
-                    command_fingerprint=command_fingerprint,
-                    messages=messages,
-                    state_plan=state_plan,
-                    tombstones=tombstones,
-                ),
-            )
-            if tombstones:
-                await self._truncate_wal_locked()
-            return receipt
 
     async def execute[TxT: Transaction](
         self,
@@ -1484,51 +1276,6 @@ class SQLiteMessageLog:
                 self._high_water_on,
             )
 
-    async def read_current_state(self) -> ActorCurrentStateMaterialization:
-        """Read and validate current state, without the records of history.
-
-        A Context store leaves its history partitions unread; their
-        descriptors are still checked against the root.
-        """
-
-        return await self._read_state(
-            "SQLiteMessageLog.read_current_state", self._current_state_on
-        )
-
-    async def read_complete_state(self) -> ActorCurrentStateMaterialization:
-        """Read and validate current state with every record of its history."""
-
-        return await self._read_state(
-            "SQLiteMessageLog.read_complete_state", self._complete_state_on
-        )
-
-    async def read_decision_state(self) -> ActorCurrentStateMaterialization:
-        """Read current state with its history, but only the held Messages.
-
-        A Context owner decides its Commands on this: every partition but the
-        Messages is whole, and of the Messages only those its current view
-        holds are read (`perdura.kernel.context.held_messages`).
-        """
-
-        return await self._read_state(
-            "SQLiteMessageLog.read_decision_state", self._decision_state_on
-        )
-
-    async def _read_state(
-        self,
-        location: str,
-        read: Callable[[sqlite3.Connection], ActorCurrentStateMaterialization],
-    ) -> ActorCurrentStateMaterialization:
-        async with self._operation(location):
-            try:
-                return await run_on_connection_thread(self._connection, read)
-            except (ValidationError, ValueError, ResourceCorrupt) as error:
-                raise ActorCurrentStateInvalid(
-                    path=self._path,
-                    scope=self._scope,
-                    reason=f"{type(error).__name__}: {error}",
-                ) from error
-
     async def close(self) -> None:
         """Join the retained connection release without cancelling its ownership."""
 
@@ -1616,9 +1363,9 @@ class SQLiteMessageLog:
             try:
                 return await self._attempt_commit_locked(run)
             except sqlite3.OperationalError as error:
-                if attempt >= _COMMIT_BATCH_MAX_ATTEMPTS:
+                if attempt >= _COMMIT_MAX_ATTEMPTS:
                     logger.warning(
-                        "[MessageLog] commit_batch retry exhausted; "
+                        "[MessageLog] commit retry exhausted; "
                         "path={!r} scope={!r} owner_id={!r} command_id={!r} "
                         "attempts={} error_type={} error={}",
                         str(self._path),
@@ -1630,13 +1377,13 @@ class SQLiteMessageLog:
                         str(error),
                     )
                     raise MessageLogOperationFailed(
-                        location="SQLiteMessageLog.commit_batch",
+                        location="SQLiteMessageLog.execute",
                         path=self._path,
                         reason=f"{type(error).__name__}: {error}",
                     ) from error
-                delay = _commit_batch_retry_delay_seconds(attempt)
+                delay = _commit_retry_delay_seconds(attempt)
                 logger.warning(
-                    "[MessageLog] commit_batch retrying; "
+                    "[MessageLog] commit retrying; "
                     "path={!r} scope={!r} owner_id={!r} command_id={!r} "
                     "attempt={}/{} wait_s={:.3f} error_type={} error={}",
                     str(self._path),
@@ -1644,7 +1391,7 @@ class SQLiteMessageLog:
                     str(self._owner_id),
                     str(command_id),
                     attempt,
-                    _COMMIT_BATCH_MAX_ATTEMPTS,
+                    _COMMIT_MAX_ATTEMPTS,
                     delay,
                     type(error).__name__,
                     str(error),
@@ -1653,7 +1400,7 @@ class SQLiteMessageLog:
                 attempt += 1
             except sqlite3.DatabaseError as error:
                 raise MessageLogOperationFailed(
-                    location="SQLiteMessageLog.commit_batch",
+                    location="SQLiteMessageLog.execute",
                     path=self._path,
                     reason=f"{type(error).__name__}: {error}",
                 ) from error
@@ -1694,89 +1441,6 @@ class SQLiteMessageLog:
             raise
         return outcome.receipt
 
-    def _attempt_on_connection(
-        self,
-        connection: sqlite3.Connection,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...],
-    ) -> _AttemptOutcome:
-        """The whole commit transaction but its COMMIT, on the connection's thread.
-
-        Every check and write runs here in one crossing, in the order the
-        refusals are specified. A failure propagates with the transaction
-        still open, for the caller's rollback; an idempotent replay rolls back
-        here and returns the stored receipt.
-
-        `sqlite3` releases the GIL around every statement it steps, and under
-        contention each release waits about one switch interval, so the
-        attempt runs a fixed set of statements whatever the batch carries:
-        one read of everything the checks need (`_read_commit_facts_on`), then
-        one statement per kind of write.
-        """
-
-        if tombstones:
-            connection.execute("PRAGMA secure_delete=ON")
-        connection.execute("BEGIN IMMEDIATE")
-        facts = self._read_commit_facts_on(
-            connection,
-            command_id=command_id,
-            messages=messages,
-            state_plan=state_plan,
-        )
-        prior = self._command_receipt_from_rows(command_id, facts.receipt_rows)
-        if prior is not None:
-            if prior.command_fingerprint != command_fingerprint:
-                raise CommandIdReuseDetected(
-                    command_id=command_id,
-                    command_name=command_name,
-                    stored_fingerprint=prior.command_fingerprint,
-                    requested_fingerprint=command_fingerprint,
-                )
-            connection.rollback()
-            return _AttemptOutcome(receipt=prior.receipt, commit_pending=False)
-
-        actual_position = self._high_water_from_row((facts.high_water,))
-        self._validate_state_plan(
-            state_plan=state_plan,
-            actual_position=actual_position,
-            message_count=len(messages),
-        )
-        if not messages:
-            raise _validation_failed(
-                reason="empty_message_batch",
-                context=f"path={self._path} command_id={command_id!r}",
-            )
-        self._validate_messages(messages, committed=dict(facts.committed_messages))
-        positions = self._insert_messages_on(
-            connection,
-            command_id=command_id,
-            command_name=command_name,
-            command_fingerprint=command_fingerprint,
-            messages=messages,
-        )
-        self._apply_state_plan_on(
-            connection,
-            state_plan,
-            facts,
-            prompt_requests=_prompt_request_positions(messages, positions),
-        )
-        if self._scope is MessageScope.CONTEXT:
-            self._write_work_terminals_on(connection, positions, messages)
-        self._write_tombstones_on(connection, tombstones)
-        return _AttemptOutcome(
-            receipt=AppendReceipt(
-                first_position=positions[0],
-                last_position=positions[-1],
-                message_ids=tuple(message.meta.id for message in messages),
-            ),
-            commit_pending=True,
-        )
-
     def _write_tombstones_on(
         self,
         connection: sqlite3.Connection,
@@ -1816,7 +1480,7 @@ class SQLiteMessageLog:
         """Copy every WAL frame into the database and truncate the WAL to zero."""
 
         with translate_sqlite_errors(
-            location="SQLiteMessageLog.commit_batch.wal_checkpoint", path=self._path
+            location="SQLiteMessageLog.execute.wal_checkpoint", path=self._path
         ):
             cursor = await self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             row = await cursor.fetchone()
@@ -1824,79 +1488,10 @@ class SQLiteMessageLog:
             await self._connection.execute("PRAGMA secure_delete=OFF")
         if row is None or row[0] != 0:
             raise MessageLogOperationFailed(
-                location="SQLiteMessageLog.commit_batch.wal_checkpoint",
+                location="SQLiteMessageLog.execute.wal_checkpoint",
                 path=self._path,
                 reason=f"the WAL checkpoint did not complete; result={row!r}",
             )
-
-    def _read_commit_facts_on(
-        self,
-        connection: sqlite3.Connection,
-        *,
-        command_id: CommandId,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-    ) -> _StoredCommitFacts:
-        """Read, in one statement, every stored fact the attempt's checks use.
-
-        Nothing is checked here: each fact is checked where its check always
-        ran, so a batch that breaks several rules is refused for the same one.
-        """
-
-        wanted_message_ids = {
-            str(message_id): None
-            for message in messages
-            for message_id in (
-                message.meta.id,
-                message.meta.reply_to,
-                message.meta.caused_by,
-            )
-            if message_id is not None
-        }
-        wanted_record_keys = [
-            [delta.partition.value, str(record_key)]
-            for delta in state_plan.partition_deltas
-            for record_key in (
-                *(record.record_key for record in delta.upserts),
-                *delta.deletes,
-            )
-        ]
-        raw_row = _fetch_one(
-            connection,
-            _COMMIT_FACTS_QUERY,
-            {
-                "command_id": command_id,
-                "message_ids": json.dumps(list(wanted_message_ids)),
-                "record_keys": json.dumps(wanted_record_keys),
-            },
-        )
-        if raw_row is None:
-            raise ValueError(
-                "SQLiteMessageLog._read_commit_facts_on: an aggregate read "
-                f"returned no row; path={self._path}"
-            )
-        committed_messages = dict(json.loads(_json_text(raw_row[4])))
-        self._add_projected_messages_on(
-            connection, committed_messages, wanted_message_ids
-        )
-        root_json = raw_row[2]
-        return _StoredCommitFacts(
-            receipt_rows=tuple(
-                tuple(row) for row in json.loads(_json_text(raw_row[0]))
-            ),
-            high_water=raw_row[1],
-            root_row=(
-                None if root_json is None else tuple(json.loads(_json_text(root_json)))
-            ),
-            descriptor_rows=tuple(
-                tuple(row) for row in json.loads(_json_text(raw_row[3]))
-            ),
-            committed_messages=tuple(committed_messages.items()),
-            existing_record_keys=frozenset(
-                (str(partition), str(record_key))
-                for partition, record_key in json.loads(_json_text(raw_row[5]))
-            ),
-        )
 
     def _committed_messages_on(
         self, connection: sqlite3.Connection, messages: tuple[Message, ...]
@@ -1955,267 +1550,6 @@ class SQLiteMessageLog:
                 ):
                     committed_messages[identity] = stored.command_id
 
-    def _validate_state_plan(
-        self,
-        *,
-        state_plan: ActorStateCommitPlan,
-        actual_position: LogPosition,
-        message_count: int,
-    ) -> None:
-        if state_plan.scope is not self._scope:
-            raise _validation_failed(
-                reason="actor_state_scope_mismatch",
-                context=(
-                    f"path={self._path} log_scope={self._scope.value!r} "
-                    f"state_scope={state_plan.scope.value!r}"
-                ),
-            )
-        if state_plan.owner_id != self._owner_id:
-            raise _validation_failed(
-                reason="actor_state_owner_mismatch",
-                context=(
-                    f"path={self._path} log_owner={self._owner_id!r} "
-                    f"state_owner={state_plan.owner_id!r}"
-                ),
-            )
-        if actual_position != state_plan.expected_position:
-            raise ConcurrentWriterDetected(
-                expected_position=state_plan.expected_position,
-                actual_position=actual_position,
-            )
-        expected_resulting_position = LogPosition(actual_position + message_count)
-        if state_plan.resulting_position != expected_resulting_position:
-            raise _validation_failed(
-                reason="actor_state_resulting_position_mismatch",
-                context=(
-                    f"path={self._path} actual_position={actual_position} "
-                    f"message_count={message_count} "
-                    f"planned_position={state_plan.resulting_position} "
-                    f"expected_position={expected_resulting_position}"
-                ),
-            )
-
-    def _apply_state_plan_on(
-        self,
-        connection: sqlite3.Connection,
-        state_plan: ActorStateCommitPlan,
-        facts: _StoredCommitFacts,
-        *,
-        prompt_requests: Mapping[str, LogPosition],
-    ) -> None:
-        root_row = facts.root_row
-        if root_row is None:
-            if state_plan.expected_position != LogPosition(0):
-                raise _validation_failed(
-                    reason="actor_state_root_missing",
-                    context=(
-                        f"path={self._path} "
-                        f"expected_position={state_plan.expected_position}"
-                    ),
-                )
-        if root_row is not None and (
-            root_row[0] != state_plan.scope.value
-            or root_row[1] != str(state_plan.owner_id)
-            or root_row[2] != int(state_plan.expected_position)
-        ):
-            raise _validation_failed(
-                reason="actor_state_root_identity_or_position_mismatch",
-                context=(
-                    f"path={self._path} stored_root={root_row!r} "
-                    f"planned_scope={state_plan.scope.value!r} "
-                    f"planned_owner={state_plan.owner_id!r} "
-                    f"planned_position={state_plan.expected_position}"
-                ),
-            )
-
-        stored_descriptors = tuple(
-            ActorStatePartitionDescriptor.model_validate(
-                {
-                    "partition": row[0],
-                    "record_count": row[1],
-                    "last_changed_position": row[2],
-                }
-            )
-            for row in facts.descriptor_rows
-        )
-        resulting_position = int(state_plan.resulting_position)
-        partition_rows: list[tuple[object, ...]] = []
-        deleted_keys: list[list[str]] = []
-        record_rows: list[tuple[object, ...]] = []
-        moved_rows: list[tuple[object, ...]] = []
-        indexed_messages: list[tuple[object, ...]] = []
-        unindexed_messages: list[str] = []
-        for delta in state_plan.partition_deltas:
-            partition = delta.partition.value
-            if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
-                indexed_messages.extend(
-                    message_index_row(
-                        record.ordinal,
-                        str(record.record_key),
-                        str(record.payload_json),
-                    )
-                    for record in delta.upserts
-                )
-                unindexed_messages.extend(str(key) for key in delta.deletes)
-            partition_rows.append((partition, delta.record_count, resulting_position))
-            deleted_keys.extend(
-                [partition, str(record_key)] for record_key in delta.deletes
-            )
-            if delta.moves and delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
-                raise ValueError("A message record keeps its ordinal")
-            moved_rows.extend(
-                (move.ordinal, partition, str(move.record_key)) for move in delta.moves
-            )
-            for record in delta.upserts:
-                payload_json = str(record.payload_json)
-                payload_digest = str(record.payload_sha256)
-                if (
-                    delta.partition in RESULT_BODY_PARTITIONS
-                    and '"value_ref":' in payload_json
-                ):
-                    operation_payload: object = json.loads(payload_json)
-                    if (
-                        is_string_object_dict(operation_payload)
-                        and operation_payload.get("value_ref") is not None
-                    ):
-                        payload_json = compacted_result_payload(operation_payload)
-                        payload_digest = sha256(
-                            payload_json.encode("utf-8")
-                        ).hexdigest()
-                request_position = (
-                    prompt_requests.get(str(record.record_key))
-                    if delta.partition is CONTEXT_STEP_PROMPT.partition
-                    else None
-                )
-                if request_position is not None:
-                    referenced = referencing_payload(
-                        connection,
-                        seq=int(request_position),
-                        body=payload_json,
-                        digest=payload_digest,
-                    )
-                    if referenced is not None:
-                        payload_json = referenced
-                        payload_digest = sha256(
-                            payload_json.encode("utf-8")
-                        ).hexdigest()
-                record_rows.append(
-                    (
-                        partition,
-                        str(record.record_key),
-                        record.ordinal,
-                        pack_record_payload(
-                            _require_storable_value(
-                                payload_json,
-                                field="actor_state_record.payload_json",
-                                identity=(
-                                    f"path={self._path} "
-                                    f"partition={partition!r} "
-                                    f"record_key={record.record_key!r}"
-                                ),
-                            ),
-                        ),
-                        payload_digest,
-                        resulting_position,
-                    )
-                )
-        # Partitions first: a record row references its partition's row.
-        _execute_rows_on(connection, _PARTITION_UPSERT_SQL, partition_rows)
-        if deleted_keys:
-            connection.execute(_RECORD_DELETE_SQL, (json.dumps(deleted_keys),))
-        _execute_rows_on(connection, _RECORD_UPSERT_SQL, record_rows)
-        if moved_rows:
-            connection.executemany(
-                "UPDATE actor_state_record SET ordinal = ? "
-                "WHERE partition = ? AND record_key = ?",
-                moved_rows,
-            )
-        if indexed_messages or unindexed_messages:
-            write_message_index_on(connection, indexed_messages, unindexed_messages)
-
-        # What this delta's own writes did to the partition, not a recount
-        # of it: the stored descriptor count, plus the upserted keys that were
-        # not already there, minus the deleted keys that were. The commit read
-        # found which keys exist inside this same write transaction, and a
-        # delta never repeats a key or both upserts and deletes one, so this
-        # is exactly what the writes' row counts would say.
-        stored_counts = {
-            descriptor.partition: descriptor.record_count
-            for descriptor in stored_descriptors
-        }
-        for delta in state_plan.partition_deltas:
-            partition = delta.partition.value
-            stored_count = stored_counts.get(delta.partition, 0)
-            appended_keys = sum(
-                (partition, str(record.record_key)) not in facts.existing_record_keys
-                for record in delta.upserts
-            )
-            removed_keys = sum(
-                (partition, str(record_key)) in facts.existing_record_keys
-                for record_key in delta.deletes
-            )
-            applied_count = stored_count + appended_keys - removed_keys
-            if applied_count != delta.record_count:
-                raise _validation_failed(
-                    reason="actor_state_record_count_mismatch",
-                    context=(
-                        f"path={self._path} partition={partition!r} "
-                        f"expected_count={delta.record_count} "
-                        f"actual_count={applied_count} "
-                        f"stored_count={stored_count} "
-                        f"appended_keys={appended_keys} "
-                        f"removed_keys={removed_keys}"
-                    ),
-                )
-        # The descriptors the upsert above left: the stored ones, with each
-        # changed partition's row replaced by the one this plan wrote.
-        resulting_descriptors = {
-            descriptor.partition: descriptor for descriptor in stored_descriptors
-        }
-        for delta in state_plan.partition_deltas:
-            resulting_descriptors[delta.partition] = ActorStatePartitionDescriptor(
-                partition=delta.partition,
-                record_count=delta.record_count,
-                last_changed_position=state_plan.resulting_position,
-            )
-        descriptors = tuple(
-            sorted(
-                resulting_descriptors.values(),
-                key=lambda descriptor: descriptor.partition.value,
-            )
-        )
-        actual_partitions = tuple(item.partition for item in descriptors)
-        if not accepts_partition_catalog(
-            actual_partitions, state_plan.required_partitions
-        ):
-            raise _validation_failed(
-                reason="actor_state_partition_catalog_mismatch",
-                context=(
-                    f"path={self._path} "
-                    f"expected={[item.value for item in state_plan.required_partitions]!r} "
-                    f"actual={[item.value for item in actual_partitions]!r}"
-                ),
-            )
-        root_digest = digest_partition_descriptors(descriptors)
-        connection.execute(
-            """
-            INSERT INTO actor_state_root (
-                singleton, scope, owner_id, position, root_sha256
-            ) VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(singleton) DO UPDATE SET
-                scope = excluded.scope,
-                owner_id = excluded.owner_id,
-                position = excluded.position,
-                root_sha256 = excluded.root_sha256
-            """,
-            (
-                state_plan.scope.value,
-                str(state_plan.owner_id),
-                resulting_position,
-                str(root_digest),
-            ),
-        )
-
     def _high_water_on(self, connection: sqlite3.Connection) -> LogPosition:
         return self._high_water_from_row(_fetch_one(connection, HIGH_WATER_QUERY))
 
@@ -2237,43 +1571,6 @@ class SQLiteMessageLog:
                 reason=f"SQLite returned no integer high-water row={raw_row!r}",
             )
         return LogPosition(raw_row[0])
-
-    def _current_state_on(
-        self,
-        connection: sqlite3.Connection,
-    ) -> ActorCurrentStateMaterialization:
-        return read_current_state_on(
-            connection,
-            path=self._path,
-            scope=self._scope,
-            owner_database=self._owner_database,
-            omitted_partitions=CONTEXT_HISTORY_PARTITIONS,
-            unread_kinds=CONTEXT_HISTORY_KINDS,
-            held_messages=True,
-        )
-
-    def _decision_state_on(
-        self,
-        connection: sqlite3.Connection,
-    ) -> ActorCurrentStateMaterialization:
-        return read_current_state_on(
-            connection,
-            path=self._path,
-            scope=self._scope,
-            owner_database=self._owner_database,
-            held_messages=True,
-        )
-
-    def _complete_state_on(
-        self,
-        connection: sqlite3.Connection,
-    ) -> ActorCurrentStateMaterialization:
-        return read_current_state_on(
-            connection,
-            path=self._path,
-            scope=self._scope,
-            owner_database=self._owner_database,
-        )
 
     def _command_receipt_on(
         self,
@@ -2384,7 +1681,7 @@ class SQLiteMessageLog:
                     message.data,
                     model_type=definition.payload_model(),
                     location=(
-                        f"SQLiteMessageLog.commit_batch message_id={message.meta.id!r}"
+                        f"SQLiteMessageLog.execute message_id={message.meta.id!r}"
                     ),
                 )
             except (LookupError, ValueError, TypeError) as error:
@@ -2665,9 +1962,7 @@ class SQLiteMessageLog:
             self._connection,
             lambda connection: decode(
                 run_configuration=partial(
-                    read_run_configuration,
-                    connection,
-                    cache=configuration_cache,
+                    _run_configuration_on, connection, configuration_cache
                 ),
             ),
         )
@@ -2769,72 +2064,6 @@ def _fetch_all(
         cursor.close()
 
 
-# Everything a commit attempt checks against the store, read as one row so the
-# attempt steps one statement for it, whatever the batch or the Job holds:
-# the Command's stored receipt rows, the high water, the state root, the
-# partition descriptors, which wanted Message ids are already committed (with
-# the Command that committed each), and which wanted record keys exist.
-# JSON cannot hold a BLOB, and no column this adapter writes is one, so a BLOB
-# -- only a damaged store holds one -- reads as null and fails the check an
-# unexpected value fails, instead of failing the read itself.
-_COMMIT_FACTS_QUERY: Final[str] = """
-SELECT
-    (
-        SELECT json_group_array(
-            json_array(
-                CASE WHEN typeof(seq) = 'blob' THEN NULL ELSE seq END,
-                CASE WHEN typeof(command_id) = 'blob' THEN NULL ELSE command_id END,
-                CASE WHEN typeof(command_fingerprint) = 'blob' THEN NULL ELSE command_fingerprint END,
-                CASE WHEN typeof(batch_index) = 'blob' THEN NULL ELSE batch_index END,
-                CASE WHEN typeof(batch_size) = 'blob' THEN NULL ELSE batch_size END,
-                CASE WHEN typeof(message_id) = 'blob' THEN NULL ELSE message_id END
-            )
-            ORDER BY batch_index
-        )
-        FROM message_log
-        WHERE command_id = :command_id
-    ),
-    (SELECT COALESCE(MAX(seq), 0) FROM message_log),
-    (
-        SELECT json_array(
-            CASE WHEN typeof(scope) = 'blob' THEN NULL ELSE scope END,
-            CASE WHEN typeof(owner_id) = 'blob' THEN NULL ELSE owner_id END,
-            CASE WHEN typeof(position) = 'blob' THEN NULL ELSE position END
-        )
-        FROM actor_state_root
-        WHERE singleton = 1
-    ),
-    (
-        SELECT json_group_array(
-            json_array(
-                CASE WHEN typeof(partition) = 'blob' THEN NULL ELSE partition END,
-                CASE WHEN typeof(record_count) = 'blob' THEN NULL ELSE record_count END,
-                CASE WHEN typeof(last_changed_position) = 'blob' THEN NULL ELSE last_changed_position END
-            )
-            ORDER BY partition
-        )
-        FROM actor_state_partition
-    ),
-    (
-        SELECT json_group_array(
-            json_array(
-                stored.message_id,
-                CASE WHEN typeof(stored.command_id) = 'blob'
-                    THEN NULL ELSE stored.command_id END
-            )
-        )
-        FROM json_each(:message_ids) AS wanted
-        JOIN message_log AS stored ON stored.message_id = wanted.value
-    ),
-    (
-        SELECT json_group_array(json_array(stored.partition, stored.record_key))
-        FROM json_each(:record_keys) AS wanted
-        JOIN actor_state_record AS stored
-            ON stored.partition = json_extract(wanted.value, '$[0]')
-            AND stored.record_key = json_extract(wanted.value, '$[1]')
-    )
-"""
-
 _MESSAGE_INSERT_SQL: Final[str] = """
 INSERT INTO message_log (
     command_id, command_name, command_fingerprint,
@@ -2843,56 +2072,6 @@ INSERT INTO message_log (
     schema_version, data_json
 ) VALUES {values}
 """
-
-_PARTITION_UPSERT_SQL: Final[str] = """
-INSERT INTO actor_state_partition (
-    partition, record_count, last_changed_position
-) VALUES {values}
-ON CONFLICT(partition) DO UPDATE SET
-    record_count = excluded.record_count,
-    last_changed_position = excluded.last_changed_position
-"""
-
-_RECORD_UPSERT_SQL: Final[str] = """
-INSERT INTO actor_state_record (
-    partition, record_key, ordinal, payload_json,
-    payload_sha256, last_changed_position
-) VALUES {values}
-ON CONFLICT(partition, record_key) DO UPDATE SET
-    ordinal = excluded.ordinal,
-    payload_json = excluded.payload_json,
-    payload_sha256 = excluded.payload_sha256,
-    last_changed_position = excluded.last_changed_position
-"""
-
-_RECORD_DELETE_SQL: Final[str] = """
-DELETE FROM actor_state_record
-WHERE (partition, record_key) IN (
-    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
-    FROM json_each(?)
-)
-"""
-
-
-def _prompt_request_positions(
-    messages: tuple[Message, ...], positions: Sequence[LogPosition]
-) -> dict[str, LogPosition]:
-    """Where each Step's decision request, which carries its prompt, was logged."""
-
-    return {
-        str(CONTEXT_STEP_PROMPT.key(str(prompt.step_id))): position
-        for message, position in zip(messages, positions, strict=True)
-        if (prompt := requested_step_prompt(message)) is not None
-    }
-
-
-def _json_text(value: object) -> str:
-    if not isinstance(value, str):
-        raise ValueError(
-            "SQLiteMessageLog: a JSON aggregate returned a non-text value; "
-            f"value={value!r}"
-        )
-    return value
 
 
 def _row_chunks_on(
@@ -2921,21 +2100,9 @@ def _flattened(chunk: tuple[tuple[object, ...], ...]) -> tuple[object, ...]:
     return tuple(value for row in chunk for value in row)
 
 
-def _execute_rows_on(
-    connection: sqlite3.Connection,
-    template: str,
-    rows: list[tuple[object, ...]],
-) -> None:
-    for chunk in _row_chunks_on(connection, rows):
-        connection.execute(
-            template.format(values=_values_placeholders(chunk)),
-            _flattened(chunk),
-        )
-
-
 def _validation_failed(*, reason: str, context: str) -> MessageLogValidationFailed:
     return MessageLogValidationFailed(
-        location="SQLiteMessageLog.commit_batch",
+        location="SQLiteMessageLog.execute",
         reason=reason,
         context=context,
     )
@@ -3012,6 +2179,19 @@ def _require_page_limit(limit: int) -> None:
             reason="invalid_page_limit",
             context=f"limit={limit}",
         )
+
+
+def _run_configuration_on(
+    connection: sqlite3.Connection,
+    cache: dict[str, ResolvedContext],
+    reference: RunConfigurationRef,
+) -> ResolvedContext:
+    """The configuration a logged Run names, from the rows of its Context."""
+
+    if reference.sha256 not in cache:
+        rows = RowReader(SQLiteRows(connection, LogPosition(0)))
+        cache[reference.sha256] = kept_configuration(rows, reference)
+    return cache[reference.sha256]
 
 
 def _holds_retired_fact(row: StoredRow) -> bool:

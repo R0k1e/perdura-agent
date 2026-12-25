@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 
@@ -31,7 +32,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import TypeAdapter
 
-from ..current_state_record import context_goal_revision_on
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
 from ..retired_partitions import RetiredPartition
@@ -93,6 +93,47 @@ def _latest_goal_change(
     return LogPosition(0)
 
 
+def _goal_revision_on(connection: sqlite3.Connection, *, through: LogPosition) -> int:
+    # Earlier experimental Hosts started from zero on a legacy store. Their
+    # accepted native submissions and replies retain the version they saw.
+    # Count later goal changes from that version, or from Context creation
+    # when this store has never accepted native work.
+    anchor = connection.execute(
+        """
+        WITH anchors(seq) AS (
+            SELECT max(seq) FROM message_log
+            WHERE name = 'code_run.submitted' AND seq <= ?
+            UNION ALL
+            SELECT max(seq) FROM message_log
+            WHERE name = 'inference.reply_recorded' AND seq <= ?
+        )
+        SELECT seq, data_json FROM message_log
+        WHERE seq = (SELECT max(seq) FROM anchors)
+        """,
+        (through, through),
+    ).fetchone()
+    position, revision = (0, 0)
+    if anchor is not None:
+        position = anchor[0]
+        payload = json.loads(decode_payload_bytes(anchor[1]))
+        if not isinstance(payload, dict):
+            raise ValueError("Native submission or reply payload is invalid")
+        revision = payload.get("goal_revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise ValueError("Native goal revision is invalid")
+    edits = connection.execute(
+        "SELECT data_json FROM message_log WHERE name = ? AND seq > ? AND seq <= ?",
+        (str(CONTEXT_METADATA_CHANGED), position, through),
+    )
+    return revision + sum(
+        ContextMetadataChanged.model_validate_json(
+            decode_payload_bytes(frame)
+        ).previous_instructions
+        is not None
+        for (frame,) in edits
+    )
+
+
 def _outstanding(
     connection: sqlite3.Connection, *, owner: ContextId, through: LogPosition
 ) -> Iterator[PendingEventFiring]:
@@ -110,7 +151,7 @@ def _outstanding(
         )
     )
     goal_revision = (
-        goal[0].value if goal else context_goal_revision_on(connection, through=through)
+        goal[0].value if goal else _goal_revision_on(connection, through=through)
     )
     admitted = {
         str(key)
