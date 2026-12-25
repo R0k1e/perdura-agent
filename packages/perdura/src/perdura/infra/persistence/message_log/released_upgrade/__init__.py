@@ -10,7 +10,8 @@ only on a store whose scope it concerns. The first transforms bring the
 retired Run and Step records to the shapes the later ones read; the next three
 read partitions that later transforms merge, so they run before the merge. The
 Inbox settles once every released Run has become an Inference, still before
-the merge. The grants of released Contexts become always-allow entries of the
+the merge. Each hand-off a released Agent left open becomes its delegation once
+the Runs are Inferences, before the Inbox settles. The grants of released Contexts become always-allow entries of the
 Instance, and their rules leave each Context, before the merge too. The
 Instance's objects become rows last.
 """
@@ -44,6 +45,7 @@ from .seal import seal_released_upgrade
 from .settled_inbox import settle_inbox
 from .value_index import index_values
 from .work_terminal_index import materialize_work_terminal_index
+from .workspace_delegations import delegate_open_hand_offs
 
 RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     release_settled_input_and_prompt_copies,
@@ -59,6 +61,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_legacy_execution,
     activate_created_work_items,
     convert_retired_work,
+    delegate_open_hand_offs,
     settle_inbox,
     convert_deliveries,
     drop_rules_that_decide_nothing,

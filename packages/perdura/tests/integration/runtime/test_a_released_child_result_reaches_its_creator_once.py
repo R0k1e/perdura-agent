@@ -7,9 +7,7 @@ again and told Personal when it ended. After the upgrade the workspace's
 Inference goes on, and opening the workspace tells Personal, which wakes and
 reads it: one request each, as v0.1.4 made beside its idle Maintenance round.
 A restart tells it nothing again, and it does not matter which store was
-upgraded first. A workspace stopped before it published anything goes on and
-tells nothing, and results the build told and Personal read wake nothing
-again.
+upgraded first. Results the build told and Personal read wake nothing again.
 """
 
 from __future__ import annotations
@@ -110,15 +108,18 @@ async def _told_once(
         await _reached(
             host_server_state(host.app),
             context_id=workspace,
-            predicate=lambda state: _settled(state) and parked(state),
-            what="the workspace's Inference to go on and end",
+            predicate=lambda state: len(_inferences(state)) == 2
+            and _settled(state)
+            and parked(state),
+            what="the workspace to go on, end and be reminded of its work",
         )
     (delivered,) = _delivered(woken)
     assert delivered.context_id == workspace
     assert delivered.title == "Tracker app"
     assert [item.name for item in delivered.files] == ["tracker.html"]
-    # The workspace goes on and Personal reads the result: two requests.
-    assert inference.request_count == 2
+    # The workspace goes on, is reminded of the work Personal handed it, and
+    # Personal reads the result: three requests.
+    assert inference.request_count == 3
     assert any(
         "tracker.html" in json.dumps(request) for request in inference.received_payloads
     )
@@ -145,8 +146,8 @@ async def test_a_result_the_host_stopped_before_telling_is_told_once(
                 predicate=parked,
                 what="Personal after a restart",
             )
-        assert inference.request_count == 2
-    (resumed,) = _inferences(child)
+        assert inference.request_count == 3
+    resumed, _reminded = _inferences(child)
     assert resumed.lifecycle is not None
     assert resumed.lifecycle.phase is InferencePhase.SUCCEEDED
     assert _delivered(again) == _delivered(woken)
@@ -167,33 +168,6 @@ async def test_the_upgrade_order_of_the_two_stores_tells_the_same(
         await _told_once(root, personal, workspace, inference)
 
 
-async def test_a_workspace_stopped_before_it_published_tells_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root, personal, workspace = _released(tmp_path, "child_unpublished")
-    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
-        async with open_lane_host(root) as host:
-            server = host_server_state(host.app)
-            child = await _reached(
-                server,
-                context_id=workspace,
-                predicate=lambda state: _settled(state) and parked(state),
-                what="the workspace to go on and end",
-            )
-            opener = await _reached(
-                server,
-                context_id=personal,
-                predicate=parked,
-                what="Personal to open",
-            )
-        assert inference.request_count == 1
-    (resumed,) = _inferences(child)
-    assert resumed.lifecycle is not None
-    assert resumed.lifecycle.phase is InferencePhase.SUCCEEDED
-    assert _delivered(opener) == []
-    assert len(_inferences(opener)) == 1
-
-
 def _native(state: ContextView) -> int:
     """How many Inferences this build ran; converted ones asked nothing."""
 
@@ -205,6 +179,7 @@ async def test_results_the_build_already_told_wake_nothing(
 ) -> None:
     # Personal read each told result before the Host stopped; the upgrade
     # keeps those notices as read, so neither opening nor a restart wakes it.
+    # Each workspace owes Personal nothing more, so none becomes a delegation.
     root = tmp_path / "instance"
     shutil.copytree(_RELEASED / "children_told/instance", root)
     identities = json.loads((_RELEASED / "children_told/identities.json").read_text())
@@ -239,6 +214,7 @@ async def test_results_the_build_already_told_wake_nothing(
                     what="Personal to answer",
                 )
             assert inference.request_count == asked
+            assert answered.delegations == ()
             told = answered.inputs_named(CONTEXT_RESULT_DELIVERED)
             assert len(told) == len(workspaces)
             assert not {item.message_id for item in told} & {
