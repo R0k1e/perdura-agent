@@ -260,6 +260,7 @@ async def _measure(
         # a second reader, and the cost of both depends on which comes first.
         monkeypatch.setattr(select, "kqueue", _QuietKernelQueue)
     bindings = _watch_bindings(runtime=runtime)
+    counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
@@ -269,7 +270,8 @@ async def _measure(
         assert len(watchers.asked) == 1
         assert len(watchers.asked[0]) == 1
 
-        counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
+        assert counted.total() > 0
+        counted.reset()
         for _ in range(3):
             await bindings.reconcile(_CONTEXT)
         advance_calls = counted.total()
@@ -1147,13 +1149,15 @@ async def test_an_idle_native_watcher_performs_no_timed_filesystem_reads(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
     )
     bindings = _watch_bindings(runtime=runtime)
+    counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await watchers.ready.wait()
         await runtime.settled()
-        counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
+        assert counted.total() > 0
+        counted.reset()
         for _ in range(3):
             await runtime.settled()
         assert counted.total() == 0

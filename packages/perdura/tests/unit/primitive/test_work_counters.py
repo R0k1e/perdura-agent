@@ -1,11 +1,12 @@
 """Work measurements belong to the operation's execution context."""
 
 import gc
+from pathlib import Path
 from threading import Condition, Event, Thread
 
 import anyio
 import pytest
-from helpers.work_counters import counting_executed_lines
+from helpers.work_counters import count_path_calls, counting_executed_lines
 
 
 def _noise(iterations: int) -> None:
@@ -100,3 +101,33 @@ def test_a_collection_does_not_run_finalizers_inside_the_count() -> None:
         gc.set_threshold(*thresholds)
 
     assert during == []
+
+
+@pytest.mark.anyio
+async def test_path_calls_of_work_started_earlier_do_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested, finished = anyio.Event(), anyio.Event()
+
+    async def other_reader() -> None:
+        await requested.wait()
+        tmp_path.stat()
+        await anyio.to_thread.run_sync(tmp_path.stat)
+        finished.set()
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(other_reader)
+        await anyio.wait_all_tasks_blocked()
+        counted = count_path_calls(monkeypatch, "stat")
+        requested.set()
+        await finished.wait()
+        unrelated = Thread(target=tmp_path.stat)
+        unrelated.start()
+        unrelated.join()
+        assert counted.total() == 0
+
+        tmp_path.stat()
+        await anyio.to_thread.run_sync(tmp_path.stat)
+        async with anyio.create_task_group() as started:
+            started.start_soon(anyio.to_thread.run_sync, tmp_path.stat)
+        assert counted.total() == 3

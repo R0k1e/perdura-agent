@@ -104,6 +104,13 @@ async def async_executed_lines(operation: Callable[[], Awaitable[object]]) -> in
     return count.lines
 
 
+# The counts that the running code belongs to. A task and a worker thread of
+# anyio take them along from whoever starts them.
+_CALL_COUNTS: ContextVar[tuple[PathCallCounts, ...]] = ContextVar(
+    "counted_calls", default=()
+)
+
+
 @dataclass
 class PathCallCounts:
     """Calls of each counted function or `pathlib.Path` method since the last reset."""
@@ -117,11 +124,30 @@ class PathCallCounts:
     def total(self) -> int:
         return sum(self.counts.values())
 
+    def add(self, name: str) -> None:
+        """Count one call, if the code that makes it belongs to this count."""
+
+        if any(count is self for count in _CALL_COUNTS.get()):
+            self.counts[name] += 1
+
+
+def _new_call_counts(names: tuple[str, ...]) -> PathCallCounts:
+    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    _CALL_COUNTS.set((*_CALL_COUNTS.get(), recorded))
+    return recorded
+
 
 def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCounts:
-    """Count calls of the named `Path` methods for the rest of the test."""
+    """Count calls of the named `Path` methods for the rest of the test.
 
-    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    Only calls of the caller and of what it starts from now on count. The
+    process holds other readers: a Host that integration tests share exports
+    its spans every few seconds. Work that already runs is not counted either,
+    so ask for the count before the work starts, and `reset` it where the
+    judged part begins.
+    """
+
+    recorded = _new_call_counts(names)
     for name in names:
         original = getattr(Path, name)
 
@@ -132,7 +158,7 @@ def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCo
             _name: str = name,
             **kwargs: object,
         ) -> object:
-            recorded.counts[_name] += 1
+            recorded.add(_name)
             return _original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, name, _counting)
@@ -140,9 +166,9 @@ def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCo
 
 
 def count_os_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCounts:
-    """Count calls of the named `os` functions for the rest of the test."""
+    """Count calls of the named `os` functions, as `count_path_calls` does."""
 
-    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    recorded = _new_call_counts(names)
     for name in names:
         original = getattr(os, name)
 
@@ -152,7 +178,7 @@ def count_os_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCoun
             _name: str = name,
             **kwargs: object,
         ) -> object:
-            recorded.counts[_name] += 1
+            recorded.add(_name)
             return _original(*args, **kwargs)
 
         monkeypatch.setattr(os, name, _counting)
