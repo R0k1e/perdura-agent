@@ -13,6 +13,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays
 from perdura.abi.context import ContextRevision
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
@@ -846,8 +847,16 @@ class _SequenceFactory:
 
 
 @pytest.mark.anyio
-async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
-    """A dead inbound stream tells its Context, reconnects, and tells it again."""
+@pytest.mark.parametrize("failures", [1, 3])
+async def test_a_failed_inbound_consumer_is_reported_and_reconnects(
+    monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    """A dead inbound stream tells its Context, reconnects, and tells it again.
+
+    A stream that dies again at once waits longer before each next connection.
+    """
+
+    delays = record_source_delays(monkeypatch)
 
     replacement = _QuietStreamAdapter()
     context = EmailOperationContext(
@@ -866,7 +875,9 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
         return _transport(context)
 
     port = StandardEmailOperationPort(
-        _SequenceFactory([_FailingStreamAdapter(), replacement]),
+        _SequenceFactory(
+            [*(_FailingStreamAdapter() for _ in range(failures)), replacement]
+        ),
         inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
         retained_transport=retained,
         source_failures=facts,
@@ -879,19 +890,19 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
     )
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while facts.submit.await_count < 2:
+            while facts.submit.await_count < 2 * failures:
                 await anyio.sleep(0.02)
         assert port.holds_connection(result.connection, context)
     finally:
         await port.aclose()
 
     reported = [call.args for call in facts.submit.await_args_list]
-    assert [context_id for context_id, _command in reported] == [
-        _EMAIL_EXECUTION_OWNER.context_id,
-        _EMAIL_EXECUTION_OWNER.context_id,
-    ]
+    assert {context_id for context_id, _command in reported} == {
+        _EMAIL_EXECUTION_OWNER.context_id
+    }
     assert [command.data.handling for _context_id, command in reported] == [
         SourceHandling.UNAVAILABLE,
         SourceHandling.RESTORED,
-    ]
+    ] * failures
+    assert delays.asked == list(range(1, failures + 1))
     assert replacement.calls[0] == "connect"

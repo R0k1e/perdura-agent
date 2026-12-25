@@ -1,0 +1,82 @@
+"""When one failed source is tried again, and when its Contexts are told.
+
+The file watch of a Context, an IM connection and an email connection all use
+this. The two questions have different answers. A connection that a provider
+cuts every few minutes worked in between, so it is tried again at once: nobody
+should wait for a message. Its cuts are still not worth an Agent's attention
+each time, so its notices come ever more rarely until it stays up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+import anyio
+from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
+from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
+
+WORKED_SECONDS = 60.0
+"""A source that was up this long worked; its next retry starts at the first delay."""
+
+
+@dataclass
+class SourceRetries:
+    """The retries and the told episodes of one source."""
+
+    failures: int = field(default=0, init=False)
+    _up_since: float | None = field(default=None, init=False)
+    # The episode the Contexts were told about and that has not ended.
+    _episode: str | None = field(default=None, init=False)
+    # The episodes told since the source last stayed up for the stable time.
+    _told: int = field(default=0, init=False)
+    _told_at: float = field(default=0.0, init=False)
+
+    def failed(self) -> float:
+        """Count a failure and return the wait before the next attempt."""
+
+        if self._up_since is not None:
+            up_for = anyio.current_time() - self._up_since
+            self._up_since = None
+            if up_for >= WORKED_SECONDS:
+                self.failures = 0
+            if up_for >= OBSERVER_RESTART_POLICY.stable_seconds:
+                self._told = 0
+        self.failures += 1
+        return SOURCE_RETRY_BACKOFF.delay(self.failures)
+
+    def episode_to_tell(self) -> str | None:
+        """The episode to tell as unavailable now, or `None`.
+
+        Ask after every failure. A failure too soon after the last told one is
+        kept back; if the source stays away, a later failure tells it.
+        """
+
+        if self._episode is not None:
+            return None
+        now = anyio.current_time()
+        if self._told and now - self._told_at < SOURCE_RETRY_BACKOFF.delay(self._told):
+            return None
+        self._told += 1
+        self._told_at = now
+        self._episode = uuid4().hex
+        return self._episode
+
+    def started(self) -> str | None:
+        """The source is up; return the episode to tell as restored, if any.
+
+        It stays open until `told_restored`: a source that goes away before its
+        Contexts heard that it is back is still in the episode they know.
+        """
+
+        if self._up_since is None:
+            self._up_since = anyio.current_time()
+        return self._episode
+
+    def told_restored(self) -> None:
+        """The Contexts were told that the source is back."""
+
+        self._episode = None
+
+
+__all__ = ["WORKED_SECONDS", "SourceRetries"]

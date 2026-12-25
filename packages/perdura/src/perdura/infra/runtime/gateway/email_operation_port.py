@@ -7,7 +7,6 @@ import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
-from uuid import uuid4
 
 import anyio
 from loguru import logger
@@ -54,12 +53,12 @@ from perdura.app.source_supervision import (
     SourceFailureRuntime,
     state_source_failure,
 )
+from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
     SourceKind,
 )
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
@@ -289,14 +288,14 @@ class StandardEmailOperationPort(EmailOperationPort):
         A stream that fails, or ends while the connection is still held, makes
         the connection unavailable as a whole: its Context is told once, the
         connection is not reported held, and a replacement adapter is acquired
-        with `SOURCE_RETRY_BACKOFF` until one connects, which tells the Context
+        with `SourceRetries` until one connects, which tells the Context
         it is restored. A release or `aclose` cancels this task and ends it.
         """
 
         inbound = self._inbound
         if inbound is None or connection_id not in self._adapters:
             return
-        failures = 0
+        retries = SourceRetries()
         while True:
             live = self._adapters.get(connection_id)
             if live is None:
@@ -321,14 +320,15 @@ class StandardEmailOperationPort(EmailOperationPort):
             with anyio.CancelScope(shield=True):
                 with contextlib.suppress(Exception):
                     await live.adapter.disconnect()
-            episode = uuid4().hex
             self._unavailable.add(connection_id)
-            await self._state_source(
-                live.connection, SourceHandling.UNAVAILABLE, episode, reason
-            )
             while True:
-                failures += 1
-                await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(failures))
+                delay = retries.failed()
+                episode = retries.episode_to_tell()
+                if episode is not None:
+                    await self._state_source(
+                        live.connection, SourceHandling.UNAVAILABLE, episode, reason
+                    )
+                await anyio.sleep(delay)
                 try:
                     replaced = await self._replace_adapter(connection_id, live)
                 except asyncio.CancelledError:
@@ -344,8 +344,12 @@ class StandardEmailOperationPort(EmailOperationPort):
             if not replaced:
                 return
             self._unavailable.discard(connection_id)
-            failures = 0
-            await self._state_source(live.connection, SourceHandling.RESTORED, episode)
+            episode = retries.started()
+            if episode is not None:
+                await self._state_source(
+                    live.connection, SourceHandling.RESTORED, episode
+                )
+                retries.told_restored()
 
     async def _drain(
         self,

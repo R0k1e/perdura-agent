@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     GatewayProfileId,
@@ -21,10 +22,8 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.infra.runtime.gateway import im_adapter_coordinator as coordinator_module
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
 from perdura.kernel.context.events.source_failure import SourceHandling
-from perdura.primitive.backoff import SourceBackoff
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.gateway")
@@ -300,7 +299,7 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
     same Contexts are told it is restored, under the same episode.
     """
 
-    monkeypatch.setattr(coordinator_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    record_source_delays(monkeypatch)
     dying = _DyingAdapter()
     healthy = _Adapter()
     builder = _SequenceBuilder([dying, OSError("provider still down"), healthy])
@@ -328,14 +327,51 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
 
 
 @pytest.mark.anyio
+async def test_a_connection_that_comes_and_goes_waits_longer_each_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coming back for a moment does not start its delay afresh; a person does."""
+
+    delays = record_source_delays(monkeypatch)
+    builder = _SequenceBuilder([*(_DyingAdapter() for _ in range(4)), _Adapter()])
+    facts = _SourceFacts(routed=(ContextId("routed-a"),))
+
+    async def back_for_good() -> None:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while builder.builds < len(builder.adapters) or facts.handlings()[-1:] != [
+                SourceHandling.RESTORED
+            ]:
+                await anyio.sleep(0.01)
+        # A connection that dies before anybody heard that it is back stays in
+        # the episode its Contexts know; each episode is told and ended once.
+        told = facts.handlings()
+        assert told == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED] * (
+            len(told) // 2
+        )
+
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await back_for_good()
+        assert delays.asked == [1, 2, 3, 4]
+
+        await runtime.disconnect(platform="example", name="main")
+        builder.adapters = [_DyingAdapter(), _Adapter()]
+        builder.builds = 0
+        facts.stated.clear()
+        await runtime.connect(_PROFILE)
+        await back_for_good()
+        assert delays.asked == [1, 2, 3, 4, 1]
+
+
+@pytest.mark.anyio
 async def test_a_disconnect_stops_the_background_reconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A person disconnecting a failed connection ends its reconnect."""
 
-    monkeypatch.setattr(
-        coordinator_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(3600, 3600)
-    )
+    record_source_delays(monkeypatch, seconds=3600)
     builder = _SequenceBuilder([_DyingAdapter(), _Adapter()])
     facts = _SourceFacts(routed=(ContextId("routed-a"),))
     async with IMAdapterRuntime(

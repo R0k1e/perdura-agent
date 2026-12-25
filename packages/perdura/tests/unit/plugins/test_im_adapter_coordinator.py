@@ -11,6 +11,7 @@ import anyio
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
 from perdura.abi.plugin.gateway import (
@@ -828,16 +829,7 @@ async def test_a_restore_and_a_setup_activation_start_one_receiver() -> None:
 async def test_an_explicit_connect_waits_for_a_starting_background_reconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class QuickBackoff:
-        @staticmethod
-        def delay(attempt: int) -> float:
-            del attempt
-            return 0.0
-
-    monkeypatch.setattr(
-        "perdura.infra.runtime.gateway.im_adapter_coordinator.SOURCE_RETRY_BACKOFF",
-        QuickBackoff,
-    )
+    record_source_delays(monkeypatch)
     receivers = _HeldReceivers(
         released_builds=frozenset({1}), failing_builds=frozenset({1})
     )

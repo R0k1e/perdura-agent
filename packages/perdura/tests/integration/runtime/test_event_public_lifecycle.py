@@ -19,6 +19,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
 from perdura.contracts.dashboard.activity import (
@@ -1047,6 +1048,46 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
             )
             await _wait_for_idle_work(host, context_id, minimum_runs=3)
             assert len(_admitted_wakes(root, context_id.root)) == 3
+
+
+@pytest.mark.anyio
+async def test_a_watch_that_fails_again_and_again_waits_longer_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watch that starts and fails at once tells its Agent by the delay."""
+
+    delays = record_source_delays(monkeypatch, seconds=0.2)
+    started = 0
+
+    class FailingNotifications(NativeNotifications):
+        async def receive(self):
+            nonlocal started
+            started += 1
+            if started <= 4:
+                raise OSError(errno.ENOSPC, "the running watcher failed")
+            return await super().receive()
+
+    monkeypatch.setattr(
+        event_source_binding, "NativeNotifications", FailingNotifications
+    )
+    root = tmp_path / "public-event-failing-watch"
+    async with scripted_inference(
+        root, monkeypatch, (_WATCH_AND_COMPUTE, *[_ACKNOWLEDGE_SOURCE] * 9)
+    ):
+        async with open_lane_host(root) as host:
+            context_id = await _create_context(host, "keep watching the inbox")
+            release_computing_step(
+                context_shared_root(root, RuntimeContextId(context_id.root))
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(_committed_source_facts(root, context_id.root)) < 8:
+                    await anyio.sleep(0.05)
+            await _wait_for_idle_work(host, context_id, minimum_runs=2)
+            assert (
+                _committed_source_facts(root, context_id.root)
+                == ("event.source_unavailable", "event.source_restored") * 4
+            )
+            assert delays.asked == [1, 2, 3, 4]
 
 
 async def _wait_for_idle_work(

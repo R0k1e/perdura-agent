@@ -485,7 +485,11 @@ exactly one of three ways:
    and is retried in the background with `SOURCE_RETRY_BACKOFF`
    (`primitive/backoff.py`, doubling from one second to five minutes, the one
    bound the Host and provider adapters wait by) until it starts, when the
-   Context receives `event.source_restored`.
+   Context receives `event.source_restored`. A source that was up for a
+   minute is tried again after one second. Its notices are limited apart from
+   that: until it has stayed up for the stable time of `ObserverRestartPolicy`,
+   each further one waits longer after the last, and an outage that lasts is
+   stated once that wait is over (`infra/runtime/source_retries.py`).
 
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are

@@ -16,7 +16,6 @@ from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Protocol
-from uuid import uuid4
 
 import anyio
 from anyio.abc import TaskGroup, TaskStatus
@@ -63,6 +62,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
+from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -90,7 +90,6 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -976,10 +975,8 @@ class _Binding:
         self._closed = anyio.Event()
         self._closing = False
         self._degraded = False
-        # Consecutive watch failures, and the open unavailability episode the
-        # Context was told about, if any.
-        self._watch_failures = 0
-        self._unavailable_episode: str | None = None
+        # When a failed watch is tried again and when the Context is told.
+        self._watch_retries = SourceRetries()
         # The kernel notifications over compared directories and their
         # entries, while `run` holds them; `None` on a platform without kqueue.
         self._kernel: _KernelWatches | None = None
@@ -2250,13 +2247,12 @@ class _Binding:
         watcher failed -- this one Context's file event sources are
         unavailable as a whole and it keeps everything else. The Context is
         told once per episode (`event.source_unavailable`), and the watch is
-        retried with `SOURCE_RETRY_BACKOFF` until one starts, which tells the
-        Context it is restored.
+        retried with `SourceRetries` until one starts, which tells the Context
+        it is restored.
         """
 
         self._degraded = True
-        self._watch_failures += 1
-        delay = SOURCE_RETRY_BACKOFF.delay(self._watch_failures)
+        delay = self._watch_retries.failed()
         logger.warning(
             "[event_source_binding] file event sources unavailable for this "
             "Context; retrying in {}s | context_id={} errno={} path={} reason={!r}",
@@ -2268,10 +2264,11 @@ class _Binding:
         )
         if self._closing:
             return
-        if self._unavailable_episode is None:
-            self._unavailable_episode = uuid4().hex
+        episode = self._watch_retries.episode_to_tell()
+        if episode is not None:
             await self._state_file_source(
                 SourceHandling.UNAVAILABLE,
+                episode,
                 reason=f"the OS refused the file watch: {error}",
             )
         task_group = self._task_group
@@ -2291,18 +2288,14 @@ class _Binding:
     async def _source_restored(self) -> None:
         """A watcher started: end an unavailability episode, if one is open."""
 
-        self._watch_failures = 0
-        if self._unavailable_episode is None:
-            return
-        await self._state_file_source(SourceHandling.RESTORED)
-        self._unavailable_episode = None
+        episode = self._watch_retries.started()
+        if episode is not None:
+            await self._state_file_source(SourceHandling.RESTORED, episode)
+            self._watch_retries.told_restored()
 
     async def _state_file_source(
-        self, handling: SourceHandling, *, reason: str = ""
+        self, handling: SourceHandling, episode: str, *, reason: str = ""
     ) -> None:
-        episode = self._unavailable_episode
-        if episode is None:
-            return
         try:
             await state_source_failure(
                 self.runtime,

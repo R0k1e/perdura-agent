@@ -15,10 +15,10 @@ from perdura.abi.plugin.endpoint import (
     parse_endpoint_id,
 )
 from perdura.abi.plugin.events import (
-    EventSourceValue,
     EventSubscriptionOrigin,
     FileEventSource,
     MessageEventSource,
+    RuntimeEventSourceSpec,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
@@ -184,7 +184,7 @@ def _watches_the_source(
 
 
 def _depends_on(
-    rows: RowReader, watched: EventSourceValue, source: SourceIdentity
+    rows: RowReader, watched: RuntimeEventSourceSpec, source: SourceIdentity
 ) -> bool:
     if isinstance(watched, FileEventSource):
         return source.kind is SourceKind.FILE_EVENTS
