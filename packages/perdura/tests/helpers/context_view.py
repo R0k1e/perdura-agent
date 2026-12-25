@@ -6,19 +6,20 @@ its calls. How the product stores them is known here alone.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
 
-from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.communication.attention_queries import pending_owned_interaction
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.queries import (
-    channel_dashboard_reader_endpoint,
-    interaction_response_for,
+from perdura.abi.plugin.endpoint import is_dashboard_endpoint_id
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.kernel.communication.channel_rows import endpoint_row, message_row
+from perdura.kernel.communication.message_rows import response_to
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
@@ -35,37 +36,71 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     InferenceAdmission,
     InferenceNote,
+    InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    inference_public_id,
 )
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
-from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import context_now
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.run_attention import inference_needing_attention
+from perdura.kernel.context.rows import (
+    CHANNEL,
+    CODE_RUN,
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    CONTEXT_KINDS,
+    DELEGATION,
+    ENDPOINT,
+    GROUNDED_WRITE_VERSION,
+    INFERENCE,
+    INPUT,
+    MEMBERSHIP,
+    MESSAGE,
+    NAMESPACE,
+    NAMESPACE_VIEW,
+    NOTE,
+    OPERATION,
+    PENDING_FIRING,
+    READ_CURSOR,
+    RESOURCE,
+    RESULT_PUBLICATION,
+    RESULT_VERSION,
+    SCHEDULE,
+    SUBSCRIPTION,
+    TURN,
+    VALUE,
+    WORK_ITEM,
+    active_inference,
+    addressed_inference,
+    context_record,
+)
 from perdura.kernel.context.scheduling.models import ScheduleRecord
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.value_index import ContextValue
 from perdura.kernel.context.work.publications import (
     PublishedResult,
     ResultPublication,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
-from perdura.kernel.delivery.models import DeliveryRecord
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
-from perdura.kernel.inbox.inputs import inbox_id, is_opening_input
+from perdura.kernel.inbox.claims import find_input, goal_revision, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.inbox.wakes import context_input_wakes
+from perdura.kernel.inbox.wake_rows import entry_wakes
+from perdura.kernel.messaging.rows import RowKind, RowPage, RowStore, StoredRow
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -73,6 +108,7 @@ from perdura.primitive.identities import (
     InferenceAddress,
     LogPosition,
     MessageId,
+    OccurredAt,
     OperationId,
     ResourceId,
     RunId,
@@ -80,37 +116,124 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from pydantic import BaseModel
 
 from helpers.context_definitions import context_message_registry
 
 
 @dataclass(frozen=True, slots=True)
+class InferenceReadFacts:
+    """How one inference stands, under the address a person sees."""
+
+    inference_id: InferenceAddress
+    phase: RunPhase
+    admitted_at: OccurredAt
+    settled_at: OccurredAt | None
+    error: RunFailure | None
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredRows:
+    """Every row of one store as it was, answering as the store does."""
+
+    held: Mapping[str, tuple[StoredRow, ...]]
+
+    @classmethod
+    def of(cls, store: RowStore) -> _StoredRows:
+        return cls(
+            {kind: tuple(store.select(kind, RowPage())) for kind in store.kinds()}
+        )
+
+    def get(self, kind: str, key: str) -> StoredRow | None:
+        return next((row for row in self.held.get(kind, ()) if row.key == key), None)
+
+    def select(self, kind: str, page: RowPage) -> tuple[StoredRow, ...]:
+        rows = tuple(
+            row
+            for row in self.held.get(kind, ())
+            if (page.after is None or row.number > page.after)
+            and (page.before is None or row.number < page.before)
+            and (page.lookup is None or page.lookup in _lookups(row))
+        )
+        ordered = tuple(reversed(rows)) if page.newest_first else rows
+        return ordered[: page.limit]
+
+    def kinds(self) -> tuple[str, ...]:
+        return tuple(self.held)
+
+    def values(self, kind: str, lookup: str) -> tuple[str, ...]:
+        return tuple(
+            value
+            for row in self.held.get(kind, ())
+            for name, value in _lookups(row)
+            if name == lookup
+        )
+
+    def put(
+        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
+    ) -> None:
+        raise AssertionError("A view of a Context is only read")
+
+    def delete(self, kind: str, key: str) -> None:
+        raise AssertionError("A view of a Context is only read")
+
+
+def _lookups(row: StoredRow) -> tuple[tuple[str, str], ...]:
+    kind = CONTEXT_KINDS.named(row.kind)
+    return kind.lookup_values(kind.decode(row.key, row.body))
+
+
+@dataclass(frozen=True, slots=True)
 class ContextView:
-    """One Context at one position of its log."""
+    """One Context at one position of its log.
 
-    _state: ContextState
+    It keeps a copy of every row, so what a test read once does not change.
+    """
 
-    @property
-    def position(self) -> LogPosition:
-        return self._state.log_position
+    position: LogPosition
+    _stored: _StoredRows
+
+    @classmethod
+    def of(cls, rows: ContextRows) -> ContextView:
+        """The question that copies the whole Context."""
+
+        taken: list[_StoredRows] = []
+
+        def copy(store: RowStore) -> RowStore:
+            taken.append(_StoredRows.of(store))
+            return store
+
+        rows.seen_through(copy)
+        (stored,) = taken
+        return cls(rows.position, stored)
+
+    def ask[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
+        """Put a question of the product to the Context as it was then."""
+
+        return question(ContextRows(self._stored, self.position))
+
+    def _all[RowT: BaseModel](self, kind: RowKind[RowT]) -> tuple[RowT, ...]:
+        return self.ask(lambda rows: rows.all(kind))
+
+    def _where[RowT: BaseModel](
+        self, kind: RowKind[RowT], lookup: str, value: str = "1"
+    ) -> tuple[RowT, ...]:
+        return self.ask(lambda rows: rows.where(kind, lookup, value))
+
+    def _get[RowT: BaseModel](self, kind: RowKind[RowT], *key: str) -> RowT | None:
+        return self.ask(lambda rows: rows.get(kind, *key))
 
     @property
     def record(self) -> ContextRecord:
-        return self._state.record
-
-    @property
-    def definition_pins(self) -> tuple[ContextDefinitionPin, ...]:
-        """The exact Plugin versions the Context has ever used."""
-
-        return self._state.definition_pins
+        return self.ask(context_record)
 
     @property
     def workspace_grants(self) -> tuple[AlwaysAllowEntry, ...]:
-        return self._state.workspace_grants
+        return self.ask(context_now).workspace_grants
 
     @property
     def status(self) -> ContextExecutionStatus:
-        return context_execution_status(self._state)
+        return self.ask(context_execution_status)
 
     # Inferences
 
@@ -118,30 +241,49 @@ class ContextView:
     def inferences(self) -> tuple[InferenceAdmission, ...]:
         """Every inference, in the order it was admitted."""
 
-        return self._state.code_runs.admissions
+        return self._all(INFERENCE)
 
     @property
     def active_inference(self) -> InferenceAdmission | None:
-        return self._state.code_runs.active_inference()
+        return self.ask(active_inference)
 
     def find_inference(self, inference_id: OperationId) -> InferenceAdmission | None:
-        return self._state.code_runs.inference_admission(inference_id)
+        return self._get(INFERENCE, str(inference_id))
 
     def inference_at(
         self, address: InferenceAddress | RunId
     ) -> InferenceAdmission | None:
         """The inference a public address names."""
 
-        return self._state.code_runs.inference_for_public_id(address)
+        return self.ask(lambda rows: addressed_inference(rows, address))
 
     def inferences_reading(self, input_id: MessageId) -> tuple[InferenceAdmission, ...]:
-        return self._state.code_runs.admissions_reading(input_id)
+        return tuple(
+            item
+            for item in self.inferences
+            if input_id in (item.origin.input_message_id, *item.additional_input_ids)
+        )
 
     @property
     def inference_facts(self) -> tuple[InferenceReadFacts, ...]:
         """How each inference stands, under the address a person sees."""
 
-        return inference_read_facts(self._state)
+        return tuple(
+            sorted(
+                (
+                    InferenceReadFacts(
+                        inference_public_id(item.origin),
+                        RunPhase(item.lifecycle.phase.value),
+                        item.admitted_at,
+                        item.lifecycle.settled_at,
+                        item.lifecycle.failure,
+                    )
+                    for item in self.inferences
+                    if item.lifecycle is not None
+                ),
+                key=lambda fact: fact.admitted_at,
+            )
+        )
 
     @property
     def latest_phase(self) -> RunPhase | None:
@@ -151,21 +293,34 @@ class ContextView:
         return facts[-1].phase if facts else None
 
     def configuration_of(self, inference: InferenceAdmission) -> ResolvedContext:
-        return self._state.inference_configuration(inference.configuration_ref.sha256)
+        return self.ask(
+            lambda rows: kept_configuration(rows, inference.configuration_ref)
+        )
 
     @property
     def inference_needing_attention(self) -> InferenceAdmission | None:
         """The failed inference a person is asked to look at, if there is one."""
 
-        return inference_needing_attention(self._state)
+        latest = next(
+            (item for item in reversed(self.inferences) if item.lifecycle is not None),
+            None,
+        )
+        if (
+            latest is None
+            or latest.lifecycle is None
+            or latest.lifecycle.phase is not InferencePhase.FAILED
+            or self.record.lifecycle is ContextLifecycle.CLOSED
+        ):
+            return None
+        return latest
 
     @property
     def notes(self) -> tuple[InferenceNote, ...]:
-        return self._state.code_runs.notes
+        return self._all(NOTE)
 
     @property
     def turns(self) -> tuple[InferenceTurnRecord, ...]:
-        return self._state.code_runs.turns
+        return self._all(TURN)
 
     # Code
 
@@ -173,61 +328,76 @@ class ContextView:
     def code_runs(self) -> tuple[CodeRunRecord, ...]:
         """Every CodeRun, in the order it was submitted."""
 
-        return self._state.code_runs.records
+        return self._all(CODE_RUN_RECORD)
 
     @property
     def code_run_ends(self) -> tuple[CodeRunSettlement, ...]:
         """How each CodeRun that ended did so, in that order."""
 
-        return self._state.code_runs.settled
+        return self._all(CODE_RUN_SETTLEMENT)
 
     @property
     def archived_code_runs(self) -> tuple[ArchivedCodeRun, ...]:
         """The CodeRuns an upgrade kept from a released Run."""
 
-        return self._state.archived_code_runs
+        return self._all(CODE_RUN_ARCHIVE)
 
     @property
     def open_code_runs(self) -> tuple[CodeRunSubmission, ...]:
         """The CodeRuns that have not ended, started or not."""
 
-        return self._state.code_runs.pending
+        return self._all(CODE_RUN)
 
     @property
     def running_code(self) -> tuple[CodeRunClaim, ...]:
-        return self._state.code_runs.running
+        return self._all(CODE_RUN_CLAIM)
 
     @property
     def waiting_code_runs(self) -> tuple[CodeRunSubmission, ...]:
         """The CodeRuns nobody has begun."""
 
-        return self._state.code_runs.unclaimed()
+        running = {claim.code_run_id for claim in self.running_code}
+        return tuple(
+            item for item in self.open_code_runs if item.code_run_id not in running
+        )
 
     def running_code_run(self, claim_id: MessageId) -> CodeRunSubmission | None:
-        return self._state.code_runs.running_submission(claim_id)
+        claim = self._get(CODE_RUN_CLAIM, str(claim_id))
+        return None if claim is None else self._get(CODE_RUN, str(claim.code_run_id))
 
     def code_run(self, code_run_id: CodeRunId) -> CodeRunRecord | None:
-        return self._state.code_runs.record(code_run_id)
+        return self._get(CODE_RUN_RECORD, str(code_run_id))
 
     def code_run_end(self, code_run_id: CodeRunId) -> CodeRunSettlement | None:
-        return self._state.code_runs.settlement(code_run_id)
+        return self._get(CODE_RUN_SETTLEMENT, str(code_run_id))
 
     def code_runs_of(
         self, address: InferenceAddress | RunId
     ) -> tuple[CodeRunRecord, ...]:
-        return self._state.code_runs.records_of(address)
+        inference = self.inference_at(address)
+        turns = (
+            self._where(TURN, "legacy_run", str(address))
+            if inference is None
+            else self._where(TURN, "inference", str(inference.origin.operation_id))
+        )
+        return tuple(
+            record
+            for turn in turns
+            if turn.code_run_id is not None
+            and (record := self.code_run(turn.code_run_id)) is not None
+        )
 
     @property
     def goal_revision(self) -> int:
-        return self._state.code_runs.goal_revision.value
+        return self.ask(goal_revision)
 
     @property
     def namespace_view(self) -> NamespaceView | None:
-        return self._state.code_runs.namespace_view
+        return self._get(NAMESPACE_VIEW, "singleton")
 
     @property
     def namespace(self) -> NamespaceLineageEntry | None:
-        return self._state.namespace_head
+        return self._get(NAMESPACE, "singleton")
 
     # Calls
 
@@ -235,19 +405,13 @@ class ContextView:
     def operations(self) -> tuple[NativeOperationRecord, ...]:
         """Every call, in the order it was requested."""
 
-        return self._state.operations.operations
-
-    @property
-    def recent_operations(self) -> tuple[NativeOperationRecord, ...]:
-        """The newest and every open call; an idle Context answers this too."""
-
-        return self._state.current_operations.operations
+        return self._all(OPERATION)
 
     @property
     def open_operations(self) -> tuple[NativeOperationRecord, ...]:
-        """The calls that have not ended; held even while the history is not."""
+        """The calls that have not ended."""
 
-        return tuple(item for item in self.recent_operations if item.outcome is None)
+        return self._where(OPERATION, "open")
 
     def operation(self, operation_id: OperationId) -> NativeOperationRecord:
         return _required(self.operations, "operation_id", operation_id)
@@ -258,24 +422,11 @@ class ContextView:
     def operations_of(self, claim_id: MessageId) -> tuple[NativeOperationRecord, ...]:
         """The calls one run of code made."""
 
-        made = {
-            item.operation_id for item in self._state.operations.of_code_run(claim_id)
-        }
-        return tuple(item for item in self.operations if item.operation_id in made)
-
-    @property
-    def deliveries(self) -> tuple[DeliveryRecord, ...]:
-        return self._state.delivery.deliveries
-
-    @property
-    def open_deliveries(self) -> tuple[DeliveryRecord, ...]:
-        """The deliveries that neither reached the person nor were given up."""
-
-        return self._state.delivery.unsettled()
+        return self._where(OPERATION, "claim", str(claim_id))
 
     @property
     def grounded_writes(self) -> tuple[GroundedWriteVersion, ...]:
-        return self._state.grounded_write_versions
+        return self._all(GROUNDED_WRITE_VERSION)
 
     # Messages
 
@@ -283,19 +434,13 @@ class ContextView:
     def messages(self) -> tuple[PostedCommunicationMessage, ...]:
         """Every message, in the order it was posted."""
 
-        return self._state.communication.all_messages()
-
-    @property
-    def recent_messages(self) -> tuple[PostedCommunicationMessage, ...]:
-        """The newest messages; an idle Context answers this at any time."""
-
-        return self._state.communication.messages
+        return self._all(MESSAGE)
 
     def message(self, message_id: MessageId) -> PostedCommunicationMessage:
-        return self._state.communication.posted_message(message_id)
+        return self.ask(lambda rows: message_row(rows, message_id))
 
     def has_message(self, message_id: MessageId) -> bool:
-        return self._state.communication.stores_message(message_id)
+        return self._get(MESSAGE, str(message_id)) is not None
 
     def find_message(self, message_id: MessageId) -> PostedCommunicationMessage | None:
         return _found(self.messages, "message_id", message_id)
@@ -303,26 +448,44 @@ class ContextView:
     def answer_to(self, message_id: MessageId) -> PostedCommunicationMessage | None:
         """The answer a card has, if a person or an Agent gave one."""
 
-        return interaction_response_for(self._state.communication, message_id)
+        return self.ask(lambda rows: response_to(rows, message_id))
 
     @property
     def channels(self) -> tuple[ChannelProjection, ...]:
-        return self._state.communication.channels
+        return self._all(CHANNEL)
 
     @property
     def endpoints(self) -> tuple[EndpointProjection, ...]:
-        return self._state.communication.endpoints
+        return self._all(ENDPOINT)
 
     def endpoint(self, endpoint_id: EndpointId) -> EndpointProjection:
-        return self._state.communication.endpoint(endpoint_id)
+        return self.ask(lambda rows: endpoint_row(rows, endpoint_id))
 
     def dashboard_reader_of(self, channel_id: ChannelId) -> EndpointId | None:
-        return channel_dashboard_reader_endpoint(self._state.communication, channel_id)
+        readers = tuple(
+            member.endpoint_id
+            for member in self._where(MEMBERSHIP, "channel", str(channel_id))
+            if is_dashboard_endpoint_id(str(member.endpoint_id))
+        )
+        assert len(readers) <= 1, readers
+        return readers[0] if readers else None
 
     @property
     def request_waiting_on_the_person(self) -> PostedCommunicationMessage | None:
-        return pending_owned_interaction(
-            self._state.communication, self.record.context_id, run_id=None
+        return next(
+            (
+                posted
+                for posted in self._where(MESSAGE, "request")
+                if isinstance(content := posted.content, InteractionRequestContent)
+                and content.context_id == self.record.context_id
+                # A card that waits for nobody only explains a refusal.
+                and not (
+                    isinstance(content.request, ApprovalRequest)
+                    and not content.request.waits_for_decision
+                )
+                and self.answer_to(posted.message_id) is None
+            ),
+            None,
         )
 
     @property
@@ -339,23 +502,23 @@ class ContextView:
 
     @property
     def memberships(self) -> tuple[ChannelMembership, ...]:
-        return self._state.communication.memberships
+        return self._all(MEMBERSHIP)
 
     @property
     def read_cursors(self) -> tuple[ChannelReadCursor, ...]:
-        return self._state.communication.channel_read_cursors
+        return self._all(READ_CURSOR)
 
     @property
     def inputs(self) -> tuple[InboxEntry, ...]:
         """Everything the Context was told, read or not."""
 
-        return self._state.inbox.all_entries()
+        return self._all(INPUT)
 
     @property
     def open_inputs(self) -> tuple[InboxEntry, ...]:
         """The inputs whose reader has not ended."""
 
-        return self._state.inbox.entries
+        return self._where(INPUT, "live")
 
     def input(self, message_id: MessageId) -> InboxEntry:
         return _required(self.inputs, "message_id", message_id)
@@ -370,31 +533,31 @@ class ContextView:
     def ended_input_ids(self) -> tuple[tuple[MessageName, MessageId], ...]:
         """The name and the id of each input whose reader has ended."""
 
-        return tuple(
-            (name, message_id)
-            for message_id, _, _, name in self._state.inbox.settled_key_set()
-        )
+        return tuple((item.name, item.message_id) for item in self.inputs if item.ended)
 
     def wakes(self, message_id: MessageId) -> bool:
         """Whether this input starts an inference."""
 
-        return context_input_wakes(self._state, message_id, context_message_registry())
+        entry = self.input(message_id)
+        definitions = context_message_registry()
+        return self.ask(lambda rows: entry_wakes(rows, entry, definitions))
 
     def opened_with(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context."""
 
-        return is_opening_input(self._state, message_id)
+        return self.ask(lambda rows: is_opening_input(rows, message_id))
 
     def input_id(self, message_id: MessageId) -> MessageId:
         """The id an input has here, given the id its message has at the sender."""
 
-        return inbox_id(self._state, message_id)
+        held = self.ask(lambda rows: find_input(rows, message_id))
+        return message_id if held is None else held.message_id
 
     # Work and what it waits for
 
     @property
     def work_items(self) -> tuple[WorkItemRecord, ...]:
-        return self._state.work.items
+        return self._all(WORK_ITEM)
 
     def work_item(self, work_item_id: WorkItemId) -> WorkItemRecord:
         return _required(self.work_items, "work_item_id", work_item_id)
@@ -406,76 +569,85 @@ class ContextView:
     def open_work(self) -> tuple[WorkItemRecord, ...]:
         """The work this Context has not ended."""
 
-        return self._state.work.open_items(self.record.context_id)
+        return tuple(
+            item
+            for item in self._where(WORK_ITEM, "live")
+            if item.context_id == self.record.context_id
+        )
 
     @property
     def delegations(self) -> tuple[DelegationRecord, ...]:
-        return self._state.delegations
+        return self._all(DELEGATION)
 
     @property
     def results(self) -> tuple[PublishedResult, ...]:
         """Every version of every published result."""
 
-        return self._state.results.versions
+        return tuple(item.version for item in self._all(RESULT_VERSION))
 
     @property
     def publications(self) -> tuple[ResultPublication, ...]:
         """Each completion of a WorkItem and the results it handed over."""
 
-        return self._state.results.completions
+        return tuple(item.publication for item in self._all(RESULT_PUBLICATION))
 
     def publications_of(
         self, work_item_id: WorkItemId
     ) -> tuple[ResultPublication, ...]:
-        return self._state.results.work_completions(work_item_id)
+        return tuple(
+            item.publication
+            for item in self._where(RESULT_PUBLICATION, "work_item", str(work_item_id))
+        )
 
     @property
     def subscriptions(self) -> tuple[EventSubscriptionRecord, ...]:
-        return self._state.events.subscriptions
+        return self._all(SUBSCRIPTION)
 
     def subscription(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord:
-        return self._state.events.require(subscription_id)
+        return _known(self._get(SUBSCRIPTION, str(subscription_id)), subscription_id)
 
     @property
     def pending_firings(self) -> tuple[PendingEventFiring, ...]:
         """The firings that have not reached the model yet."""
 
-        return self._state.pending_event_firings
+        return self._all(PENDING_FIRING)
 
     @property
     def schedules(self) -> tuple[ScheduleRecord, ...]:
-        return self._state.schedules.schedules
+        return self._all(SCHEDULE)
 
     def schedule(self, schedule_id: ScheduleId) -> ScheduleRecord:
-        return self._state.schedules.require(schedule_id)
+        return _known(self._get(SCHEDULE, str(schedule_id)), schedule_id)
 
     @property
     def pending_schedules(self) -> tuple[ScheduleRecord, ...]:
-        return self._state.schedules.pending()
+        return self._where(SCHEDULE, "live")
 
     @property
     def resources(self) -> tuple[ResourceRecord, ...]:
-        return self._state.resources.records
+        return self._all(RESOURCE)
 
     def resource(self, resource_id: ResourceId) -> ResourceRecord:
-        return self._state.resources.require(resource_id)
+        return _known(self._get(RESOURCE, str(resource_id)), resource_id)
 
     @property
     def values(self) -> tuple[ContextValue, ...]:
         """The long texts and Python values the Context keeps."""
 
-        return self._state.value_index.entries
+        return self._all(VALUE)
 
     # What the model is shown
 
     @property
     def sections(self) -> ContextSections:
-        return self._state.context_sections
+        return self.ask(read_sections)
 
     def recorded_text(self) -> str:
         """Everything recorded of the Context, to look for what must not be there."""
 
-        return self._state.model_dump_json()
+        return "\n".join(
+            row.body for kind in self._stored.held.values() for row in kind
+        )
 
 
 def _found[ItemT](items: Iterable[ItemT], identity: str, value: str) -> ItemT | None:
@@ -489,18 +661,18 @@ def _required[ItemT](items: Iterable[ItemT], identity: str, value: str) -> ItemT
     return item
 
 
-class ReadableContexts(Protocol):
-    """The Contexts of a running Host."""
-
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+def _known[ItemT](item: ItemT | None, identity: str) -> ItemT:
+    if item is None:
+        raise LookupError(f"The Context has nothing with this id: {identity}")
+    return item
 
 
 async def view_context(
-    contexts: ReadableContexts, context_id: ContextId | str
+    contexts: ContextReads, context_id: ContextId | str
 ) -> ContextView:
     """The Context as its log stands now."""
 
-    return ContextView(await contexts.snapshot(ContextId(context_id)))
+    return await contexts.read(ContextId(context_id), ContextView.of)
 
 
-__all__ = ["ContextView", "ReadableContexts", "view_context"]
+__all__ = ["ContextView", "InferenceReadFacts", "view_context"]

@@ -108,8 +108,7 @@ async def _idle_past_the_limit(
 
 def _executing(state: ContextView) -> bool:
     return any(
-        operation.phase is OperationPhase.EXECUTING
-        for operation in state.recent_operations
+        operation.phase is OperationPhase.EXECUTING for operation in state.operations
     )
 
 
@@ -122,7 +121,7 @@ def _go_on(root: Path, context_id: str) -> None:
 def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.recent_messages
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 

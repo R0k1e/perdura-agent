@@ -145,7 +145,7 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             # The helper opens holding a bounded few of its log.
             assert not opened.communication.is_complete
             assert (
-                sum(message.message_id in logged for message in opened.recent_messages)
+                sum(message.message_id in logged for message in opened.messages)
                 < _LOGGED
             )
             received = await wait_for_context_state(

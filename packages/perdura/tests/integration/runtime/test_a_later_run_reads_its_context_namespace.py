@@ -18,6 +18,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
+from helpers.context_view import InferenceReadFacts
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.historical_step_text import folded_stdout_path
 from helpers.host_context_observation import (
@@ -57,7 +58,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (

@@ -147,7 +147,7 @@ def _input_name(state: ContextView, admission: InferenceAdmission) -> str:
     """What an Inference answers: the person, or the name of a notice."""
 
     input_id = admission.origin.input_message_id
-    if any(item.message_id == input_id for item in state.recent_messages):
+    if any(item.message_id == input_id for item in state.messages):
         return "the person"
     for entry in state.inputs:
         if entry.message_id == input_id:
@@ -158,7 +158,7 @@ def _input_name(state: ContextView, admission: InferenceAdmission) -> str:
 def _listed(state: ContextView) -> frozenset[str] | None:
     listed = [
         message.content.text
-        for message in state.recent_messages
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("names: ")
     ]

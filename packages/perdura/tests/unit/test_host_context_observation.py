@@ -2,23 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
 import pytest
 from helpers import host_context_observation as observation
+from helpers.context_store import CONTEXT
 from helpers.context_view import ContextView
-from helpers.held_loop_clock import settle_without_elapsed_time
 from helpers.host_context_observation import wait_for_run_phase
-from helpers.long_context_history import long_context
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.state import ContextState
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId
 
+# Long enough for a wait to have returned if it were going to.
+_NO_RETURN_SECONDS = 1.0
 
-class _SilentSubscription:
+
+class _Subscription:
+    """Says nothing by itself, as when a predicate reads the provider as well."""
+
     def __init__(self) -> None:
         self.closed = False
         self.receiving = False
@@ -31,42 +40,63 @@ class _SilentSubscription:
         self.closed = True
 
 
-class _FrozenContextRuntime:
-    def __init__(self, state: ContextState) -> None:
-        self.state = state
-        self.subscription = _SilentSubscription()
+class _Runtime:
+    """The runtime of a Host over the real rows of its Contexts."""
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return self.resident_state(context_id)
+    def __init__(self, contexts: dict[ContextId, LivedContext]) -> None:
+        self.contexts = contexts
+        self.failed: set[ContextId] = set()
+        self.subscription = _Subscription()
+        self.state = SimpleNamespace(
+            contexts=SimpleNamespace(
+                entries=tuple(
+                    SimpleNamespace(
+                        phase=ContextProvisioningPhase.READY,
+                        intent=SimpleNamespace(context_id=context_id),
+                    )
+                    for context_id in contexts
+                )
+            )
+        )
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        if context_id != self.state.record.context_id:
-            raise ValueError("Unknown Context")
-        return self.state
+    def require_available(self, context_id: ContextId) -> None:
+        if context_id in self.failed:
+            raise ContextRuntimeUnavailableError(context_id)
 
-    def subscribe(self, context_id: ContextId) -> _SilentSubscription:
-        self.resident_state(context_id)
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.contexts[context_id].store.read(question)
+
+    def subscribe(self, context_id: ContextId) -> _Subscription:
+        assert context_id in self.contexts
         return self.subscription
 
 
-class _UnopenedContextRuntime(_FrozenContextRuntime):
-    async def current(self, context_id: ContextId) -> ContextState:
-        await anyio.sleep_forever()
-        return self.resident_state(context_id)
-
-
-def _settled(phase: RunPhase) -> ContextState:
-    original = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    run = original.runs[-1].model_copy(update={"phase": phase})
-    return upgraded_state(original.model_copy(update={"runs": (run,)}))
-
-
-def _inference_id(state: ContextState) -> str:
-    return str(ContextView(state).inference_facts[-1].inference_id)
-
-
-def _host(runtime: _FrozenContextRuntime) -> SimpleNamespace:
+def _host(runtime: _Runtime) -> SimpleNamespace:
     return SimpleNamespace(services=SimpleNamespace(runtime=runtime))
+
+
+@asynccontextmanager
+async def _contexts(tmp_path: Path, *names: ContextId) -> AsyncIterator[_Runtime]:
+    opened: dict[ContextId, LivedContext] = {}
+    try:
+        for name in names:
+            opened[name] = await open_lived_context(
+                tmp_path / f"{name}.db", context_id=name
+            )
+        yield _Runtime(opened)
+    finally:
+        for context in opened.values():
+            await context.close()
+
+
+async def _ended(context: LivedContext) -> str:
+    """One inference that answered; its public address."""
+
+    inference = await context.answers(await context.hears("Hello."))
+    await context.concludes(inference, "Hello.")
+    return str(inference.origin.operation_id)
 
 
 def test_observation_backstop_is_three_hundred_seconds() -> None:
@@ -74,73 +104,97 @@ def test_observation_backstop_is_three_hundred_seconds() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("terminal", (RunPhase.FAILED, RunPhase.CANCELLED))
 async def test_a_wait_fails_at_once_when_the_inference_has_ended_otherwise(
-    terminal: RunPhase,
+    tmp_path: Path,
 ) -> None:
-    runtime = _FrozenContextRuntime(_settled(terminal))
-    with pytest.raises(
-        AssertionError, match="Inference settled before reaching succeeded"
-    ):
-        # On a held loop clock neither a notification nor the backstop arrives.
-        await settle_without_elapsed_time(
-            wait_for_run_phase(
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        address = await _ended(runtime.contexts[CONTEXT])
+        with pytest.raises(
+            AssertionError, match="Inference settled before reaching failed"
+        ):
+            await wait_for_run_phase(
                 _host(runtime),
-                context_id=str(runtime.state.record.context_id),
-                run_id=_inference_id(runtime.state),
-                phase=RunPhase.SUCCEEDED,
+                context_id=str(CONTEXT),
+                run_id=address,
+                phase=RunPhase.FAILED,
             )
-        )
-    assert not runtime.subscription.receiving
-    assert runtime.subscription.closed
+        assert not runtime.subscription.receiving
+        assert runtime.subscription.closed
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("phase", (RunPhase.FAILED, RunPhase.SUCCEEDED))
 async def test_a_wait_returns_when_the_phase_is_already_recorded(
-    phase: RunPhase,
+    tmp_path: Path,
 ) -> None:
-    runtime = _FrozenContextRuntime(_settled(phase))
-    await settle_without_elapsed_time(
-        wait_for_run_phase(
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        await wait_for_run_phase(
             _host(runtime),
-            context_id=str(runtime.state.record.context_id),
-            run_id=_inference_id(runtime.state),
-            phase=phase,
+            context_id=str(CONTEXT),
+            run_id=await _ended(runtime.contexts[CONTEXT]),
+            phase=RunPhase.SUCCEEDED,
         )
-    )
-    assert runtime.subscription.closed
+        assert not runtime.subscription.receiving
+        assert runtime.subscription.closed
 
 
 @pytest.mark.anyio
 async def test_a_wait_that_runs_out_says_what_it_waited_for(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(observation, "RUNTIME_OBSERVATION_BUDGET_SECONDS", 0.0)
-    runtime = _FrozenContextRuntime(_settled(RunPhase.SUCCEEDED))
-    with pytest.raises(AssertionError, match="never reached a second inference"):
-        await observation.wait_for_context_state(
-            _host(runtime),
-            context_id=str(runtime.state.record.context_id),
-            predicate=lambda view: len(view.inference_facts) == 2,
-            what="a second inference",
-        )
-    assert runtime.subscription.closed
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        await _ended(runtime.contexts[CONTEXT])
+        with pytest.raises(AssertionError, match="never reached a second inference"):
+            await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=lambda view: len(view.inference_facts) == 2,
+                what="a second inference",
+            )
+        assert runtime.subscription.closed
 
 
 @pytest.mark.anyio
-async def test_a_context_that_never_opens_fails_the_wait_at_its_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    snapshot = _settled(RunPhase.SUCCEEDED)
-    runtime = _UnopenedContextRuntime(snapshot)
-    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    monkeypatch.setattr(observation, "RUNTIME_OBSERVATION_BUDGET_SECONDS", 0.0)
-    with pytest.raises(AssertionError, match="did not open"):
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await wait_for_run_phase(
-                host,
-                context_id=str(snapshot.record.context_id),
-                run_id=_inference_id(snapshot),
-                phase=RunPhase.SUCCEEDED,
+async def test_a_wait_ends_when_the_owner_of_the_context_failed(tmp_path: Path) -> None:
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        runtime.failed.add(CONTEXT)
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=lambda _view: False,
+                what="anything",
             )
+        assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_recheck_waits_for_every_context_that_can_act(tmp_path: Path) -> None:
+    other = ContextId("other")
+    async with _contexts(tmp_path, CONTEXT, other) as runtime:
+        working = await runtime.contexts[other].answers(
+            await runtime.contexts[other].hears("Work.")
+        )
+
+        def seen_on_a_recheck(_view: ContextView) -> bool:
+            return runtime.subscription.receiving
+
+        async def wait() -> ContextView:
+            return await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=seen_on_a_recheck,
+                what="the provider to be asked",
+            )
+
+        with anyio.move_on_after(_NO_RETURN_SECONDS) as busy:
+            await wait()
+        assert busy.cancelled_caught
+
+        # Nothing follows for a Context whose owner failed.
+        runtime.failed.add(other)
+        await wait()
+        runtime.failed.clear()
+
+        await runtime.contexts[other].concludes(working, "Done.")
+        await wait()

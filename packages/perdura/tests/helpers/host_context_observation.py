@@ -9,7 +9,10 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN, active_inference
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress
 
@@ -25,19 +28,24 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 _RECHECK_SECONDS = 0.25
 
 
-def _host_is_quiet(services: ApplicationServices) -> bool:
-    """No Context holds a queued or running inference or CodeRun."""
+def _is_quiet(rows: ContextRows) -> bool:
+    return active_inference(rows) is None and not rows.page(CODE_RUN, RowPage(limit=1))
+
+
+async def _host_is_quiet(services: ApplicationServices) -> bool:
+    """No Context that can act holds a queued or running inference or CodeRun."""
 
     for entry in services.runtime.state.contexts.entries:
         if entry.phase is not ContextProvisioningPhase.READY:
             continue
+        context_id = entry.intent.context_id
         try:
-            code_runs = services.runtime.resident_state(
-                entry.intent.context_id
-            ).code_runs
+            # A Context whose owner failed still names what it was doing.
+            services.runtime.require_available(context_id)
+            quiet = await services.runtime.read(context_id, _is_quiet)
         except ContextRuntimeUnavailableError:
             continue
-        if code_runs.active_inference() or code_runs.pending or code_runs.running:
+        if not quiet:
             return False
     return True
 
@@ -114,19 +122,14 @@ async def _observe_context(
 ) -> ContextView:
     runtime = services.runtime
     deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
-    # A Host that has just started may not have opened the Context yet.
-    with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS) as opening:
-        await runtime.current(context)
-    if opening.cancelled_caught:
-        raise AssertionError(
-            f"Context {context} did not open within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s"
-        )
     subscription = runtime.subscribe(context)
     try:
         advanced = True
         while True:
-            view = ContextView(runtime.resident_state(context))
-            if predicate(view) and (advanced or _host_is_quiet(services)):
+            # Its rows answer on once its owner failed, but nothing follows.
+            runtime.require_available(context)
+            view = await runtime.read(context, ContextView.of)
+            if predicate(view) and (advanced or await _host_is_quiet(services)):
                 return view
             remaining = deadline - anyio.current_time()
             if remaining <= 0:

@@ -66,7 +66,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     InferenceAdmission,
 )
-from perdura.kernel.context.state import ContextHistoryNotLoaded
 from perdura.plugins.builtin.weixin.adapter import (
     EP_GET_UPDATES,
     WeixinAdapter,
@@ -377,7 +376,9 @@ def _cancel_snapshot(
     context_id: str,
     inference: QueuedInferenceServer,
 ) -> None:
-    snapshot = ContextView(host.services.runtime.resident_state(ContextId(context_id)))
+    snapshot = host.services.runtime.contexts.read_at_once(
+        ContextId(context_id), ContextView.of
+    )
     names = {
         SyscallName(f"im.setup.{name}")
         for name in ("begin", "lifecycle", "settle", "cancel")
@@ -465,16 +466,7 @@ def _confirm(signals: _LoginSignals) -> None:
 
 
 def _known_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
-    """Every Operation when the history is loaded, else the current ones.
-
-    A Context whose inference ended may drop its history from residency; its
-    unsettled Operations stay current.
-    """
-
-    try:
-        return tuple(snapshot.operations)
-    except ContextHistoryNotLoaded:
-        return tuple(snapshot.recent_operations)
+    return tuple(snapshot.operations)
 
 
 def _lifecycle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
@@ -1311,7 +1303,9 @@ async def test_a_setup_whose_startup_fails_because_its_context_closed_ends_cance
             state = host_server_state(app)
 
             def closing() -> bool:
-                observed = state.services.runtime.resident_state(ContextId(context_id))
+                observed = state.services.runtime.contexts.now_at_once(
+                    ContextId(context_id)
+                )
                 return observed.record.lifecycle is not ContextLifecycle.OPEN
 
             entered = _install_startup_failing_when_its_context_closes(

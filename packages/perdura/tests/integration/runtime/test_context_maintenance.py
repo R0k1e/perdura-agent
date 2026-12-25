@@ -1238,7 +1238,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "operation.result.read"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.recent_operations
+                        for op in state.operations
                     )
                     or bool(state.code_run_ends),
                     what="the Workspace to start its delegated WorkItem",
@@ -1267,7 +1267,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "work.await_completion"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.recent_operations
+                        for op in state.operations
                     )
                     or bool(state.code_run_ends),
                     what="Personal to wait on the active Workspace WorkItem",

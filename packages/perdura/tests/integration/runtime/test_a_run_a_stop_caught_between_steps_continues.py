@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+from helpers.context_view import InferenceReadFacts
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -28,7 +29,6 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success

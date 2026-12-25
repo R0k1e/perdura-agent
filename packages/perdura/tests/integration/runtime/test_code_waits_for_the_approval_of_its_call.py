@@ -154,7 +154,7 @@ def _waiting(state: ContextView):
 
     return tuple(
         operation
-        for operation in state.recent_operations
+        for operation in state.operations
         if operation.request.name == ChannelOperation.SEND.value
         and operation.run_id is None
         and operation.phase is OperationPhase.REQUEST_COMMITTED

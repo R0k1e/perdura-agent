@@ -92,7 +92,7 @@ def _asking(state: ContextView) -> dict[MessageId, str]:
 
     return {
         card: str(operation.request.name)
-        for operation in state.recent_operations
+        for operation in state.operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -481,7 +481,7 @@ async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
                 context_id=context,
                 predicate=lambda current: not [
                     operation
-                    for operation in current.recent_operations
+                    for operation in current.operations
                     if str(operation.request.name) == "event.register_subscription"
                 ],
                 what="the registration to settle",

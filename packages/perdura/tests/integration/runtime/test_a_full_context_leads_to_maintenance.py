@@ -12,7 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, InferenceReadFacts
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -34,7 +34,6 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]

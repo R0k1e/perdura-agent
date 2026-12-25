@@ -146,7 +146,7 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
             child = await view_context(server.services.runtime, child_id)
             (pong,) = [
                 message
-                for message in child.recent_messages
+                for message in child.messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == "pong"
             ]

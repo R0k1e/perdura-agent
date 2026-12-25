@@ -31,7 +31,7 @@ from helpers.computing_step import (
     private_marker,
     release_computing_step,
 )
-from helpers.context_view import ContextView, view_context
+from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -47,7 +47,6 @@ from perdura.app.application_services import ApplicationRuntime
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -216,7 +215,7 @@ def _names(messages: Sequence[Message]) -> tuple[str, ...]:
 def _inferences(
     runtime: ApplicationRuntime, context_id: ContextId
 ) -> tuple[InferenceReadFacts, ...]:
-    return ContextView(runtime.resident_state(context_id)).inference_facts
+    return runtime.contexts.read_at_once(context_id, ContextView.of).inference_facts
 
 
 def _inference(
@@ -470,8 +469,8 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             context_id,
                             expectation="the stopped CodeRun's settlement",
                             reached=lambda _: bool(
-                                ContextView(
-                                    runtime.resident_state(context_id)
+                                runtime.contexts.read_at_once(
+                                    context_id, ContextView.of
                                 ).code_run_ends
                             ),
                         )
@@ -486,8 +485,8 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             context_id,
                             expectation="the replacement code and inference to settle",
                             reached=lambda _: len(
-                                ContextView(
-                                    runtime.resident_state(context_id)
+                                runtime.contexts.read_at_once(
+                                    context_id, ContextView.of
                                 ).code_run_ends
                             )
                             >= 2
@@ -569,7 +568,9 @@ async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
                     context_id,
                     expectation="the CodeRun without a channel to settle",
                     reached=lambda _: bool(
-                        ContextView(runtime.resident_state(context_id)).code_run_ends
+                        runtime.contexts.read_at_once(
+                            context_id, ContextView.of
+                        ).code_run_ends
                     ),
                 )
                 interrupted = (await view_context(runtime, context_id)).code_run_ends[0]

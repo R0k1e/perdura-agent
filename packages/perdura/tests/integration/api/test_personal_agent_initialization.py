@@ -16,7 +16,7 @@ from threading import Event
 import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
-from helpers.context_view import ContextView, view_context
+from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.conversation_runs import (
     converse,
     first_step_full_context,
@@ -74,7 +74,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     inference_public_id,
 )
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import (
@@ -248,7 +247,7 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
                         for permission in message.content.request.permissions
                         for requirement in permission.requirements
                     )
-                    for message in state.recent_messages
+                    for message in state.messages
                 )
 
             # The explicit none stays in force: the report waits on the card

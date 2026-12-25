@@ -154,7 +154,7 @@ def _requirements(
 def _awaiting(state: ContextView, name: str):
     return tuple(
         operation
-        for operation in state.recent_operations
+        for operation in state.operations
         if str(operation.request.name) == name
         and operation.phase is OperationPhase.REQUEST_COMMITTED
         and operation.authorization is not None
@@ -177,8 +177,8 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextVie
         raise AssertionError(
             f"{what}: cards={len(_cards(resident))} code_count={_count_code(resident)} "
             f"last={[(c.content.request.waits_for_decision, len(c.content.request.blocks)) for c in _cards(resident)]} "
-            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.recent_operations if str(o.request.name).startswith('email')]} "
-            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.recent_operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations if str(o.request.name).startswith('email')]} "
+            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
             f"code={[(item.outcome.value, item.traceback) for item in resident.code_run_ends]} "
             f"asks={[[(r.object.model_dump(mode='json'), r.level.value) for r in _requirements(c)] for c in _cards(resident)]} "
             f"{describe_context_progress(resident)[:300]}"
@@ -524,7 +524,7 @@ async def _deny_every_card(
                 and not any(
                     operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
-                    for operation in state.recent_operations
+                    for operation in state.operations
                 )
             ),
             "a blocking card or the parked Agent",

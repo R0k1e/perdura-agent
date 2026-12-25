@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.context_view import ContextView, view_context
+from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -36,7 +36,6 @@ from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId as RemoteChannelId,
