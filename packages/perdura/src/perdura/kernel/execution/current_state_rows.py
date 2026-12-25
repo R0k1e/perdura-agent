@@ -31,6 +31,10 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
+from perdura.kernel.context.received_message import (
+    CONTEXT_MESSAGE_RECEIVED,
+    ContextMessageReceived,
+)
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -50,7 +54,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_variables_section,
 )
 from perdura.kernel.execution.workdir_listing import WorkdirListing
-from perdura.kernel.inbox.said_rows import said_input_text, unwrap_said_input
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -227,13 +231,23 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _said(entry: InboxEntry) -> InboxEntry:
+    """What an input says: a received message as its sender wrote it."""
+
+    if entry.name != CONTEXT_MESSAGE_RECEIVED:
+        return entry
+    source = ContextMessageReceived.model_validate(entry.body).source_frame
+    # Named still by the id it was received under.
+    return entry.model_copy(update={"frame": source})
+
+
 def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Inputs waiting for a later inference, each once."""
 
     entries: list[ContextEntry] = []
     for item in reading.rows.where(INPUT, "unclaimed", "1"):
-        said = unwrap_said_input(item)
-        body = said_input_text(reading.rows, item.message_id, entry=item)
+        said = _said(item)
+        body = json.dumps(said.body, ensure_ascii=False, default=str)
         text = f"{said.name} {item.message_id}: {_excerpt_of(body, item.message_id)}"
         entries.append(
             _entry(

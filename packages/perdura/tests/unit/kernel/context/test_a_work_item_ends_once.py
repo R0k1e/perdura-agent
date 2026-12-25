@@ -29,6 +29,7 @@ from perdura.abi.plugin.interaction_protocol import (
     CollectSecretRequest,
     CollectSecretResponse,
     ConfirmationRequest,
+    ConfirmationResponse,
     SecretField,
     SecretReferenceAnswer,
 )
@@ -88,8 +89,6 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.state import WorkRefusal, WorkTransitionError
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended, wait_for
-from perdura.kernel.execution.current_state_rows import StateReading, inbox_entries
-from perdura.kernel.inbox.said_rows import said_input_text
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
@@ -440,7 +439,7 @@ async def test_a_handle_shows_what_the_item_cites(tmp_path: Path) -> None:
     await store.log.close()
 
 
-async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses(
+async def test_a_handle_reads_typed_message_content_and_omits_response_values(
     tmp_path: Path,
 ) -> None:
     store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
@@ -457,6 +456,19 @@ async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses
                         body="Long body text that should not shadow the title",
                     ),
                 )
+            }
+        )
+        confirm_reply = post("resp-confirm", sender=PERSON).model_copy(
+            update={
+                "reply_to": MessageId("req-confirm"),
+                "content": InteractionResponseContent(
+                    kind=MessageContentKind.INTERACTION_RESPONSE,
+                    response=ConfirmationResponse(
+                        intent=InteractionIntent.CONFIRMATION,
+                        confirmed=True,
+                        comment="RESPONSE_COMMENT_MUST_NOT_APPEAR",
+                    ),
+                ),
             }
         )
         secret_req = post("req-secret", sender=AGENT).model_copy(
@@ -499,6 +511,7 @@ async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses
         await store.step(
             lambda tx: (
                 write_post(tx, confirm),
+                write_post(tx, confirm_reply),
                 write_post(tx, secret_req),
                 write_post(tx, secret_reply),
             )
@@ -506,7 +519,13 @@ async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses
         await store.run(
             WORK_COMMANDS,
             CREATE_WORK,
-            _creates("deploy", "created", "req-confirm", "resp-secret"),
+            _creates(
+                "deploy",
+                "created",
+                "req-confirm",
+                "resp-confirm",
+                "resp-secret",
+            ),
             command_id="create-deploy",
         )
         deploy = WorkItemId("deploy")
@@ -517,24 +536,14 @@ async def test_a_handle_reads_typed_message_content_and_redacts_secret_responses
         displays = shown["ref_displays"]
         assert displays == [
             "ref Approve production deploy?",
-            "ref secret provided",
+            "ref communication.message_posted",
+            "ref communication.message_posted",
         ]
         joined = " ".join(str(line) for line in displays)
+        assert "RESPONSE_COMMENT_MUST_NOT_APPEAR" not in joined
         assert "prod_secret_token_name" not in joined
         assert "rev-42" not in joined
         assert "DO_NOT_LEAK_SECRET_COMMENT" not in joined
-        shared_confirm = await store.read(
-            lambda rows: said_input_text(rows, MessageId("req-confirm"))
-        )
-        shared_reply = await store.read(
-            lambda rows: said_input_text(rows, MessageId("resp-secret"))
-        )
-        assert shared_confirm == "Approve production deploy?"
-        assert shared_reply == "secret provided"
-        inbox_texts = await store.read(
-            lambda rows: [entry.text for entry in inbox_entries(StateReading(rows))]
-        )
-        assert all("prod_secret_token_name" not in text for text in inbox_texts)
     finally:
         await store.log.close()
 

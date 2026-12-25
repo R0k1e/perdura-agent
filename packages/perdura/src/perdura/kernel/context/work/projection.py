@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from perdura.abi.json import JsonObject
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    MessageContent,
+    TextMessageContent,
+)
 from perdura.kernel.context.rows import MESSAGE, RESULT_PUBLICATION, context_of
 from perdura.kernel.context.work.publications import ResultPublication
 from perdura.kernel.context.work.records import WorkItemRecord, WorkRef, WorkResultHead
 from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.claims import find_input, is_opening_input
-from perdura.kernel.inbox.said_rows import message_content_text, said_input_text
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.text import clip_cell
 
@@ -116,14 +120,23 @@ def _ref_display(rows: RowReader, ref: WorkRef, *, delegated: bool) -> str:
             return f"ref@me.context {goal or 'context.opened'}"
         return f"ref {goal or 'context.opened'}"
     if (posted := rows.get(MESSAGE, str(ref.message_id))) is not None:
-        text = message_content_text(posted.content)
-        excerpt = clip_cell(" ".join(text.split()), _REF_EXCERPT_CHARACTERS)
-        return f"ref {excerpt or ref.message_id}".rstrip()
+        text = _posted_citation_text(posted.content)
+        if text:
+            excerpt = clip_cell(" ".join(text.split()), _REF_EXCERPT_CHARACTERS)
+            return f"ref {excerpt}".rstrip()
     if (entry := find_input(rows, ref.message_id)) is not None:
-        text = said_input_text(rows, ref.message_id, entry=entry) or str(entry.name)
-        excerpt = clip_cell(" ".join(text.split()), _REF_EXCERPT_CHARACTERS)
-        return f"ref {excerpt}".rstrip()
+        return f"ref {entry.name}"
+    if posted is not None:
+        return f"ref {ref.message_id}"
     return "ref (not in this Context)"
+
+
+def _posted_citation_text(content: MessageContent) -> str:
+    if isinstance(content, TextMessageContent):
+        return content.text
+    if isinstance(content, InteractionRequestContent):
+        return content.request.title or ""
+    return ""
 
 
 __all__ = ["work_item_handle_data", "work_terminal_data"]
