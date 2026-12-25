@@ -504,6 +504,11 @@
           },
           "result_authority": {
             "$ref": "#/components/schemas/MessageAuthority"
+          },
+          "return_handle_type": {
+            "default": "",
+            "title": "Return Handle Type",
+            "type": "string"
           }
         },
         "required": [

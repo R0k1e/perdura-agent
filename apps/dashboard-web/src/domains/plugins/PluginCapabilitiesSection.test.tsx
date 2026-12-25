@@ -292,6 +292,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
           kind: "async_result",
           required_identity_fields: ["operation_id"],
           result_authority: "runtime",
+          return_handle_type: "",
           method: {
             availability: { own_context: false, roles: ["personal", "workspace", "child"] },
             name: "get",

@@ -153,20 +153,6 @@ class RunBoundCapabilities:
         )
         return tuple(sorted(servers, key=lambda item: item.connect_id))
 
-    def mcp_server_lines(
-        self,
-        configuration: BuiltContext,
-        *,
-        runtime_config: ToolRuntimeConfigServicePort,
-        exclude: frozenset[str] = frozenset(),
-    ) -> tuple[str, ...]:
-        """Configured and package MCP servers, naming those waiting for authorization."""
-
-        return format_mcp_server_lines(
-            self.effective_mcp_servers(configuration, runtime_config=runtime_config),
-            exclude=exclude,
-        )
-
     def skills_for_configuration(
         self,
         *,

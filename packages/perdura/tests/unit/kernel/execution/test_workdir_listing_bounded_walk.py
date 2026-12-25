@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -23,25 +24,26 @@ class _CountingScandir:
 
     def __init__(
         self,
-        real_scandir: object,
+        real_scandir: Callable[
+            [str], AbstractContextManager[Iterator[os.DirEntry[str]]]
+        ],
         path: str,
         scanned_paths: list[str],
         counts: list[int],
     ) -> None:
-        assert callable(real_scandir)
         self._inner = real_scandir(path)
         self._counts = counts
         scanned_paths.append(os.path.realpath(path))
 
     def __enter__(self) -> _CountingScandir:
-        self._inner.__enter__()
+        self._entered = self._inner.__enter__()
         return self
 
     def __exit__(self, *args: object) -> None:
-        self._inner.__exit__(*args)
+        self._inner.__exit__(None, None, None)
 
     def __iter__(self) -> Iterator[os.DirEntry[str]]:
-        for entry in self._inner:
+        for entry in self._entered:
             self._counts[0] += 1
             yield entry
 
