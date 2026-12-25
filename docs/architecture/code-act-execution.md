@@ -33,12 +33,12 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    `OperationOutcomeUnknown`. Context-owned object requirements authorize the
    prepared effects dispatched to Host-owned executors.
 4. A CodeRun settles when every task in its scope has ended. Its settlement is
-   one `CodeRunSettled` fact with state `succeeded`, `failed`, `cancelled`,
-   `interrupted` or `needs_decision`, the value summary, the stdout and stderr
-   tails, the traceback on failure, and the Operations it committed with their
+   one row, named by one `code_run.settled` fact, with state `succeeded`,
+   `failed`, `cancelled`, `interrupted` or `needs_decision`, the value summary,
+   the stdout and stderr tails, the traceback on failure, and the Operations it committed with their
    terminal states, unknown outcomes included. The Host samples the injected
    runtime clock once for that fact; a parent-write retry reuses the same
-   Command and never resamples. The model reads this fact's rendering; there is
+   Command and never resamples. The model reads this settlement's rendering; there is
    no other failure channel.
 5. The resident process commits the namespace at every settlement and before
    reclaim, and the Context commits the head reference. An unreferenced

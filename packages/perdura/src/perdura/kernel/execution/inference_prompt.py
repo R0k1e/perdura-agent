@@ -84,6 +84,7 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.context.section_rows import read_sections, sections_head
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.delivery.send_rows import ended_send, send_notice
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -832,7 +833,7 @@ def _claimed_beside(
         if entry is None:
             continue
         if entry.name == CODE_RUN_SETTLED:
-            settlement = CodeRunSettlement.model_validate(entry.body)
+            settlement = settlement_of(rows, entry.body)
             code_run = str(settlement.claim.code_run_id)
             claimed.append(
                 {
@@ -947,7 +948,7 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
         # A handle result, a child's result, a cross-Agent message: one typed
         # input, shown as it was committed.
         return {"input": _inbox_input(rows, origin.input_message_id)}
-    settlement = CodeRunSettlement.model_validate(entry.body)
+    settlement = settlement_of(rows, entry.body)
     if settlement.decision is not None:
         decision: dict[str, object] = {
             "code_decision": settlement.decision.model_dump(mode="json")

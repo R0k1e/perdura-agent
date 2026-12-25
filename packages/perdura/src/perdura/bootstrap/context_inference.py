@@ -27,7 +27,6 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
-    CodeRunSettlement,
     InferenceAdmission,
     InferenceContextFull,
     InferenceExecution,
@@ -45,6 +44,7 @@ from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW
 from perdura.kernel.context.section_rows import sections_head
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.current_state_rows import WorkspaceReading
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
 from perdura.kernel.execution.inference_prompt import (
@@ -152,7 +152,7 @@ def _conversation_anchor(
         raise ValueError(f"Inbox input does not exist; message_id={taken!r}")
     if entry.name != CODE_RUN_SETTLED:
         return None
-    settlement = CodeRunSettlement.model_validate(entry.body)
+    settlement = settlement_of(rows, entry.body)
     if settlement.claim.goal_revision != admission.goal_revision:
         raise ValueError("Code outcome belongs to a superseded goal")
     return settlement.conversation_reply_to

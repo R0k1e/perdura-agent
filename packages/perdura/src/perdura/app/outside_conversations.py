@@ -18,7 +18,7 @@ from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
-    CodeRunSettlement,
+    CodeRunSettled,
     CodeRunStillRunning,
     ContextInferenceOrigin,
     InferenceAdmission,
@@ -211,8 +211,8 @@ def _inference_carried_on(
     """The Inference whose own work this input reports, when it reports one."""
 
     if item.name == CODE_RUN_SETTLED:
-        settled = CodeRunSettlement.model_validate(item.body)
-        return inference_of_code(rows, settled.claim.code_run_id)
+        settled = CodeRunSettled.model_validate(item.body)
+        return inference_of_code(rows, settled.code_run_id)
     if item.name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(item.body)
         return inference_of_code(rows, reminder.code_run_id)

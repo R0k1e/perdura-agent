@@ -377,11 +377,11 @@ def _claim(code_run_id: str) -> dict[str, JsonValue]:
 _FACTS = {
     "code-result": (
         CODE_RUN_SETTLED,
-        lambda run: {"claim": _claim(f"{run}-code"), "outcome": "succeeded"},
+        lambda run: {"code_run_id": f"{run}-code"},
     ),
     "subscription-code-result": (
         CODE_RUN_SETTLED,
-        lambda run: {"claim": _claim(f"{run}-action"), "outcome": "failed"},
+        lambda run: {"code_run_id": f"{run}-action"},
     ),
     "long-running-reminder": (
         CODE_RUN_STILL_RUNNING,
@@ -517,9 +517,7 @@ def test_a_new_goal_ends_the_flags_of_the_old_one() -> None:
 
 def test_an_input_without_a_known_request_takes_the_narrowest_flags() -> None:
     assert _carried(_state(), "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
-    untraced = _with_fact(
-        _state(), CODE_RUN_SETTLED, {"claim": _claim("lost"), "outcome": "succeeded"}
-    )
+    untraced = _with_fact(_state(), CODE_RUN_SETTLED, {"code_run_id": "lost"})
     assert _carried(untraced, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
 
 

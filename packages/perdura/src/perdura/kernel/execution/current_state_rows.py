@@ -34,7 +34,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
-    CodeRunSettlement,
 )
 from perdura.kernel.context.context_sections import (
     ContextEntry,
@@ -54,6 +53,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     context_of,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_functions_section,
@@ -269,7 +269,7 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     for item in reading.rows.where(INPUT, "unclaimed", "1"):
         if item.name != CODE_RUN_SETTLED:
             continue
-        settlement = CodeRunSettlement.model_validate(item.body)
+        settlement = settlement_of(reading.rows, item.body)
         if settlement.outcome is not CodeRunOutcome.NEEDS_DECISION:
             continue
         reason = "" if settlement.decision is None else settlement.decision.reason

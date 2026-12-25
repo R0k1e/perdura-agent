@@ -6,8 +6,6 @@ This names the wake table's vocabulary; it decides no wake
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -18,18 +16,20 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.inbox.wake_table import InboxInputKind
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from pydantic import JsonValue
 
 _IDLE_REMINDED = parse_message_name("work.idle_reminded")
 
 
-def logged_input_kind(name: MessageName, body: Mapping[str, JsonValue]) -> str:
-    """The wake table's kind of the input this committed Message was."""
+def logged_input_kind(name: MessageName, ended: CodeRunOutcome | None) -> str:
+    """The wake table's kind of the input this committed Message was.
+
+    `ended` is how the CodeRun it names ended, when it names one that ended.
+    """
 
     if name == CODE_RUN_SETTLED:
         return (
             InboxInputKind.DECISION_REQUESTED
-            if body.get("outcome") == CodeRunOutcome.NEEDS_DECISION.value
+            if ended is CodeRunOutcome.NEEDS_DECISION
             else InboxInputKind.CODE_RUN_SETTLED
         ).value
     if name in {CODE_RUN_STILL_RUNNING, _IDLE_REMINDED}:

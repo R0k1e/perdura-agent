@@ -486,8 +486,16 @@ FIRING_EVENT_FOLLOWS = ". Its event was: "
 FIRING_CODE_FOLLOWS = ". Its code was:\n"
 
 
+class CodeRunSettled(BaseModel):
+    """A CodeRun ended. Its settlement row says how and holds the rest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: CodeRunId
+
+
 class CodeRunSettlement(BaseModel):
-    """The one fact that ends a CodeRun.
+    """How a CodeRun ended.
 
     It carries everything its reader needs: the value of the program's last
     expression, the tail of what it printed, the traceback of an uncaught

@@ -51,6 +51,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOrigin,
     CodeRunOutcome,
     CodeRunRecord,
+    CodeRunSettled,
     CodeRunSettlement,
     ContextInferenceOrigin,
     InferenceAdmission,
@@ -872,14 +873,9 @@ async def test_activity_reuses_cached_ancestor_channels_across_inference_chain(
         for k in range(1, 60):
             prev_code_run_id = CodeRunId(f"r{k - 1:012d}")
             prev_settled_id = MessageId(f"settled-{k - 1}")
-            settlement_body = CodeRunSettlement(
-                claim=CodeRunClaim(
-                    code_run_id=prev_code_run_id,
-                    context_id=CONTEXT,
-                    claim_id=MessageId(f"claim-{k - 1}"),
-                ),
-                outcome=CodeRunOutcome.SUCCEEDED,
-            ).model_dump(mode="json")
+            settlement_body = CodeRunSettled(code_run_id=prev_code_run_id).model_dump(
+                mode="json"
+            )
             rows.append(
                 inbox_entry(
                     prev_settled_id,

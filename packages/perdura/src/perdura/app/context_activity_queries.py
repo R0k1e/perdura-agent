@@ -72,7 +72,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunRecord,
-    CodeRunSettlement,
+    CodeRunSettled,
     CodeRunStillRunning,
     InferenceAdmission,
     InferenceContextFull,
@@ -990,16 +990,9 @@ def _asker_of_wake(
     if isinstance(payload, InferenceContextFull):
         full = rows.get(INFERENCE, str(payload.inference_origin.operation_id))
         return DashboardWorkActivityTrigger.WORK_ITEM if full is None else full
-    if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
+    if not isinstance(payload, CodeRunSettled | CodeRunStillRunning):
         return DashboardWorkActivityTrigger.WORK_ITEM
-    record = rows.get(
-        CODE_RUN_RECORD,
-        str(
-            payload.claim.code_run_id
-            if isinstance(payload, CodeRunSettlement)
-            else payload.code_run_id
-        ),
-    )
+    record = rows.get(CODE_RUN_RECORD, str(payload.code_run_id))
     return (
         DashboardWorkActivityTrigger.WORK_ITEM
         if record is None

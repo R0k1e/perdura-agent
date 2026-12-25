@@ -7,7 +7,6 @@ from perdura.abi.execution.sandbox_policy import SandboxMode
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.kernel.context import declaration_commands
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
@@ -195,9 +194,7 @@ async def test_a_body_named_again_stays_what_it_was_first(tmp_path) -> None:
     store = await open_context_store(tmp_path / "domain.db", held)
 
     def names_it(tx: ContextTransaction) -> None:
-        tx.fact(
-            MessageId("settled"),
-            CODE_RUN_SETTLED,
+        tx.index_values(
             CodeRunSettlement(
                 claim=CodeRunClaim(
                     code_run_id=CodeRunId("code"),
@@ -206,9 +203,7 @@ async def test_a_body_named_again_stays_what_it_was_first(tmp_path) -> None:
                 ),
                 outcome=CodeRunOutcome.SUCCEEDED,
                 result=held.ref,
-            ),
-            at=OccurredAt(2.0),
-            source=SOURCE,
+            )
         )
 
     await store.step(names_it)

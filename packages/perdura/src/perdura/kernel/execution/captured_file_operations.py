@@ -1,6 +1,7 @@
 """Settled file captures carried in an execution fact."""
 
-from typing import Self
+from collections.abc import Iterable
+from typing import NamedTuple, Self
 
 from perdura.abi.execution.file_read_capture import (
     CAPTURED_FILE_READ_OPS,
@@ -25,7 +26,7 @@ from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import MessageAuthority, MessageMeta
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
@@ -131,6 +132,52 @@ def source_reads_record(
         origin=origin,
         anchor=anchor,
         sources=captured.reads,
+    )
+
+
+class SettledFiles(NamedTuple):
+    """The files an execution reported when it ended."""
+
+    source_reads: CapturedSourceReads | None
+    captured_files: CapturedFileOperations | None
+
+
+def files_settled_by(
+    operations: Iterable[NativeOperationRecord], settled: MessageId
+) -> SettledFiles:
+    """What was reported with this fact, read back from the Operations it made."""
+
+    source_reads = None
+    writes: list[CapturedFileWrite] = []
+    reads: list[CapturedFileRead] = []
+    for operation in operations:
+        if operation.request_message_id != settled:
+            continue
+        if operation.sources:
+            source_reads = CapturedSourceReads(
+                operation_id=operation.operation_id, reads=operation.sources
+            )
+            continue
+        name, arguments = str(operation.request.name), operation.request.arguments
+        if not isinstance(arguments, dict):
+            raise ValueError(
+                "A captured file has no arguments; "
+                f"operation_id={operation.operation_id!r}"
+            )
+        capture = {
+            "operation_id": operation.operation_id,
+            "op_name": name,
+            **arguments,
+        }
+        if name in CAPTURED_FILE_WRITE_OPS:
+            writes.append(CapturedFileWrite.model_validate(capture))
+        else:
+            reads.append(CapturedFileRead.model_validate(capture))
+    return SettledFiles(
+        source_reads,
+        CapturedFileOperations(writes=tuple(writes), reads=tuple(reads))
+        if writes or reads
+        else None,
     )
 
 

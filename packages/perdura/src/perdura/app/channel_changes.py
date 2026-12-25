@@ -15,7 +15,7 @@ from perdura.kernel.communication.channel_reads import thread_root
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted, InferenceEnded
 from perdura.kernel.context.code_run_state import (
-    CodeRunSettlement,
+    CodeRunSettled,
     InferenceAdmission,
     InferenceContextFull,
 )
@@ -34,6 +34,7 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.syscall.messages import (
@@ -81,8 +82,8 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
             return set()
         answered = payload.inference_origin.input_message_id
         return _sources(rows, (answered, *_answers_left_by_code(rows, answered)))
-    if isinstance(payload, CodeRunSettlement):
-        return _sources(rows, payload.unread_answers)
+    if isinstance(payload, CodeRunSettled):
+        return _sources(rows, settlement_of(rows, payload).unread_answers)
     if isinstance(payload, EventFired):
         return set() if payload.claimed_input is None else {payload.claimed_input}
     if isinstance(payload, InputRouted):

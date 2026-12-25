@@ -84,7 +84,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
-    CodeRunSettlement,
+    CodeRunSettled,
     inference_public_id,
 )
 from perdura.kernel.context.events.messages import (
@@ -308,8 +308,8 @@ async def _project_settled(
             return await _returned(
                 positioned, context_id, InferenceAddress(str(payload.run_id)), facts
             )
-    elif isinstance(payload, CodeRunSettlement):
-        identity = str(payload.claim.code_run_id)
+    elif isinstance(payload, CodeRunSettled):
+        identity = str(payload.code_run_id)
     else:
         raise ValueError("Execution outcome requires its typed settlement fact")
     fact = await facts.code_run(identity)

@@ -58,6 +58,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOperationSummary,
     CodeRunOutcome,
     CodeRunRecord,
+    CodeRunSettled,
     CodeRunSettlement,
     CodeRunSubmission,
     InferenceAdmission,
@@ -258,10 +259,11 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     tx.fact(
         data.message_id,
         CODE_RUN_SETTLED,
-        fact,
+        CodeRunSettled(code_run_id=claim.code_run_id),
         at=data.occurred_at,
         source=data.source,
     )
+    tx.index_values(fact)
     observed = _observed_namespace(tx, data, fact, submission)
     _commit_namespace(tx, data, fact, submission)
     tx.delete(submission, claim)

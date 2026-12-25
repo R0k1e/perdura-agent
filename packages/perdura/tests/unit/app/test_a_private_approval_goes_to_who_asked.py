@@ -27,12 +27,10 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.context.code_run_state import (
-    CodeRunClaim,
     CodeRunId,
     CodeRunOrigin,
-    CodeRunOutcome,
     CodeRunRecord,
-    CodeRunSettlement,
+    CodeRunSettled,
     CodeRunStillRunning,
     InferenceAdmission,
     InferenceContextFull,
@@ -338,12 +336,7 @@ async def test_a_report_of_earlier_work_is_asked_for_by_whoever_began_the_work(
         kind, body = {
             "settlement": (
                 "code_run.settled",
-                CodeRunSettlement(
-                    claim=CodeRunClaim(
-                        code_run_id=code, context_id=CONTEXT, claim_id=claim
-                    ),
-                    outcome=CodeRunOutcome.SUCCEEDED,
-                ),
+                CodeRunSettled(code_run_id=code),
             ),
             "reminder": (
                 "code_run.still_running",

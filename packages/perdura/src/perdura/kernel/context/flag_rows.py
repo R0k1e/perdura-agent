@@ -39,7 +39,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunLimit,
     CodeRunRecord,
-    CodeRunSettlement,
+    CodeRunSettled,
     CodeRunStillRunning,
     InferenceAdmission,
     InferenceContextFull,
@@ -620,7 +620,7 @@ INPUT_FLAGS: Mapping[MessageName, Callable[[RowReader, InboxEntry], _Sources] | 
 INPUT_FLAGS = {
     CONTEXT_METADATA_CHANGED: lambda _rows, _entry: (_OWN,),
     CODE_RUN_SETTLED: lambda rows, entry: _code(
-        rows, CodeRunSettlement.model_validate(entry.body).claim.code_run_id
+        rows, CodeRunSettled.model_validate(entry.body).code_run_id
     ),
     CODE_RUN_STILL_RUNNING: lambda rows, entry: _code(
         rows, CodeRunStillRunning.model_validate(entry.body).code_run_id

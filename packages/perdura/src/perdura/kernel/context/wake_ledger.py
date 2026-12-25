@@ -43,6 +43,7 @@ from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
     INFERENCE,
     INPUT,
     MESSAGE,
@@ -259,7 +260,16 @@ def _classify(
 ) -> ClaimedInput:
     name = None if logged is None else parse_message_name(logged.name)
     body = logged.body if logged is not None and isinstance(logged.body, dict) else {}
-    kind = None if name is None else logged_input_kind(name, body)
+    settled = (
+        rows.get(CODE_RUN_SETTLEMENT, str(body.get("code_run_id")))
+        if name == CODE_RUN_SETTLED
+        else None
+    )
+    kind = (
+        None
+        if name is None
+        else logged_input_kind(name, None if settled is None else settled.outcome)
+    )
     event: EventCategory | None = None
     requester = (
         EventCategory.USER_MESSAGE
@@ -305,10 +315,7 @@ def _predecessors(
             continue
         body = logged.body
         code_run_id: JsonValue = None
-        if claimed.name == CODE_RUN_SETTLED:
-            claim = body.get("claim")
-            code_run_id = claim.get("code_run_id") if isinstance(claim, dict) else None
-        elif claimed.name == CODE_RUN_STILL_RUNNING:
+        if claimed.name in {CODE_RUN_SETTLED, CODE_RUN_STILL_RUNNING}:
             code_run_id = body.get("code_run_id")
         elif claimed.name in CALL_END_MESSAGE_NAMES:
             send = send_of(rows.get(OPERATION, str(body.get("operation_id"))))

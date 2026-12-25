@@ -25,7 +25,7 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
     INFERENCE_CONTEXT_FULL,
-    CodeRunSettlement,
+    CodeRunSettled,
     CodeRunStillRunning,
     InferenceContextFull,
 )
@@ -81,12 +81,8 @@ MESSAGE_POSTED_VISIBILITY = MessageVisibility(inbox=True, wake=WakeAlways())
 HANDLE_READY_VISIBILITY = MessageVisibility(inbox=False, wake=WakeAlways())
 
 
-def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
-    return (
-        isinstance(message.data, CodeRunSettlement)
-        and message.data.claim.context_id == context.context_id
-        and message.data.wakes
-    )
+def _admits_code_outcome(message: Message, _context: MessageVisibilityContext) -> bool:
+    return isinstance(message.data, CodeRunSettled)
 
 
 def _admits_code_reminder(message: Message, context: MessageVisibilityContext) -> bool:

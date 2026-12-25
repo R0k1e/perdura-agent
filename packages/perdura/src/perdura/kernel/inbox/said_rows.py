@@ -17,9 +17,12 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import MESSAGE, OPERATION, context_of
+from perdura.kernel.context.settled_code import settlement_of
+from perdura.kernel.execution.captured_file_operations import files_settled_by
 from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowReader
@@ -66,6 +69,20 @@ def _message(rows: RowReader, entry: InboxEntry) -> SaidInput:
     )
 
 
+def _settled_code(rows: RowReader, entry: InboxEntry) -> SaidInput:
+    """How a CodeRun ended, with the files it read, which its Operations keep."""
+
+    settlement = settlement_of(rows, entry.body)
+    files = files_settled_by(
+        rows.where(OPERATION, "claim", str(settlement.claim.claim_id)),
+        entry.message_id,
+    )
+    return SaidInput(
+        entry.name,
+        settlement.model_copy(update=files._asdict()).model_dump(mode="json"),
+    )
+
+
 def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
     """How a call ended. An end that a released build recorded says it itself."""
 
@@ -89,6 +106,7 @@ def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
 _SAID_BY_ITS_ROW: Mapping[MessageName, Callable[[RowReader, InboxEntry], SaidInput]] = {
     MESSAGE_POSTED: _message,
     CONTEXT_MESSAGE_RECEIVED: _message,
+    CODE_RUN_SETTLED: _settled_code,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_end),
 }
 

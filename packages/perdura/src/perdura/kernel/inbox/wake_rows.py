@@ -26,7 +26,6 @@ from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
-    CodeRunSettlement,
     CodeRunStillRunning,
     InferencePhase,
 )
@@ -51,6 +50,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     context_of,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.skill.commands import (
     RUN_SKILL_ACTIVATED,
     RUN_SKILL_DEACTIVATED,
@@ -242,7 +242,7 @@ def _changed_a_begun_run(
 
 
 def _settlement_is_news(rows: RowReader, entry: InboxEntry) -> bool:
-    settlement = CodeRunSettlement.model_validate(entry.body)
+    settlement = settlement_of(rows, entry.body)
     return settlement.wakes and settlement.claim.goal_revision == _goal(rows)
 
 

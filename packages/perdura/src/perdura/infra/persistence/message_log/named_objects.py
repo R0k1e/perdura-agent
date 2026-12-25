@@ -9,9 +9,11 @@ from typing import Final, NamedTuple
 from perdura.abi.notice.message_history import MessageHistoryRecord, NamedObject
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.kernel.context.code_run_definitions import CODE_RUN_NAMESPACE_OBSERVED
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.delegation import WORK_DELEGATED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
+    CODE_RUN_SETTLEMENT,
     DELEGATION,
     MESSAGE,
     NAMESPACE_VIEW,
@@ -69,6 +71,7 @@ _NAMED: Final[Mapping[str, _Names]] = MappingProxyType(
         WORK_CREATED: _Names(WORK_ITEM, _created_item, since=2),
         WORK_COMPLETED: _Names(WORK_TERMINAL, _own_id, since=2),
         WORK_DELEGATED: _Names(DELEGATION, _own_id, since=1),
+        CODE_RUN_SETTLED: _Names(CODE_RUN_SETTLEMENT, _field("code_run_id"), since=1),
         **dict.fromkeys(
             (SYSCALL_REQUESTED, *CALL_END_MESSAGE_NAMES),
             _Names(OPERATION, _field("operation_id"), since=2),

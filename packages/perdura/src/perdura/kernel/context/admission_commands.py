@@ -17,7 +17,6 @@ from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
-    CodeRunSettlement,
     ContextInferenceOrigin,
     InferenceAdmission,
     InferenceLifecycle,
@@ -50,6 +49,7 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.context.section_rows import open_maintenance
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.skill.commands import SkillAvailability
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
@@ -385,7 +385,7 @@ def _answers_code_left(
         return ()
     return tuple(
         answer
-        for answer in CodeRunSettlement.model_validate(entry.body).unread_answers
+        for answer in settlement_of(tx, entry.body).unread_answers
         if (held := tx.get(INPUT, str(answer))) is not None and held.claimed_by is None
     )
 

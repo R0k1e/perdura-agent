@@ -25,7 +25,6 @@ from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     CodeRunOrigin,
     CodeRunRecord,
-    CodeRunSettlement,
     CodeRunStillRunning,
     InferenceAdmission,
     InferenceContextFull,
@@ -39,6 +38,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     SUBSCRIPTION,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ChannelId,
@@ -118,7 +118,7 @@ def _carried_on_inference_id(
     rows: RowReader, input_name: str, input_body: object
 ) -> tuple[ChannelId | None, OperationId | None]:
     if input_name == CODE_RUN_SETTLED:
-        settled = CodeRunSettlement.model_validate(input_body)
+        settled = settlement_of(rows, input_body)
         reply_channel: ChannelId | None = None
         if settled.conversation_reply_to is not None:
             reply_msg = rows.get(MESSAGE, str(settled.conversation_reply_to))

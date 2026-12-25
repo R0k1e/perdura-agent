@@ -35,6 +35,7 @@ from perdura.kernel.context.rows import (
     INPUT,
     TURN,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
 
@@ -104,7 +105,7 @@ def undelivered_shown(
     if entry is None:
         return ()
     if entry.name == CODE_RUN_SETTLED:
-        return code_run_shown(rows, CodeRunSettlement.model_validate(entry.body))
+        return code_run_shown(rows, settlement_of(rows, entry.body))
     if entry.name != INFERENCE_CONTEXT_FULL:
         return ()
     origin = InferenceContextFull.model_validate(entry.body).inference_origin
