@@ -376,11 +376,20 @@ async def _goes_on(person: Person, context: str, name: str) -> None:
 
 
 def _both_run(state: ContextState) -> bool:
-    """The waiting trigger's code runs, and so does the other one's command."""
+    """The setup code ended, and both firings run: one waits, one has a command.
 
-    return len(state.code_runs.running) == 2 and any(
-        operation.phase is OperationPhase.EXECUTING
-        for operation in state.current_operations.operations
+    The command is the other firing's `shell.invocation`. Any other executing
+    call can be the setup code's own, seen before that firing asked for anything.
+    """
+
+    return (
+        bool(state.code_runs.settled)
+        and len(state.code_runs.running) == 2
+        and any(
+            str(operation.request.name) == "shell.invocation"
+            and operation.phase is OperationPhase.EXECUTING
+            for operation in state.current_operations.operations
+        )
     )
 
 
