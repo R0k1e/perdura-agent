@@ -14,7 +14,7 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import OperationPhase, SyscallRequest
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
@@ -257,16 +257,37 @@ class CodeCallProviderContext:
 
     instance_id = LOCAL_INSTANCE_ID
 
-    def __init__(self, executor: RunOwnedOperationExecutor) -> None:
-        self.run_owned_operations = executor
+    workdir = None
+
+    def __init__(
+        self,
+        executor: RunOwnedOperationExecutor,
+        request: SyscallRequest | None = None,
+    ) -> None:
+        self.run_owned_operations, self.request = executor, request
 
     @property
     def context_id(self) -> ContextId:
         return self.run_owned_operations.context_id
 
+    pending_signals = frozenset()
+    settings = ExecutionSettings()
+
+    @property
+    def deadline(self) -> object:
+        return self.run_owned_operations.deadline_factory()
+
+    @property
+    def context_lineage(self) -> tuple[ContextId, ...]:
+        return (self.context_id,)
+
     @property
     def operation_id(self) -> OperationId:
         return self.run_owned_operations.operation_id
+
+    @property
+    def im_operations(self) -> object:
+        return self.run_owned_operations.services.im_admission
 
     @property
     def live_permissions(self) -> object:
@@ -302,8 +323,10 @@ async def call_channel(
         prepared.close()
 
 
-async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
-    """A Context set to ask nobody, whose code then started."""
+async def open_code_call_context_in_mode(
+    root: Path, mode: RunInteractionMode
+) -> CodeCallContext:
+    """A Context set to this interaction mode, whose code then started."""
 
     held = await open_lived_context(root / "domain.db")
     record = await held.store.read(context_record)
@@ -312,10 +335,8 @@ async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
         ChangeContextSettings(
             context_id=held.store.context_id,
             expected_revision=record.revision,
-            settings=ExecutionSettings(
-                interaction_mode=RunInteractionMode.NON_INTERACTIVE
-            ),
-            message_id=MessageId("unattended"),
+            settings=ExecutionSettings(interaction_mode=mode),
+            message_id=MessageId("interaction-mode"),
             occurred_at=OccurredAt(held.time),
             source=SOURCE,
         ),
@@ -323,6 +344,14 @@ async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
     inference = await held.answers(await held.hears("Do it"))
     claim = await held.runs("code", inference)
     return CodeCallContext(root, held, inference, claim)
+
+
+async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
+    """A Context set to ask nobody, whose code then started."""
+
+    return await open_code_call_context_in_mode(
+        root, RunInteractionMode.NON_INTERACTIVE
+    )
 
 
 async def run_interaction(
