@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
+from math import inf, nextafter
 from typing import TypedDict
 
 from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
@@ -29,6 +30,7 @@ from perdura.kernel.execution.usage import (
     ModelCall,
     ModelPrices,
     UsageTally,
+    UsageTotal,
 )
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 
@@ -110,11 +112,28 @@ class ReceiptPeriodFacts:
         }
 
     @property
+    def earliest_recorded_at(self) -> float | None:
+        whole = self.sums.group(None)
+        times = [
+            *self.recorded[:1],
+            *whole.started[:1],
+            *whole.settled[:1],
+            *(at for at, _ in whole.charges[:1]),
+            *(start for start, _ in whole.active[:1]),
+            *(fact.started_at for fact in self.sums.live),
+            *(at for _, at, _ in self.named),
+        ]
+        return min(times, default=None)
+
+    @property
     def latest_recorded_at(self) -> float | None:
+        whole = self.sums.group(None)
         times = [
             *self.recorded[-1:],
+            *(at for at, _ in whole.charges[-1:]),
             *(fact.started_at for fact in self.sums.live),
             *((self.sums.latest_at,) if self.sums.groups else ()),
+            *(at for _, at, _ in self.named),
         ]
         return max(times, default=None)
 
@@ -122,6 +141,43 @@ class ReceiptPeriodFacts:
         return _range(self.recorded, since, until) > 0 or self.sums.has_event(
             since, until
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedReceiptTotals:
+    """Settled all-time totals and time bounds of one closed Context."""
+
+    earliest_at: float | None
+    latest_at: float | None
+    usage_totals: tuple[UsageTotal, ...]
+    active_seconds: float
+    code_run_count: int
+    received_count: int
+    answered_count: int
+
+    @classmethod
+    def of(cls, period: ReceiptPeriodFacts) -> ClosedReceiptTotals:
+        latest_at = period.latest_recorded_at
+        until = 0.0 if latest_at is None else nextafter(latest_at, inf)
+        return cls(
+            earliest_at=period.earliest_recorded_at,
+            latest_at=latest_at,
+            usage_totals=period.measures.usage(0.0, until).totals(),
+            active_seconds=period.measures.seconds(0.0, until),
+            code_run_count=period.measures.code_run_count(0.0, until),
+            received_count=len(period.received),
+            answered_count=len(period.answered),
+        )
+
+    def overlaps(self, since: float, until: float) -> bool:
+        if self.latest_at is None or self.earliest_at is None:
+            return False
+        return self.latest_at >= since and self.earliest_at < until
+
+    def lies_within(self, since: float, until: float) -> bool:
+        if self.latest_at is None or self.earliest_at is None:
+            return True
+        return self.earliest_at >= since and self.latest_at < until
 
 
 def _cost_basis(spend: JobSpend) -> DashboardJobCostBasis:
@@ -167,22 +223,29 @@ def receipt_period(
     until: float,
     day_starts: tuple[float, ...],
     incomplete: bool,
+    closed: tuple[ClosedReceiptTotals, ...] = (),
 ) -> DashboardReceiptPeriod:
     usage = UsageTally()
     for source in sources:
         usage.add_totals(source.measures.usage(since, until).totals())
+    for settled in closed:
+        usage.add_totals(settled.usage_totals)
     spend = usage.spend(prices)
     return DashboardReceiptPeriod(
         active_seconds=sum(
             source.measures.seconds(since, max(since, min(now, until)))
             for source in sources
-        ),
+        )
+        + sum(settled.active_seconds for settled in closed),
         code_run_count=sum(
             source.measures.code_run_count(since, until) for source in sources
-        ),
+        )
+        + sum(settled.code_run_count for settled in closed),
         **spend_fields(spend),
-        received_count=sum(_range(source.received, since, until) for source in sources),
-        answered_count=sum(_range(source.answered, since, until) for source in sources),
+        received_count=sum(_range(source.received, since, until) for source in sources)
+        + sum(settled.received_count for settled in closed),
+        answered_count=sum(_range(source.answered, since, until) for source in sources)
+        + sum(settled.answered_count for settled in closed),
         recorded_days=tuple(
             start
             for start, end in pairwise(day_starts)

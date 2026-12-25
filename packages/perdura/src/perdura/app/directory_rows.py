@@ -47,6 +47,7 @@ from perdura.kernel.communication.pending_requests import dashboard_endpoints
 from perdura.kernel.context.code_run_state import InferencePhase, inference_public_id
 from perdura.kernel.context.events.projections import next_agent_timer_fire_at
 from perdura.kernel.context.failed_inference import failed_inference
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
@@ -215,6 +216,25 @@ class HomeFacts(NamedTuple):
     under_way: WorkItemRecord | None
 
 
+class HomeChildFacts(NamedTuple):
+    """What Home asks of a child Context: live work only when it is open."""
+
+    record: ContextRecord
+    home: HomeFacts
+    latest_activity_at: OccurredAt | None
+    work: WorkNow | None
+
+
+def home_child_facts(rows: ContextRows) -> HomeChildFacts:
+    record = rows.context
+    return HomeChildFacts(
+        record=record,
+        home=home_facts(rows),
+        latest_activity_at=_latest_activity_at(rows),
+        work=work_now(rows) if record.lifecycle is ContextLifecycle.OPEN else None,
+    )
+
+
 def home_facts(rows: ContextRows) -> HomeFacts:
     period = ReceiptPeriodFacts.of(rows)
     last = latest(rows, MESSAGE)
@@ -315,8 +335,10 @@ def progress(
 
 __all__ = [
     "DirectoryFacts",
+    "HomeChildFacts",
     "HomeFacts",
     "directory_facts",
+    "home_child_facts",
     "home_facts",
     "progress",
     "responsible",

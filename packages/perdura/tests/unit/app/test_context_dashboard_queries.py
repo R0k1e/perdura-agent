@@ -73,6 +73,7 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextResultView,
 )
 from perdura.contracts.dashboard.inferences import DashboardInferenceFailureCause
+from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
@@ -1601,4 +1602,252 @@ async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_op
         assert idle.totals.output_tokens == 42
     finally:
         for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_home_caches_closed_child_until_reopened_or_deleted_and_skips_unrelated_periods(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        workspace.time = 100.0
+        ws_inf = await workspace.answers(await workspace.hears("Workspace work"))
+        await workspace.thinks_and_runs(
+            "ws-run", ws_inf, UsageMetrics(input_tokens=100, output_tokens=20)
+        )
+        await workspace.concludes(ws_inf, turn=1)
+
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.closed_child_cache")
+        present = [
+            (personal.store.context_id, None, AgentRole.PERSONAL),
+            (
+                workspace.store.context_id,
+                personal.store.context_id,
+                AgentRole.WORKSPACE,
+            ),
+            (child.store.context_id, workspace.store.context_id, AgentRole.CHILD),
+        ]
+
+        class MutableFamilyReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in present
+                    ),
+                )
+
+        port = MutableFamilyReads(personal.store, workspace.store, child.store)
+
+        def clock() -> OccurredAt:
+            return OccurredAt(10_000.0)
+
+        queries = dashboard_queries(
+            port,
+            clock=clock,
+            result_queries=ContextResultQueries(port, clock=clock),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        # Cold Home read opens the closed child once and caches its totals.
+        cold = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert cold.totals.input_tokens == 166
+        assert port.asked.count(child.store.context_id) == 1
+
+        # Repeated Home read does not open the closed child's store again.
+        port.asked.clear()
+        repeated = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert repeated.totals == cold.totals
+        assert repeated.updated_at == cold.updated_at
+        assert child.store.context_id not in port.asked
+
+        # A period window after the child's activity skips opening the child store.
+        port.asked.clear()
+        later = await queries.receipts_period(call(), since=5_000.0, until=10_000.0)
+        assert later.input_tokens == 0
+        assert child.store.context_id not in port.asked
+
+        # A period window covering the child counts it from cache without opening it.
+        port.asked.clear()
+        covered = await queries.receipts_period(call(), since=0.0, until=10_000.0)
+        assert covered.input_tokens == 166
+        assert child.store.context_id not in port.asked
+
+        # Reopening the child publishes a log advance, invalidating its cache entry.
+        personal_rec = await personal.store.read(context_record)
+        ws_rec = await workspace.store.read(context_record)
+        await child.reopens(personal_rec, ws_rec)
+        child.time = 6_000.0
+        reopened_inf = await child.answers(await child.hears("More child work"))
+        await child.thinks_and_runs(
+            "child-run-2", reopened_inf, UsageMetrics(input_tokens=40, output_tokens=10)
+        )
+        await child.concludes(reopened_inf, turn=1)
+        pos = await child.store.read(lambda rows: rows.position)
+        hub.publish_for_context(child.store.context_id, pos).unwrap()
+
+        port.asked.clear()
+        after_reopen = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert child.store.context_id in port.asked
+        assert after_reopen.totals.input_tokens == 209
+
+        # Closing it again re-populates the cache; deleting it drops it immediately.
+        await child.closes()
+        pos = await child.store.read(lambda rows: rows.position)
+        hub.publish_for_context(child.store.context_id, pos).unwrap()
+        await queries.workspaces(call(), include_home=True)
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id not in port.asked
+
+        present.pop()
+        after_delete = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert after_delete.totals.input_tokens == 103
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_closed_child_home_cache_evicts_least_recently_used_at_its_bound(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    children = [
+        await open_worked_context(
+            tmp_path / f"child-{idx}.db",
+            context_id=ContextId(f"ctx-child-{idx}"),
+            parent=workspace.store.context_id,
+            layer=AgentRole.CHILD,
+        )
+        for idx in range(3)
+    ]
+    try:
+        for idx, child in enumerate(children):
+            child.time = 200.0 + idx * 10.0
+            inf = await child.answers(await child.hears(f"Child {idx}"))
+            await child.thinks_and_runs(
+                f"child-run-{idx}", inf, UsageMetrics(input_tokens=10, output_tokens=5)
+            )
+            await child.concludes(inf, turn=1)
+            await child.closes()
+
+        child_specs = [
+            (child.store.context_id, workspace.store.context_id, AgentRole.CHILD)
+            for child in children
+        ]
+
+        class BoundedReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    *child_specs,
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+        port = BoundedReads(
+            personal.store, workspace.store, *(child.store for child in children)
+        )
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(1_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(1_000.0)
+            ),
+            closed_child_cache_limit=2,
+        )
+
+        first = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert first.totals.input_tokens == 39
+
+        # Limit=2 kept children 1 and 2 and evicted child 0; reading [2, 1, 0]
+        # hits cache for 2 and 1 and only re-reads the evicted child 0.
+        child_specs.reverse()
+        port.asked.clear()
+        second = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert second.totals.input_tokens == 39
+        assert children[0].store.context_id in port.asked
+        assert children[1].store.context_id not in port.asked
+        assert children[2].store.context_id not in port.asked
+    finally:
+        for store in (personal, workspace, *children):
             await store.close()

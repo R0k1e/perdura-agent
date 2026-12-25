@@ -401,6 +401,7 @@ def compose_context_services(
             context_reads,
             clock=runtime.command_time,
             result_queries=context_results,
+            subscribe_changes=host.activity.subscribe_changes,
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             observers_stopped=observer_quarantine.reason,

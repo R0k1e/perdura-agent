@@ -80,6 +80,16 @@ class ContextChangeSubscription:
         await self._receiver.receive()
         return self._take()
 
+    def take_nowait(self) -> ContextChanges:
+        """Return every change collected since the previous receive or take."""
+        if self._closed:
+            return ContextChanges(frozenset())
+        try:
+            self._receiver.receive_nowait()
+        except (anyio.WouldBlock, anyio.EndOfStream, anyio.ClosedResourceError):
+            pass
+        return self._take()
+
     async def aclose(self) -> None:
         if self._closed:
             return

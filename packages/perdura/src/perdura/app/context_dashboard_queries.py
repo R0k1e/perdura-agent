@@ -6,7 +6,7 @@ such as who opened a Context or where a fact stands in its log, is read beside i
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -39,6 +39,7 @@ from perdura.app.context_delivery_page import (
     delivery_page,
 )
 from perdura.app.context_receipt_period import (
+    ClosedReceiptTotals,
     ReceiptPeriodFacts,
     receipt_period,
 )
@@ -47,11 +48,13 @@ from perdura.app.context_result_page import ResultSource, read_result_page
 from perdura.app.context_result_queries import (
     ContextResultQueries,
 )
-from perdura.app.context_work_now import LiveInference, request_views
+from perdura.app.context_work_now import LiveInference, WorkNow, request_views
 from perdura.app.directory_rows import (
     DirectoryFacts,
+    HomeChildFacts,
     HomeFacts,
     directory_facts,
+    home_child_facts,
     home_facts,
     progress,
     responsible,
@@ -119,6 +122,7 @@ from perdura.contracts.dashboard.work_items import (
     DashboardPersonalDelegationView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
+from perdura.kernel.actor.log_advance import ContextChangeSubscription
 from perdura.kernel.communication.deliveries import delivered_messages
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
@@ -240,12 +244,50 @@ class _Row[AnswerT]:
     more: AnswerT | None = None
 
 
+# Maximum closed child Contexts kept in the in-memory Home/period figures cache.
+# Entries are O(models) regardless of turn count and evicted least-recently-used.
+CLOSED_CHILD_HOME_CACHE_LIMIT = 16_384
+
+
+@dataclass(frozen=True, slots=True)
+class _ClosedChildHome:
+    """Immutable Home and period bounds of one closed child Context."""
+
+    updated_at: OccurredAt | None
+    totals: ClosedReceiptTotals
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenHomeSource:
+    """One open Context contributing live work and totals to a Home row."""
+
+    context_id: ContextId
+    created_at: OccurredAt | None
+    latest_activity_at: OccurredAt | None
+    paused: bool
+    work: WorkNow
+    home: HomeFacts
+    pending_requests: tuple[DashboardContextRequestView, ...]
+
+
 @dataclass(frozen=True)
 class _ReceiptPage:
     directory: ReceiptDirectory
     position: LogPosition
     # Where the facts that move a receipt stand in the log.
     positions: Mapping[MessageId, int]
+
+
+def _period_read(
+    rows: ContextRows,
+) -> tuple[ReceiptPeriodFacts, HomeChildFacts | None]:
+    if (
+        rows.context.layer is AgentRole.CHILD
+        and rows.context.lifecycle is ContextLifecycle.CLOSED
+    ):
+        child = home_child_facts(rows)
+        return child.home.period, child
+    return ReceiptPeriodFacts.of(rows), None
 
 
 def _personal_delegation_row(
@@ -317,6 +359,7 @@ class ContextDashboardQueries:
         clock: Callable[[], OccurredAt],
         result_queries: ContextResultQueries,
         activity_queries: ContextActivityQueries,
+        subscribe_changes: Callable[[], ContextChangeSubscription],
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
             Awaitable[tuple[PersonalRequestDelegation, ...]],
@@ -331,7 +374,10 @@ class ContextDashboardQueries:
         inference_diagnostic: Callable[
             [ContextId, OperationId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _inference: None,
+        closed_child_cache_limit: int = CLOSED_CHILD_HOME_CACHE_LIMIT,
     ) -> None:
+        if closed_child_cache_limit < 1:
+            raise ValueError("closed_child_cache_limit must be positive")
         self._port = port
         self._clock = clock
         self._results = result_queries
@@ -342,6 +388,84 @@ class ContextDashboardQueries:
         self._read_model_prices = read_model_prices
         self._redact_failure = redact_failure
         self._inference_diagnostic = inference_diagnostic
+        self._changes = subscribe_changes()
+        self._closed_child_cache_limit = closed_child_cache_limit
+        self._closed_children: OrderedDict[ContextId, _ClosedChildHome] = OrderedDict()
+
+    def _drain_changes(self) -> frozenset[ContextId]:
+        changes = self._changes.take_nowait()
+        for context_id in changes.contexts:
+            self._closed_children.pop(context_id, None)
+        return changes.contexts
+
+    def _prune_closed_children(self, live_ids: frozenset[ContextId]) -> None:
+        self._drain_changes()
+        if not self._closed_children:
+            return
+        for context_id in tuple(self._closed_children):
+            if context_id not in live_ids:
+                del self._closed_children[context_id]
+
+    def _cached_closed_child(self, context_id: ContextId) -> _ClosedChildHome | None:
+        cached = self._closed_children.get(context_id)
+        if cached is not None:
+            self._closed_children.move_to_end(context_id)
+        return cached
+
+    def _remember_closed_child(
+        self,
+        context_id: ContextId,
+        entry: _ClosedChildHome,
+        changed_during: set[ContextId],
+    ) -> None:
+        changed_during.update(self._drain_changes())
+        if context_id in changed_during:
+            # The child committed while its closed rows were read; never cache it.
+            self._closed_children.pop(context_id, None)
+            return
+        self._closed_children[context_id] = entry
+        self._closed_children.move_to_end(context_id)
+        while len(self._closed_children) > self._closed_child_cache_limit:
+            self._closed_children.popitem(last=False)
+
+    async def _closed_child_entry(
+        self, call: BoundaryCallContext, child: HomeChildFacts
+    ) -> _ClosedChildHome:
+        updated_at = max(
+            (
+                at
+                for at in (child.latest_activity_at, child.home.updated_at)
+                if at is not None
+            ),
+            default=None,
+        )
+        if updated_at is None:
+            updated_at = await self._created_at(call, child.record)
+        return _ClosedChildHome(
+            updated_at=updated_at,
+            totals=ClosedReceiptTotals.of(child.home.period),
+        )
+
+    async def _read_row[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        entry: ContextDirectoryEntry,
+        also: Callable[[ContextRows], AnswerT],
+    ) -> _Row[AnswerT]:
+        owner = entry.intent.context_id
+        try:
+            cards = await self._port.pending_requests(call, owner)
+            facts, more = await self._ask(
+                call,
+                owner,
+                lambda rows: (
+                    directory_facts(rows, redact=self._redact_failure),
+                    also(rows),
+                ),
+            )
+            return await self._row(call, facts, cards, more)
+        except ContextRuntimeUnavailableError as error:
+            return _Row(await self._unavailable(call, entry, error))
 
     async def _each[AnswerT](
         self,
@@ -366,25 +490,12 @@ class ContextDashboardQueries:
     ) -> tuple[_Row[AnswerT], ...]:
         """The directory, and what a page asks of each Context at the same position."""
 
-        async def read(owner: ContextId) -> _Row[AnswerT]:
-            cards = await self._port.pending_requests(call, owner)
-            facts, more = await self._ask(
-                call,
-                owner,
-                lambda rows: (
-                    directory_facts(rows, redact=self._redact_failure),
-                    also(rows),
-                ),
-            )
-            return await self._row(call, facts, cards, more)
-
         rows: list[_Row[AnswerT]] = []
-        for asked in await self._each(call, read):
-            if asked.answer is not None:
-                rows.append(asked.answer)
-            else:
-                item = await self._unavailable(call, asked.entry, asked.error)
-                rows.append(_Row(item))
+        for entry in (await self._port.directory(call)).entries:
+            await checkpoint()
+            if entry.phase is ContextProvisioningPhase.DELETING:
+                continue
+            rows.append(await self._read_row(call, entry, also))
         return tuple(rows)
 
     async def _row[AnswerT](
@@ -514,54 +625,73 @@ class ContextDashboardQueries:
     async def workspaces(
         self, call: BoundaryCallContext, *, include_home: bool = False
     ) -> DashboardWorkspaceDirectoryView:
-        rows = await self._rows(
-            call,
-            lambda context: home_facts(context)
-            if include_home
-            and (
-                context.context.lifecycle is ContextLifecycle.OPEN
-                or context.context.layer is AgentRole.CHILD
-            )
-            else None,
+        directory = await self._port.directory(call)
+        live = tuple(
+            entry
+            for entry in directory.entries
+            if entry.phase is not ContextProvisioningPhase.DELETING
+        )
+        self._prune_closed_children(
+            frozenset(entry.intent.context_id for entry in live)
         )
         children: dict[ContextId, list[ContextId]] = {}
-        for row in rows:
-            parent = row.item.parent_context_id
-            if row.item.layer is AgentRole.CHILD and parent is not None:
-                children.setdefault(parent, []).append(row.item.context_id)
+        workspace_entries: list[ContextDirectoryEntry] = []
+        for entry in live:
+            if entry.intent.layer is AgentRole.WORKSPACE:
+                workspace_entries.append(entry)
+            elif (
+                entry.intent.layer is AgentRole.CHILD
+                and entry.intent.parent_context_id is not None
+            ):
+                children.setdefault(entry.intent.parent_context_id, []).append(
+                    entry.intent.context_id
+                )
+        workspace_rows: list[_Row[HomeFacts | None]] = []
+        for entry in workspace_entries:
+            await checkpoint()
+            workspace_rows.append(
+                await self._read_row(
+                    call,
+                    entry,
+                    lambda context: home_facts(context)
+                    if include_home
+                    and context.context.lifecycle is ContextLifecycle.OPEN
+                    else None,
+                )
+            )
         workspaces: list[DashboardContextDirectoryItemView] = []
-        for row in rows:
-            if row.item.layer is not AgentRole.WORKSPACE:
-                continue
+        descendants_by_workspace: dict[ContextId, tuple[ContextId, ...]] = {}
+        for row in workspace_rows:
             descendants = list(children.get(row.item.context_id, ()))
             for descendant in descendants:
                 descendants.extend(children.get(descendant, ()))
+            lineage = tuple(descendants)
+            descendants_by_workspace[row.item.context_id] = lineage
             workspaces.append(
-                row.item.model_copy(
-                    update={"descendant_context_ids": tuple(descendants)}
-                )
+                row.item.model_copy(update={"descendant_context_ids": lineage})
             )
         home: list[DashboardHomeWorkspace] = []
         if include_home:
             prices = await to_thread.run_sync(self._read_model_prices)
-            by_owner = {row.item.context_id: row for row in rows}
-            for workspace in workspaces:
-                group = tuple(
-                    source
-                    for owner in (
-                        workspace.context_id,
-                        *(workspace.descendant_context_ids or ()),
+            for row in workspace_rows:
+                if (
+                    row.item.lifecycle is not ContextLifecycle.OPEN
+                    or row.item.availability
+                    is not DashboardContextAvailability.AVAILABLE
+                    or row.facts is None
+                    or row.more is None
+                ):
+                    continue
+                home.append(
+                    await self._home_workspace(
+                        call,
+                        row,
+                        row.facts,
+                        row.more,
+                        descendants_by_workspace[row.item.context_id],
+                        prices,
                     )
-                    if (source := by_owner[owner]).more is not None
-                    and source.item.availability
-                    is DashboardContextAvailability.AVAILABLE
                 )
-                if group and workspace.lifecycle is ContextLifecycle.OPEN:
-                    home.append(
-                        await self._home_workspace(
-                            call, workspace.context_id, group, prices
-                        )
-                    )
         return DashboardWorkspaceDirectoryView(
             observed_at=self._clock(), items=tuple(workspaces), home=tuple(home)
         )
@@ -569,37 +699,91 @@ class ContextDashboardQueries:
     async def _home_workspace(
         self,
         call: BoundaryCallContext,
-        owner: ContextId,
-        sources: tuple[_Row[HomeFacts | None], ...],
+        workspace: _Row[HomeFacts | None],
+        facts: DirectoryFacts,
+        home: HomeFacts,
+        descendants: tuple[ContextId, ...],
         prices: ModelPrices,
     ) -> DashboardHomeWorkspace:
         now = self._clock()
+        open_sources: list[_OpenHomeSource] = [
+            _OpenHomeSource(
+                context_id=workspace.item.context_id,
+                created_at=workspace.item.created_at,
+                latest_activity_at=workspace.item.latest_activity_at,
+                paused=workspace.item.paused,
+                work=facts.work,
+                home=home,
+                pending_requests=workspace.pending_requests,
+            )
+        ]
+        closed_totals: list[ClosedReceiptTotals] = []
+        periods: list[ReceiptPeriodFacts] = [home.period]
+        updated: list[OccurredAt | None] = [
+            workspace.item.created_at,
+            workspace.item.latest_activity_at,
+            home.updated_at,
+        ]
+        self._drain_changes()
+        for child_id in descendants:
+            if self._observers_stopped(child_id) is not None:
+                continue
+            cached = self._cached_closed_child(child_id)
+            if cached is not None and cached.totals.lies_within(0.0, float(now)):
+                closed_totals.append(cached.totals)
+                updated.append(cached.updated_at)
+                continue
+            await checkpoint()
+            changed_during = set(self._drain_changes())
+            try:
+                child = await self._ask(call, child_id, home_child_facts)
+            except ContextRuntimeUnavailableError:
+                self._drain_changes()
+                continue
+            if child.record.lifecycle is ContextLifecycle.CLOSED:
+                entry = await self._closed_child_entry(call, child)
+                self._remember_closed_child(child_id, entry, changed_during)
+                updated.append(entry.updated_at)
+                if entry.totals.lies_within(0.0, float(now)):
+                    closed_totals.append(entry.totals)
+                else:
+                    periods.append(child.home.period)
+                continue
+            if child.work is None:
+                self._drain_changes()
+                continue
+            cards = await self._port.pending_requests(call, child_id)
+            created_at = await self._created_at(call, child.record)
+            self._drain_changes()
+            open_sources.append(
+                _OpenHomeSource(
+                    context_id=child_id,
+                    created_at=created_at,
+                    latest_activity_at=child.latest_activity_at,
+                    paused=child.record.paused,
+                    work=child.work,
+                    home=child.home,
+                    pending_requests=request_views(child_id, cards),
+                )
+            )
+            updated.extend(
+                (created_at, child.latest_activity_at, child.home.updated_at)
+            )
+            periods.append(child.home.period)
         active = False
         selected: tuple[ContextId, WorkItemRecord] | None = None
         triggers: list[DashboardContextContinuationView] = []
-        updated: list[OccurredAt | None] = []
-        periods: list[ReceiptPeriodFacts] = []
-        for row in sources:
-            if row.facts is None or (home := row.more) is None:
-                continue
-            updated.extend(
-                (row.item.created_at, row.item.latest_activity_at, home.updated_at)
-            )
-            periods.append(home.period)
-            if row.item.lifecycle is not ContextLifecycle.OPEN:
-                # What a closed child spent and did stays; it has no work ahead.
-                continue
-            work = row.facts.work
+        for source in open_sources:
             triggers.extend(
-                rule for rule in work.triggers if rule.next_fire_at is not None
+                rule for rule in source.work.triggers if rule.next_fire_at is not None
             )
-            running = work.live is not None and not row.item.paused
+            running = source.work.live is not None and not source.paused
             active |= running
-            if selected is None and home.under_way is not None:
-                if running or not work.waits_only_for_reply:
-                    selected = row.item.context_id, home.under_way
+            if selected is None and source.home.under_way is not None:
+                if running or not source.work.waits_only_for_reply:
+                    selected = source.context_id, source.home.under_way
         return DashboardHomeWorkspace(
-            context_id=owner,
+            context_id=workspace.item.context_id,
             updated_at=max((at for at in updated if at is not None), default=None),
             totals=await to_thread.run_sync(
                 partial(
@@ -611,16 +795,13 @@ class ContextDashboardQueries:
                     until=float(now),
                     day_starts=(),
                     incomplete=False,
+                    closed=tuple(closed_totals),
                 )
             ),
             working=active or selected is not None,
             work=None
             if selected is None
-            or any(
-                row.pending_requests
-                for row in sources
-                if row.item.lifecycle is ContextLifecycle.OPEN
-            )
+            or any(source.pending_requests for source in open_sources)
             else await self._home_work(call, *selected),
             triggers=tuple(triggers),
         )
@@ -767,24 +948,58 @@ class ContextDashboardQueries:
             len(day_starts) < 2 or day_starts[0] != since or day_starts[-1] != until
         ):
             raise ValueError("Calendar days must span the requested period")
-        reads = await self._each(
-            call, lambda owner: self._ask(call, owner, ReceiptPeriodFacts.of)
+        directory = await self._port.directory(call)
+        live = tuple(
+            entry
+            for entry in directory.entries
+            if entry.phase is not ContextProvisioningPhase.DELETING
         )
+        self._prune_closed_children(
+            frozenset(entry.intent.context_id for entry in live)
+        )
+        now = self._clock()
+        end_active = max(since, min(float(now), until))
+        periods: list[ReceiptPeriodFacts] = []
+        closed_totals: list[ClosedReceiptTotals] = []
+        incomplete = False
+        for entry in live:
+            owner = entry.intent.context_id
+            if self._observers_stopped(owner) is not None:
+                incomplete = True
+            if entry.intent.layer is AgentRole.CHILD:
+                cached = self._cached_closed_child(owner)
+                if cached is not None:
+                    if not cached.totals.overlaps(since, until):
+                        continue
+                    if not day_starts and cached.totals.lies_within(since, end_active):
+                        closed_totals.append(cached.totals)
+                        continue
+            await checkpoint()
+            changed_during = set(self._drain_changes())
+            try:
+                period, closed_child = await self._ask(call, owner, _period_read)
+            except ContextRuntimeUnavailableError:
+                self._drain_changes()
+                incomplete = True
+                continue
+            periods.append(period)
+            if closed_child is not None:
+                cached_entry = await self._closed_child_entry(call, closed_child)
+                self._remember_closed_child(owner, cached_entry, changed_during)
+            else:
+                self._drain_changes()
         prices = await to_thread.run_sync(self._read_model_prices)
         return await to_thread.run_sync(
             partial(
                 receipt_period,
-                tuple(read.answer for read in reads if read.answer is not None),
+                tuple(periods),
                 prices,
-                self._clock(),
+                now,
                 since=since,
                 until=until,
                 day_starts=day_starts,
-                incomplete=any(
-                    read.answer is None
-                    or self._observers_stopped(read.entry.intent.context_id) is not None
-                    for read in reads
-                ),
+                incomplete=incomplete,
+                closed=tuple(closed_totals),
             )
         )
 

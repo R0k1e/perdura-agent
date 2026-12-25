@@ -14,6 +14,7 @@ from perdura.app.context_dashboard_queries import (
     ContextDashboardReadPort,
 )
 from perdura.app.context_result_queries import ContextResultQueries
+from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.primitive.identities import OccurredAt
 
 
@@ -36,6 +37,10 @@ def dashboard_queries(
     options.setdefault(
         "activity_queries",
         ContextActivityQueries(cast("ContextActivityReadPort", _NoActivity())),
+    )
+    options.setdefault(
+        "subscribe_changes",
+        LogAdvanceHub(location="test.dashboard_queries").subscribe_changes,
     )
     return ContextDashboardQueries(
         cast("ContextDashboardReadPort", port), clock=clock, **options
