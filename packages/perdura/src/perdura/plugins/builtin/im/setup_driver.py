@@ -74,7 +74,6 @@ from perdura.abi.plugin.gateway_setup_rounds import (
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.host_ports import (
     ContextExecutionRegistrarSource,
-    FrozenExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
     PreparedEffect,
@@ -701,35 +700,24 @@ class IMSetupDriver:
     ) -> "IMSetupDriver | None":
         if _context_session(self, session_id, ctx.context_id) is not None:
             return self
+        if record.run_id is not None:
+            return None
         operations = require_run_owned_operations(ctx)
-        source_run_id = record.run_id
-        if source_run_id is None:
-            # A CodeRun's call reads the configuration current when it is
-            # made, so the session may be held by an earlier view's driver.
-            if not isinstance(operations, ContextExecutionRegistrarSource):
-                return None
-            return next(
-                (
-                    registrar
-                    for registrar in operations.acquired_execution_registrars(
-                        IMOperation.SETUP_CANCEL.value
-                    )
-                    if isinstance(registrar, IMSetupDriver)
-                    and _context_session(registrar, session_id, ctx.context_id)
-                    is not None
-                ),
-                None,
-            )
-        if not isinstance(operations, FrozenExecutionRegistrarSource):
+        # A CodeRun's call reads the configuration current when it is
+        # made, so the session may be held by an earlier view's driver.
+        if not isinstance(operations, ContextExecutionRegistrarSource):
             return None
-        registrar = operations.resolve_frozen_execution_registrar(
-            source_run_id, IMOperation.SETUP_CANCEL.value
+        return next(
+            (
+                registrar
+                for registrar in operations.acquired_execution_registrars(
+                    IMOperation.SETUP_CANCEL.value
+                )
+                if isinstance(registrar, IMSetupDriver)
+                and _context_session(registrar, session_id, ctx.context_id) is not None
+            ),
+            None,
         )
-        if not isinstance(registrar, IMSetupDriver):
-            return None
-        if _context_session(registrar, session_id, ctx.context_id) is None:
-            return None
-        return registrar
 
     # ── Session ownership ────────────────────────────────────────────────────
 

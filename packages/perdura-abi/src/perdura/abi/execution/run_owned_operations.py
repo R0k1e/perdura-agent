@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     )
     from perdura.abi.plugin.security import SecretBindingMetadata, SecretResolverPort
     from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
-    from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
     from perdura.abi.tool.handle_ready import (
         HandleCompletion,
         HandleOperationSubmission,
@@ -216,12 +215,6 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """
         ...
 
-    async def read_web_search_service(
-        self, provider: WebSearchProvider
-    ) -> PreparedWebSearchService:
-        """Read the actual configured singleton and its declaring-scope binding."""
-        ...
-
     async def prepare_provider_search(
         self,
         selected: SelectedProviderModelMetadata,
@@ -276,20 +269,12 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """Every recorded operation of one Tool call of this Run, in order."""
         ...
 
-    async def operation(
-        self, operation: OperationOperation, arguments: JsonObject
-    ) -> JsonValue: ...
-
     async def prepare_operation(
         self,
         operation: OperationOperation | RunOperation,
         arguments: JsonObject,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort: ...
-
-    async def run(
-        self, operation: RunOperation, arguments: JsonObject
-    ) -> JsonValue: ...
 
     async def prepare_work(
         self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
@@ -339,10 +324,6 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         self, *, platform: str, name: str, chat_id: str
     ) -> IMSessionBinding:
         """Whether one IM session is attached to this Task, and through what."""
-        ...
-
-    def im_session_of_channel(self, channel_id: str) -> str | None:
-        """The endpoint of the IM session a Channel of this Task carries, if any."""
         ...
 
     def owned_message_delivery(

@@ -88,6 +88,7 @@ from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchId
 from perdura.app.config.scoped_settings import (
     ScopedSettingsPatch,
 )
+from perdura.app.configured_search_service import select_configured_search_service
 from perdura.app.context_agent_secrets import ContextAgentSecrets
 from perdura.app.context_host_operations import (
     ContextHostOperations,
@@ -1514,6 +1515,24 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         ) == (before_none[0] + 2, *before_none[1:])
 
 
+async def _configured_search_service(runtime, context_id, operations, provider):
+    queries = operations.services.configurations
+    assert queries is not None
+    async with operations.coordinator.hold():
+        lineage = await queries.lineage_for_held(runtime.states[context_id])
+        configuration = await queries.prepared_lineage(lineage)
+    selected = select_configured_search_service(
+        configuration,
+        lineage=lineage,
+        instance=operations.services.instance_state(),
+        inheritance_units=queries.runtime_for(
+            configuration
+        ).registry.plugin_config_inheritance_units("tool-web"),
+    )
+    assert selected is not None and selected.provider == provider
+    return selected
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "scenario", ("service-none", "secret-none", "recreate", "providers", "empty")
@@ -1633,8 +1652,11 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
-        service = await ctx.run_owned_operations.read_web_search_service(
-            WebSearchProvider.TAVILY
+        service = await _configured_search_service(
+            runtime,
+            caller.context_id,
+            ctx.run_owned_operations,
+            WebSearchProvider.TAVILY,
         )
         assert (
             len(reads),
@@ -1790,8 +1812,11 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 IdempotencyKey("replace-service-provider"),
             )
             runtime.state = instance.read_state()
-            changed = await ctx.run_owned_operations.read_web_search_service(
-                WebSearchProvider.BRAVE
+            changed = await _configured_search_service(
+                runtime,
+                caller.context_id,
+                ctx.run_owned_operations,
+                WebSearchProvider.BRAVE,
             )
             assert changed.target != service.target
             assert changed.credential.name == "BRAVE_API_KEY"
@@ -2023,8 +2048,8 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         source_id = started.operation_id
         operations = replace(operations, operation_id=source_id)
         if route == "keyed":
-            selected = await operations.read_web_search_service(
-                WebSearchProvider.TAVILY
+            selected = await _configured_search_service(
+                runtime, caller.context_id, operations, WebSearchProvider.TAVILY
             )
             target = selected.target
             binding = selected.credential

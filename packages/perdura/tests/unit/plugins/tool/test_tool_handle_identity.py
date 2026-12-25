@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import cloudpickle
 import pytest
@@ -106,6 +107,7 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -331,7 +333,17 @@ class _ShellSandbox(SandboxCtxBus):
             executor = self.code.executor(
                 call, services={"configurations": installed_runtime(self.code)}
             )
-            return await executor.operation(OperationOperation.RESULT_READ, arguments)
+            read_ctx = SimpleNamespace(
+                context_id=executor.context_id,
+                run_id=None,
+                operation_id=executor.operation_id,
+                step_id=None,
+                instance_id=LOCAL_INSTANCE_ID,
+            )
+            prepared = await executor.prepare_operation(
+                OperationOperation.RESULT_READ, arguments, read_ctx
+            )
+            return await prepared.invoke(read_ctx)
         assert self.code is not None or self.run_id is not None
         context = _kernel_context(
             context_id=self.context_id,

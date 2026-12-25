@@ -122,11 +122,9 @@ names = [
 [[group]]
 reason = "Deliberate test seams: the only deterministic way for a functional test to reach or observe this state"
 names = [
-  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:read_web_search_service",
   "packages/perdura/src/perdura/app/provider_configuration_service.py:list_configuration",
   "packages/perdura/src/perdura/infra/process/managed_process.py:live_identities",
   "packages/perdura/src/perdura/infra/process/process_broker.py:kill_for_test",
-  "packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py:read_web_search_service",
   "packages/perdura/src/perdura/infra/setup/gateway_sessions.py:session_ids",
   "packages/perdura/src/perdura/kernel/vfs/dispatcher.py:register_kernel_op",
 ]

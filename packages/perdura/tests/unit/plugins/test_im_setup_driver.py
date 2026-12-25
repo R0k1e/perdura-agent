@@ -35,6 +35,7 @@ from perdura.abi.execution.scope_write import (
     ScopeWriteRefused,
 )
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -125,7 +126,7 @@ _SECRET_FIELD_VALUE = "plaintext-app-secret"  # pragma: allowlist secret
 class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
     """A Run-owned operation port that records setup lifecycles and Handles."""
 
-    def __init__(self, *, run_id: RunId = _RUN_ID) -> None:
+    def __init__(self, *, run_id: RunId | None = _RUN_ID) -> None:
         self._run_id = run_id
         self.submissions: dict[OperationId, HandleOperationSubmission] = {}
         self.lifecycle_submissions: dict[OperationId, IMSetupLifecycleSubmission] = {}
@@ -179,13 +180,18 @@ class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
     def handle_operation_record(
         self, operation_id: OperationId
     ) -> OperationRecord | None:
+        origin = (
+            CodeRunOperationOrigin(claim_message_id=MessageId("claim-im-setup-1"))
+            if self._run_id is None
+            else StepOperationOrigin(step_id=StepId("step-im-setup-1"))
+        )
         lifecycle = self.lifecycle_submissions.get(operation_id)
         if lifecycle is not None:
             record = OperationRecord(
                 operation_id=operation_id,
                 context_id=_CONTEXT_ID,
                 run_id=self._run_id,
-                origin=StepOperationOrigin(step_id=StepId("step-im-setup-1")),
+                origin=origin,
                 request=SyscallRequest(
                     name=SyscallName("im.setup.lifecycle"),
                     result_authority=MessageAuthority.RUNTIME,
@@ -227,7 +233,7 @@ class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
             operation_id=operation_id,
             context_id=_CONTEXT_ID,
             run_id=self._run_id,
-            origin=StepOperationOrigin(step_id=StepId("step-im-setup-1")),
+            origin=origin,
             request=SyscallRequest(
                 name=SyscallName(submission.operation),
                 result_authority=MessageAuthority.RUNTIME,
@@ -506,7 +512,7 @@ class _OwnerResolvingOperations(_RecordingHandleOperations):
     def __init__(
         self, recorded: _RecordingHandleOperations, owner: IMSetupDriver | None
     ) -> None:
-        super().__init__(run_id=_RUN_ID)
+        super().__init__(run_id=None)
         self.submissions = recorded.submissions
         self.lifecycle_submissions = recorded.lifecycle_submissions
         self.lifecycle_outcomes = recorded.lifecycle_outcomes
@@ -514,16 +520,12 @@ class _OwnerResolvingOperations(_RecordingHandleOperations):
         self.refuse = recorded.refuse
         self._owner = owner
 
-    def resolve_frozen_execution_registrar(
-        self, source_run_id: RunId, operation_name: str
-    ) -> IMSetupDriver | None:
-        if (
-            self._owner is None
-            or source_run_id != _RUN_ID
-            or operation_name != IMOperation.SETUP_CANCEL.value
-        ):
-            return None
-        return self._owner
+    def acquired_execution_registrars(
+        self, operation_name: str
+    ) -> tuple[IMSetupDriver, ...]:
+        if self._owner is None or operation_name != IMOperation.SETUP_CANCEL.value:
+            return ()
+        return (self._owner,)
 
 
 def _other_driver(

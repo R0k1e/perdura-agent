@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from helpers.code_call_operations import CodeCallContext, open_code_call_context
@@ -10,6 +11,7 @@ from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.json import JsonObject
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 
 @pytest.fixture
@@ -40,9 +42,23 @@ async def _call(context: CodeCallContext, arguments: JsonObject):
     return context.executor(call)
 
 
+def _ctx(executor) -> SimpleNamespace:
+    return SimpleNamespace(
+        context_id=executor.context_id,
+        run_id=None,
+        operation_id=executor.operation_id,
+        step_id=None,
+        instance_id=LOCAL_INSTANCE_ID,
+    )
+
+
 async def _read(context: CodeCallContext, arguments: JsonObject):
     executor = await _call(context, arguments)
-    return await executor.run(RunOperation.CANONICAL_CODE, arguments)
+    ctx = _ctx(executor)
+    prepared = await executor.prepare_operation(
+        RunOperation.CANONICAL_CODE, arguments, ctx
+    )
+    return await prepared.invoke(ctx)
 
 
 @pytest.mark.anyio
@@ -94,7 +110,9 @@ async def test_source_read_rejects_arguments_different_from_its_recorded_call(co
     claim = await _recorded(context, "source")
     executor = await _call(context, {"step_id": str(claim.claim_id)})
     with pytest.raises(ContextAccessDenied):
-        await executor.run(RunOperation.CANONICAL_CODE, {"step_id": "another-step"})
+        await executor.prepare_operation(
+            RunOperation.CANONICAL_CODE, {"step_id": "another-step"}, _ctx(executor)
+        )
 
 
 @pytest.mark.anyio

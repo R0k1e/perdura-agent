@@ -355,12 +355,6 @@ class _RunOperations:
         del platform, name, chat_id
         return self.session_binding
 
-    # The IM session each of this Task's session Channels was attached for.
-    channel_sessions: dict[str, str] = field(default_factory=dict)
-
-    def im_session_of_channel(self, channel_id: str) -> str | None:
-        return self.channel_sessions.get(channel_id)
-
     def setup_conversations(
         self, account: MessagingAccountPermissionObject
     ) -> tuple[IMDiscoveredSession, ...]:

@@ -51,6 +51,22 @@ from perdura.primitive.identities import (
 from pydantic import TypeAdapter
 
 
+async def _read_operation_result(
+    executor: RunOwnedOperationExecutor, arguments: JsonObject
+):
+    ctx = SimpleNamespace(
+        context_id=executor.context_id,
+        run_id=None,
+        operation_id=executor.operation_id,
+        step_id=None,
+        instance_id=LOCAL_INSTANCE_ID,
+    )
+    prepared = await executor.prepare_operation(
+        OperationOperation.RESULT_READ, arguments, ctx
+    )
+    return await prepared.invoke(ctx)
+
+
 @pytest.fixture
 async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
     opened = await open_code_call_context(tmp_path)
@@ -150,10 +166,7 @@ async def test_operation_read_catches_completion_between_first_read_and_subscrip
         await context.held.returns(target, {"answer": 42})
 
     advances.on_subscribe = settles
-    result = await executor.operation(
-        OperationOperation.RESULT_READ,
-        arguments,
-    )
+    result = await _read_operation_result(executor, arguments)
     assert result == {
         "kind": "succeeded",
         "result": {"value": {"answer": 42}, "committed_message_ids": []},
@@ -223,8 +236,8 @@ async def test_result_read_rejects_arguments_different_from_its_recording(
     executor, *_ = await fixture(context)
     advances = _Advances(context)
     with pytest.raises(ContextAccessDenied):
-        await executor.operation(
-            OperationOperation.RESULT_READ,
+        await _read_operation_result(
+            executor,
             {"operation_id": "foreign", "settle_seconds": None},
         )
     assert advances.subscribed is False
@@ -239,8 +252,8 @@ async def test_result_wait_closes_its_subscription_when_cancelled(
     advances.block_receive = True
     async with anyio.create_task_group() as group:
         group.start_soon(
-            executor.operation,
-            OperationOperation.RESULT_READ,
+            _read_operation_result,
+            executor,
             {"operation_id": "target", "settle_seconds": None},
         )
         await advances.receiving.wait()
@@ -331,7 +344,7 @@ async def test_operation_result_read_projects_the_owned_durable_result(
     )
     await producer.complete_handle_operation(_completion(identity, {"answer": 42}))
     advances = _Advances(context)
-    result = await executor.operation(OperationOperation.RESULT_READ, arguments)
+    result = await _read_operation_result(executor, arguments)
     assert result == {
         "kind": "succeeded",
         "result": {"value": {"answer": 42}, "committed_message_ids": []},
@@ -347,7 +360,7 @@ async def test_a_running_operation_outlasting_the_window_reports_pending(
     executor, *_ = await fixture(context, read_arguments=arguments)
     advances = _Advances(context)
     advances.block_receive = True
-    result = await executor.operation(OperationOperation.RESULT_READ, arguments)
+    result = await _read_operation_result(executor, arguments)
     assert result is None
     assert advances.subscribed and advances.closed
 
@@ -359,7 +372,7 @@ async def test_a_running_operation_without_a_window_never_subscribes(
     arguments = {"operation_id": "target"}
     executor, *_ = await fixture(context, read_arguments=arguments)
     advances = _Advances(context)
-    result = await executor.operation(OperationOperation.RESULT_READ, arguments)
+    result = await _read_operation_result(executor, arguments)
     assert result is None
     assert advances.subscribed is False
     assert advances.closed is False

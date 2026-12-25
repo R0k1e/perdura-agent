@@ -282,20 +282,6 @@ class PluginKernelOpRuntimeOwner(Protocol):
 
 
 @runtime_checkable
-class FrozenExecutionRegistrarSource(Protocol):
-    """The registrar a source Run's frozen contribution chain already acquired.
-
-    ``None`` means that chain does not identify an acquired owner. A caller
-    with a still-pending effect reports that the owner is unavailable and
-    leaves the effect pending.
-    """
-
-    def resolve_frozen_execution_registrar(
-        self, source_run_id: RunId, operation_name: str
-    ) -> PluginKernelOpRegistrar | None: ...
-
-
-@runtime_checkable
 class ContextExecutionRegistrarSource(Protocol):
     """Every registrar the calling Context's Plugin views already acquired.
 

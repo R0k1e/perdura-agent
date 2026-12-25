@@ -17,9 +17,7 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
     InteractionOperation,
-    OperationOperation,
     PluginOperation,
-    RunOperation,
     SkillOperation,
     WorkOperation,
 )
@@ -98,16 +96,6 @@ class UnexpectedRunOwnedOperations:
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]:
         return ()
-
-    async def operation(
-        self, operation: OperationOperation, arguments: JsonObject
-    ) -> JsonValue:
-        raise AssertionError(
-            f"unexpected Operation operation: {operation!r} {arguments!r}"
-        )
-
-    async def run(self, operation: RunOperation, arguments: JsonObject) -> JsonValue:
-        raise AssertionError(f"unexpected Run operation: {operation!r} {arguments!r}")
 
     async def work(self, operation: WorkOperation, arguments: JsonObject) -> JsonValue:
         raise AssertionError(f"unexpected Work operation: {operation!r} {arguments!r}")

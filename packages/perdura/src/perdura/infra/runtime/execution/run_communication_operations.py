@@ -668,17 +668,6 @@ class RunCommunicationOperations:
             owner_context_id=self.context.context_id,
         )
 
-    def im_session_of_channel(self, channel_id: str) -> EndpointId | None:
-        """The IM session a Channel of this Context was attached for, if any.
-
-        A session Channel's identity is derived from its Context and session
-        endpoint, so the endpoint is the member whose derived Channel is this one.
-        """
-
-        return self.context.read_at_once(
-            partial(_session_of_channel, channel_id=ChannelId(channel_id))
-        )
-
     def _owned_message_command_id(
         self, *, channel_id: ChannelId, identity: str
     ) -> CommandId:

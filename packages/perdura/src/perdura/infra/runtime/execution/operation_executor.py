@@ -333,7 +333,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     SecretRevision,
 )
 from perdura.primitive.text_redaction import secret_argument_replacements
@@ -715,12 +714,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             arguments,
             await self._secret_parameters(str(source.request.name)),
         )
-
-    async def run(self, operation: RunOperation, arguments: JsonObject) -> JsonValue:
-        async with self.coordinator.hold():
-            await self.validate(operation.value, arguments)
-            prepared = await self._prepare_canonical_code_held(arguments)
-        return await self._read_canonical_code(prepared)
 
     def _context_read_requirement(self) -> PermissionRequirement:
         return PermissionRequirement(
@@ -1207,10 +1200,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self._communication().im_session_binding(
             platform=platform, name=name, chat_id=chat_id
         )
-
-    def im_session_of_channel(self, channel_id: str) -> str | None:
-        self.read_at_once(self._source)
-        return self._communication().im_session_of_channel(channel_id)
 
     def owned_message_delivery(
         self, *, channel_id: str, identity: str
@@ -2342,14 +2331,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ).registry.plugin_config_inheritance_units("tool-web"),
         )
 
-    async def read_web_search_service(
-        self, provider: WebSearchProvider
-    ) -> PreparedWebSearchService:
-        if self.coordinator.held_by_current_task():
-            return await self._read_web_search_service_held(provider)
-        async with self.coordinator.hold():
-            return await self._read_web_search_service_held(provider)
-
     async def _read_web_search_service_held(
         self, provider: WebSearchProvider
     ) -> PreparedWebSearchService:
@@ -2705,16 +2686,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             disclosure=prepared.disclosure,
             target_evidence=prepared.target_evidence,
         )
-
-    async def operation(
-        self, operation: OperationOperation, arguments: JsonObject
-    ) -> JsonValue:
-        async with self.coordinator.hold():
-            state = await self.validate(operation.value, arguments)
-            prepared = await self._prepare_operation_result_held(
-                state, arguments, operation
-            )
-        return await self._read_operation_result(prepared)
 
     async def _prepare_operation_result_held(
         self, state: ContextNow, arguments: JsonObject, operation: OperationOperation
@@ -3600,13 +3571,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             record.public_record()
             for record in self.read_at_once(lambda rows: rows.all(OPERATION))
         )
-
-    def resolve_frozen_execution_registrar(
-        self, source_run_id: RunId, operation_name: str
-    ) -> PluginKernelOpRegistrar | None:
-        """None: every Run a released build started has ended."""
-
-        return None
 
     def acquired_execution_registrars(
         self, operation_name: str
