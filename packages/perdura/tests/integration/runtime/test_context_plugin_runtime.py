@@ -10,10 +10,11 @@ from zipfile import ZipFile, ZipInfo
 
 import anyio
 import pytest
-from helpers.context_execution import bind_responsible
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_cache import plugin_package_root_store_for_tests
-from helpers.native_work import INFERENCE, with_inference
+from helpers.native_work import INFERENCE
 from helpers.plugin_classes import resolve_tool_class
+from helpers.work_rows import queued_inference
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.plugin.hooks import HookPhase, ToolPreUseHookInput
 from perdura.abi.plugin.manifest import PluginManifest
@@ -53,14 +54,19 @@ from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
+from perdura.kernel.context.configuration_rows import keep_configuration
+from perdura.kernel.context.current_state_records import ContextPluginDisabled
 from perdura.kernel.context.models import (
     ContextDeclarations,
-    ContextDefinitionPin,
     ContextPluginConfiguration,
     ContextRecord,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    PLUGIN_BINDING,
+    PLUGIN_CONFIGURATION,
+    ContextTransaction,
+)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
@@ -578,44 +584,30 @@ def register(ctx):
         ).registry.context_tool_docs(denied_configuration)
         assert denied_docs == views[0].registry.context_tool_docs(configurations[0])
         original, replacement = records
-        initial = bind_responsible(
-            ContextState(
-                record=original,
-                definition_pins=tuple(
-                    ContextDefinitionPin.from_binding(item)
-                    for item in original.declarations.plugin_bindings
-                ),
+        held = HeldContext(original)
+        admitted = resolve_context(ContextLineage(nodes=(original,)))
+        held.write(
+            lambda tx: tx.put(
+                queued_inference(
+                    str(INFERENCE),
+                    context_id=original.context_id,
+                    configuration_ref=keep_configuration(tx, admitted),
+                )
             )
         )
-        original = initial.record
-        admitted = with_inference(initial)
-        current = admitted.model_copy(
-            update={
-                "record": original.model_copy(
-                    update={"revision": 1, "declarations": replacement.declarations}
-                ),
-                "definition_pins": (
-                    *admitted.definition_pins,
-                    *(
-                        ContextDefinitionPin.from_binding(item)
-                        for item in replacement.declarations.plugin_bindings
-                    ),
-                ),
-            }
-        )
 
-        class Snapshots:
-            async def current(self, context_id: ContextId) -> ContextState:
-                return (await self.snapshot(context_id)).current_view()
+        def declare(tx: ContextTransaction) -> None:
+            tx.delete(*tx.all(PLUGIN_BINDING), *tx.all(PLUGIN_CONFIGURATION))
+            tx.put(
+                tx.context.model_copy(update={"revision": 1}),
+                *replacement.declarations.plugin_bindings,
+                *replacement.declarations.plugin_configurations,
+            )
 
-            async def snapshot(self, context_id: ContextId) -> ContextState:
-                if context_id != current.record.context_id:
-                    raise LookupError("Unknown Context")
-                return current
-
+        held.write(declare)
         query = ContextCapabilitiesQuery(
             ContextRuntimeQueries(
-                Snapshots(),
+                HeldContexts((held,)),
                 coordinator=ContextAdmissionCoordinator(),
                 defaults=ExecutionSettings(),
                 materializer=runtime,
@@ -631,18 +623,15 @@ def register(ctx):
             live.tools.tool_specs[0].description
             == views[1].registry.iter_tool_specs()[0].description
         )
-        current = current.model_copy(
-            update={
-                "record": current.record.model_copy(
-                    update={
-                        "revision": 2,
-                        "declarations": ContextDeclarations(
-                            disabled_plugins=(PluginName("versioned-tool"),)
-                        ),
-                    }
-                )
-            }
-        )
+
+        def disable(tx: ContextTransaction) -> None:
+            tx.delete(*tx.all(PLUGIN_BINDING), *tx.all(PLUGIN_CONFIGURATION))
+            tx.put(
+                tx.context.model_copy(update={"revision": 2}),
+                ContextPluginDisabled(name=PluginName("versioned-tool")),
+            )
+
+        held.write(disable)
         disabled = await query.read(original.context_id)
         assert disabled.plugins == ()
         assert disabled.tools.tool_specs == ()
@@ -968,24 +957,8 @@ def register(ctx):
             ),
         )
 
-        class Snapshots:
-            async def current(self, context_id: ContextId) -> ContextState:
-                return (await self.snapshot(context_id)).current_view()
-
-            async def snapshot(self, context_id: ContextId) -> ContextState:
-                if context_id == root.context_id:
-                    record = root
-                elif context_id == child.context_id:
-                    record = child
-                else:
-                    raise LookupError("Unknown Context")
-                return ContextState(
-                    record=record,
-                    definition_pins=(ContextDefinitionPin.from_binding(binding),),
-                )
-
         queries = ContextRuntimeQueries(
-            Snapshots(),
+            HeldContexts((HeldContext(root), HeldContext(child))),
             coordinator=ContextAdmissionCoordinator(),
             defaults=ExecutionSettings(),
             materializer=runtime,
