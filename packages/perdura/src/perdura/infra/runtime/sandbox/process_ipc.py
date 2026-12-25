@@ -613,7 +613,9 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                         nullcontext()
                         if abandoned is None
                         else bind_wait_abandonment(abandoned),
-                        nullcontext() if code_end is None else bind_code_end(code_end),
+                        nullcontext()
+                        if code_end is None
+                        else bind_code_end(code_end, str(request.operation_id)),
                     ):
                         reply = await proc._on_syscall(request)
                 except AuthorizationWaitSuspended:

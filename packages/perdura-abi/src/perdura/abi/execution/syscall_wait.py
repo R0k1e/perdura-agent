@@ -49,30 +49,34 @@ def bound_wait_abandonment() -> anyio.Event | None:
     return _abandoned.get()
 
 
-_code_ended: ContextVar[anyio.Event | None] = ContextVar(
+_code_ended: ContextVar[tuple[str, anyio.Event] | None] = ContextVar(
     "perdura_syscall_code_ended", default=None
 )
 
 
 @contextmanager
-def bind_code_end(event: anyio.Event) -> Iterator[None]:
-    """Let one CodeRun's syscall handled in this scope see that its code ended."""
+def bind_code_end(event: anyio.Event, operation_id: str) -> Iterator[None]:
+    """Let the call *operation_id*, handled in this scope, see that its code ended."""
 
-    token = _code_ended.set(event)
+    token = _code_ended.set((operation_id, event))
     try:
         yield
     finally:
         _code_ended.reset(token)
 
 
-def bound_code_end() -> anyio.Event | None:
-    """The event set when the code that made this syscall ended, if bound.
+def bound_code_end(operation_id: str) -> anyio.Event | None:
+    """The event set when the code that made the call *operation_id* ended, if bound.
+
+    A server that a call starts keeps the scope of that call and serves other
+    Operations after it: no code waits for those, so they find nothing here.
 
     Only a wait for a person's approval stops with it. The call itself stays
     open, and the approval continues it later. Any other call finishes.
     """
 
-    return _code_ended.get()
+    bound = _code_ended.get()
+    return None if bound is None or bound[0] != operation_id else bound[1]
 
 
 __all__ = [

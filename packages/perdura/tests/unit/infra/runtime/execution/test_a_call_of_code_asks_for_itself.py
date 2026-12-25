@@ -441,7 +441,7 @@ async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
     if how == "ended":
         end.set()
     executor = replace(executor, access=_AccessWithoutTheCode())
-    with bind_code_end(end), pytest.raises(AuthorizationWaitSuspended):
+    with bind_code_end(end, _CALL), pytest.raises(AuthorizationWaitSuspended):
         await executor.require_permissions((_FOLDER,), reason="Write there")
     authorization = boundary.state.operations.require(_CALL).authorization
     assert authorization is not None
