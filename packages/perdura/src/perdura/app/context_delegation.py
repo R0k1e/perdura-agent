@@ -33,7 +33,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
     EventSourceKind,
@@ -53,6 +52,7 @@ from perdura.app.context_command_admission import (
     ContextCommandAdmission,
 )
 from perdura.app.context_runtime_queries import ContextQuestions, ContextRuntimeQueries
+from perdura.app.message_copies import ROUTED_FILE, copy_files, receive_copy
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.kernel.communication.channel_rows import (
     channel_members,
@@ -62,11 +62,10 @@ from perdura.kernel.communication.channel_rows import (
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
-    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
@@ -104,11 +103,6 @@ from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.received_message import (
-    RECEIVE_CONTEXT_MESSAGE,
-    ContextMessageReceived,
-    ReceiveContextMessage,
-)
 from perdura.kernel.context.routing import (
     CLAIM_MESSAGE_FOR_SUBSCRIPTION,
     ROUTE_INPUT,
@@ -134,7 +128,6 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import StoppedAgent, stopped_agent
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -1193,15 +1186,14 @@ class ContextDelegations:
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    message_id,
                     channel_id=operator_channel_id(personal_id),
-                    sender_endpoint_id=context_endpoint_id(personal_id),
-                    content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                    attachments=attachments,
-                    message_id=message_id,
-                    occurred_at=at,
+                    sender=context_endpoint_id(personal_id),
+                    says=text,
+                    at=at,
                     reply_to=anchor.message_id,
-                    origin=None,
+                    attachments=attachments,
                 ),
             ),
             deadline=self._deadline(),
@@ -1287,10 +1279,6 @@ class ContextDelegations:
             return "The Agent that owns this request no longer shares its channel"
         if received:
             return None
-        positioned = await self._contexts.get_message(personal_id, posted.message_id)
-        if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
-            return "The message to route is not in Personal's log"
-        _, version, source_message = positioned
         command_id = CommandId(
             derive_intent_digest(
                 "context.message_routed",
@@ -1299,77 +1287,45 @@ class ContextDelegations:
                 str(receiver_id),
             )
         )
-        attachments = await self._copy_attachments(
-            posted, personal_id, receiver_id, command_id, posted.occurred_at
-        )
+        request_id = item.delegation.request_message_id
         await self._commands.submit_held(
             receiver_id,
-            Command(
-                command_id=command_id,
-                name=RECEIVE_CONTEXT_MESSAGE,
-                data=ReceiveContextMessage(
-                    payload=ContextMessageReceived(
-                        context_id=receiver_id,
-                        source_context_id=personal_id,
-                        source_message_id=posted.message_id,
-                        source_frame=RunInboxFrame(
-                            message_id=posted.message_id,
-                            schema_version=version,
-                            meta=source_message.meta,
-                            payload=source_message.data.model_dump(mode="json"),
+            receive_copy(
+                command_id,
+                # It answers the receiver's own request, in the receiver's Channel.
+                posted.model_copy(
+                    update={
+                        "channel_id": channel_id,
+                        "reply_to": request_id,
+                        "attachments": await copy_files(
+                            self._resources,
+                            posted,
+                            source_id=personal_id,
+                            target_id=receiver_id,
+                            command_id=command_id,
+                            intent=ROUTED_FILE,
                         ),
-                        channel=channel.definition,
-                        endpoints=(*members, reply.sender),
-                        members=tuple(member.endpoint_id for member in members),
-                        attachments=attachments,
-                        routing=DeliveryRouting(
-                            source_context_id=personal_id,
-                            source_message_id=posted.message_id,
-                            target_context_id=receiver_id,
-                            basis=DeliveryBasis.REPLY_CHAIN,
-                            delegation_id=record.delegation_id,
-                            reply_to=item.delegation.request_message_id,
-                        ),
-                    ),
-                    # The receipt takes the routed message's own id, so the
-                    # receiver's reply to it names a message of its own log.
-                    message_id=posted.message_id,
-                    occurred_at=posted.occurred_at,
-                    source=_SOURCE,
+                    }
                 ),
+                # The receipt takes the routed message's own id, so the
+                # receiver's reply to it names a message of its own log.
+                received_as=posted.message_id,
+                routing=DeliveryRouting(
+                    source_context_id=personal_id,
+                    source_message_id=posted.message_id,
+                    target_context_id=receiver_id,
+                    basis=DeliveryBasis.REPLY_CHAIN,
+                    delegation_id=record.delegation_id,
+                    reply_to=request_id,
+                ),
+                channel=channel.definition,
+                endpoints=(*members, reply.sender),
+                members=tuple(member.endpoint_id for member in members),
+                source=_SOURCE,
             ),
             deadline=self._deadline(),
         )
         return None
-
-    async def _copy_attachments(
-        self,
-        posted: PostedCommunicationMessage,
-        source_id: ContextId,
-        target_id: ContextId,
-        command_id: CommandId,
-        occurred_at: OccurredAt,
-    ) -> tuple[ResourceAttachment, ...]:
-        attachments = []
-        for attachment in posted.attachments:
-            source = self._resources(source_id)
-            stored = await source.resolve_record(attachment.resource_id)
-            resource_id = await self._resources(target_id).register(
-                idempotency_key=IdempotencyKey(
-                    derive_intent_digest(
-                        "context.routed.file",
-                        str(command_id),
-                        str(attachment.resource_id),
-                    )
-                ),
-                data=source.content(stored),
-                media_type=stored.media_type,
-                occurred_at=occurred_at,
-            )
-            attachments.append(
-                ResourceAttachment(resource_id=resource_id, name=attachment.name)
-            )
-        return tuple(attachments)
 
     # -- layer 2: a message-source subscription claims its message --------
 

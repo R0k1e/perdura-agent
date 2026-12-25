@@ -116,6 +116,7 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
     PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
@@ -125,7 +126,6 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
-    TextMessageContent,
     resolve_endpoint_authority,
 )
 from perdura.kernel.context.authorization import is_domain_authorization
@@ -471,21 +471,27 @@ class RunInteractionOperations:
         code_run_id, operation = await self.context.read(self._call)
         command_id = self.context.command_id(discriminator)
         message_id = derive_message_id(command_id, 0)
-        post = PostCommunicationMessage(
+        # The card of a call in flight names it: its next check finds the answer
+        # through that card.
+        in_flight = (
+            isinstance(request, ApprovalRequest)
+            and authorizes_call
+            and request.waits_for_decision
+            and operation.phase is OperationPhase.EXECUTING
+        )
+        post = new_post(
+            message_id,
             channel_id=channel_id,
-            sender_endpoint_id=context_endpoint_id(self.context.context_id),
-            content=InteractionRequestContent(
+            sender=context_endpoint_id(self.context.context_id),
+            says=InteractionRequestContent(
                 kind=MessageContentKind.INTERACTION_REQUEST,
                 context_id=self.context.context_id,
                 run_id=None,
                 request=request,
                 permission_disclosure=disclosure,
+                in_flight_operation_id=operation.operation_id if in_flight else None,
             ),
-            attachments=(),
-            message_id=message_id,
-            occurred_at=self.context.clock(),
-            reply_to=None,
-            origin=None,
+            at=self.context.clock(),
             code_run_id=code_run_id,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
@@ -509,19 +515,7 @@ class RunInteractionOperations:
                     # durable pre-effect evidence. An in-flight caller can still
                     # wait, and recovery runs nothing for that wait.
                     authorization_message_id = derive_message_id(command_id, 1)
-                elif operation.phase is OperationPhase.EXECUTING:
-                    # The card names the call in flight, whose next check finds
-                    # the answer through that card.
-                    post = post.model_copy(
-                        update={
-                            "content": post.content.model_copy(
-                                update={
-                                    "in_flight_operation_id": operation.operation_id
-                                }
-                            )
-                        }
-                    )
-                else:
+                elif not in_flight:
                     raise ContextCommandRefused(
                         "Authorization wait requires a live effect"
                     )
@@ -1013,27 +1007,22 @@ class RunInteractionOperations:
         """What the chats that share this work are told of its card."""
 
         return tuple(
-            PostCommunicationMessage(
-                channel_id=notice.channel_id,
-                sender_endpoint_id=card.sender_endpoint_id,
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text=notice.text
-                ),
-                attachments=(),
-                message_id=derive_message_id(
+            new_post(
+                derive_message_id(
                     self.context.command_id(
-                        f"approval.waits:{card.message_id}:{notice.channel_id}"
+                        f"approval.waits:{card.message.message_id}:{notice.channel_id}"
                     ),
                     0,
                 ),
-                occurred_at=self.context.clock(),
-                reply_to=None,
-                origin=None,
-                code_run_id=card.code_run_id,
+                channel_id=notice.channel_id,
+                sender=card.message.sender_endpoint_id,
+                says=notice.text,
+                at=self.context.clock(),
+                code_run_id=card.message.code_run_id,
                 delivery_targets=(notice.target,),
             )
             for notice in await self.requester_targets.notices(
-                now, chats, card.message_id
+                now, chats, card.message.message_id
             )
         )
 
@@ -1217,8 +1206,8 @@ def _reached(
     named = {target.endpoint_id for target in post.delivery_targets}
     return tuple(
         member.endpoint_id
-        for member in channel_members(rows, post.channel_id)
-        if member.endpoint_id != post.sender_endpoint_id
+        for member in channel_members(rows, post.message.channel_id)
+        if member.endpoint_id != post.message.sender_endpoint_id
         and isinstance(descriptor := member.descriptor, ImEndpointDescriptor)
         and descriptor.platform != DASHBOARD_PLATFORM
         and (

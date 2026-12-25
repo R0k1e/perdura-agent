@@ -42,7 +42,7 @@ from perdura.kernel.communication.context_opening import parent_context_channel_
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
@@ -499,19 +499,18 @@ class ContextAgentMessages:
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    message_id,
                     channel_id=channel_id,
-                    sender_endpoint_id=sender,
-                    content=content,
-                    attachments=tuple(attachments),
-                    message_id=message_id,
-                    occurred_at=occurred_at,
+                    sender=sender,
+                    says=content,
+                    at=occurred_at,
                     reply_to=reply_to,
+                    attachments=tuple(attachments),
+                    alert=alert,
+                    request_flags=flags,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
-                    origin=None,
-                    request_flags=flags,
-                    alert=alert,
                 ),
             ),
         )

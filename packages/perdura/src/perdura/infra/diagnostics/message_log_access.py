@@ -15,6 +15,7 @@ from perdura.infra.persistence.message_log.codec import (
     stored_row,
 )
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
+from perdura.infra.persistence.message_log.recorded_posts import with_recorded_post
 from perdura.infra.persistence.message_log.schema import (
     HIGH_WATER_QUERY,
     readonly_uri,
@@ -109,10 +110,13 @@ class SqliteDiagnosticsMessageLogReader:
             for row in connection.execute(
                 "SELECT * FROM message_log WHERE seq <= ? ORDER BY seq", (position,)
             ):
-                yield decode_history_record(
-                    stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
-                    scope=MessageScope.CONTEXT,
-                    owner_id=actual_owner,
+                yield with_recorded_post(
+                    rows,
+                    decode_history_record(
+                        stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
+                        scope=MessageScope.CONTEXT,
+                        owner_id=actual_owner,
+                    ),
                 )
 
 
@@ -134,7 +138,7 @@ def iter_context_roots(store_root: Path) -> Iterator[Path]:
 def run_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, ...]:
     found: set[str] = set()
     for record in records:
-        _collect_ids(record.data, "run_id", found)
+        _collect_ids(_said_by(record), "run_id", found)
     return tuple(sorted(found))
 
 
@@ -143,17 +147,24 @@ def inference_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, .
 
     found: set[str] = set()
     for record in records:
-        _collect_ids(record.data, "inference_id", found)
+        said = _said_by(record)
+        _collect_ids(said, "inference_id", found)
         # An admission and submitted code name their Inference by its origin.
         for origin in ("origin", "inference_origin"):
-            _collect_origins(record.data, origin, found)
+            _collect_origins(said, origin, found)
     return tuple(sorted(found))
 
 
 def code_run_ids(record: DiagnosticsMessageRecord) -> frozenset[str]:
     found: set[str] = set()
-    _collect_ids(record.data, "code_run_id", found)
+    _collect_ids(_said_by(record), "code_run_id", found)
     return frozenset(found)
+
+
+def _said_by(record: DiagnosticsMessageRecord) -> JsonValue:
+    """The record's own fields and those of the Message it names."""
+
+    return [record.data, None if record.posted is None else record.posted.message]
 
 
 def _collect_origins(value: JsonValue, key: str, found: set[str]) -> None:

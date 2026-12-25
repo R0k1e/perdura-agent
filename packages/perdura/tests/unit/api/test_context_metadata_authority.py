@@ -64,7 +64,7 @@ from perdura.contracts.public.context_metadata import (
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -591,21 +591,17 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
             Command(
                 command_id=CommandId(f"post:{kind}"),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    request_id,
                     channel_id=channel_id,
-                    sender_endpoint_id=context_endpoint_id(context_id),
-                    content=InteractionRequestContent(
+                    sender=context_endpoint_id(context_id),
+                    says=InteractionRequestContent(
                         kind=MessageContentKind.INTERACTION_REQUEST,
                         context_id=context_id,
                         run_id=None,
                         request=card,
                     ),
-                    attachments=(),
-                    message_id=request_id,
-                    occurred_at=OccurredAt(6),
-                    reply_to=None,
-                    # A CodeRun's request states its CodeRun, not a Step origin.
-                    origin=None,
+                    at=OccurredAt(6),
                     code_run_id=str(claim.code_run_id),
                 ),
             ),

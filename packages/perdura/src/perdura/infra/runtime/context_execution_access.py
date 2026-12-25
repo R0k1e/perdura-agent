@@ -561,7 +561,7 @@ def _asks_for_a_decision(command: Command) -> bool:
     data = command.data
     if not isinstance(data, AdmitPermissionApproval):
         return True
-    content = data.post.content
+    content = data.post.message.content
     return not (
         isinstance(content, InteractionRequestContent)
         and isinstance(content.request, ApprovalRequest)

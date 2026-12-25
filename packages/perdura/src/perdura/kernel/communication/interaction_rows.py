@@ -55,7 +55,11 @@ from perdura.kernel.communication.interaction_commands import (
     AdmitPermissionApproval,
     ResolveInteraction,
 )
-from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.message_commands import (
+    PostCommunicationMessage,
+    new_post,
+    post_content,
+)
 from perdura.kernel.communication.message_rows import (
     require_post_source,
     response_to,
@@ -124,7 +128,7 @@ def admit_permission_approval(
 
     for post in (data.post, *data.notices):
         require_post_source(tx, post)
-    context, content = tx.context, data.post.content
+    context, content = tx.context, data.post.message.content
     if (
         data.context_id != context.context_id
         or not isinstance(content, InteractionRequestContent)
@@ -173,12 +177,10 @@ def admit_permission_approval(
                 )
             }
         )
-        _post_card(
-            tx,
-            data.post.model_copy(
-                update={"content": content.model_copy(update={"request": narrowed})}
-            ),
+        card = data.post.message.model_copy(
+            update={"content": content.model_copy(update={"request": narrowed})}
         )
+        _post_card(tx, data.post.model_copy(update={"message": card}))
         for notice in data.notices:
             _post_notice(tx, data.post, notice)
     _note_wait(
@@ -188,7 +190,7 @@ def admit_permission_approval(
         request,
         tuple(
             dict.fromkeys(
-                data.post.message_id if held is None else held
+                data.post.message.message_id if held is None else held
                 for held in selected.values()
             )
         ),
@@ -232,7 +234,7 @@ def _require_code_call(
     if (
         claim is None
         or tx.get(CODE_RUN, str(claim.code_run_id)) is None
-        or str(claim.code_run_id) != data.post.code_run_id
+        or str(claim.code_run_id) != data.post.message.code_run_id
     ):
         raise ContextCommandRefused(
             "An approval without a Run requires the live call of running code"
@@ -253,20 +255,20 @@ def _post_card(tx: ContextTransaction, post: PostCommunicationMessage) -> None:
     """
 
     reader = _dashboard_reader(tx)
-    if not is_member(tx, post.channel_id, reader):
+    if not is_member(tx, post.message.channel_id, reader):
         add_member(
             tx,
             AddChannelMember(
-                channel_id=post.channel_id,
+                channel_id=post.message.channel_id,
                 endpoint_id=reader,
                 message_id=derive_message_id(
                     derive_downstream_command_id(
-                        post.message_id,
+                        post.message.message_id,
                         CommandName("authorization.admit_dashboard_reader"),
                     ),
                     0,
                 ),
-                occurred_at=post.occurred_at,
+                occurred_at=post.message.occurred_at,
             ),
         )
     write_post(tx, post)
@@ -280,9 +282,9 @@ def _post_notice(
     """Tell a Channel that shares the work of a card that the card waits."""
 
     if (
-        notice.content.kind is not MessageContentKind.TEXT
-        or notice.sender_endpoint_id != card.sender_endpoint_id
-        or notice.channel_id == card.channel_id
+        notice.message.content.kind is not MessageContentKind.TEXT
+        or notice.message.sender_endpoint_id != card.message.sender_endpoint_id
+        or notice.message.channel_id == card.message.channel_id
     ):
         raise ContextCommandRefused(
             "The notice of a card is its author's text to another Channel"
@@ -348,12 +350,12 @@ def _note_wait(
             tx,
             RecordOperation(
                 operation_id=data.operation_id,
-                occurred_at=data.post.occurred_at,
+                occurred_at=data.post.message.occurred_at,
                 authorization=RecordSyscallAuthorization(
                     operation_id=data.operation_id,
                     authorization=authorization,
                     message_id=data.authorization_message_id,
-                    occurred_at=data.post.occurred_at,
+                    occurred_at=data.post.message.occurred_at,
                 ),
             ),
         )
@@ -370,19 +372,17 @@ def resolve_interaction(tx: ContextTransaction, data: ResolveInteraction) -> Non
     rules = _allowed_rules(tx, context, data, content)
     write_post(
         tx,
-        PostCommunicationMessage(
+        new_post(
+            data.response_message_id,
             channel_id=data.channel_id,
-            sender_endpoint_id=data.sender_endpoint_id,
-            content=InteractionResponseContent(
+            sender=data.sender_endpoint_id,
+            says=InteractionResponseContent(
                 kind=MessageContentKind.INTERACTION_RESPONSE,
                 response=data.response,
                 answered_by_policy=data.answered_by_policy,
             ),
-            attachments=(),
-            message_id=data.response_message_id,
-            occurred_at=data.occurred_at,
+            at=data.occurred_at,
             reply_to=data.request_message_id,
-            origin=None,
         ),
     )
     for index, changed in enumerate(secrets):
@@ -733,9 +733,17 @@ def require_answer_is_current(rows: RowReader, data: ResolveInteraction) -> None
         _edited_rules(rows.all(PERMISSION_RULE), context, request, response)
 
 
+def _approval_content(data: AdmitPermissionApproval) -> object:
+    content = data.model_dump(mode="json", exclude={"post", "notices"})
+    content["post"] = post_content(data.post)
+    if data.notices:
+        content["notices"] = [post_content(notice) for notice in data.notices]
+    return content
+
+
 INTERACTION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     ADMIT_PERMISSION_APPROVAL: row_command(
-        AdmitPermissionApproval, admit_permission_approval
+        AdmitPermissionApproval, admit_permission_approval, _approval_content
     ),
     RESOLVE_INTERACTION: row_command(ResolveInteraction, resolve_interaction),
 }

@@ -108,8 +108,7 @@ from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.said_rows import (
     inference_reply_input,
-    require_said_input,
-    said_input,
+    what_input_says,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
@@ -692,7 +691,10 @@ def _delegation_view(settled: DelegationSettled) -> dict[str, object]:
 def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
-    said = require_said_input(rows, message_id)
+    entry = find_input(rows, message_id)
+    if entry is None:
+        raise ValueError(f"Inbox input does not exist; message_id={message_id!r}")
+    said = what_input_says(rows, entry)
     body = said.body
     if said.name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(body)
@@ -804,7 +806,7 @@ def _claimed_beside(
                 }
             )
             continue
-        entry = said_input(rows, input_id)
+        entry = find_input(rows, input_id)
         if entry is None:
             continue
         if entry.name == CODE_RUN_SETTLED:

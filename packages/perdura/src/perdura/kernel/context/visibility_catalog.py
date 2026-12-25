@@ -20,9 +20,6 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibilityContext,
     WakeAlways,
 )
-from perdura.kernel.communication.message_posted_visibility import (
-    MESSAGE_POSTED_VISIBILITY,
-)
 from perdura.kernel.context.change import CONTEXT_CHANGED, CONTEXT_CHANGED_VISIBILITY
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -78,6 +75,9 @@ from perdura.kernel.run.special_requests import (
     RUN_MAINTENANCE_REQUESTED,
 )
 
+# The Message's row says whom it addresses and who sent it: the Command that posts
+# it decides whether it is an input, and `inbox.wake_rows` whether that wakes.
+MESSAGE_POSTED_VISIBILITY = MessageVisibility(inbox=True, wake=WakeAlways())
 HANDLE_READY_VISIBILITY = MessageVisibility(inbox=False, wake=WakeAlways())
 
 

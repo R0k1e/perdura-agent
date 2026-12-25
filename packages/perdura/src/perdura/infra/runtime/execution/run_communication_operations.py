@@ -94,7 +94,7 @@ from perdura.kernel.communication.endpoint_commands import (
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -106,7 +106,6 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     EmailEndpointDescriptor,
     ImEndpointDescriptor,
-    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
@@ -575,23 +574,19 @@ class RunCommunicationOperations:
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    message_id,
                     channel_id=channel_id,
-                    sender_endpoint_id=sender_endpoint_id,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT,
-                        text=text,
-                    ),
-                    attachments=attachments,
-                    message_id=message_id,
-                    occurred_at=self.context.clock(),
+                    sender=sender_endpoint_id,
+                    says=text,
+                    at=self.context.clock(),
                     reply_to=reply_to,
-                    origin=None,
+                    attachments=attachments,
+                    alert=alert,
                     code_run_id=await self.context.read(self._calling_code),
                     delivery_targets=delivery_targets,
-                    expected_members=expected_members,
-                    alert=alert,
                     greets_for=greets_for,
+                    expected_members=expected_members,
                 ),
             ),
         )
@@ -1003,18 +998,13 @@ class RunCommunicationOperations:
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    message_id,
                     channel_id=channel.definition.channel_id,
-                    sender_endpoint_id=self.sender_endpoint_id,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT,
-                        text=intent.text or intent.html,
-                    ),
+                    sender=self.sender_endpoint_id,
+                    says=intent.text or intent.html,
+                    at=self.context.clock(),
                     attachments=intent.attachments,
-                    message_id=message_id,
-                    occurred_at=self.context.clock(),
-                    reply_to=None,
-                    origin=None,
                     code_run_id=await self.context.read(self._calling_code),
                     delivery_targets=(
                         DirectDeliveryTarget(

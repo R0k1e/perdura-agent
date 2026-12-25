@@ -26,7 +26,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
@@ -34,7 +33,6 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -50,6 +48,7 @@ from perdura.app.context_delegation import (
     ContextDelegations,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.message_copies import RECEIVED_FILE, copy_files, receive_copy
 from perdura.app.reclaimed_workspace_reopening import (
     ReclaimedWorkspaceSender,
     deliver_to_workspace,
@@ -61,17 +60,16 @@ from perdura.kernel.communication.context_opening import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
-    MessageContentKind,
     PostedCommunicationMessage,
-    TextMessageContent,
 )
 from perdura.kernel.communication.shared_channels import (
     SharedChannel,
     answered_request,
     delegated_reply_command_id,
+    is_a_copy,
     owed_messages,
     shared_channels,
     shown_under,
@@ -93,11 +91,6 @@ from perdura.kernel.context.flag_rows import code_call_flags, posted_flags
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.received_message import (
-    RECEIVE_CONTEXT_MESSAGE,
-    ContextMessageReceived,
-    ReceiveContextMessage,
-)
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -114,7 +107,6 @@ from perdura.kernel.context.work.records import (
     WorkItemRecord,
 )
 from perdura.kernel.inbox.claims import calling_code, find_input
-from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
     NextInference,
@@ -475,19 +467,15 @@ class ContextConversationDispatcher:
                 Command(
                     command_id=command_id,
                     name=POST_MESSAGE,
-                    data=PostCommunicationMessage(
+                    data=new_post(
+                        message_id,
                         channel_id=channel_id,
-                        sender_endpoint_id=sender,
-                        content=TextMessageContent(
-                            kind=MessageContentKind.TEXT, text=request.message
-                        ),
+                        sender=sender,
+                        says=request.message,
+                        at=occurred_at,
                         attachments=()
                         if attach is None
                         else await attach(command_id, occurred_at),
-                        message_id=message_id,
-                        occurred_at=occurred_at,
-                        reply_to=None,
-                        origin=None,
                         request_flags=flags_for_a_child(
                             call.flags, instance=instance_flags(policy)
                         )
@@ -629,51 +617,26 @@ class ContextConversationDispatcher:
             Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    derive_message_id(command_id, 0),
                     channel_id=operator_channel_id(parent_id),
-                    sender_endpoint_id=context_endpoint_id(parent_id),
-                    content=posted.content,
-                    attachments=await self._copy_message_attachments(
-                        posted, receiver_id, parent_id, command_id, posted.occurred_at
-                    ),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=posted.occurred_at,
+                    sender=context_endpoint_id(parent_id),
+                    says=posted.content,
+                    at=posted.occurred_at,
                     reply_to=reply_to,
-                    origin=None,
+                    attachments=await copy_files(
+                        self._resources,
+                        posted,
+                        source_id=receiver_id,
+                        target_id=parent_id,
+                        command_id=command_id,
+                        intent=RECEIVED_FILE,
+                    ),
                 ),
             ),
             deadline=self._deadline(),
         )
         return True
-
-    async def _copy_message_attachments(
-        self,
-        posted: PostedCommunicationMessage,
-        source_id: ContextId,
-        target_id: ContextId,
-        command_id: CommandId,
-        occurred_at: OccurredAt,
-    ) -> tuple[ResourceAttachment, ...]:
-        attachments = []
-        for attachment in posted.attachments:
-            source = self._resources(source_id)
-            record = await source.resolve_record(attachment.resource_id)
-            resource_id = await self._resources(target_id).register(
-                idempotency_key=IdempotencyKey(
-                    derive_intent_digest(
-                        "context.received.file",
-                        str(command_id),
-                        str(attachment.resource_id),
-                    )
-                ),
-                data=source.content(record),
-                media_type=record.media_type,
-                occurred_at=occurred_at,
-            )
-            attachments.append(
-                ResourceAttachment(resource_id=resource_id, name=attachment.name)
-            )
-        return tuple(attachments)
 
     async def personal_request_delegations(
         self,
@@ -833,12 +796,12 @@ class ContextConversationDispatcher:
         """Hand one receiver the Messages it is owed, while it is open."""
 
         for posted in owed:
-            positioned = await self._contexts.get_message(
-                source_context_id, posted.message_id
-            )
-            if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
+            if await self._contexts.read(
+                source_context_id,
+                lambda rows, sent=posted: is_a_copy(rows, sent.message_id),
+            ):
+                # Its own store hands it to the others.
                 continue
-            _, version, source_message = positioned
             await self._configurations.require_context_access_held(receiver_id)
             if await self._project_delegated_reply(
                 source_context_id, receiver_id, posted
@@ -851,50 +814,37 @@ class ContextConversationDispatcher:
                 str(receiver_id),
             )
             command_id = CommandId(identity)
-            attachments = await self._copy_message_attachments(
-                posted,
-                source_context_id,
-                receiver_id,
-                command_id,
-                source_message.meta.at,
+            flags = await self._contexts.read(
+                source_context_id, lambda rows, sent=posted: posted_flags(rows, sent)
             )
             await self._commands.submit_held(
                 receiver_id,
-                Command(
-                    command_id=command_id,
-                    name=RECEIVE_CONTEXT_MESSAGE,
-                    data=ReceiveContextMessage(
-                        payload=ContextMessageReceived(
-                            context_id=receiver_id,
-                            source_context_id=source_context_id,
-                            source_message_id=posted.message_id,
-                            source_frame=RunInboxFrame(
-                                message_id=posted.message_id,
-                                schema_version=version,
-                                meta=source_message.meta,
-                                payload=source_message.data.model_dump(mode="json"),
+                receive_copy(
+                    command_id,
+                    posted.model_copy(
+                        update={
+                            "attachments": await copy_files(
+                                self._resources,
+                                posted,
+                                source_id=source_context_id,
+                                target_id=receiver_id,
+                                command_id=command_id,
+                                intent=RECEIVED_FILE,
                             ),
-                            channel=shared.channel.definition,
-                            endpoints=shared.members,
-                            members=tuple(
-                                member.endpoint_id for member in shared.members
-                            ),
-                            attachments=attachments,
-                            request_flags=await self._contexts.read(
-                                source_context_id,
-                                lambda rows, sent=posted: posted_flags(rows, sent),
-                            ),
-                            routing=DeliveryRouting(
-                                source_context_id=source_context_id,
-                                source_message_id=posted.message_id,
-                                target_context_id=receiver_id,
-                                basis=DeliveryBasis.CHANNEL,
-                            ),
-                        ),
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=source_message.meta.at,
-                        source=_source("context-conversation"),
+                            "request_flags": flags or posted.request_flags,
+                        }
                     ),
+                    received_as=derive_message_id(command_id, 0),
+                    routing=DeliveryRouting(
+                        source_context_id=source_context_id,
+                        source_message_id=posted.message_id,
+                        target_context_id=receiver_id,
+                        basis=DeliveryBasis.CHANNEL,
+                    ),
+                    channel=shared.channel.definition,
+                    endpoints=shared.members,
+                    members=tuple(member.endpoint_id for member in shared.members),
+                    source=_source("context-conversation"),
                 ),
                 deadline=self._deadline(),
             )

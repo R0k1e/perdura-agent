@@ -228,7 +228,9 @@ def _awaits_first_message(
             )
         if operation.outcome is not None:
             return False
-        descriptor = endpoint_row(rows, data.sender_endpoint_id).endpoint.descriptor
+        descriptor = endpoint_row(
+            rows, data.message.sender_endpoint_id
+        ).endpoint.descriptor
         greeting = next(iter(sends_of(rows, identity.delivery.message_id)), None)
         target = None if greeting is None else greeting.delivery.provider_target
         if (
@@ -239,9 +241,11 @@ def _awaits_first_message(
             or not isinstance(target, ImDeliveryTarget)
             or not isinstance(target.binding, PreparedAccountDeliveryBinding)
             or descriptor.setup_account != target.binding.account
-            or not is_member(rows, data.channel_id, data.sender_endpoint_id)
+            or not is_member(
+                rows, data.message.channel_id, data.message.sender_endpoint_id
+            )
             or not (
-                identity.delivery.channel_id == str(data.channel_id)
+                identity.delivery.channel_id == str(data.message.channel_id)
                 or (
                     identity.delivery.setup_person
                     and identity.delivery.setup_person == descriptor.setup_person

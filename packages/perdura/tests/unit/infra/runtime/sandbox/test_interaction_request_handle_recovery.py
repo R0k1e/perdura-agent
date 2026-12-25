@@ -26,7 +26,7 @@ from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -115,11 +115,11 @@ async def _asked(path: Path, cancel_label: str | None = None) -> LivedContext:
     context_id = context.store.context_id
     await context.happens(
         POST_MESSAGE,
-        PostCommunicationMessage(
-            message_id=_REQUEST_ID,
+        new_post(
+            _REQUEST_ID,
             channel_id=operator_channel_id(context_id),
-            sender_endpoint_id=context_endpoint_id(context_id),
-            content=InteractionRequestContent(
+            sender=context_endpoint_id(context_id),
+            says=InteractionRequestContent(
                 kind=MessageContentKind.INTERACTION_REQUEST,
                 context_id=context_id,
                 run_id=None,
@@ -130,10 +130,7 @@ async def _asked(path: Path, cancel_label: str | None = None) -> LivedContext:
                     cancel_label=cancel_label,
                 ),
             ),
-            attachments=(),
-            reply_to=None,
-            occurred_at=OccurredAt(1.0),
-            origin=None,
+            at=OccurredAt(1.0),
         ),
     )
     return context

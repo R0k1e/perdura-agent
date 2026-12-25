@@ -46,12 +46,8 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
-from perdura.kernel.communication.models import (
-    MessageContentKind,
-    PostedCommunicationMessage,
-    TextMessageContent,
-)
 from perdura.kernel.context.change import (
     WorkChangeCause,
     WorkChangeLine,
@@ -320,7 +316,13 @@ def _receive(
         )
         for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
     )
-    content = TextMessageContent(kind=MessageContentKind.TEXT, text=hand_off.goal)
+    request = new_post(
+        hand_off.request_message_id,
+        channel_id=channel_id,
+        sender=sender,
+        says=hand_off.goal,
+        at=at,
+    ).message
     posted = Message(
         meta=MessageMeta(
             id=hand_off.request_message_id,
@@ -331,13 +333,7 @@ def _receive(
             at=at,
             caused_by=hand_off.created_message_id,
         ),
-        data=MessagePosted(
-            channel_id=channel_id,
-            sender_endpoint_id=sender,
-            content=content,
-            attachments=(),
-            origin=None,
-        ),
+        data=MessagePosted(channel_id=channel_id),
     )
     batch = (*facts, *context_changed_messages(facts, lines), posted)
     command = Command(
@@ -388,16 +384,7 @@ def _receive(
         connection,
         RetiredPartition.COMMUNICATION_MESSAGE,
         hand_off.request_message_id,
-        PostedCommunicationMessage(
-            message_id=hand_off.request_message_id,
-            channel_id=channel_id,
-            sender_endpoint_id=sender,
-            content=content,
-            attachments=(),
-            reply_to=None,
-            occurred_at=at,
-            origin=None,
-        ),
+        request,
         LogPosition(end),
     )
     consumer = _goal_inference(connection, metadata)

@@ -213,7 +213,7 @@ async def test_im_ingress_posts_only_through_the_unique_existing_membership(
     context_id, command = runtime.submitted[0]
     assert context_id == _CONTEXT
     assert command.name == POST_MESSAGE
-    posted = PostCommunicationMessage.model_validate(command.data)
+    posted = PostCommunicationMessage.model_validate(command.data).message
     assert posted.channel_id == _CHANNEL
     assert posted.sender_endpoint_id == im_session_endpoint_id(
         "telegram", "main", "chat-1"
@@ -419,7 +419,9 @@ async def test_a_reply_in_a_chat_names_the_message_the_agent_sent(
         always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
-    posted = PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
+    posted = PostCommunicationMessage.model_validate(
+        runtime.submitted[0][1].data
+    ).message
     assert posted.reply_to == parent
     await runtime.aclose()
 
@@ -447,7 +449,9 @@ async def test_normalized_ingress_registers_media_before_message_commit(
         always_allow=None,
     ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
 
-    posted = PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
+    posted = PostCommunicationMessage.model_validate(
+        runtime.submitted[0][1].data
+    ).message
     (attached,) = posted.attachments
     held = await runtime.contexts[_CONTEXT].store.read(
         lambda rows: registered_resource(rows, attached.resource_id)
@@ -586,7 +590,9 @@ async def _context_asking_a_choice(
 
 def _committed_choice_answer(runtime: StoredIngress) -> ChooseOneResponse:
     assert len(runtime.submitted) == 1
-    posted = PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
+    posted = PostCommunicationMessage.model_validate(
+        runtime.submitted[0][1].data
+    ).message
     assert posted.reply_to == _CHOICE_REQUEST_ID
     assert isinstance(posted.content, InteractionResponseContent)
     response = posted.content.response

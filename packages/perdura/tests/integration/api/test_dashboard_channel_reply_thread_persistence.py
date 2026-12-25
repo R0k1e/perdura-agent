@@ -122,6 +122,18 @@ async def test_context_channel_reply_thread_and_summary_survive_host_restart(
                     item for item in messages if item["message_id"] == reply_message_id
                 )
                 assert root["meta"]["reply_summary"]["reply_count"] == 1
+                history = await raw.get(
+                    f"/ui-api/v1/contexts/{context_id}/history/messages",
+                    params={"limit": 200},
+                )
+                assert history.status_code == 200, history.text
+                said = {
+                    record["message_id"]: record["posted"]["message"]["content"]["text"]
+                    for record in history.json()["records"]
+                    if "posted" in record
+                }
+                assert said[root_message_id] == _ROOT_MESSAGE_TEXT
+                assert said[reply_message_id] == _REPLY_MESSAGE_TEXT
                 assert root["meta"]["sender_identity"]["is_operator"] is True
                 assert reply["meta"]["reply_parent"]["message_id"] == root_message_id
                 assert (

@@ -10,7 +10,6 @@ from helpers.conversation_rows import post
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.sandbox_policy import RequestFlags, SandboxMode
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import ChannelSendIntent
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -24,16 +23,13 @@ from perdura.kernel.communication.context_opening import (
 )
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
-    ContextMessageReceived,
     ReceiveContextMessage,
 )
 from perdura.kernel.context.rows import INPUT, MESSAGE
-from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.primitive.identities import (
@@ -135,25 +131,23 @@ async def _receives_a_reply(parent: LivedContext, child: LivedContext) -> None:
             channel_id=SHARED,
         ),
     )
-    posted = await child.message(MessageId("Done"))
-    channel, endpoints = await child.read(
-        lambda rows: (channel_row(rows, SHARED), channel_members(rows, SHARED))
+    message, channel, endpoints = await child.read(
+        lambda rows: (
+            rows.get(MESSAGE, "Done"),
+            channel_row(rows, SHARED),
+            channel_members(rows, SHARED),
+        )
     )
+    assert message is not None
     await parent.happens(
         RECEIVE_CONTEXT_MESSAGE,
         ReceiveContextMessage(
-            payload=ContextMessageReceived(
-                context_id=CONTEXT,
-                source_context_id=CHILD,
-                source_message_id=posted.meta.id,
-                source_frame=inbox_frame(
-                    posted, context_message_version(MESSAGE_POSTED)
-                ),
-                channel=channel.definition,
-                endpoints=endpoints,
-                members=tuple(item.endpoint_id for item in endpoints),
-                attachments=(),
-            ),
+            context_id=CONTEXT,
+            source_context_id=CHILD,
+            message=message,
+            channel=channel.definition,
+            endpoints=endpoints,
+            members=tuple(item.endpoint_id for item in endpoints),
             message_id=MessageId("received"),
             occurred_at=OccurredAt(parent.time),
             source=SOURCE,

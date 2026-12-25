@@ -10,9 +10,8 @@ the row the delegation id names, so a retry or a restart repeats nothing.
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
-from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.message_rows import write_post
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.change import (
     WorkChangeCause,
     WorkChangeLine,
@@ -170,16 +169,14 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
         tx.append(changed)
     write_post(
         tx,
-        PostCommunicationMessage(
+        new_post(
+            data.request_message_id,
             channel_id=channel_id,
-            sender_endpoint_id=sender,
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=data.task),
+            sender=sender,
+            says=data.task,
+            at=data.occurred_at,
             attachments=data.attachments,
-            message_id=data.request_message_id,
-            occurred_at=data.occurred_at,
             caused_by=data.created_message_id,
-            reply_to=None,
-            origin=None,
             request_flags=data.request_flags,
         ),
         sends=False,

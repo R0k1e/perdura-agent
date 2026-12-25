@@ -388,7 +388,7 @@ class MessageFigures(BaseModel):
 
 
 class PostedCommunicationMessage(BaseModel):
-    """Projection of one canonical communication.message_posted fact."""
+    """One Message: what its row stores, what posts it and what every reader reads."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

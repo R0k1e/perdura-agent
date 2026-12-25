@@ -68,13 +68,12 @@ from perdura.kernel.communication.channel_commands import RENAME_CHANNEL, Rename
 from perdura.kernel.communication.channel_reads import channel_messages, reply_thread
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     ChannelName,
     MessageContentKind,
     PostedCommunicationMessage,
-    TextMessageContent,
 )
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
@@ -337,17 +336,14 @@ class ChannelUseCases:
                 Command(
                     command_id=command_id,
                     name=POST_MESSAGE,
-                    data=PostCommunicationMessage(
+                    data=new_post(
+                        message_id,
                         channel_id=channel_id,
-                        sender_endpoint_id=sender,
-                        content=TextMessageContent(
-                            kind=MessageContentKind.TEXT, text=request.message
-                        ),
-                        attachments=request.attachments,
-                        message_id=message_id,
-                        occurred_at=self._runtime.command_time(),
+                        sender=sender,
+                        says=request.message,
+                        at=self._runtime.command_time(),
                         reply_to=request.reply_to_message_id,
-                        origin=None,
+                        attachments=request.attachments,
                     ),
                 ),
             )

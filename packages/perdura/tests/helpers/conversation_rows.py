@@ -29,6 +29,7 @@ from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
     ImEndpointDescriptor,
     MessageContentKind,
+    PostedCommunicationMessage,
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import (
@@ -125,19 +126,25 @@ def post(
     reply_to: str | None = None,
     **fields: object,
 ) -> PostCommunicationMessage:
-    return PostCommunicationMessage.model_validate(
-        {
-            "channel_id": CONVERSATION,
-            "sender_endpoint_id": sender,
-            "content": TextMessageContent(kind=MessageContentKind.TEXT, text=name),
-            "attachments": (),
-            "message_id": MessageId(name),
-            "occurred_at": OccurredAt(at),
-            "reply_to": reply_to,
-            "origin": None,
-            **fields,
-        }
-    )
+    """A post of `name`; a field that is no part of the Message is the Command's."""
+
+    delivery = {
+        key: fields.pop(key)
+        for key in tuple(fields)
+        if key not in PostedCommunicationMessage.model_fields
+    }
+    message = {
+        "channel_id": CONVERSATION,
+        "sender_endpoint_id": sender,
+        "content": TextMessageContent(kind=MessageContentKind.TEXT, text=name),
+        "message_id": MessageId(name),
+        "occurred_at": OccurredAt(at),
+        "reply_to": reply_to,
+        "attachments": (),
+        "origin": None,
+        **fields,
+    }
+    return PostCommunicationMessage.model_validate({"message": message, **delivery})
 
 
 def code_claim(name: str) -> CodeRunClaim:

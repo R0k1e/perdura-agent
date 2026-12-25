@@ -270,7 +270,7 @@ async def _webhook_runtime_and_message(
 
 
 def _posted_semantics(command: Command) -> tuple[object, ...]:
-    posted = PostCommunicationMessage.model_validate(command.data)
+    posted = PostCommunicationMessage.model_validate(command.data).message
     return (
         command.name,
         command.command_id,

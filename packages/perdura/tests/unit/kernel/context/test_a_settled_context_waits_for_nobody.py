@@ -82,7 +82,10 @@ async def _settled(store: ContextStore) -> bool:
 
 async def _posts(store: ContextStore, data: PostCommunicationMessage) -> None:
     await store.run(
-        MESSAGE_COMMANDS, POST_MESSAGE, data, command_id=f"post-{data.message_id}"
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        data,
+        command_id=f"post-{data.message.message_id}",
     )
 
 

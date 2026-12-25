@@ -46,11 +46,12 @@ from perdura.kernel.communication.message_commands import PostCommunicationMessa
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     ImDeliveryTarget,
-    MessageAddressing,
 )
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
+    MessageAddressing,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
@@ -138,9 +139,9 @@ async def _ingest(runtime: StoredIngress, event: IMEvent) -> None:
     ).ingest_provider_event(_profile(), event)
 
 
-def _posted(runtime: StoredIngress) -> PostCommunicationMessage:
+def _posted(runtime: StoredIngress) -> PostedCommunicationMessage:
     assert len(runtime.submitted) == 1
-    return PostCommunicationMessage.model_validate(runtime.submitted[0][1].data)
+    return PostCommunicationMessage.model_validate(runtime.submitted[0][1].data).message
 
 
 async def test_a_group_message_addressed_to_nobody_is_recorded_without_waking(
@@ -307,7 +308,7 @@ async def test_the_person_a_setup_greeted_opens_the_chat_with_the_first_message(
     await _ingest(runtime, direct)
 
     *_binding, (_context_id, last) = runtime.submitted
-    posted = PostCommunicationMessage.model_validate(last.data)
+    posted = PostCommunicationMessage.model_validate(last.data).message
     assert posted.sender_endpoint_id == _ENDPOINT
     held = await runtime.contexts[_CONTEXT].read(
         lambda rows: (

@@ -21,7 +21,6 @@ from perdura.app.card_lifecycle import card_lifecycle
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
-    PostedCommunicationMessage,
 )
 from perdura.kernel.delivery.models import DeliveryError
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -128,9 +127,7 @@ async def test_a_card_shows_how_its_send_fared(
         ),
     )
     card = post(_CARD, sender=AGENT, content=content)
-    held = PostedCommunicationMessage.model_validate(
-        card.model_dump(include=set(PostedCommunicationMessage.model_fields))
-    )
+    held = card.message
     context = await open_lived_context(tmp_path / "context.db")
     try:
         await context.store.step(lambda tx: tx.put(held, *sends))

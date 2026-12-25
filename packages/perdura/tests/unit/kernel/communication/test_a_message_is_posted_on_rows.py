@@ -58,6 +58,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     WorkItemId,
 )
+from pydantic import BaseModel, JsonValue
 
 _TEAM = ChannelId("team")
 
@@ -237,6 +238,13 @@ async def test_an_imported_transcript_asks_nobody_to_act(tmp_path) -> None:
     await store.log.close()
 
 
+def _released_form(data: BaseModel) -> dict[str, JsonValue]:
+    """The Command as v0.1.4 dumped it: a post stated its Message's own fields."""
+
+    dumped = data.model_dump(mode="json")
+    return {**dumped.pop("message", {}), **dumped}
+
+
 def test_a_stored_retry_still_names_the_same_command() -> None:
     commands = {**CHANNEL_COMMANDS, **MESSAGE_COMMANDS}
     at = OccurredAt(2.0)
@@ -288,5 +296,10 @@ def test_a_stored_retry_still_names_the_same_command() -> None:
         assert commands[name].fingerprint(
             Command(command_id=CommandId("retry"), name=name, data=data)
         ) == hash_command_fingerprint(
-            name=name, content=data.model_dump(mode="json", include=identifying)
+            name=name,
+            content={
+                key: value
+                for key, value in _released_form(data).items()
+                if key in identifying
+            },
         )

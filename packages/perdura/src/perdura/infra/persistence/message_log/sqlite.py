@@ -32,9 +32,13 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_history import MessageHistoryPage
+from perdura.abi.notice.message_history import (
+    MessageHistoryPage,
+    MessageHistoryRecord,
+)
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.infra.persistence.instance.store_layout import store_resources_root
+from perdura.infra.persistence.message_log.recorded_posts import with_recorded_post
 from perdura.infra.persistence.message_log.store_publication import (
     MessageLogStoreAlreadyExists,
     StoreIdentity,
@@ -1274,7 +1278,19 @@ class SQLiteMessageLog:
                 )
                 for raw_row in raw_rows
             )
-            records = decoded[:limit]
+            page = decoded[:limit]
+
+            def beside_their_posts(
+                connection: sqlite3.Connection,
+            ) -> tuple[MessageHistoryRecord, ...]:
+                rows = RowReader(
+                    SQLiteRows(connection, after, owner_database=self._path)
+                )
+                return tuple(with_recorded_post(rows, record) for record in page)
+
+            records = await run_on_connection_thread(
+                self._connection, beside_their_posts
+            )
             return MessageHistoryPage(
                 records=records,
                 next_after_position=(

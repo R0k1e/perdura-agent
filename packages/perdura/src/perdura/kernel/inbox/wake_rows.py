@@ -8,6 +8,7 @@ an owner at all, so both always agree. It reads rows alone and needs no owner.
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -22,7 +23,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
-from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -57,6 +57,7 @@ from perdura.kernel.context.skill.commands import (
     RunSkillActivated,
     RunSkillDeactivated,
 )
+from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
@@ -70,6 +71,7 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
 )
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.identities import EndpointId
 
 
 def entry_wakes(
@@ -88,7 +90,9 @@ def entry_wakes(
         # the end of a send its sender has to know.
         return input_wakes(InboxInputKind.UNAWAITED_RESULT)
     if name == CONTEXT_MESSAGE_RECEIVED:
-        return _was_sent_by_another(rows, entry)
+        return input_message(rows, entry).sender_endpoint_id != _own_endpoint(rows)
+    if name == MESSAGE_POSTED:
+        return _posted_message_wakes(rows, entry)
     if (
         (
             name in SOURCE_FAILURE_MESSAGE_NAMES
@@ -108,14 +112,6 @@ def entry_wakes(
         return True
     _, message = entry.message(definitions)
     context = context_of(rows)
-    if (
-        isinstance(message.data, MessagePosted)
-        and message.data.sender_endpoint_id == context_endpoint_id(context.context_id)
-        and message.data.origin is None
-    ):
-        # What this Agent posts itself, a card included, is no input: the next
-        # inference reads it in its tail.
-        return False
     return wake_admits(
         definitions.resolve_visibility(name).wake,
         message,
@@ -212,15 +208,22 @@ def _is_reached_through(endpoint_id: str, connection: SourceIdentity) -> bool:
     )
 
 
-def _was_sent_by_another(rows: RowReader, entry: InboxEntry) -> bool:
-    posted = rows.get(MESSAGE, str(entry.source_message_id))
-    if posted is None:
-        raise LookupError(
-            "A received input has no Message; "
-            f"source_message_id={entry.source_message_id!r}"
-        )
-    own = context_endpoint_id(context_of(rows).context_id)
-    return posted.sender_endpoint_id != own
+def _own_endpoint(rows: RowReader) -> EndpointId:
+    return context_endpoint_id(context_of(rows).context_id)
+
+
+def _posted_message_wakes(rows: RowReader, entry: InboxEntry) -> bool:
+    """Whether a Message posted in this Context's store is news to its Agent.
+
+    What this Agent posts itself is no input: the next inference reads it in
+    its tail. A post of a Run recorded before native execution still wakes.
+    """
+
+    message = input_message(rows, entry)
+    origin = message.origin
+    if origin is None:
+        return message.sender_endpoint_id != _own_endpoint(rows)
+    return (origin.context_id, origin.run_id) != (context_of(rows).context_id, None)
 
 
 def _changed_a_begun_run(

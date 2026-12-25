@@ -46,6 +46,14 @@ Typed reads hydrate the result and raw history returns its reference.
 SQLite upgrade snapshots use the original Context Resource root when
 restored. Trajectory export hydrates from that root.
 
+The text and the files of a posted Message are in its row only. The fact
+`communication.message_posted` names the Message by its own identity and states
+its Channel; `context.message_received` names the source Message and its
+Channel, and an input repeats that fact, not the text. Raw history
+and the diagnostics export show each such record as stored and, beside it in
+`posted`, the Message read from its row; a missing or damaged row is named there
+and the record stays. A page reads at most one row for each of its records.
+
 `inference.prompt_recorded` keeps each request of a native inference, and each
 naming request, as the Provider adapter received it. Its row holds no long
 text: a text is cut into sections at its own lines, the row names them by
@@ -357,8 +365,9 @@ operation projections exclude it. File subscriptions retain their canonical file
 source, and permission rules retain canonical objects and levels.
 The log keeps its rows, so the upgrade step and the migration chain of
 each `MessageDefinition` are the only readers of an old shape. A Message whose
-first version could state a removed mechanism has schema version 2, and its chain
-(`kernel/context/message_migrations.py`) reads a version 1 payload as version 2.
+first version could state a removed mechanism, or repeated what a row holds, has
+schema version 2, and its chain (`kernel/context/message_migrations.py`) reads a
+version 1 payload as version 2.
 A fact about a removed mechanism and nothing else, such as a registered WorkItem
 wait, has no current form: typed readers pass over it and fill their page with
 the rows after it, and the raw-history contract still returns it. The payload

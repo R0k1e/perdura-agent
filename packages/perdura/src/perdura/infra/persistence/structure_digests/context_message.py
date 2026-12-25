@@ -13,6 +13,6 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("communication.message_posted"): PersistedStructure(
-        digest="bbb1f0356d4da840204d46a465f61da0e978f93bf776bb2c90b50035f39caa21"  # pragma: allowlist secret
+        digest="2f165b44694d8453179077be1305bddf4cf86bf232b3019efd72aa08b9f5cbdf"  # pragma: allowlist secret
     ),
 }

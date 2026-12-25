@@ -1,5 +1,17 @@
 {
   "current": {
+    "communication.message_posted": {
+      "addressing": "directed",
+      "alert": false,
+      "attachments": [],
+      "channel_id": "4343434343434343434343434343434343434343434343434343434343434343",
+      "content": {
+        "kind": "text",
+        "text": "The ledger adds up."
+      },
+      "origin": null,
+      "sender_endpoint_id": "context:4141414141414141"
+    },
     "context.changed": {
       "lines": [
         {
@@ -14,6 +26,77 @@
           "work_item_id": null
         }
       ]
+    },
+    "context.message_received": {
+      "attachments": [],
+      "channel": {
+        "channel_id": "4343434343434343434343434343434343434343434343434343434343434343",
+        "name": "Ledger"
+      },
+      "context_id": "4242424242424242",
+      "endpoints": [
+        {
+          "descriptor": {
+            "context_id": "4242424242424242",
+            "display_name": "Agent",
+            "driver": {
+              "description": "Agent",
+              "kind": "llm",
+              "model_id": null
+            },
+            "kind": "context",
+            "role": "agent"
+          },
+          "endpoint_id": "context:4242424242424242"
+        },
+        {
+          "descriptor": {
+            "context_id": "4141414141414141",
+            "display_name": "Agent",
+            "driver": {
+              "description": "Agent",
+              "kind": "llm",
+              "model_id": null
+            },
+            "kind": "context",
+            "role": "agent"
+          },
+          "endpoint_id": "context:4141414141414141"
+        }
+      ],
+      "members": [
+        "context:4242424242424242",
+        "context:4141414141414141"
+      ],
+      "source_context_id": "4141414141414141",
+      "source_frame": {
+        "message_id": "4444444444444444444444444444444444444444444444444444444444444444",
+        "meta": {
+          "at": 1797740702.5,
+          "caused_by": null,
+          "id": "4444444444444444444444444444444444444444444444444444444444444444",
+          "name": "communication.message_posted",
+          "reply_to": "4545454545454545454545454545454545454545454545454545454545454545",
+          "source": {
+            "endpoint_id": "context:4141414141414141",
+            "kind": "endpoint"
+          }
+        },
+        "payload": {
+          "addressing": "directed",
+          "alert": false,
+          "attachments": [],
+          "channel_id": "4343434343434343434343434343434343434343434343434343434343434343",
+          "content": {
+            "kind": "text",
+            "text": "The ledger adds up."
+          },
+          "origin": null,
+          "sender_endpoint_id": "context:4141414141414141"
+        },
+        "schema_version": 1
+      },
+      "source_message_id": "4444444444444444444444444444444444444444444444444444444444444444"
     },
     "event.fired": {
       "action": {
@@ -367,27 +450,27 @@
       "context_id": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
       "discarded_variable": null,
       "error": {
+        "agent_sentence": "A WorkItem has nothing to wake it.",
+        "boundary_refusal": {
+          "boundary": "wait",
+          "compliant_open_items": 0,
+          "held_by": [
+            {
+              "goal": "observe a reply",
+              "next_action": "active_with_no_waker",
+              "phase": "active",
+              "wait_kind": null,
+              "work_item_id": "work-1"
+            }
+          ]
+        },
         "category": "execution_failed",
         "developer": {
           "summary": "suspend refused"
         },
-        "agent_sentence": "A WorkItem has nothing to wake it.",
-        "location": "suspend",
         "invoked_name": null,
+        "location": "suspend",
         "referenced_call_targets": [],
-        "boundary_refusal": {
-          "boundary": "wait",
-          "held_by": [
-            {
-              "work_item_id": "work-1",
-              "goal": "observe a reply",
-              "phase": "active",
-              "wait_kind": null,
-              "next_action": "active_with_no_waker"
-            }
-          ],
-          "compliant_open_items": 0
-        },
         "return_not_taken": false
       },
       "executed_boundary": null,

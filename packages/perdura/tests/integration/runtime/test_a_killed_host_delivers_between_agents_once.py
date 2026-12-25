@@ -133,15 +133,15 @@ def _killed_delivery(root: Path, connection: Connection, cut: str) -> None:
     def is_cut(command: Command) -> bool:
         data = command.data
         if isinstance(data, ReceiveContextMessage):
-            if data.payload.source_message_id not in posted:
+            if data.message.message_id not in posted:
                 return False
-            handed.append(data.payload.source_message_id)
+            handed.append(data.message.message_id)
             return wanted == f"entry-{len(handed)}"
         if isinstance(data, PostCommunicationMessage):
             return (
                 wanted == "note"
-                and isinstance(data.content, TextMessageContent)
-                and data.content.text == _NOTE
+                and isinstance(data.message.content, TextMessageContent)
+                and data.message.content.text == _NOTE
             )
         return (wanted == "task" and isinstance(data, ReceiveDelegation)) or (
             wanted == "result" and isinstance(data, SettleDelegation)
@@ -161,10 +161,10 @@ def _killed_delivery(root: Path, connection: Connection, cut: str) -> None:
         if reached:
             hold_host_at_cut(connection, b"")
         if isinstance(data, PostCommunicationMessage) and (
-            isinstance(data.content, TextMessageContent)
-            and data.content.text.startswith("log entry ")
+            isinstance(data.message.content, TextMessageContent)
+            and data.message.content.text.startswith("log entry ")
         ):
-            posted.append(data.message_id)
+            posted.append(data.message.message_id)
         return receipt
 
     async def run() -> None:

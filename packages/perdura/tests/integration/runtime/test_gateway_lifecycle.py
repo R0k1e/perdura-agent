@@ -345,7 +345,7 @@ class _GatewayRuntime(StoredIngress):
             + str(
                 data.response_message_id
                 if command.name == RESOLVE_INTERACTION
-                else data.message_id
+                else data.message.message_id
             )
         )
         if (
@@ -395,9 +395,7 @@ async def _answer_to(
     )
 
 
-async def _posted(
-    runtime: _GatewayRuntime, index: int
-) -> PostCommunicationMessage | PostedCommunicationMessage:
+async def _posted(runtime: _GatewayRuntime, index: int) -> PostedCommunicationMessage:
     context_id, command = runtime.submitted[index]
     if isinstance(command.data, ResolveInteraction):
         response_id = str(command.data.response_message_id)
@@ -406,7 +404,7 @@ async def _posted(
         )
         assert response is not None
         return response
-    return PostCommunicationMessage.model_validate(command.data)
+    return PostCommunicationMessage.model_validate(command.data).message
 
 
 # --- GATEWAY-SALVAGE-001: canonical ingress identity and routing ---------

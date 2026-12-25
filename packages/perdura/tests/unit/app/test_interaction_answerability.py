@@ -35,7 +35,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
-    PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.rows import MESSAGE, context_record
@@ -132,10 +131,7 @@ async def _asking(context: LivedContext, *, approval: bool) -> InferenceAdmissio
 
 
 async def _holds(context: LivedContext, sent: PostCommunicationMessage) -> None:
-    held = PostedCommunicationMessage.model_validate(
-        sent.model_dump(include=set(PostedCommunicationMessage.model_fields))
-    )
-    await context.store.step(lambda tx: tx.put(held))
+    await context.store.step(lambda tx: tx.put(sent.message))
 
 
 async def _read_state(context: LivedContext) -> InteractionRequestLifecycleState:

@@ -34,6 +34,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -307,13 +308,10 @@ def test_every_supported_dashboard_session_handle_behaves_identically() -> None:
 def _dashboard_post(
     channel_id: ChannelId, message_id: str, text: str
 ) -> PostCommunicationMessage:
-    return PostCommunicationMessage(
-        origin=None,
+    return new_post(
+        MessageId(message_id),
         channel_id=channel_id,
-        sender_endpoint_id=context_endpoint_id(_CONTEXT),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-        attachments=(),
-        message_id=MessageId(message_id),
-        occurred_at=OccurredAt(6.0),
-        reply_to=None,
+        sender=context_endpoint_id(_CONTEXT),
+        says=text,
+        at=OccurredAt(6.0),
     )

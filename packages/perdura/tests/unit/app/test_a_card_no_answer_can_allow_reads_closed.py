@@ -28,7 +28,6 @@ from perdura.app.channel_views import message_views
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
-    PostedCommunicationMessage,
 )
 from perdura.primitive.identities import InstanceId, RunId
 
@@ -74,9 +73,7 @@ async def test_a_card_reads_closed_when_a_released_run_asked_or_its_goal_moved_o
             request=_waiting_approval(),
         ),
     )
-    held = PostedCommunicationMessage.model_validate(
-        card.model_dump(include=set(PostedCommunicationMessage.model_fields))
-    )
+    held = card.message
     try:
         await context.store.step(
             lambda tx: tx.put(

@@ -157,7 +157,7 @@ async def _posts(store: ContextStore, *posts: PostCommunicationMessage) -> None:
             MESSAGE_COMMANDS,
             POST_MESSAGE,
             data,
-            command_id=f"post-{data.message_id}",
+            command_id=f"post-{data.message.message_id}",
         )
 
 

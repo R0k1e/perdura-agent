@@ -200,11 +200,5 @@ def _log_message(posted: PostedCommunicationMessage) -> Message:
             ),
             at=posted.occurred_at,
         ),
-        data=MessagePosted(
-            channel_id=posted.channel_id,
-            sender_endpoint_id=posted.sender_endpoint_id,
-            content=posted.content,
-            attachments=posted.attachments,
-            origin=posted.origin,
-        ),
+        data=MessagePosted(channel_id=posted.channel_id),
     )

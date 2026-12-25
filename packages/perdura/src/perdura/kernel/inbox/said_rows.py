@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import (
@@ -12,35 +16,35 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.received_message import (
-    CONTEXT_MESSAGE_RECEIVED,
-    ContextMessageReceived,
-)
+from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import MESSAGE, context_of
-from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
+from pydantic import JsonValue
 
 
-def said_input(rows: RowReader, input_message_id: MessageId) -> InboxEntry | None:
-    """What an input says: a received message as its sender wrote it."""
+class SaidInput(NamedTuple):
+    """An input as the model reads it: the kind of Message and what it holds."""
 
-    entry = find_input(rows, input_message_id)
-    if entry is None or entry.name != CONTEXT_MESSAGE_RECEIVED:
-        return entry
-    source = ContextMessageReceived.model_validate(entry.body).source_frame
-    # Named still by the id it was received under.
-    return entry.model_copy(update={"frame": source})
+    name: MessageName
+    body: JsonValue
 
 
-def require_said_input(rows: RowReader, input_message_id: MessageId) -> InboxEntry:
-    """What an input the caller knows was received says."""
+def what_input_says(rows: RowReader, entry: InboxEntry) -> SaidInput:
+    """What an input says: a Message of a Channel is read from its row."""
 
-    entry = said_input(rows, input_message_id)
-    if entry is None:
-        raise ValueError(f"Inbox input does not exist; message_id={input_message_id!r}")
-    return entry
+    if entry.name not in {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}:
+        return SaidInput(entry.name, entry.body)
+    message = input_message(rows, entry)
+    # Its id, its time and what it answers are said beside what it holds.
+    return SaidInput(
+        MESSAGE_POSTED,
+        message.model_dump(
+            mode="json", exclude={"message_id", "reply_to", "occurred_at"}
+        ),
+    )
 
 
 def inference_reply_input(
@@ -68,4 +72,4 @@ def inference_reply_input(
     return None
 
 
-__all__ = ["inference_reply_input", "require_said_input", "said_input"]
+__all__ = ["SaidInput", "inference_reply_input", "what_input_says"]

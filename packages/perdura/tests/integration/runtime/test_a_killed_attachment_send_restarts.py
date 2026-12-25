@@ -41,7 +41,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
     ) -> AppendReceipt:
         receipt = await original(self, context_id, command, **kwargs)
         data = command.data
-        if isinstance(data, PostCommunicationMessage) and data.attachments:
+        if isinstance(data, PostCommunicationMessage) and data.message.attachments:
             hold_host_at_cut(connection, str(context_id).encode())
         return receipt
 

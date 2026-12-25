@@ -95,6 +95,17 @@ def find_input(rows: RowReader, message_id: MessageId) -> InboxEntry | None:
     return sent[-1] if sent else None
 
 
+def input_message(rows: RowReader, entry: InboxEntry) -> PostedCommunicationMessage:
+    """The Message of a Channel this input stands for, held here or copied here."""
+
+    message = rows.get(MESSAGE, str(entry.source_message_id))
+    if message is None:
+        raise LookupError(
+            f"An input has no Message; source_message_id={entry.source_message_id!r}"
+        )
+    return message
+
+
 def is_opening_input(rows: RowReader, message_id: MessageId) -> bool:
     """Whether this Message opened the Context: its first Inference's input.
 

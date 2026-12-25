@@ -50,8 +50,8 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
@@ -228,13 +228,12 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             (completion,) = child_snapshot.publications
             assert str(completion.work_item_id) == receipt["submission"]["work_item_id"]
             assert completion.refs == (completed_version.ref,)
-            posted = await state.services.runtime.get_message(
-                RuntimeContextId(started.context_id), delivery.message_id
+            posted = await state.services.runtime.read(
+                RuntimeContextId(started.context_id),
+                lambda rows: rows.get(MESSAGE, str(delivery.message_id)),
             )
             assert posted is not None
-            payload = posted[2].data
-            assert isinstance(payload, MessagePosted)
-            (attachment,) = payload.attachments
+            (attachment,) = posted.attachments
             frozen_resource = child_snapshot.resource(
                 completed_version.file.resource.resource_id
             )

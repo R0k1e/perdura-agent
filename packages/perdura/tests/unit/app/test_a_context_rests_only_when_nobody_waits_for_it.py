@@ -299,21 +299,9 @@ async def test_a_reply_is_shown_under_what_the_person_asked(tmp_path: Path) -> N
     def message(
         name: str, reply_to: str | None = None, channel_id: ChannelId = channel
     ) -> PostedCommunicationMessage:
-        data = post(name, sender=AGENT, channel_id=channel_id, reply_to=reply_to)
-        return PostedCommunicationMessage(
-            **data.model_dump(
-                include={
-                    "channel_id",
-                    "sender_endpoint_id",
-                    "content",
-                    "attachments",
-                    "message_id",
-                    "occurred_at",
-                    "reply_to",
-                    "origin",
-                }
-            )
-        )
+        return post(
+            name, sender=AGENT, channel_id=channel_id, reply_to=reply_to
+        ).message
 
     async def shown(posted: PostedCommunicationMessage) -> str | None:
         answered = await contexts.read(

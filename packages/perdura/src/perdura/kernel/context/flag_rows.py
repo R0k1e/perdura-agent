@@ -24,14 +24,12 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
-from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
     EndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageAddressing,
-    MessageContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import (
@@ -66,11 +64,9 @@ from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.received_message import (
-    ContextMessageReceived,
     ReceiveContextMessage,
 )
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
-from perdura.kernel.context.routing import DeliveryBasis
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
@@ -153,9 +149,9 @@ def arriving_flags(
 
     match arriving:
         case PostCommunicationMessage():
-            sources = _arriving_post(rows, arriving)
+            sources = _arriving_post(rows, arriving.message)
         case ReceiveContextMessage():
-            sources = _arriving_copy(rows, arriving.payload)
+            sources = _arriving_copy(rows, arriving)
         case ReceiveDelegation():
             sources = _arriving_delegation(rows, arriving)
         case RecordExternalEventFire():
@@ -178,48 +174,31 @@ def arriving_flags(
     )
 
 
-def _arriving_post(rows: RowReader, data: PostCommunicationMessage) -> _Sources | None:
-    endpoint = rows.get(ENDPOINT, str(data.sender_endpoint_id))
+def _arriving_post(
+    rows: RowReader, message: PostedCommunicationMessage
+) -> _Sources | None:
+    endpoint = rows.get(ENDPOINT, str(message.sender_endpoint_id))
     if (
         endpoint is None
-        or isinstance(data.content, InteractionRequestContent)
-        or data.addressing is not MessageAddressing.DIRECTED
-        or data.sender_endpoint_id == context_endpoint_id(context_of(rows).context_id)
+        or isinstance(message.content, InteractionRequestContent)
+        or message.addressing is not MessageAddressing.DIRECTED
+        or message.sender_endpoint_id
+        == context_endpoint_id(context_of(rows).context_id)
     ):
         return None
-    return _said(
-        rows,
-        endpoint.endpoint.descriptor,
-        data.content,
-        reply_to=data.reply_to,
-        stated=data.request_flags,
-    )
+    return _said(rows, endpoint.endpoint.descriptor, message)
 
 
-def _arriving_copy(
-    rows: RowReader, received: ContextMessageReceived
-) -> _Sources | None:
-    payload = MessagePosted.model_validate(received.source_frame.payload)
+def _arriving_copy(rows: RowReader, data: ReceiveContextMessage) -> _Sources | None:
     sender = next(
         (
             endpoint.descriptor
-            for endpoint in received.endpoints
-            if endpoint.endpoint_id == payload.sender_endpoint_id
+            for endpoint in data.endpoints
+            if endpoint.endpoint_id == data.message.sender_endpoint_id
         ),
         None,
     )
-    if sender is None:
-        return None
-    routing = received.routing
-    return _said(
-        rows,
-        sender,
-        payload.content,
-        reply_to=routing.reply_to
-        if routing is not None and routing.basis is DeliveryBasis.REPLY_CHAIN
-        else received.source_frame.meta.reply_to,
-        stated=received.request_flags or payload.request_flags,
-    )
+    return None if sender is None else _said(rows, sender, data.message)
 
 
 def _arriving_delegation(rows: RowReader, data: ReceiveDelegation) -> _Sources:
@@ -449,22 +428,18 @@ def _message(rows: RowReader, posted: PostedCommunicationMessage) -> _Sources:
     return _said(
         rows,
         None if endpoint is None else endpoint.endpoint.descriptor,
-        posted.content,
-        reply_to=posted.reply_to,
-        stated=posted.request_flags,
+        posted,
     )
 
 
 def _said(
     rows: RowReader,
     sender: EndpointDescriptor | None,
-    content: MessageContent,
-    *,
-    reply_to: MessageId | None,
-    stated: RequestFlags | None,
+    message: PostedCommunicationMessage,
 ) -> _Sources:
-    asked = () if reply_to is None else _author_sources(rows, reply_to)
-    if isinstance(content, InteractionResponseContent):
+    stated = message.request_flags
+    asked = () if message.reply_to is None else _author_sources(rows, message.reply_to)
+    if isinstance(message.content, InteractionResponseContent):
         # An answer to a card goes on with the work that asked.
         return asked
     if not isinstance(sender, ContextEndpointDescriptor):

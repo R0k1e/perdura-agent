@@ -114,7 +114,7 @@ from perdura.kernel.communication.endpoint_commands import (
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -125,8 +125,6 @@ from perdura.kernel.communication.models import (
     EmailEndpointDescriptor,
     EndpointKind,
     ImEndpointDescriptor,
-    MessageContentKind,
-    TextMessageContent,
 )
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
 from perdura.kernel.context.metadata_commands import (
@@ -456,17 +454,13 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
             Command(
                 command_id=CommandId("smtp-queue"),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    MessageId("smtp-queued-message"),
                     channel_id=channel,
-                    sender_endpoint_id=context_endpoint_id(owner),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=message.text
-                    ),
+                    sender=context_endpoint_id(owner),
+                    says=message.text,
+                    at=OccurredAt(4),
                     attachments=attachments,
-                    message_id=MessageId("smtp-queued-message"),
-                    occurred_at=OccurredAt(4),
-                    reply_to=None,
-                    origin=None,
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=email_endpoint_id(

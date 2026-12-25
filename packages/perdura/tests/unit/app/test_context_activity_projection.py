@@ -37,6 +37,8 @@ from perdura.abi.plugin.interaction_protocol import (
     InputAnswer,
     InputField,
     InteractionIntent,
+    InteractionRequest,
+    InteractionResponse,
     SecretField,
     SecretReferenceAnswer,
 )
@@ -68,11 +70,13 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunOrigin,
     DashboardCodeRunStatus,
 )
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -156,13 +160,20 @@ class ExactFacts:
         goals: dict[WorkItemId, str] | None = None,
         sources: dict[SubscriptionId, FileEventSource] | None = None,
         code_runs: tuple[CodeRunFact, ...] = (),
+        messages: tuple[PostedCommunicationMessage, ...] = (),
     ) -> None:
+        self.messages = {item.message_id: item for item in messages}
         self.facts = {fact[2].meta.id: fact for fact in facts}
         self.read_count = 0
         self.work_ids = work_ids
         self.goals = goals or {}
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
+
+    async def posted_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        return self.messages.get(message_id)
 
     async def work_goal(self, work_item_id: WorkItemId) -> str | None:
         return self.goals.get(work_item_id)
@@ -251,78 +262,72 @@ def result(seq: int, identity: str, replaces: str | None = None) -> PositionedMe
     )
 
 
-def request(
-    *, context_id: ContextId = CONTEXT, channel_id: ChannelId = CHANNEL, seq: int = 2
-) -> PositionedMessage:
+def _posted(seq: int, message: PostedCommunicationMessage) -> PositionedMessage:
     return (
         LogPosition(seq),
         SchemaVersion(1),
         Message(
             meta=MessageMeta(
-                id=MessageId("request"),
+                id=message.message_id,
                 name=MESSAGE_POSTED,
-                at=OccurredAt(seq),
+                at=message.occurred_at,
+                reply_to=message.reply_to,
                 source=RuntimeMessageSource(
                     kind=MessageSourceKind.RUNTIME,
                     content_authority=MessageAuthority.RUNTIME,
                     component_id=RuntimeComponentId("context"),
                 ),
             ),
-            data=MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=context_endpoint_id(str(context_id)),
-                attachments=(),
-                origin=None,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("run"),
-                    request=CollectInputRequest(
-                        intent=InteractionIntent.COLLECT_INPUT,
-                        title="Input needed",
-                        body="Explain",
-                        fields=(InputField(key="private", label="Answer"),),
-                    ),
-                ),
-            ),
+            data=MessagePosted(channel_id=message.channel_id),
         ),
     )
 
 
-def response() -> PositionedMessage:
-    return (
-        LogPosition(4),
-        SchemaVersion(1),
-        Message(
-            meta=MessageMeta(
-                id=MessageId("response"),
-                name=MESSAGE_POSTED,
-                at=OccurredAt(4),
-                reply_to=MessageId("request"),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
-            ),
-            data=MessagePosted(
-                channel_id=ChannelId("channel"),
-                sender_endpoint_id=dashboard_endpoint_id(str(CONTEXT)),
-                attachments=(),
-                origin=None,
-                content=InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=CollectInputResponse(
-                        intent=InteractionIntent.COLLECT_INPUT,
-                        answers=(
-                            InputAnswer(field_key="private", value="sensitive input"),
-                        ),
-                        comment="sensitive comment",
-                    ),
-                ),
+def _asked(
+    request: InteractionRequest | None = None,
+    *,
+    context_id: ContextId = CONTEXT,
+    channel_id: ChannelId = CHANNEL,
+) -> PostedCommunicationMessage:
+    return new_post(
+        MessageId("request"),
+        channel_id=channel_id,
+        sender=context_endpoint_id(str(context_id)),
+        at=OccurredAt(2),
+        says=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=context_id,
+            run_id=RunId("run"),
+            request=request
+            or CollectInputRequest(
+                intent=InteractionIntent.COLLECT_INPUT,
+                title="Input needed",
+                body="Explain",
+                fields=(InputField(key="private", label="Answer"),),
             ),
         ),
-    )
+    ).message
+
+
+def _answered(
+    response: InteractionResponse | None = None,
+) -> PostedCommunicationMessage:
+    return new_post(
+        MessageId("response"),
+        channel_id=CHANNEL,
+        sender=dashboard_endpoint_id(str(CONTEXT)),
+        at=OccurredAt(4),
+        reply_to=MessageId("request"),
+        says=InteractionResponseContent(
+            kind=MessageContentKind.INTERACTION_RESPONSE,
+            response=response
+            or CollectInputResponse(
+                intent=InteractionIntent.COLLECT_INPUT,
+                answers=(InputAnswer(field_key="private", value="sensitive input"),),
+                comment="sensitive comment",
+            ),
+        ),
+    ).message
 
 
 @pytest.mark.anyio
@@ -361,14 +366,15 @@ async def test_each_submission_uses_its_immutable_replacement_chain() -> None:
 async def test_response_summary_contains_only_the_typed_noncontent_outcome(
     stored_version: int,
 ) -> None:
-    posted_response = response()
-    posted_request = request()
+    asked, answered = _asked(), _answered()
+    posted_response, posted_request = _posted(4, answered), _posted(2, asked)
     item = await project_activity_fact(
         (posted_response[0], SchemaVersion(stored_version), posted_response[2]),
         context_id=CONTEXT,
         high_water=LogPosition(4),
         facts=ExactFacts(
-            (posted_request[0], SchemaVersion(stored_version), posted_request[2])
+            (posted_request[0], SchemaVersion(stored_version), posted_request[2]),
+            messages=(asked, answered),
         ),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
@@ -382,32 +388,43 @@ async def test_response_summary_contains_only_the_typed_noncontent_outcome(
 
 @pytest.mark.anyio
 async def test_foreign_request_cannot_attribute_a_response_to_this_context() -> None:
+    asked, answered = _asked(context_id=ContextId("foreign")), _answered()
     item = await project_activity_fact(
-        response(),
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(request(context_id=ContextId("foreign"))),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert item is None
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "parent",
+    ("parent", "asked"),
     [
-        None,
-        request(seq=5),
-        request(channel_id=ChannelId("other")),
-        result(2, "request"),
+        (None, None),
+        (_posted(5, _asked()), _asked()),
+        (
+            _posted(2, _asked(channel_id=ChannelId("other"))),
+            _asked(channel_id=ChannelId("other")),
+        ),
+        (result(2, "request"), None),
     ],
 )
 async def test_response_refuses_missing_future_wrong_channel_or_wrong_type_parent(
-    parent: PositionedMessage | None,
+    parent: PositionedMessage | None, asked: PostedCommunicationMessage | None
 ) -> None:
-    facts = ExactFacts() if parent is None else ExactFacts(parent)
+    answered = _answered()
+    facts = ExactFacts(
+        *(() if parent is None else (parent,)),
+        messages=(answered,) if asked is None else (asked, answered),
+    )
     with pytest.raises(ValueError):
         await project_activity_fact(
-            response(), context_id=CONTEXT, high_water=LogPosition(4), facts=facts
+            _posted(4, answered),
+            context_id=CONTEXT,
+            high_water=LogPosition(4),
+            facts=facts,
         )
 
 
@@ -568,7 +585,10 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         creation, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
     request_item = await project_activity_fact(
-        request(), context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
+        _posted(2, _asked()),
+        context_id=CONTEXT,
+        high_water=LogPosition(2),
+        facts=ExactFacts(messages=(_asked(),)),
     )
     fired_item = await project_activity_fact(
         fired, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
@@ -597,9 +617,7 @@ class _AnsweredFacts(ExactFacts):
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleState:
-        posted = request()[2].data
-        assert isinstance(posted, MessagePosted)
-        assert (message_id, content) == (MessageId("request"), posted.content)
+        assert (message_id, content) == (MessageId("request"), _asked().content)
         return InteractionRequestLifecycleState.ANSWERED
 
 
@@ -608,7 +626,10 @@ async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed
     None
 ):
     item = await project_activity_fact(
-        request(), context_id=CONTEXT, high_water=LogPosition(2), facts=_AnsweredFacts()
+        _posted(2, _asked()),
+        context_id=CONTEXT,
+        high_water=LogPosition(2),
+        facts=_AnsweredFacts(messages=(_asked(),)),
     )
     assert isinstance(item, DashboardWorkActivityInteractionRequest)
     assert item.current_handling is InteractionRequestLifecycleState.ANSWERED
@@ -618,34 +639,16 @@ async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed
 async def test_secret_answer_summary_only_states_whether_information_was_provided() -> (
     None
 ):
-    parent = request()
-    parent_payload = parent[2].data
-    assert isinstance(parent_payload, MessagePosted)
-    secret_request = InteractionRequestContent(
-        kind=MessageContentKind.INTERACTION_REQUEST,
-        context_id=CONTEXT,
-        run_id=RunId("run"),
-        request=CollectSecretRequest(
+    asked = _asked(
+        CollectSecretRequest(
             intent=InteractionIntent.COLLECT_SECRET,
             title="Credential needed",
             body="Provide credential",
             fields=(SecretField(key="credential", label="Credential"),),
-        ),
+        )
     )
-    typed_parent = (
-        parent[0],
-        parent[1],
-        Message(
-            meta=parent[2].meta,
-            data=parent_payload.model_copy(update={"content": secret_request}),
-        ),
-    )
-    posted = response()
-    response_payload = posted[2].data
-    assert isinstance(response_payload, MessagePosted)
-    secret_response = InteractionResponseContent(
-        kind=MessageContentKind.INTERACTION_RESPONSE,
-        response=CollectSecretResponse(
+    answered = _answered(
+        CollectSecretResponse(
             intent=InteractionIntent.COLLECT_SECRET,
             answers=(
                 SecretReferenceAnswer(
@@ -656,21 +659,13 @@ async def test_secret_answer_summary_only_states_whether_information_was_provide
             ),
             scope=OwnerScopeKind.CONTEXT,
             comment="private comment",
-        ),
-    )
-    typed_response = (
-        posted[0],
-        posted[1],
-        Message(
-            meta=posted[2].meta,
-            data=response_payload.model_copy(update={"content": secret_response}),
-        ),
+        )
     )
     item = await project_activity_fact(
-        typed_response,
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(typed_parent),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
     assert item.summary.model_dump(mode="json") == DashboardWorkActivitySecretSummary(
@@ -755,13 +750,6 @@ async def test_foreign_creation_does_not_publish_an_owner_fact() -> None:
     )
 
 
-def _with_content(positioned: PositionedMessage, content: object) -> PositionedMessage:
-    position, version, message = positioned
-    assert isinstance(message.data, MessagePosted)
-    data = message.data.model_copy(update={"content": content})
-    return position, version, message.model_copy(update={"data": data})
-
-
 _OPTIONS = (
     ChoiceOption(value="warm", label="Warm and nostalgic"),
     ChoiceOption(value="playful", label="Playful and witty"),
@@ -827,26 +815,12 @@ async def test_a_choice_response_states_the_option_the_person_chose(
     expected: DashboardWorkActivityChooseOneSummary
     | DashboardWorkActivityChooseManySummary,
 ) -> None:
-    posted_request = _with_content(
-        request(),
-        InteractionRequestContent(
-            kind=MessageContentKind.INTERACTION_REQUEST,
-            context_id=CONTEXT,
-            run_id=RunId("run"),
-            request=request_model,
-        ),
-    )
-    posted_response = _with_content(
-        response(),
-        InteractionResponseContent(
-            kind=MessageContentKind.INTERACTION_RESPONSE, response=response_model
-        ),
-    )
+    asked, answered = _asked(request_model), _answered(response_model)
     item = await project_activity_fact(
-        posted_response,
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(posted_request),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
     assert item.summary == expected

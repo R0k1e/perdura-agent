@@ -5,21 +5,16 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.channel import CommunicationSource
 from perdura.abi.plugin.email import EmailDeliveryRoute
 from perdura.abi.plugin.gateway import GatewayProfileId
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
     CommunicationEndpoint,
-    MessageAddressing,
-    MessageContent,
 )
 from perdura.primitive.identities import (
     ChannelId,
@@ -81,22 +76,10 @@ class MemberRemoved(BaseModel):
 
 
 class MessagePosted(BaseModel):
+    """A Message was posted. Its row, under this fact's id, says what it is."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     channel_id: ChannelId
-    sender_endpoint_id: EndpointId
-    content: MessageContent
-    attachments: tuple[ResourceAttachment, ...]
-    origin: CommunicationSource | None
-    addressing: MessageAddressing = MessageAddressing.DIRECTED
-    alert: bool = False
-    # The CodeRun that posted it; absent for every other author.
-    code_run_id: str | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    # What a parent's narrower work lets the child do for it.
-    request_flags: RequestFlags | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
 
 class ReadCursorAdvanced(BaseModel):
@@ -235,7 +218,6 @@ __all__ = [
     "ImDeliveryTarget",
     "MemberAdded",
     "MemberRemoved",
-    "MessageAddressing",
     "MessagePosted",
     "ProviderTarget",
     "ReadCursorAdvanced",

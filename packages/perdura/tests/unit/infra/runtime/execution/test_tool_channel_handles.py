@@ -78,7 +78,7 @@ from perdura.kernel.communication.endpoint_commands import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     ChannelDefinition,
@@ -829,14 +829,11 @@ async def _post_secret_reference_response(
     await access.command(
         "secret-response-1",
         POST_MESSAGE,
-        PostCommunicationMessage(
-            message_id=MessageId("secret-response-1"),
-            occurred_at=OccurredAt(20.0),
-            reply_to=MessageId(request_message_id),
-            origin=None,
+        new_post(
+            MessageId("secret-response-1"),
             channel_id=_OWNED_CHANNEL,
-            sender_endpoint_id=dashboard_endpoint_id(access.context_id),
-            content=InteractionResponseContent(
+            sender=dashboard_endpoint_id(access.context_id),
+            says=InteractionResponseContent(
                 kind=MessageContentKind.INTERACTION_RESPONSE,
                 response=CollectSecretResponse(
                     intent=InteractionIntent.COLLECT_SECRET,
@@ -850,7 +847,8 @@ async def _post_secret_reference_response(
                     ),
                 ),
             ),
-            attachments=(),
+            at=OccurredAt(20.0),
+            reply_to=MessageId(request_message_id),
         ),
     )
 

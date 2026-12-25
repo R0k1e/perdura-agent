@@ -40,8 +40,8 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityKind,
     DashboardWorkActivityResultSubmission,
 )
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -151,15 +151,7 @@ def ordinary(seq: int) -> PositionedMessage:
         seq,
         float(seq),
         MESSAGE_POSTED,
-        MessagePosted(
-            channel_id=ChannelId("channel"),
-            sender_endpoint_id=context_endpoint_id(str(OWNER)),
-            content=TextMessageContent(
-                kind=MessageContentKind.TEXT, text="Ordinary communication"
-            ),
-            attachments=(),
-            origin=None,
-        ),
+        MessagePosted(channel_id=ChannelId("channel")),
     )
 
 
@@ -198,6 +190,21 @@ class IndexedFacts:
                 title="Work",
                 instructions="Goal",
                 opened_message_id=self.opened,
+            )
+        )
+        held.write(
+            lambda tx: tx.put(
+                *(
+                    new_post(
+                        message.meta.id,
+                        channel_id=message.data.channel_id,
+                        sender=context_endpoint_id(str(OWNER)),
+                        says="Ordinary communication",
+                        at=message.meta.at,
+                    ).message
+                    for _position, _version, message in self.rows
+                    if isinstance(message.data, MessagePosted)
+                )
             )
         )
         return held.ask(question, position=self.high_water)

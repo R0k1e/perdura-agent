@@ -21,7 +21,6 @@ from perdura.abi.plugin.permission import (
 from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
-    PostedCommunicationMessage,
 )
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.inherited_grants import grants_for_child
@@ -72,11 +71,7 @@ async def test_only_current_workspace_rules_are_copied(tmp_path: Path) -> None:
         tmp_path / "domain.db",
         *CONVERSATION_ROWS,
         ContextWorkspaceGrants(entries=(_FOLDER,)),
-        PostedCommunicationMessage.model_validate(
-            allowed_once.model_dump(
-                include=set(PostedCommunicationMessage.model_fields)
-            )
-        ),
+        allowed_once.message,
         _rule("kept"),
         _rule("earlier", goal_epoch=1),
         _rule(

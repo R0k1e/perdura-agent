@@ -130,7 +130,7 @@ async def test_a_first_contact_reaches_the_bound_channel(
 
     posted = PostCommunicationMessage.model_validate(
         _named(runtime, POST_MESSAGE)[0].data
-    )
+    ).message
     assert posted.channel_id == _CHANNEL
     assert posted.sender_endpoint_id == email_endpoint_id(_SENDER)
     assert posted.addressing is MessageAddressing.DIRECTED
@@ -148,7 +148,7 @@ async def test_a_watched_mail_message_states_what_deciding_to_read_needs(
 
     posted = PostCommunicationMessage.model_validate(
         _named(runtime, POST_MESSAGE)[0].data
-    )
+    ).message
     assert isinstance(posted.content, TextMessageContent)
     text = posted.content.text
     for fact in ("INBOX", "42", "deploy window", "1204000", "window.pdf", "1200000"):
@@ -246,6 +246,6 @@ async def test_a_reply_to_the_agents_own_mail_finds_the_message_it_answers(
 
     posted = PostCommunicationMessage.model_validate(
         _named(runtime, POST_MESSAGE)[0].data
-    )
+    ).message
     assert posted.reply_to == parent
     await runtime.aclose()

@@ -62,7 +62,10 @@ from perdura.kernel.communication.channel_records import (
     ChannelProjection,
     EndpointProjection,
 )
-from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.message_commands import (
+    PostCommunicationMessage,
+    new_post,
+)
 from perdura.kernel.communication.message_rows import post_message
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
@@ -71,8 +74,7 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
     ImEndpointDescriptor,
-    MessageContentKind,
-    TextMessageContent,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.messages import (
@@ -212,25 +214,30 @@ def _posted(
     text: str,
     at: float,
     attachments: tuple[ResourceAttachment, ...] = (),
-) -> Message:
+) -> PostCommunicationMessage:
+    return new_post(
+        MessageId(message_id),
+        channel_id=channel,
+        sender=context_endpoint_id(_OWNER_CONTEXT),
+        says=text,
+        at=OccurredAt(at),
+        attachments=attachments,
+    )
+
+
+def _log_entry(message: PostedCommunicationMessage) -> Message:
     return Message(
         meta=MessageMeta(
-            id=MessageId(message_id),
+            id=message.message_id,
             name=MESSAGE_POSTED,
             source=RuntimeMessageSource(
                 kind=MessageSourceKind.RUNTIME,
                 content_authority=MessageAuthority.RUNTIME,
                 component_id=RuntimeComponentId("test.context-channel"),
             ),
-            at=OccurredAt(at),
+            at=message.occurred_at,
         ),
-        data=MessagePosted(
-            channel_id=channel,
-            sender_endpoint_id=context_endpoint_id(_OWNER_CONTEXT),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-            attachments=attachments,
-            origin=None,
-        ),
+        data=MessagePosted(channel_id=message.channel_id),
     )
 
 
@@ -256,26 +263,17 @@ class _ChannelAccess:
         self,
         *,
         channels: tuple[tuple[str, ChannelId], ...],
-        posted: tuple[Message, ...],
+        posted: tuple[PostCommunicationMessage, ...],
         wake_positions: tuple[LogPosition, ...] = (),
         resources: tuple[ResourceRecord, ...] = (),
     ) -> None:
         self.frames: tuple[PositionedMessage, ...] = tuple(
-            (LogPosition(index), SchemaVersion(1), message)
-            for index, message in enumerate(posted, start=1)
+            (LogPosition(index), SchemaVersion(1), _log_entry(command.message))
+            for index, command in enumerate(posted, start=1)
         )
         self.context = HeldContext(_context_record())
         self.context.write(lambda tx: tx.put(*_conversation_rows(channels), *resources))
-        for message in posted:
-            data = MessagePosted.model_validate(message.data)
-            command = PostCommunicationMessage.model_validate(
-                {
-                    **dict(data),
-                    "message_id": message.meta.id,
-                    "occurred_at": message.meta.at,
-                    "reply_to": None,
-                }
-            )
+        for command in posted:
             self.context.write(lambda tx, command=command: post_message(tx, command))
         self.subscription = _WakeSubscription(wake_positions)
         self.read_limits: list[int] = []

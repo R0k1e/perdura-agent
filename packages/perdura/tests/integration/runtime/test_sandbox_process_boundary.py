@@ -109,7 +109,7 @@ from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
@@ -1472,18 +1472,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     Command(
                         command_id=CommandId("dashboard-code-status"),
                         name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
+                        data=new_post(
+                            anchor,
                             channel_id=operator_channel_id(owner),
-                            sender_endpoint_id=dashboard_endpoint_id(owner),
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT,
-                                text="How is the task going?",
-                            ),
-                            attachments=(),
-                            message_id=anchor,
-                            occurred_at=OccurredAt(time.time()),
-                            reply_to=None,
-                            origin=None,
+                            sender=dashboard_endpoint_id(owner),
+                            says="How is the task going?",
+                            at=OccurredAt(time.time()),
                         ),
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
@@ -1516,18 +1510,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     Command(
                         command_id=CommandId("dashboard-invoice-handoff"),
                         name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
+                        data=new_post(
+                            route_anchor,
                             channel_id=operator_channel_id(owner),
-                            sender_endpoint_id=dashboard_endpoint_id(owner),
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT,
-                                text=worth_folding("Check an invoice"),
-                            ),
-                            attachments=(),
-                            message_id=route_anchor,
-                            occurred_at=OccurredAt(time.time()),
-                            reply_to=None,
-                            origin=None,
+                            sender=dashboard_endpoint_id(owner),
+                            says=worth_folding("Check an invoice"),
+                            at=OccurredAt(time.time()),
                         ),
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),

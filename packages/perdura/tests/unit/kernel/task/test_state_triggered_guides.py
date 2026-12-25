@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
-    EndpointMessageSource,
     Message,
     MessageAuthority,
     MessageMeta,
@@ -12,26 +11,17 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
     AgentViewContext,
     EndpointAuthorityBinding,
     WorkItemGoalBinding,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
-from perdura.kernel.communication.models import (
-    MessageContentKind,
-    TextMessageContent,
-)
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,
 )
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     EndpointId,
     MessageId,
@@ -94,31 +84,6 @@ def _binding(*, context_id: ContextId, is_open: bool) -> WorkItemGoalBinding:
         goal="Extract the titles",
         context_id=str(context_id),
         is_open=is_open,
-    )
-
-
-def _posted(message_id: str, *, sender: EndpointId, content=None) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=MESSAGE_POSTED,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT,
-                endpoint_id=sender,
-            ),
-            at=OccurredAt(5.0),
-        ),
-        data=MessagePosted(
-            channel_id=ChannelId("channel-1"),
-            sender_endpoint_id=sender,
-            content=content
-            or TextMessageContent(
-                kind=MessageContentKind.TEXT,
-                text="Also include the authors.",
-            ),
-            attachments=(),
-            origin=None,
-        ),
     )
 
 

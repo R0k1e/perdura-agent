@@ -1,9 +1,10 @@
-"""Read Context Messages recorded before the retired waits and event actions.
+"""Read Context Messages recorded in the shape of an earlier release.
 
-Schema version 1 of these Messages could state mechanisms that no longer
+Schema version 1 of most of these Messages could state mechanisms that no longer
 exist: a WorkItem wait, a timed suspend, an event subscription's `msg`,
-`spawn` or `code` action, and the notice a spawned command left. Version 2 is
-the current shape, and each chain reads version 1 as version 2. The stored
+`spawn` or `code` action, and the notice a spawned command left. Version 1 of a
+posted or received Message repeated what its row holds. Version 2 is the current
+shape, and each chain reads version 1 as version 2. The stored
 bytes never change, so raw history still shows what was recorded.
 
 Some version 1 facts are about a retired mechanism and nothing else, so they
@@ -184,9 +185,17 @@ def _step_exit(payload: JsonObject) -> JsonObject:
     return migrated
 
 
+def _named_channel(payload: JsonObject) -> JsonObject:
+    channel = payload.get("channel")
+    if not isinstance(channel, dict):
+        raise ValueError("A received Message states its Channel")
+    return {**payload, "channel_id": channel.get("channel_id")}
+
+
 def _chain(
     name: str,
     *removes: JsonFieldPath,
+    introduces: tuple[JsonFieldPath, ...] = (),
     migrate: JsonObjectMigration | None = None,
 ) -> tuple[MessageName, JsonMigrationChain]:
     return parse_message_name(name), JsonMigrationChain(
@@ -199,13 +208,24 @@ def _chain(
                 from_version=_FIRST,
                 to_version=_CURRENT,
                 removes=frozenset(removes),
-                introduces=frozenset(),
+                introduces=frozenset(introduces),
                 migrate=migrate,
             ),
         ),
     )
 
 
+# What the row of a Message holds; version 1 of its fact repeated it.
+_FIELDS_OF_A_MESSAGE = (
+    "sender_endpoint_id",
+    "content",
+    "attachments",
+    "origin",
+    "addressing",
+    "alert",
+    "code_run_id",
+    "request_flags",
+)
 _CHANGE_LINE_FIELDS: tuple[JsonFieldPath, ...] = tuple(
     ("context_change", "lines", SequenceWalk.EACH_ELEMENT, field)
     for field in _RETIRED_LINE_FIELDS
@@ -216,7 +236,22 @@ _SPAWN_NOTICE: JsonFieldPath = ("spawn_notice",)
 CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingProxyType(
     dict(
         (
+            _chain(
+                "communication.message_posted",
+                *((field,) for field in _FIELDS_OF_A_MESSAGE),
+            ),
             _chain("context.changed", migrate=_current_lines),
+            _chain(
+                "context.message_received",
+                ("source_frame",),
+                ("channel",),
+                ("endpoints",),
+                ("members",),
+                ("attachments",),
+                ("request_flags",),
+                introduces=(("channel_id",),),
+                migrate=_named_channel,
+            ),
             _chain("event.fired", migrate=without_retired_action),
             _chain("event.subscription_registered", migrate=_subscription),
             _chain("event.subscription_updated", migrate=_subscription),

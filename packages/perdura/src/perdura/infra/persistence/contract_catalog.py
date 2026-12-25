@@ -1267,7 +1267,9 @@ MESSAGE_MIGRATION_FIXTURE_VERSIONS: dict[MessageName, tuple[SchemaVersion, ...]]
     **{
         parse_message_name(name): (SchemaVersion(1),)
         for name in (
+            "communication.message_posted",
             "context.changed",
+            "context.message_received",
             "event.fired",
             "event.subscription_registered",
             "event.subscription_updated",

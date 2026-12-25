@@ -64,7 +64,7 @@ from perdura.kernel.communication.context_opening import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.code_run_state import (
@@ -286,18 +286,12 @@ async def test_native_idle_schedule_maintains_the_context_once(
                     Command(
                         command_id=CommandId("maintenance-concurrent-message"),
                         name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
+                        data=new_post(
+                            late_message,
                             channel_id=boundary.channel_id,
-                            sender_endpoint_id=context_endpoint_id(context),
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT,
-                                text="Arrived during Maintenance",
-                            ),
-                            attachments=(),
-                            message_id=late_message,
-                            occurred_at=OccurredAt(time()),
-                            reply_to=None,
-                            origin=None,
+                            sender=context_endpoint_id(context),
+                            says="Arrived during Maintenance",
+                            at=OccurredAt(time()),
                         ),
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
@@ -1554,24 +1548,20 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 Command(
                     command_id=CommandId(str(reply_id)),
                     name=POST_MESSAGE,
-                    data=PostCommunicationMessage(
+                    data=new_post(
+                        reply_id,
                         channel_id=parent_context_channel_id(
                             owner, ContextId(personal)
                         ),
-                        sender_endpoint_id=context_endpoint_id(owner),
-                        content=TextMessageContent(
-                            kind=MessageContentKind.TEXT,
-                            text="Attached invoice evidence",
-                        ),
+                        sender=context_endpoint_id(owner),
+                        says="Attached invoice evidence",
+                        at=at,
                         attachments=(
                             ResourceAttachment(
                                 resource_id=resource, name="evidence.txt"
                             ),
                         ),
                         reply_to=handoff.message_id,
-                        message_id=reply_id,
-                        occurred_at=at,
-                        origin=None,
                     ),
                 ),
                 deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),

@@ -85,7 +85,7 @@ from perdura.kernel.communication.interaction_commands import (
 from perdura.kernel.communication.interaction_rows import require_answer_is_current
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
@@ -1113,15 +1113,14 @@ class CommunicationIngressService:
             command = Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    derive_message_id(command_id, 0),
                     channel_id=channel_id,
-                    sender_endpoint_id=envelope.endpoint_id,
-                    content=content,
-                    attachments=attachments,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=envelope.occurred_at,
+                    sender=envelope.endpoint_id,
+                    says=content,
+                    at=envelope.occurred_at,
                     reply_to=reply_to,
-                    origin=None,
+                    attachments=attachments,
                     addressing=addressing,
                     receiving_run_id=receiving_run_id,
                 ),

@@ -71,12 +71,10 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStatus,
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_SUBMITTED,
@@ -152,6 +150,10 @@ class ActivityFactReads(Protocol):
     async def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
+
+    async def posted_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None: ...
 
     async def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
 
@@ -555,13 +557,13 @@ async def _project_interaction(
     associations: DashboardWorkActivityAssociations,
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
-    payload = message.data
-    if not isinstance(payload, MessagePosted):
-        raise ValueError("Interaction activity requires its typed Message payload")
-    content = payload.content
+    posted = await facts.posted_message(message.meta.id)
+    if posted is None:
+        raise ValueError("Interaction activity requires its stored Message")
+    content = posted.content
     detail = DashboardWorkActivityMessageDetail(
         context_id=context_id,
-        channel_id=payload.channel_id,
+        channel_id=posted.channel_id,
         message_id=message.meta.id,
     )
     if isinstance(content, InteractionRequestContent):
@@ -573,7 +575,7 @@ async def _project_interaction(
             source_seq=position,
             recorded_at=message.meta.at,
             associations=associations,
-            channel_id=payload.channel_id,
+            channel_id=posted.channel_id,
             request_kind=content.request.intent,
             title=content.request.title,
             permissions=_request_permissions(content.request),
@@ -588,19 +590,14 @@ async def _project_interaction(
     parent = await _read(facts, context_id, request_id)
     if parent is None or parent[0] >= position:
         raise ValueError("Interaction response requires an earlier immutable request")
-    request_message = parent[2]
-    request_payload = request_message.data
-    if (
-        request_message.meta.name != MESSAGE_POSTED
-        or not isinstance(request_payload, MessagePosted)
-        or not isinstance(request_payload.content, InteractionRequestContent)
-    ):
+    request = await facts.posted_message(request_id)
+    if request is None or not isinstance(request.content, InteractionRequestContent):
         raise ValueError("Interaction response parent must be a typed request")
-    request_content = request_payload.content
+    request_content = request.content
     if request_content.context_id != context_id:
         return None
     if (
-        request_payload.channel_id != payload.channel_id
+        request.channel_id != posted.channel_id
         or request_content.request.intent != content.response.intent
     ):
         raise ValueError(
@@ -612,7 +609,7 @@ async def _project_interaction(
         source_seq=position,
         recorded_at=message.meta.at,
         associations=associations,
-        channel_id=payload.channel_id,
+        channel_id=posted.channel_id,
         request_message_id=request_id,
         request_title=request_content.request.title,
         request_permissions=_request_permissions(request_content.request),

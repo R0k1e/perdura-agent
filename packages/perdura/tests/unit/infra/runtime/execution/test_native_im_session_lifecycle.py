@@ -436,7 +436,7 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
         assert result.submitted_effect_count == 1
         posted = PostCommunicationMessage.model_validate(
             runtime.context_commands[-1][1].data
-        )
+        ).message
         assert str(posted.channel_id) == second_channel
         assert (await foreign.view()).position == foreign_before.position
         assert len((await runtime.view()).messages) == len(owner_before.messages) + 1
@@ -782,7 +782,7 @@ async def test_catch_up_ingress_yields_the_same_canonical_messages_as_live(tmp_p
             projections.append(
                 (
                     command.command_id,
-                    PostCommunicationMessage.model_validate(command.data),
+                    PostCommunicationMessage.model_validate(command.data).message,
                 )
             )
     assert projections[0] == projections[1]

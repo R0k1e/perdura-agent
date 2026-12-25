@@ -18,14 +18,9 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
     AgentViewContext,
 )
 from perdura.abi.plugin.media_models import MediaDisplayIntent, MediaInputRef
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.work.messages import WORK_COMPLETED, WORK_STARTED
 from perdura.kernel.context.work.models import WorkCompleted, WorkStarted
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -33,8 +28,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 )
 from perdura.kernel.execution.variable_memory import OVERSIZED_RESIDENT_VARIABLE_BYTES
 from perdura.primitive.identities import (
-    ChannelId,
-    EndpointId,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -46,28 +39,6 @@ from pydantic import BaseModel
 # contribution's rendered title is its declared title alone (no owner). The
 # tuple is ordered definition sections first, so the segment a section lands
 # in and the position it renders at are one fact rather than two.
-
-
-def _posted(message_id: str, text: str, *, sender: str, channel: str) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:mailbox"),
-            ),
-            at=OccurredAt(1.0),
-        ),
-        data=MessagePosted(
-            origin=None,
-            channel_id=ChannelId(channel),
-            sender_endpoint_id=EndpointId(sender),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-            attachments=(),
-        ),
-    )
 
 
 def _work_message(message_id: str, work_item_id: str, *, started: bool) -> Message:

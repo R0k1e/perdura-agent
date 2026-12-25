@@ -10,11 +10,9 @@ from helpers.conversation_rows import (
 )
 from helpers.row_commands import commit, refuse
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.notice.message import Message, MessageMeta
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
-from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -22,15 +20,12 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
-    ContextMessageReceived,
     ReceiveContextMessage,
 )
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.rows import INPUT, MEMBERSHIP, MESSAGE
-from perdura.kernel.inbox.frame import inbox_frame
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -50,33 +45,20 @@ def _copy(
     members: tuple[EndpointId, ...] = (AGENT, context_endpoint_id(_CHILD)),
     reply_to: str | None = None,
 ) -> ReceiveContextMessage:
-    posted = Message(
-        meta=MessageMeta(
-            id=MessageId(name),
-            name=MESSAGE_POSTED,
-            source=SOURCE,
+    return ReceiveContextMessage(
+        context_id=CONTEXT,
+        source_context_id=source,
+        message=new_post(
+            MessageId(name),
+            channel_id=_SHARED,
+            sender=context_endpoint_id(_CHILD),
+            says=TextMessageContent(kind=MessageContentKind.TEXT, text=name),
             at=OccurredAt(2.0),
             reply_to=None if reply_to is None else MessageId(reply_to),
-        ),
-        data=MessagePosted(
-            channel_id=_SHARED,
-            sender_endpoint_id=context_endpoint_id(_CHILD),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=name),
-            attachments=(),
-            origin=None,
-        ),
-    )
-    return ReceiveContextMessage(
-        payload=ContextMessageReceived(
-            context_id=CONTEXT,
-            source_context_id=source,
-            source_message_id=MessageId(name),
-            source_frame=inbox_frame(posted, context_message_version(MESSAGE_POSTED)),
-            channel=ChannelDefinition(channel_id=_SHARED, name=ChannelName("Shared")),
-            endpoints=(agent_endpoint(CONTEXT), agent_endpoint(_CHILD)),
-            members=members,
-            attachments=(),
-        ),
+        ).message,
+        channel=ChannelDefinition(channel_id=_SHARED, name=ChannelName("Shared")),
+        endpoints=(agent_endpoint(CONTEXT), agent_endpoint(_CHILD)),
+        members=members,
         message_id=MessageId(f"received-{name}"),
         occurred_at=OccurredAt(3.0),
         source=SOURCE,

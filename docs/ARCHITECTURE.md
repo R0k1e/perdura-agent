@@ -18,7 +18,7 @@ executions. Seven objects make up a Context's world:
 | Object | Is | Authority |
 | --- | --- | --- |
 | Context | The persistent Agent: instructions, permissions, context sections, namespace and history. Personal, workspace and child Agent are roles | `ContextActor` |
-| Message | One communication in a Channel, with its sender, reply edge and attachments | Message log |
+| Message | One communication in a Channel, with its sender, reply edge and attachments | Its row, in the store of the Context that owns the Channel |
 | Inference | One model call. Its input is a rendered prompt revision and the Inbox inputs it claimed; its output is text recorded only in the Agent's own context and zero or more `code` submissions | `ContextActor` |
 | CodeRun | One Python program from submission to settlement, with `origin` `inference`, `subscription` or `maintenance` | `ContextActor` |
 | Operation | One controlled external effect (a tool call, a download, a send) with authorization, settlement and unknown outcome | `ContextActor` |
@@ -44,8 +44,8 @@ Every runtime path -- restart, wake, routing, prompt rendering, a parent's or
 the Dashboard's current view -- reads snapshots and never scans or replays
 raw records. They read the same snapshot and keep no writable copy. A
 snapshot holds current state, not history: a Channel's snapshot keeps its
-cursor, unread count and latest few messages, and message bodies are paged
-from the raw records. A missing snapshot field is a defect of the write and is
+cursor, unread count and latest few messages. A Message never changes: its row
+holds what it says and is paged by key, and the raw record of its post names it. A missing snapshot field is a defect of the write and is
 never filled by reading records. Raw records are complete, indexed by object
 id, kind, time and source, and read only by explicit paged queries such as
 `me.history(refs=...)`; no query truncates silently. Cold records may be

@@ -15,10 +15,11 @@ delivery lifecycle in the owning Context MessageLog.
 A directed Message shared by Context members has one canonical
 `communication.message_posted` in the Channel owner's Context store. A
 different receiving Context commits `context.message_received` with required
-`source_context_id` and `source_message_id`, the source frame, Channel
-membership and receiver-local attachment references. Its communication and
-inbox views are derived projections of that reference. Existing Resource
-registration copies attachments into the receiving Context's capabilities.
+`source_context_id`, `source_message_id` and the Channel. The same commit keeps
+the copy as a Message row under the source's id, in the receiver's Channel and
+with the receiver's own files; every view, prompt and input reads that row.
+Existing Resource registration copies attachments into the receiving Context's
+capabilities.
 The receive fact has an internal delivery identity; Agent-visible
 `message_id` and reply edges retain the original posted Message identity.
 A reply routes through the canonical Channel owner. This introduces no
@@ -82,8 +83,7 @@ read. The `Channel` projection carries those terms alongside the Channel's last
 message and whether its Context can still act; whether a Channel is
 "ended" is derived from those by the reader and has no stored representation.
 
-An alert is an ordinary posted Message whose `communication.message_posted`
-payload carries `alert: true`; `me.dashboard.send(..., alert=True)` is the only
+An alert is an ordinary posted Message whose row carries `alert: true`; `me.dashboard.send(..., alert=True)` is the only
 Agent producer. It has no read state of its own: the same scan's unread entries
 that carry the flag are `unread_alerts_for_reader`, so an alert stops needing
 the reader exactly when their Channel cursor covers it. The Dashboard attention

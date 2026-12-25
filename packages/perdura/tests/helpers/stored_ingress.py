@@ -220,7 +220,7 @@ async def agent_posts(
     await runtime.contexts[context_id].store.run(
         MESSAGE_COMMANDS, POST_MESSAGE, said, command_id=name
     )
-    return said.message_id
+    return said.message.message_id
 
 
 async def agent_sent(

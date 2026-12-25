@@ -77,7 +77,7 @@ from perdura.infra.persistence.message_log.context_row_reads import read_context
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -936,15 +936,13 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
         ) -> None:
             await context.happens(
                 POST_MESSAGE,
-                PostCommunicationMessage(
-                    message_id=msg_id,
+                new_post(
+                    msg_id,
                     channel_id=channel,
-                    sender_endpoint_id=sender_id,
-                    content=content,
-                    attachments=(),
+                    sender=sender_id,
+                    says=content,
+                    at=OccurredAt(at),
                     reply_to=reply_to,
-                    occurred_at=OccurredAt(at),
-                    origin=None,
                 ),
             )
 

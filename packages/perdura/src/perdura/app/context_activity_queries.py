@@ -60,7 +60,10 @@ from perdura.contracts.dashboard.activity import (
     validate_activity_time_bounds,
 )
 from perdura.kernel.communication.messages import MessagePosted
-from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
 from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_SUBMITTED,
     INFERENCE_ENDED,
@@ -856,6 +859,11 @@ class _ScopedFacts:
     async def resource_media_type(self, resource_id: ResourceId) -> str | None:
         record = await self._ask(lambda rows: rows.get(RESOURCE, str(resource_id)))
         return None if record is None else str(record.media_type)
+
+    async def posted_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        return await self._ask(lambda rows: rows.get(MESSAGE, str(message_id)))
 
     async def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent

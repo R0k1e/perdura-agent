@@ -47,6 +47,8 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
     PostCommunicationMessage,
+    new_post,
+    post_content,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -64,7 +66,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageAddressing,
-    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
@@ -117,21 +118,22 @@ def write_post(
     A delegated task is posted without sends: only the Agent it is for reads it.
     """
 
-    members = channel_members(tx, data.channel_id)
+    message = data.message
+    members = channel_members(tx, message.channel_id)
     if data.expected_members is not None and data.expected_members != tuple(
         sorted(member.endpoint_id for member in members)
     ):
         raise ValueError("Prepared Channel membership changed before message commit")
-    _write_message(tx, data, members)
-    for attachment in data.attachments:
+    _write_message(tx, message, members, caused_by=data.caused_by)
+    for attachment in message.attachments:
         if tx.get(RESOURCE, str(attachment.resource_id)) is None:
             raise ResourceNotRegistered(
                 resource_id=attachment.resource_id,
                 scope=ResourceScope.CONTEXT.value,
                 location="validate_registered_context_resources",
                 context=(
-                    f"sender_endpoint_id={data.sender_endpoint_id!r} resource_ids="
-                    f"{tuple(item.resource_id for item in data.attachments)!r}"
+                    f"sender_endpoint_id={message.sender_endpoint_id!r} resource_ids="
+                    f"{tuple(item.resource_id for item in message.attachments)!r}"
                 ),
             )
     if sends:
@@ -140,51 +142,29 @@ def write_post(
 
 def _write_message(
     tx: ContextTransaction,
-    data: PostCommunicationMessage,
+    message: PostedCommunicationMessage,
     members: tuple[CommunicationEndpoint, ...],
+    *,
+    caused_by: MessageId | None = None,
 ) -> None:
-    _require_postable(tx, data, members)
-    posted = PostedCommunicationMessage(
-        message_id=data.message_id,
-        channel_id=data.channel_id,
-        sender_endpoint_id=data.sender_endpoint_id,
-        content=data.content,
-        attachments=data.attachments,
-        reply_to=data.reply_to,
-        occurred_at=data.occurred_at,
-        origin=data.origin,
-        addressing=data.addressing,
-        alert=data.alert,
-        code_run_id=data.code_run_id,
-        request_flags=data.request_flags,
-    )
-    tx.put(posted)
+    _require_postable(tx, message, members)
+    tx.put(message)
     position = tx.fact(
-        data.message_id,
+        message.message_id,
         MESSAGE_POSTED,
-        MessagePosted(
-            channel_id=data.channel_id,
-            sender_endpoint_id=data.sender_endpoint_id,
-            content=data.content,
-            attachments=data.attachments,
-            origin=data.origin,
-            addressing=data.addressing,
-            alert=data.alert,
-            code_run_id=data.code_run_id,
-            request_flags=data.request_flags,
-        ),
-        at=data.occurred_at,
+        MessagePosted(channel_id=message.channel_id),
+        at=message.occurred_at,
         source=EndpointMessageSource(
-            kind=MessageSourceKind.ENDPOINT, endpoint_id=data.sender_endpoint_id
+            kind=MessageSourceKind.ENDPOINT, endpoint_id=message.sender_endpoint_id
         ),
-        caused_by=data.caused_by,
-        reply_to=data.reply_to,
+        caused_by=caused_by,
+        reply_to=message.reply_to,
     )
     own = context_endpoint_id(tx.context.context_id)
     if (
-        not isinstance(data.content, InteractionRequestContent)
-        and data.addressing is MessageAddressing.DIRECTED
-        and data.sender_endpoint_id != own
+        not isinstance(message.content, InteractionRequestContent)
+        and message.addressing is MessageAddressing.DIRECTED
+        and message.sender_endpoint_id != own
         and any(member.endpoint_id == own for member in members)
     ):
         receive_input(
@@ -192,9 +172,9 @@ def _write_message(
             tx.facts[-1],
             position=position,
             schema_version=context_message_version(MESSAGE_POSTED),
-            channel_id=data.channel_id,
+            channel_id=message.channel_id,
         )
-    record_arrival(tx, posted)
+    record_arrival(tx, message)
 
 
 def record_arrival(tx: ContextTransaction, posted: PostedCommunicationMessage) -> None:
@@ -265,41 +245,41 @@ def _sender(context: ContextMetadata, sender: EndpointId) -> str:
 
 def _require_postable(
     tx: ContextTransaction,
-    data: PostCommunicationMessage,
+    message: PostedCommunicationMessage,
     members: tuple[CommunicationEndpoint, ...],
 ) -> None:
-    content = data.content
-    if tx.get(MESSAGE, str(data.message_id)) is not None:
+    content = message.content
+    if tx.get(MESSAGE, str(message.message_id)) is not None:
         raise CommunicationTransitionError(
             "reduce_communication: duplicate Message identity; "
-            f"message_id={data.message_id!r}"
+            f"message_id={message.message_id!r}"
         )
-    if not channel_row(tx, data.channel_id).is_open:
+    if not channel_row(tx, message.channel_id).is_open:
         raise CommunicationTransitionError(
             "reduce_communication: posting requires open channel; "
-            f"channel_id={data.channel_id!r}"
+            f"channel_id={message.channel_id!r}"
         )
-    if not is_member(tx, data.channel_id, data.sender_endpoint_id):
+    if not is_member(tx, message.channel_id, message.sender_endpoint_id):
         raise CommunicationTransitionError(
             "reduce_communication: sender membership required; "
-            f"channel_id={data.channel_id!r} "
-            f"sender_endpoint_id={data.sender_endpoint_id!r}"
+            f"channel_id={message.channel_id!r} "
+            f"sender_endpoint_id={message.sender_endpoint_id!r}"
         )
-    parent = None if data.reply_to is None else message_row(tx, data.reply_to)
-    if parent is not None and parent.channel_id != data.channel_id:
+    parent = None if message.reply_to is None else message_row(tx, message.reply_to)
+    if parent is not None and parent.channel_id != message.channel_id:
         raise CommunicationTransitionError(
             "reduce_communication: reply parent must belong to same channel; "
             f"parent_channel_id={parent.channel_id!r} "
-            f"channel_id={data.channel_id!r}"
+            f"channel_id={message.channel_id!r}"
         )
     if isinstance(content, InteractionResponseContent):
-        _require_answers(tx, data, content, parent)
+        _require_answers(tx, message, content, parent)
     if isinstance(content, InteractionRequestContent):
-        if data.sender_endpoint_id != context_endpoint_id(content.context_id):
+        if message.sender_endpoint_id != context_endpoint_id(content.context_id):
             raise CommunicationTransitionError(
                 "reduce_communication: interaction request requires its owning Context "
                 "Endpoint; "
-                f"sender_endpoint_id={data.sender_endpoint_id!r} "
+                f"sender_endpoint_id={message.sender_endpoint_id!r} "
                 f"context_id={content.context_id!r}"
             )
         if not any(
@@ -314,14 +294,14 @@ def _require_postable(
 
 def _require_answers(
     tx: ContextTransaction,
-    data: PostCommunicationMessage,
+    message: PostedCommunicationMessage,
     content: InteractionResponseContent,
     card: PostedCommunicationMessage | None,
 ) -> None:
     if card is None or not isinstance(card.content, InteractionRequestContent):
         raise CommunicationTransitionError(
             "reduce_communication: interaction response reply parent must be "
-            f"an interaction request; reply_to={data.reply_to!r}"
+            f"an interaction request; reply_to={message.reply_to!r}"
         )
     if response_to(tx, card.message_id) is not None:
         raise CommunicationTransitionError(
@@ -334,7 +314,7 @@ def _require_answers(
             f"request_intent={card.content.request.intent.value!r} "
             f"response_intent={content.response.intent.value!r}"
         )
-    sender = endpoint_row(tx, data.sender_endpoint_id).endpoint.descriptor
+    sender = endpoint_row(tx, message.sender_endpoint_id).endpoint.descriptor
     if (
         not isinstance(sender, ImEndpointDescriptor)
         or sender.owner_context_id != card.content.context_id
@@ -342,7 +322,7 @@ def _require_answers(
         raise CommunicationTransitionError(
             "reduce_communication: interaction response requires an authorized "
             "IM Endpoint owned by the request Context; "
-            f"sender_endpoint_id={data.sender_endpoint_id!r} "
+            f"sender_endpoint_id={message.sender_endpoint_id!r} "
             f"context_id={card.content.context_id!r}"
         )
 
@@ -363,8 +343,8 @@ def require_post_source(tx: ContextTransaction, data: PostCommunicationMessage) 
         raise ContextCommandRefused("Context does not admit new communication")
     if data.receiving_run_id is not None:
         raise ValueError(f"Run is absent: {data.receiving_run_id}")
-    sender = endpoint_row(tx, data.sender_endpoint_id).endpoint.descriptor
-    origin, content = data.origin, data.content
+    sender = endpoint_row(tx, data.message.sender_endpoint_id).endpoint.descriptor
+    origin, content = data.message.origin, data.message.content
     if origin is not None:
         if (
             not isinstance(sender, ContextEndpointDescriptor)
@@ -414,7 +394,7 @@ def _request_sends(
 ) -> None:
     """Request every send of this Message in the commit that posts it."""
 
-    if data.code_run_id is not None:
+    if data.message.code_run_id is not None:
         _require_checked_accounts(data, members)
     targets = (
         _direct_targets(tx, data, members)
@@ -422,21 +402,21 @@ def _request_sends(
         else tuple(
             target
             for member in members
-            if member.endpoint_id != data.sender_endpoint_id
+            if member.endpoint_id != data.message.sender_endpoint_id
             and (target := _im_target(member)) is not None
         )
     )
     if len({target.endpoint_id for target in targets}) != len(targets):
         raise ValueError(
             "A Message goes to each recipient once; "
-            f"message_id={data.message_id!r} send_count={len(targets)}"
+            f"message_id={data.message.message_id!r} send_count={len(targets)}"
         )
     for target in targets:
         if _reads_the_message_itself(target):
             continue
         fact_id, request = send_request(
             tx.context.context_id,
-            data.message_id,
+            data.message.message_id,
             OutboundDelivery(
                 endpoint_id=target.endpoint_id,
                 provider_target=target.provider_target,
@@ -448,8 +428,8 @@ def _request_sends(
             fact_id,
             SYSCALL_REQUESTED,
             request,
-            at=data.occurred_at,
-            caused_by=data.message_id,
+            at=data.message.occurred_at,
+            caused_by=data.message.message_id,
         )
         tx.put(
             NativeOperationRecord(
@@ -460,7 +440,7 @@ def _request_sends(
                 origin=request.origin,
                 request=request.request,
                 request_message_id=fact_id,
-                requested_at=data.occurred_at,
+                requested_at=data.message.occurred_at,
                 deadline_at=None,
                 phase=OperationPhase.REQUEST_COMMITTED,
                 delivery=request.delivery,
@@ -489,7 +469,7 @@ def _direct_targets(
         if endpoint_id not in joined:
             raise ValueError(
                 f"plan_provider_deliveries: {named} must belong to the target "
-                f"Channel; channel_id={data.channel_id!r} endpoint_id={endpoint_id!r}"
+                f"Channel; channel_id={data.message.channel_id!r} endpoint_id={endpoint_id!r}"
             )
 
     for target in data.delivery_targets:
@@ -541,7 +521,7 @@ def _require_checked_accounts(
         and isinstance(target.provider_target.binding, PreparedAccountDeliveryBinding)
     }
     if any(
-        member.endpoint_id != data.sender_endpoint_id
+        member.endpoint_id != data.message.sender_endpoint_id
         and member.endpoint_id not in checked
         and isinstance(member.descriptor, ImEndpointDescriptor)
         and member.descriptor.platform != DASHBOARD_PLATFORM
@@ -606,21 +586,25 @@ def import_channel_history(tx: ContextTransaction, data: ImportChannelHistory) -
     for item, message_id in zip(data.messages, fact_ids, strict=True):
         _write_message(
             tx,
-            PostCommunicationMessage(
+            new_post(
+                message_id,
                 channel_id=data.channel_id,
-                sender_endpoint_id=speakers[item.role],
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text=item.content
-                ),
-                attachments=(),
-                message_id=message_id,
-                occurred_at=data.occurred_at,
-                reply_to=None,
-                origin=None,
+                sender=speakers[item.role],
+                says=item.content,
+                at=data.occurred_at,
                 addressing=MessageAddressing.AMBIENT,
-            ),
+            ).message,
             members,
         )
+
+
+def _posted_content(data: PostCommunicationMessage) -> object:
+    content = post_content(data)
+    return {
+        name: item
+        for name, item in content.items()
+        if name not in {"message_id", "occurred_at"}
+    }
 
 
 def _imported_content(data: ImportChannelHistory) -> object:
@@ -631,7 +615,7 @@ def _imported_content(data: ImportChannelHistory) -> object:
 
 
 MESSAGE_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
-    POST_MESSAGE: row_command(PostCommunicationMessage, post_message),
+    POST_MESSAGE: row_command(PostCommunicationMessage, post_message, _posted_content),
     IMPORT_CHANNEL_HISTORY: row_command(
         ImportChannelHistory, import_channel_history, _imported_content
     ),

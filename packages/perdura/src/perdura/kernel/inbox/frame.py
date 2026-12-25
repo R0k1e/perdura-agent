@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Protocol, Self, runtime_checkable
+from typing import Annotated, Self
 
 from perdura.abi.json import validate_json_object_projection
 from perdura.abi.notice.message import (
@@ -22,13 +22,6 @@ from pydantic import (
     JsonValue,
     model_validator,
 )
-
-
-@runtime_checkable
-class ReferencedInboxMessage(Protocol):
-    def source_framed_message(
-        self, definitions: EffectiveMessageDefinitionRegistry
-    ) -> FramedMessage: ...
 
 
 class RunInboxFrame(BaseModel):
@@ -81,8 +74,6 @@ class RunInboxFrame(BaseModel):
             self.schema_version,
             self.payload,
         )
-        if isinstance(payload, ReferencedInboxMessage):
-            return payload.source_framed_message(definitions)
         return self.schema_version, Message(meta=self.meta, data=payload)
 
 
@@ -97,4 +88,4 @@ def inbox_frame(message: Message, schema_version: SchemaVersion) -> RunInboxFram
     )
 
 
-__all__ = ["ReferencedInboxMessage", "RunInboxFrame", "inbox_frame"]
+__all__ = ["RunInboxFrame", "inbox_frame"]

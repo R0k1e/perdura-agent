@@ -18,6 +18,19 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class RecordedPost(BaseModel):
+    """The Message of a Channel that a record names and does not repeat."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message: JsonValue = Field(
+        default=None, description="What its stored row says, absent if it cannot."
+    )
+    unreadable: str | None = Field(
+        default=None, description="Why the row cannot say it: missing or damaged."
+    )
+
+
 class MessageHistoryRecord(BaseModel):
     """Definition-independent representation of one stored Message."""
 
@@ -40,6 +53,11 @@ class MessageHistoryRecord(BaseModel):
     schema_version: SchemaVersion
     data: JsonValue = Field(
         description="Physical payload, including any receipt or notice slots carried by this row."
+    )
+    posted: RecordedPost | None = Field(
+        default=None,
+        description="For a record that names a Message, that Message beside it.",
+        exclude_if=lambda value: value is None,
     )
 
 

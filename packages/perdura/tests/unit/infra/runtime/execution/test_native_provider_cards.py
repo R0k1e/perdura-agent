@@ -95,7 +95,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -703,17 +703,12 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             Command(
                 command_id=CommandId("sibling-post"),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    MessageId("sibling-alive"),
                     channel_id=operator_channel_id(sibling_id),
-                    sender_endpoint_id=dashboard_endpoint_id(sibling_id),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text="still writable"
-                    ),
-                    attachments=(),
-                    reply_to=None,
-                    message_id=MessageId("sibling-alive"),
-                    occurred_at=OccurredAt(20),
-                    origin=None,
+                    sender=dashboard_endpoint_id(sibling_id),
+                    says="still writable",
+                    at=OccurredAt(20),
                 ),
             ),
             deadline=actor_test_deadline(),
@@ -991,18 +986,13 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
             Command(
                 command_id=CommandId(str(message_id)),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    message_id,
                     channel_id=channel_id,
-                    sender_endpoint_id=context_endpoint_id(owner),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text="Report attached."
-                    ),
+                    sender=context_endpoint_id(owner),
+                    says="Report attached.",
+                    at=runtime.command_time(),
                     attachments=(await staged("original-report", original),),
-                    message_id=message_id,
-                    occurred_at=runtime.command_time(),
-                    reply_to=None,
-                    # A CodeRun's message states its CodeRun, not an origin.
-                    origin=None,
                     code_run_id=str(runtime.claim.code_run_id),
                     delivery_targets=(
                         DirectDeliveryTarget(

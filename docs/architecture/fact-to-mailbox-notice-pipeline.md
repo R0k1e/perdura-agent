@@ -110,14 +110,14 @@ registers them, and no prompt runs a declared presentation or guide.
 `AgentVisibleMessage.meta.message_id` is the sole traceability key back to the
 original durable Message.
 
+An input that is a Message of a Channel is presented from the Message's row.
 For cross-Context communication, the receiver's `context.message_received`
-resolves to its original source frame before presentation, using the
-receiver's attachment capabilities. `source_context_id` and `source_message_id`
+names the copy the receiver keeps, which has the receiver's Channel and
+attachment capabilities. `source_context_id` and `source_message_id`
 name the sole original posted Message; Agent-visible identity, reply anchors
 and reply edges use that original Message id. The receive fact also records
 the routing basis that selected the receiver. The receiver's communication view
-derives from the receive fact, without another communication POST or request
-state. Its `data` field is one kernel object and is never a length-one
+reads the copy, without another communication POST or request state. Its `data` field is one kernel object and is never a length-one
 sequence.
 
 ## What code did

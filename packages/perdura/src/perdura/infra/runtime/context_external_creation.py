@@ -75,12 +75,10 @@ from perdura.kernel.communication.history_import_commands import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
-    MessageContentKind,
-    TextMessageContent,
 )
 from perdura.kernel.communication.pending_requests import responsible_endpoint
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -390,17 +388,12 @@ class LocalExternalContextCreation:
                     Command(
                         command_id=command_id,
                         name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
+                        data=new_post(
+                            derive_message_id(command_id, 0),
                             channel_id=channel_id,
-                            sender_endpoint_id=dashboard_endpoint_id(intent.context_id),
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text=item.content
-                            ),
-                            attachments=(),
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=occurred_at,
-                            reply_to=None,
-                            origin=None,
+                            sender=dashboard_endpoint_id(intent.context_id),
+                            says=item.content,
+                            at=occurred_at,
                         ),
                     ),
                     deadline=self.deadline(),

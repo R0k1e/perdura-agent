@@ -142,7 +142,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.messages import (
@@ -293,14 +293,12 @@ async def test_plain_delivery_targets_the_bound_session_and_broadcast_reaches_ea
         await store.run(
             MESSAGE_COMMANDS,
             POST_MESSAGE,
-            PostCommunicationMessage(
-                origin=None,
+            new_post(
+                MessageId(name),
                 channel_id=_CHANNEL,
-                sender_endpoint_id=context_endpoint_id(_CONTEXT),
-                content=TextMessageContent(kind=MessageContentKind.TEXT, text="hi"),
-                attachments=(),
-                message_id=MessageId(name),
-                occurred_at=OccurredAt(2.0),
+                sender=context_endpoint_id(_CONTEXT),
+                says="hi",
+                at=OccurredAt(2.0),
                 reply_to=MessageId("parent-1"),
                 **targets,
             ),
@@ -1115,23 +1113,20 @@ def test_provider_identity_survives_reply_correlation_and_dashboard_needs_none()
         ),
         occurred_at=OccurredAt(3.0),
     )
-    dashboard_post = PostCommunicationMessage(
-        origin=None,
+    dashboard_post = new_post(
+        MessageId("dashboard-1"),
         channel_id=_CHANNEL,
-        sender_endpoint_id=dashboard_endpoint_id(str(_RUN)),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="user typed"),
-        attachments=(),
-        message_id=MessageId("dashboard-1"),
-        occurred_at=OccurredAt(4.0),
-        reply_to=None,
+        sender=dashboard_endpoint_id(str(_RUN)),
+        says="user typed",
+        at=OccurredAt(4.0),
     )
 
     assert envelope.provider_reply_to_message_id == "provider-4"
     assert envelope.endpoint_id == _session_endpoint()
-    assert str(dashboard_post.sender_endpoint_id) == (
+    assert str(dashboard_post.message.sender_endpoint_id) == (
         f"im:{DASHBOARD_PLATFORM}:{DASHBOARD_CONNECTION}:{_RUN}"
     )
-    assert dashboard_post.content == TextMessageContent(
+    assert dashboard_post.message.content == TextMessageContent(
         kind=MessageContentKind.TEXT, text="user typed"
     )
 

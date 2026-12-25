@@ -160,6 +160,20 @@ async def _applies(context: CodeCallContext, card: PostedCommunicationMessage) -
     )
 
 
+def _card_with(command: AdmitPermissionApproval, **change: object) -> dict[str, object]:
+    card = command.post.message.model_copy(update=change)
+    return {"post": command.post.model_copy(update={"message": card})}
+
+
+def _card_in_flight(
+    command: AdmitPermissionApproval, call: OperationId | None
+) -> dict[str, object]:
+    content = command.post.message.content.model_copy(
+        update={"in_flight_operation_id": call}
+    )
+    return _card_with(command, content=content)
+
+
 def _refused_first(
     context: CodeCallContext,
     change: Callable[[AdmitPermissionApproval], dict[str, object]],
@@ -252,15 +266,11 @@ async def test_a_call_of_cancelled_work_gets_no_card(
             lambda command: {"operation_id": OperationId("another")}, id="another-call"
         ),
         pytest.param(
-            lambda command: {
-                "post": command.post.model_copy(update={"code_run_id": "another"})
-            },
+            lambda command: _card_with(command, code_run_id="another"),
             id="another-code",
         ),
         pytest.param(
-            lambda command: {
-                "post": command.post.model_copy(update={"code_run_id": None})
-            },
+            lambda command: _card_with(command, code_run_id=None),
             id="no-code",
         ),
     ],
@@ -437,27 +447,11 @@ async def test_the_answer_to_a_call_in_flight_is_found_again(
             lambda command: {"operation_id": OperationId("another")}, id="another-call"
         ),
         pytest.param(
-            lambda command: {
-                "post": command.post.model_copy(
-                    update={
-                        "content": command.post.content.model_copy(
-                            update={"in_flight_operation_id": OperationId("another")}
-                        )
-                    }
-                )
-            },
+            lambda command: _card_in_flight(command, OperationId("another")),
             id="names-another-call",
         ),
         pytest.param(
-            lambda command: {
-                "post": command.post.model_copy(
-                    update={
-                        "content": command.post.content.model_copy(
-                            update={"in_flight_operation_id": None}
-                        )
-                    }
-                )
-            },
+            lambda command: _card_in_flight(command, None),
             id="names-no-call",
         ),
     ],
@@ -477,13 +471,7 @@ async def test_a_call_that_has_not_entered_cannot_ask_as_one_in_flight(
 ) -> None:
     call, executor = await _code_call(context)
 
-    def in_flight(command: AdmitPermissionApproval) -> dict[str, object]:
-        content = command.post.content.model_copy(
-            update={"in_flight_operation_id": call}
-        )
-        return {"post": command.post.model_copy(update={"content": content})}
-
-    tried = _refused_first(context, in_flight)
+    tried = _refused_first(context, lambda command: _card_in_flight(command, call))
     await _ask(context, executor)
     assert len(tried) == 1
 

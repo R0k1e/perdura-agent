@@ -19,6 +19,6 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="c57fd942187b31cd1d3136abfd5a9c58bc5bb1fcddb68e16d79f0fea0d08b14e"
     ),
     MessageName("context.message_received"): PersistedStructure(
-        digest="f86c9e82bf2d1130d4b880446e0744770df622e1adcb2b25f95f5da6dea36a93"
+        digest="2224f63441879767fbc0521f143d144ace7992ce873df5bdbb20c1e8bbcff3e7"
     ),
 }

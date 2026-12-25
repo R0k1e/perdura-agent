@@ -681,13 +681,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if command.name == POST_MESSAGE:
             if not isinstance(command.data, PostCommunicationMessage):
                 raise TypeError("Post Message command requires its canonical payload")
-            posted_id = command.data.message_id
+            posted_id = command.data.message.message_id
         elif command.name == ADMIT_PERMISSION_APPROVAL:
             if not isinstance(command.data, AdmitPermissionApproval):
                 raise TypeError("Approval admission requires its canonical payload")
             # A card already pending for the same objects is reused, not posted.
-            if command.data.post.message_id in receipt.message_ids:
-                posted_id = command.data.post.message_id
+            if command.data.post.message.message_id in receipt.message_ids:
+                posted_id = command.data.post.message.message_id
         if posted_id is not None:
             if posted_id not in receipt.message_ids:
                 raise RuntimeError("Post Message receipt omitted the committed message")

@@ -14,7 +14,7 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -54,10 +54,11 @@ async def resolve_native_approval(
         Command(
             command_id=CommandId(f"{request_key}:post"),
             name=POST_MESSAGE,
-            data=PostCommunicationMessage(
+            data=new_post(
+                request_id,
                 channel_id=channel_id,
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
+                sender=context_endpoint_id(context_id),
+                says=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=context_id,
                     run_id=None,
@@ -69,12 +70,7 @@ async def resolve_native_approval(
                         allow_always=True,
                     ),
                 ),
-                attachments=(),
-                message_id=request_id,
-                occurred_at=OccurredAt(6),
-                reply_to=None,
-                # A CodeRun's request states its CodeRun and no Step origin.
-                origin=None,
+                at=OccurredAt(6),
                 code_run_id=str(claim.code_run_id),
             ),
         ),

@@ -42,10 +42,9 @@ from perdura.kernel.communication.context_opening import (
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
-    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
@@ -444,17 +443,12 @@ async def _delegate_two_requests(
                         Command(
                             command_id=CommandId(f"post-{anchor}"),
                             name=POST_MESSAGE,
-                            data=PostCommunicationMessage(
+                            data=new_post(
+                                anchor,
                                 channel_id=operator_channel_id(_OWNER),
-                                sender_endpoint_id=dashboard_endpoint_id(_OWNER),
-                                content=TextMessageContent(
-                                    kind=MessageContentKind.TEXT, text=str(anchor)
-                                ),
-                                attachments=(),
-                                message_id=anchor,
-                                occurred_at=_now(),
-                                reply_to=None,
-                                origin=None,
+                                sender=dashboard_endpoint_id(_OWNER),
+                                says=str(anchor),
+                                at=_now(),
                             ),
                         ),
                         deadline=create_local_deadline(2),
@@ -536,17 +530,13 @@ async def _post_from_person(
         Command(
             command_id=CommandId(f"post-{message_id}"),
             name=POST_MESSAGE,
-            data=PostCommunicationMessage(
+            data=new_post(
+                message_id,
                 channel_id=operator_channel_id(_OWNER),
-                sender_endpoint_id=dashboard_endpoint_id(_OWNER),
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text=f"About {reply_to}"
-                ),
-                attachments=(),
-                message_id=message_id,
-                occurred_at=_now(),
+                sender=dashboard_endpoint_id(_OWNER),
+                says=f"About {reply_to}",
+                at=_now(),
                 reply_to=reply_to,
-                origin=None,
             ),
         ),
         deadline=create_local_deadline(2),
@@ -611,17 +601,13 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
             Command(
                 command_id=CommandId("answer-follow-up"),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
+                data=new_post(
+                    answer,
                     channel_id=parent_context_channel_id(first, _OWNER),
-                    sender_endpoint_id=context_endpoint_id(first),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text="Found 3 invoices"
-                    ),
-                    attachments=(),
-                    message_id=answer,
-                    occurred_at=_now(),
+                    sender=context_endpoint_id(first),
+                    says="Found 3 invoices",
+                    at=_now(),
                     reply_to=follow_up,
-                    origin=None,
                 ),
             ),
             deadline=create_local_deadline(2),

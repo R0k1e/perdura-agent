@@ -30,6 +30,7 @@ from perdura.kernel.context.reads import ContextReads, newest_page
 from perdura.kernel.context.rows import (
     CHANNEL,
     DELEGATION,
+    INPUT,
     MESSAGE,
     WORK_ITEM,
     context_of,
@@ -118,6 +119,16 @@ def _was_handed(
         rows.get(MESSAGE, str(message_id))
         or rows.where(DELEGATION, "request", str(message_id))
         or rows.get(MESSAGE, str(derive_message_id(shown, 0)))
+    )
+
+
+def is_a_copy(rows: RowReader, message_id: MessageId) -> bool:
+    """Whether a Message here was received from another Context's store."""
+
+    own = context_of(rows).context_id
+    return any(
+        entry.source_context_id != own
+        for entry in rows.where(INPUT, "source", str(message_id))
     )
 
 
@@ -225,6 +236,7 @@ __all__ = [
     "SharedChannel",
     "answered_request",
     "delegated_reply_command_id",
+    "is_a_copy",
     "owed_messages",
     "shared_channels",
     "shown_under",
