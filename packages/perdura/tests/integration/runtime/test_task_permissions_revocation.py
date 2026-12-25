@@ -44,7 +44,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
 )
-from helpers.resident_contexts import ObservedResidency, inferences, resident
+from helpers.resident_contexts import ObservedResidency, inferences
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import allow_instance_leavings
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
@@ -945,7 +945,7 @@ async def test_listing_task_permissions_does_not_wake_idle_or_asleep_context(
             async with open_lane_host(root) as host:
                 await residency.started()
                 ws_id = ContextId(workspace_id)
-                assert not resident(host, ws_id)
+                assert not residency.resident(host, ws_id)
                 assert residency.opened[ws_id] == 0
                 inferences_before = await inferences(host, ws_id)
 
@@ -965,7 +965,7 @@ async def test_listing_task_permissions_does_not_wake_idle_or_asleep_context(
 
                 # Listing must not open the Context owner, start its scheduler
                 # or process, or wake its Agent.
-                assert not resident(host, ws_id)
+                assert not residency.resident(host, ws_id)
                 assert residency.opened[ws_id] == 0
                 assert await inferences(host, ws_id) == inferences_before
                 assert inference.request_count == requests_before
