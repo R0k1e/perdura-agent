@@ -711,6 +711,10 @@ class ContextOwnerFailure(StrEnum):
 
     RECORDS_INVALID = "records_invalid"
     STORE_FAILED = "store_failed"
+    STORE_NOT_OPENED = "store_not_opened"
+    OPEN_FILES_EXHAUSTED = "open_files_exhausted"
+    MEMORY_EXHAUSTED = "memory_exhausted"
+    DISK_FULL = "disk_full"
     OTHER = "other"
 
 
