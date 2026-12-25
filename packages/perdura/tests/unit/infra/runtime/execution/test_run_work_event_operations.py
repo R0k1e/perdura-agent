@@ -9,17 +9,17 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Runtime
 from helpers.file_watch_authority import file_watch_authority
 from helpers.instance_rows import after_commands, instance_rows
-from helpers.long_context_history import long_context
-from helpers.native_work import folded
-from perdura.abi.execution.agent_failure import OperationRefused
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.stored_context import StoredContext
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
     WebhookRemoveRequest,
+    parse_event_request,
 )
 from perdura.abi.execution.run_owned_operations import EventOperation, WorkOperation
 from perdura.abi.execution.source_version import SourceRead
+from perdura.abi.execution.work_operations import parse_work_request
 from perdura.abi.plugin.events import (
-    EventSubscription,
     EventSubscriptionOrigin,
     FireOrdinal,
     RegisterEventSubscription,
@@ -52,17 +52,20 @@ from perdura.abi.plugin.webhook import (
     WebhookVerifyUnknown,
     build_webhook_ingress_url,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.secret_materialization import materialized_secret_resolver
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.runtime.execution.run_event_operations import (
     ContextWebhookSecrets,
     RunEventOperations,
     RunWebhookOperations,
 )
 from perdura.infra.runtime.execution.run_work_operations import RunWorkOperations
+from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
-    decide_register_event_subscription,
     derive_event_schedule_id,
     first_event_timer_due,
 )
@@ -70,23 +73,18 @@ from perdura.kernel.context.events.messages import (
     EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.models import (
-    EventState,
     EventSubscriptionNotOwned,
-    EventSubscriptionRecord,
     EventSubscriptionRegistered,
     RuntimeSubscriptionNotCancellable,
 )
+from perdura.kernel.context.rows import SCHEDULE, SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
 )
 from perdura.kernel.context.security_commands import ChangeContextSecret
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import decide_create
-from perdura.kernel.context.work.messages import WORK_CREATED, reduce_work_message
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
 )
-from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.instance.webhooks import (
@@ -115,40 +113,27 @@ from perdura.primitive.identities import (
 )
 
 
-@dataclass
 class Context:
-    state: ContextState
-    commands: list[Command] = field(default_factory=list)
-    operation_id: OperationId = field(
-        default_factory=lambda: OperationId("native-call")
-    )
-    user_timezone: str = "UTC"
-    # A Step's call: no code, so no claim and no source it names.
-    code_claim_id: MessageId | None = None
+    """One recorded call of running code, on the rows of its Context."""
+
+    user_timezone = "UTC"
     source_versions: tuple[SourceRead, ...] = ()
 
-    @property
-    def context_id(self):
-        return self.state.record.context_id
+    def __init__(self, held: LivedContext, claim: CodeRunClaim) -> None:
+        self.held, self.code_claim_id = held, claim.claim_id
+        self.operation_id = OperationId("native-call")
+        self.commands: list[Command] = []
+        self.receipts: list[AppendReceipt] = []
 
     @property
-    def run_id(self):
-        return self.state.runs[-1].invocation.run_id
+    def context_id(self) -> ContextId:
+        return self.held.store.context_id
 
-    @property
-    def step_id(self):
-        return self.state.runs[-1].step_ids[-1]
+    async def read(self, question):
+        return await self.held.store.read(question)
 
-    @property
-    def origin_run_id(self):
-        return self.run_id
-
-    @property
-    def origin_step_id(self):
-        return self.step_id
-
-    def snapshot(self):
-        return self.state
+    def read_at_once(self, question):
+        return read_context_rows(self.held.store.log.path, self.context_id, question)
 
     def clock(self):
         return OccurredAt(100)
@@ -157,83 +142,155 @@ class Context:
         return CommandId(f"syscall:{self.operation_id}:{operation}")
 
     async def submit(self, command):
+        receipt = await StoredContext.submit(self.held, self.context_id, command)
         self.commands.append(command)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(MessageId("committed"),),
-        )
+        self.receipts.append(receipt)
+        return receipt
+
+    async def work_result_files(self, paths, command_id):
+        assert paths == ()
+        return ()
 
 
-def fixture():
-    return Context(long_context(runs=2, steps_per_run=1, messages_per_run=0).state)
+_OPENED: list[LivedContext] = []
 
 
-def test_work_authorization_preflights_dependencies_without_submitting():
-    context = fixture()
+@pytest.fixture(autouse=True)
+async def _closes_contexts():
+    yield
+    while _OPENED:
+        await _OPENED.pop().close()
+
+
+async def fixture(folder: Path) -> Context:
+    held = await open_lived_context(folder / "domain.db", layer=AgentRole.WORKSPACE)
+    _OPENED.append(held)
+    return Context(held, await held.runs("code"))
+
+
+def step_call(context) -> SimpleNamespace:
+    """What a prepared operation is handed; these calls hold every permission."""
+
+    async def require_permissions(requirements, **stated):
+        del requirements, stated
+
+    return SimpleNamespace(
+        instance_id=LOCAL_INSTANCE_ID,
+        run_owned_operations=SimpleNamespace(require_permissions=require_permissions),
+    )
+
+
+async def work(context: Context, operation: WorkOperation, arguments):
     family = RunWorkOperations(context)
-    item = context.state.work.items[0]
-    family.authorize_owned_effect(
-        WorkOperation.START, {"work_item_id": str(item.work_item_id)}
+    execution = step_call(context)
+    prepared = await family.prepare(
+        operation, parse_work_request(operation, arguments), execution
     )
-    assert context.commands == []
-    foreign = item.model_copy(update={"context_id": ContextId("foreign")})
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (foreign,)})}
+    return await prepared.invoke(execution)
+
+
+async def event(family: RunEventOperations, operation: EventOperation, arguments):
+    execution = step_call(family.context)
+    prepared = await family.prepare(
+        operation, parse_event_request(operation, arguments), execution
     )
-    with pytest.raises(PermissionError):
-        family.authorize_owned_effect(
-            WorkOperation.START, {"work_item_id": str(item.work_item_id)}
-        )
+    return await prepared.invoke(execution)
+
+
+async def created_item(context: Context, goal="ship", done_when=("shipped",)):
+    """An item this Context holds, created by the product's own operation."""
+
+    context.operation_id = OperationId(f"creates-{len(context.commands)}")
+    created = await work(
+        context,
+        WorkOperation.CREATE,
+        {"goal": goal, "initial_refs": [], "done_when": list(done_when)},
+    )
+    context.operation_id = OperationId("native-call")
+    return WorkItemId(created["work_item_id"])
 
 
 @pytest.mark.anyio
-async def test_work_query_reads_context_items_across_runs_and_refuses_foreign_context():
-    context = fixture()
-    family = RunWorkOperations(context)
-    own = context.state.work.items[0]
-    assert (
-        await family.execute(
-            WorkOperation.VIEW, {"work_item_id": str(own.work_item_id)}
-        )
-    )["context_id"] == context.context_id
-    foreign = own.model_copy(update={"context_id": ContextId("foreign")})
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (foreign,)})}
-    )
+async def test_work_authorization_preflights_dependencies_without_submitting(tmp_path):
+    context = await fixture(tmp_path / "own")
+    item = await created_item(context)
+    before = len(context.commands)
+    execution = step_call(context)
+    request = parse_work_request(WorkOperation.START, {"work_item_id": str(item)})
+    await RunWorkOperations(context).prepare(WorkOperation.START, request, execution)
+    assert len(context.commands) == before
+    other = await fixture(tmp_path / "other")
+    foreign = request.model_copy(update={"context_id": ContextId("foreign")})
     with pytest.raises(PermissionError):
-        (
-            await family.execute(
-                WorkOperation.VIEW, {"work_item_id": str(own.work_item_id)}
+        await RunWorkOperations(context).prepare(
+            WorkOperation.START, foreign, execution
+        )
+    assert len(context.commands) == before
+    with pytest.raises(KeyError):
+        await work(other, WorkOperation.START, {"work_item_id": str(item)})
+    assert other.commands == []
+
+
+@pytest.mark.anyio
+async def test_work_query_reads_context_items_across_runs_and_refuses_foreign_context(
+    tmp_path,
+):
+    context = await fixture(tmp_path / "own")
+    own = await created_item(context)
+    viewed = await work(context, WorkOperation.VIEW, {"work_item_id": str(own)})
+    assert viewed["context_id"] == context.context_id
+    other = await fixture(tmp_path / "other")
+    with pytest.raises(PermissionError):
+        await work(
+            context,
+            WorkOperation.VIEW,
+            {"work_item_id": str(own), "context_id": "foreign"},
+        )
+    with pytest.raises(KeyError):
+        await work(other, WorkOperation.VIEW, {"work_item_id": str(own)})
+
+
+@pytest.mark.anyio
+async def test_work_create_command_states_its_context_and_requires_explicit_refs(
+    tmp_path,
+):
+    context = await fixture(tmp_path)
+    await work(context, WorkOperation.CREATE, {"goal": "ship", "initial_refs": []})
+    command = context.commands[-1]
+    assert isinstance(command.data, CreateWorkItem)
+    assert command.data.context_id == context.context_id
+    with pytest.raises(ValueError):
+        await work(context, WorkOperation.CREATE, {"goal": "ship"})
+    assert len(context.commands) == 1
+    with pytest.raises(ContextCommandRefused):
+        await context.submit(
+            Command(
+                command_id=CommandId("foreign-create"),
+                name=command.name,
+                data=command.data.model_copy(
+                    update={
+                        "work_item_id": WorkItemId("foreign-item"),
+                        "context_id": ContextId("foreign"),
+                        "message_id": MessageId("foreign-created"),
+                    }
+                ),
             )
         )
 
 
-@pytest.mark.anyio
-async def test_work_create_command_states_exact_run_step_and_requires_explicit_refs():
-    context = ApplyingWorkContext(fixture().state)
-    family = RunWorkOperations(context)
-    await family.execute(WorkOperation.CREATE, {"goal": "ship", "initial_refs": []})
-    command = context.commands[-1]
-    assert isinstance(command.data, CreateWorkItem)
-    assert (command.data.context_id, command.data.run_id, command.data.step_id) == (
-        context.context_id,
-        context.run_id,
-        context.step_id,
-    )
-    with pytest.raises(ValueError):
-        await family.execute(WorkOperation.CREATE, {"goal": "ship"})
-
-
-@pytest.mark.anyio
-async def test_event_registration_states_context_and_current_run(tmp_path: Path):
-    context = fixture()
-    family = RunEventOperations(
+def events_of(context: Context, root: Path) -> RunEventOperations:
+    return RunEventOperations(
         context,
         webhooks=unused_webhooks(context),
-        file_sources=unused_file_sources(context, tmp_path),
+        file_sources=unused_file_sources(root),
     )
-    result = await family.execute(
+
+
+@pytest.mark.anyio
+async def test_event_registration_states_its_context(tmp_path: Path):
+    context = await fixture(tmp_path)
+    result = await event(
+        events_of(context, tmp_path),
         EventOperation.REGISTER,
         {
             "source": {
@@ -245,10 +302,7 @@ async def test_event_registration_states_context_and_current_run(tmp_path: Path)
         },
     )
     subscription = context.commands[-1].data.subscription
-    assert (subscription.owner_context_id, subscription.registered_by_run_id) == (
-        context.context_id,
-        context.run_id,
-    )
+    assert subscription.owner_context_id == context.context_id
     assert result["subscription_id"] == subscription.subscription_id
     assert subscription.name is None
 
@@ -257,19 +311,16 @@ async def test_event_registration_states_context_and_current_run(tmp_path: Path)
 async def test_a_named_subscription_is_retained_apart_from_its_source_and_action(
     tmp_path: Path,
 ):
-    context = fixture()
-    family = RunEventOperations(
-        context,
-        webhooks=unused_webhooks(context),
-        file_sources=unused_file_sources(context, tmp_path),
-    )
+    context = await fixture(tmp_path)
+    family = events_of(context, tmp_path)
     source = {
         "kind": "timer",
         "schedule": "every",
         "seconds": 86400,
         "max_fires": 4,
     }
-    await family.execute(
+    await event(
+        family,
         EventOperation.REGISTER,
         {
             "source": source,
@@ -286,20 +337,23 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert subscription.action is None
     assert isinstance(subscription.source, TimerEverySource)
     assert subscription.source.seconds == 86400
-    messages = decide_register_event_subscription(
-        command.data,
-        context.state.events,
-        context.state.schedules,
-        owner_ended=False,
-    )
-    (registered,) = messages
-    assert registered.meta.name == EVENT_SUBSCRIPTION_REGISTERED
+    messages = [
+        await context.held.message(context.context_id, message_id)
+        for message_id in context.receipts[-1].message_ids
+    ]
+    (registered,) = [
+        message
+        for message in messages
+        if message.meta.name == EVENT_SUBSCRIPTION_REGISTERED
+    ]
     assert isinstance(registered.data, EventSubscriptionRegistered)
     assert registered.data.subscription.name == "Morning export"
     assert registered.data.subscription.action is None
-    context.state = folded(context.state, messages)
-    scheduled = context.state.schedules.require(
-        derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))
+    scheduled = await context.read(
+        lambda rows: rows.get(
+            SCHEDULE,
+            str(derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))),
+        )
     )
     assert "name" not in scheduled.model_dump()
     assert scheduled.due_at == first_event_timer_due(
@@ -307,7 +361,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     )
     assert isinstance(scheduled.target, EventTimerTarget)
     assert scheduled.target.subscription_id == subscription.subscription_id
-    listed = await family.execute(EventOperation.LIST, {})
+    listed = await event(family, EventOperation.LIST, {})
     assert isinstance(listed, list)
     row = listed[0]
     assert isinstance(row, dict)
@@ -317,7 +371,8 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     before = len(context.commands)
     for refused in (" ", "two\nlines", "x" * 81, 1, True, ["Morning"]):
         with pytest.raises(ValueError):
-            await family.execute(
+            await event(
+                family,
                 EventOperation.REGISTER,
                 {
                     "source": source,
@@ -347,19 +402,12 @@ class UnusedWebhookPorts:
         raise AssertionError(f"unexpected instance command: {command.name}")
 
 
-def unused_file_sources(context, root: Path):
-    class TimerSources:
-        async def current(self, context_id):
-            return (await self.snapshot(context_id)).current_view()
+class _UnwatchedContexts:
+    """Timer lifecycle does not acquire a file source."""
 
-        async def snapshot(self, context_id):
-            assert context_id == context.context_id
-            return context.state
 
-        def filesystem_roots(self, context_id, run_id):
-            raise AssertionError("Timer lifecycle does not acquire a file source")
-
-    return file_watch_authority(TimerSources(), root)
+def unused_file_sources(root: Path):
+    return file_watch_authority(_UnwatchedContexts(), root)
 
 
 def unused_webhooks(context):
@@ -380,124 +428,83 @@ def unused_webhooks(context):
 
 
 @pytest.mark.anyio
-async def test_terminal_cancel_commits_nothing():
-    context = fixture()
-    item = context.state.work.items[0].model_copy(update={"phase": WorkPhase.COMPLETED})
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (item,)})}
-    )
-    family = RunWorkOperations(context)
-    result = await family.execute(
-        WorkOperation.CANCEL, {"work_item_id": str(item.work_item_id)}
-    )
+async def test_terminal_cancel_commits_nothing(tmp_path):
+    context = await fixture(tmp_path)
+    item = str(await created_item(context))
+    await work(context, WorkOperation.COMPLETE, {"work_item_id": item})
+    before = len(context.commands)
+    result = await work(context, WorkOperation.CANCEL, {"work_item_id": item})
     assert result["phase"] == "completed"
-    assert context.commands == []
+    assert len(context.commands) == before
 
 
-@pytest.mark.parametrize(
-    ("operation", "fields"),
-    [
-        (WorkOperation.UPDATE, {"waiting_for": "some-card"}),
-        (WorkOperation.UPDATE, {"progress": "half way"}),
-        (WorkOperation.COMPLETE, {"result": {"value": 1}}),
-    ],
-)
 @pytest.mark.anyio
-async def test_a_step_cannot_state_what_only_code_states(operation, fields):
-    context = fixture()
-    item = context.state.work.items[0]
-    with pytest.raises(OperationRefused, match="only by code"):
-        await RunWorkOperations(context).execute(
-            operation, {"work_item_id": str(item.work_item_id), **fields}
+async def test_work_revision_may_drop_a_path_and_foreign_mutation_is_refused(tmp_path):
+    context = await fixture(tmp_path / "own")
+    item = str(
+        await created_item(
+            context, goal="write report.csv", done_when=("write report.csv",)
         )
-    assert context.commands == []
-
-
-@pytest.mark.anyio
-async def test_work_revision_may_drop_a_path_and_foreign_mutation_is_refused():
-    context = fixture()
-    item = context.state.work.items[0].model_copy(
-        update={"goal": "write report.csv", "done_when": ("write report.csv",)}
     )
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (item,)})}
-    )
-    family = RunWorkOperations(context)
-    await family.execute(
+    await work(
+        context,
         WorkOperation.UPDATE,
-        {"work_item_id": str(item.work_item_id), "done_when": ["write report"]},
+        {"work_item_id": item, "done_when": ["write report"]},
     )
     assert context.commands[-1].data.done_when == ("write report",)
-    foreign = item.model_copy(update={"context_id": ContextId("other-context")})
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (foreign,)})}
-    )
+    before = len(context.commands)
     with pytest.raises(PermissionError):
-        await family.execute(
-            WorkOperation.COMPLETE, {"work_item_id": str(item.work_item_id)}
+        await work(
+            context,
+            WorkOperation.COMPLETE,
+            {"work_item_id": item, "context_id": "other-context"},
         )
+    assert len(context.commands) == before
+    other = await fixture(tmp_path / "other")
+    with pytest.raises(KeyError):
+        await work(other, WorkOperation.COMPLETE, {"work_item_id": item})
+    assert other.commands == []
 
 
 @pytest.mark.anyio
 async def test_event_cancel_is_context_owned_and_preserves_runtime_origin(
     tmp_path: Path,
 ):
-    context = fixture()
-    subscription = EventSubscription(
-        filesystem_source=None,
-        origin=EventSubscriptionOrigin.AGENT,
-        subscription_id=SubscriptionId("shared-subscription"),
-        owner_context_id=context.context_id,
-        registered_by_run_id=context.state.runs[0].invocation.run_id,
-        source=TimerEverySource(seconds=10, max_fires=3),
+    context = await fixture(tmp_path)
+    family = events_of(context, tmp_path)
+    await event(
+        family,
+        EventOperation.REGISTER,
+        {
+            "source": {
+                "kind": "timer",
+                "schedule": "every",
+                "seconds": 10,
+                "max_fires": 3,
+            }
+        },
     )
-    record = EventSubscriptionRecord(
-        subscription=subscription, registered_message_id=MessageId("registered")
-    )
-    context.state = context.state.model_copy(
-        update={"events": EventState(subscriptions=(record,))}
-    )
-    family = RunEventOperations(
-        context,
-        webhooks=unused_webhooks(context),
-        file_sources=unused_file_sources(context, tmp_path),
-    )
-    listed = await family.execute(EventOperation.LIST, {})
-    assert listed[0]["subscription_id"] == subscription.subscription_id
-    await family.execute(
-        EventOperation.CANCEL, {"subscription_id": str(subscription.subscription_id)}
-    )
-    assert context.commands[-1].data.subscription_id == subscription.subscription_id
-    runtime_record = record.model_copy(
-        update={
-            "subscription": subscription.model_copy(
-                update={"origin": EventSubscriptionOrigin.RUNTIME}
-            )
-        }
-    )
-    context.state = context.state.model_copy(
-        update={"events": EventState(subscriptions=(runtime_record,))}
-    )
+    record = context.read_at_once(lambda rows: rows.all(SUBSCRIPTION))[0]
+    subscription_id = str(record.subscription.subscription_id)
+
+    async def declared(**update):
+        changed = record.model_copy(
+            update={"subscription": record.subscription.model_copy(update=update)}
+        )
+        await context.held.store.step(lambda tx: tx.put(changed))
+
+    listed = await event(family, EventOperation.LIST, {})
+    assert listed[0]["subscription_id"] == subscription_id
+    await event(family, EventOperation.CANCEL, {"subscription_id": subscription_id})
+    assert context.commands[-1].data.subscription_id == subscription_id
+    before = len(context.commands)
+    await declared(origin=EventSubscriptionOrigin.RUNTIME)
     with pytest.raises(RuntimeSubscriptionNotCancellable):
-        await family.execute(
-            EventOperation.CANCEL,
-            {"subscription_id": str(subscription.subscription_id)},
-        )
-    foreign_record = record.model_copy(
-        update={
-            "subscription": subscription.model_copy(
-                update={"owner_context_id": ContextId("foreign")}
-            )
-        }
-    )
-    context.state = context.state.model_copy(
-        update={"events": EventState(subscriptions=(foreign_record,))}
-    )
+        await event(family, EventOperation.CANCEL, {"subscription_id": subscription_id})
+    await declared(owner_context_id=ContextId("foreign"))
     with pytest.raises(EventSubscriptionNotOwned):
-        await family.execute(
-            EventOperation.CANCEL,
-            {"subscription_id": str(subscription.subscription_id)},
-        )
+        await event(family, EventOperation.CANCEL, {"subscription_id": subscription_id})
+    assert len(context.commands) == before
 
 
 @dataclass
@@ -616,8 +623,10 @@ def webhook_context_write(context):
 
 
 @pytest.mark.anyio
-async def test_webhook_preflight_and_commit_use_real_instance_command_and_context_credential():
-    context = fixture()
+async def test_webhook_preflight_and_commit_use_real_instance_command_and_context_credential(
+    tmp_path,
+):
+    context = await fixture(tmp_path)
     ports = WebhookPorts()
     webhooks = webhook_family(context, ports)
     execution = webhook_execution(ports)
@@ -653,8 +662,8 @@ async def test_webhook_preflight_and_commit_use_real_instance_command_and_contex
 
 
 @pytest.mark.anyio
-async def test_webhook_commit_rechecks_the_exact_supplied_reference():
-    context = fixture()
+async def test_webhook_commit_rechecks_the_exact_supplied_reference(tmp_path):
+    context = await fixture(tmp_path)
     ports = WebhookPorts(values={"admitted": "strong-test-credential"})
     webhooks = webhook_family(context, ports)
     execution = webhook_execution(ports)
@@ -673,8 +682,8 @@ async def test_webhook_commit_rechecks_the_exact_supplied_reference():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("secret", [None, "changeme"])
-async def test_webhook_supplied_credential_must_resolve_and_be_strong(secret):
-    context = fixture()
+async def test_webhook_supplied_credential_must_resolve_and_be_strong(secret, tmp_path):
+    context = await fixture(tmp_path)
     ports = WebhookPorts(values={} if secret is None else {"selected": secret})
     webhooks = webhook_family(context, ports)
     expected = WebhookSecretUnresolved if secret is None else WebhookSecretWeak
@@ -691,23 +700,13 @@ async def test_webhook_supplied_credential_must_resolve_and_be_strong(secret):
     assert ports.commands == []
 
 
-@dataclass
-class ApplyingWorkContext(Context):
-    async def submit(self, command):
-        messages = decide_create(command.data, self.state.work, self.state.schedules)
-        work = self.state.work
-        for message in messages:
-            if message.meta.name == WORK_CREATED:
-                work = reduce_work_message(work, message)
-        self.state = self.state.model_copy(update={"work": work})
-        return await super().submit(command)
-
-
 @pytest.mark.anyio
-async def test_work_create_returns_the_committed_native_projection_and_other_run_can_read_it():
-    context = ApplyingWorkContext(fixture().state)
-    family = RunWorkOperations(context)
-    created = await family.execute(
+async def test_work_create_returns_the_committed_native_projection_and_it_is_read_later(
+    tmp_path,
+):
+    context = await fixture(tmp_path)
+    created = await work(
+        context,
         WorkOperation.CREATE,
         {
             "goal": "Create a report",
@@ -715,15 +714,12 @@ async def test_work_create_returns_the_committed_native_projection_and_other_run
             "done_when": ["report is saved"],
         },
     )
-    item = context.state.work.require(WorkItemId(created["work_item_id"]))
-    assert (item.created_by_run_id, item.created_from_step_id) == (
-        context.run_id,
-        context.step_id,
-    )
+    item = await context.read(lambda rows: rows.get(WORK_ITEM, created["work_item_id"]))
+    assert item.context_id == context.context_id
     assert created["done_when"] == ["report is saved"]
-    assert (await family.execute(WorkOperation.LIST, {"include_terminal": True}))[
-        "items"
-    ][-1] == created
+    context.operation_id = OperationId("later-call")
+    listed = await work(context, WorkOperation.LIST, {"include_terminal": True})
+    assert listed["items"][-1] == created
 
 
 @dataclass
@@ -742,31 +738,18 @@ class WebhookNativeContext:
         return ContextId("leaf")
 
     @property
-    def run_id(self):
-        return self.state.runs[-1].invocation.run_id
-
-    @property
-    def step_id(self):
-        raise AssertionError("Secret adapter does not read Step identity")
-
-    @property
     def state(self):
-        return self.runtime.resident_state(self.context_id)
+        return self.runtime.contexts.now_at_once(self.context_id)
 
     @property
     def commands(self):
         return self.runtime.commands
 
-    @property
-    def origin_run_id(self):
-        return self.run_id
+    async def read(self, question):
+        return await self.runtime.contexts.read(self.context_id, question)
 
-    @property
-    def origin_step_id(self):
-        return self.step_id
-
-    def snapshot(self):
-        return self.state
+    def read_at_once(self, question):
+        return self.runtime.contexts.at(self.context_id).ask(question)
 
     def clock(self):
         return self.runtime.command_time()
@@ -973,8 +956,8 @@ def _endpoint(
 
 
 @pytest.mark.anyio
-async def test_webhook_registration_refusals_commit_nothing():
-    context = fixture()
+async def test_webhook_registration_refusals_commit_nothing(tmp_path):
+    context = await fixture(tmp_path)
     ports = WebhookPorts(
         instance=_instance_with_endpoints(
             _endpoint("wh-orders", owner=context.context_id, name="orders")
@@ -1015,8 +998,8 @@ async def test_webhook_registration_refusals_commit_nothing():
 
 
 @pytest.mark.anyio
-async def test_webhook_list_and_remove_reach_only_this_contexts_endpoints():
-    context = fixture()
+async def test_webhook_list_and_remove_reach_only_this_contexts_endpoints(tmp_path):
+    context = await fixture(tmp_path)
     ports = WebhookPorts(
         instance=_instance_with_endpoints(
             _endpoint("wh-own", owner=context.context_id, name="own"),
@@ -1046,8 +1029,9 @@ async def test_webhook_list_and_remove_reach_only_this_contexts_endpoints():
     assert ports.commands == []
 
 
-def test_a_webhook_subscription_needs_an_endpoint_this_context_may_use():
-    context = fixture()
+@pytest.mark.anyio
+async def test_a_webhook_subscription_needs_an_endpoint_this_context_may_use(tmp_path):
+    context = await fixture(tmp_path)
     ports = WebhookPorts(
         instance=_instance_with_endpoints(
             _endpoint("wh-own", owner=context.context_id, name="own"),
