@@ -42,6 +42,7 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     AuthorizationBlock,
     ContextPermissionObject,
+    MessagingAccountPermissionObject,
     ObjectPermissionRule,
     PermissionLevel,
     PermissionRequest,
@@ -77,7 +78,12 @@ from perdura.kernel.context.events.source_failure import (
 )
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import PERMISSION_RULE
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    ChangeContextPermissions,
+)
 from perdura.kernel.instance.gateways import (
     GatewayProfile,
     GatewayProfileId,
@@ -845,3 +851,218 @@ async def test_live_ingress_without_authenticated_account_is_explicitly_refused(
     assert failure.value.kind is InboundEventRefusalKind.DISCOVERY_PRESERVATION
     assert runtime.submitted == []
     await runtime.aclose()
+
+
+_ANCESTOR_A = ContextId("ancestor-a")
+_ANCESTOR_B = ContextId("ancestor-b")
+_BLOCK_RULE_ID = "blocking-rule"
+
+
+def _ancestor_account(writer: ContextId) -> MessagingAccountPermissionObject:
+    return MessagingAccountPermissionObject(
+        instance_id=LOCAL_INSTANCE_ID,
+        owner=IMProfileOwner.context(writer),
+        platform="example",
+        profile_name="main",
+        account_identity="acct",
+        service_identity="https://example.test",
+    )
+
+
+def _ancestor_rule(
+    writer: ContextId, level: PermissionLevel = PermissionLevel.NONE
+) -> ObjectPermissionRule:
+    return ObjectPermissionRule(
+        id=_BLOCK_RULE_ID,
+        object=_ancestor_account(writer),
+        owner_context_id=writer,
+        level=level,
+        lifetime=PermissionRuleLifetime.CONTINUING,
+        provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+    )
+
+
+async def _ancestor_world(
+    tmp_path: Path,
+    *writers: ContextId,
+    held_level: PermissionLevel = PermissionLevel.NONE,
+    chat_owner: ContextId = _CONTEXT,
+    fail_on_permission: int | None = None,
+) -> tuple[StoredIngress, MessageId]:
+    class _FailingIngress(StoredIngress):
+        def __init__(self, state, contexts):
+            super().__init__(state, contexts)
+            self._permission_attempts = 0
+
+        async def submit(self, context_id, command, *, deadline):
+            if command.name == CHANGE_CONTEXT_PERMISSIONS:
+                self._permission_attempts += 1
+                if (
+                    fail_on_permission is not None
+                    and self._permission_attempts == fail_on_permission
+                ):
+                    raise RuntimeError("interrupted")
+            return await super().submit(context_id, command, deadline=deadline)
+
+    members = (
+        (_chat(_CONTEXT, _profile()),)
+        if chat_owner == _CONTEXT
+        else (
+            _chat(_CONTEXT, _profile(), session="owner-chat"),
+            _chat(chat_owner, _profile(), session="chat-1"),
+        )
+    )
+    contexts = {
+        _CONTEXT: routed(_CONTEXT, _CHANNEL, *members),
+        **{writer: (_ancestor_rule(writer, held_level),) for writer in writers},
+    }
+    runtime = await open_ingress(
+        tmp_path, _profile(), contexts, runtime=_FailingIngress
+    )
+    request = ApprovalRequest(
+        goal_epoch=INITIAL_PERMISSION_GOAL_EPOCH,
+        intent=InteractionIntent.APPROVAL,
+        title="Allow the account",
+        blocks=tuple(
+            AuthorizationBlock(
+                rule_id=_BLOCK_RULE_ID,
+                writer_context_id=writer,
+                writer_revision=0,
+                object=_ancestor_account(writer),
+                level=held_level,
+                lifetime=PermissionRuleLifetime.CONTINUING,
+                broader=True,
+                requesting_context_id=_CONTEXT,
+            )
+            for writer in writers
+        ),
+        permissions=(
+            PermissionRequest(
+                requirements=tuple(
+                    PermissionRequirement(
+                        object=_ancestor_account(writer), level=PermissionLevel.READ
+                    )
+                    for writer in writers
+                ),
+                reason="Read the named account",
+            ),
+        ),
+    )
+    request_id = await agent_posts(
+        runtime,
+        _CONTEXT,
+        _CHANNEL,
+        "ancestor-card-1",
+        content=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=_CONTEXT,
+            run_id=None,
+            request=request,
+        ),
+    )
+    return runtime, request_id
+
+
+async def _ingest_ancestor_review(
+    runtime: StoredIngress, request_id: MessageId, message_key: str
+) -> None:
+    event = _event().model_copy(
+        update={
+            "message_id": message_key,
+            "text": "",
+            "raw": {
+                "interaction_kind": "interaction_response",
+                "request_message_id": str(request_id),
+                "response": {"intent": "approval", "decision": "always"},
+                "review_shown_rules": True,
+            },
+        }
+    )
+    await CommunicationIngressService(
+        runtime,
+        approval_grants=HostApprovalGrants(),
+        always_allow=None,
+    ).ingest(normalize_im_event(_profile(), event, occurred_at=runtime.command_time()))
+
+
+async def _ancestor_state(
+    runtime: StoredIngress, writer: ContextId
+) -> tuple[int, PermissionLevel]:
+    def question(rows: ContextRows) -> tuple[int, PermissionLevel]:
+        (rule,) = rows.all(PERMISSION_RULE)
+        return rows.context.revision, rule.level
+
+    return await runtime.contexts[writer].store.read(question)
+
+
+def _ancestor_edits(runtime: StoredIngress) -> list[tuple[ContextId, int]]:
+    return [
+        (
+            context_id,
+            ChangeContextPermissions.model_validate(command.data).expected_revision,
+        )
+        for context_id, command in runtime.submitted
+        if command.name == CHANGE_CONTEXT_PERMISSIONS
+    ]
+
+
+async def test_gateway_owner_writes_ancestor_once_and_exact_retry_does_not(
+    tmp_path: Path,
+) -> None:
+    runtime, request_id = await _ancestor_world(tmp_path, _ANCESTOR_A)
+    try:
+        await _ingest_ancestor_review(runtime, request_id, "gateway-owner")
+        assert await _ancestor_state(runtime, _ANCESTOR_A) == (1, PermissionLevel.READ)
+        await _ingest_ancestor_review(runtime, request_id, "gateway-owner")
+        assert _ancestor_edits(runtime) == [(_ANCESTOR_A, 0)]
+        assert await _ancestor_state(runtime, _ANCESTOR_A) == (1, PermissionLevel.READ)
+    finally:
+        await runtime.aclose()
+
+
+async def test_gateway_nonowner_writes_nothing_to_ancestor(tmp_path: Path) -> None:
+    runtime, request_id = await _ancestor_world(
+        tmp_path, _ANCESTOR_A, chat_owner=ContextId("someone-else")
+    )
+    try:
+        with pytest.raises(InboundEventRefused, match="owner"):
+            await _ingest_ancestor_review(runtime, request_id, "gateway-nonowner")
+        assert runtime.submitted == []
+        assert await _ancestor_state(runtime, _ANCESTOR_A) == (0, PermissionLevel.NONE)
+    finally:
+        await runtime.aclose()
+
+
+async def test_gateway_different_request_same_rule_still_writes_ancestor(
+    tmp_path: Path,
+) -> None:
+    runtime, request_id = await _ancestor_world(
+        tmp_path, _ANCESTOR_A, held_level=PermissionLevel.READ
+    )
+    try:
+        await _ingest_ancestor_review(runtime, request_id, "gateway-other-request")
+        assert _ancestor_edits(runtime) == [(_ANCESTOR_A, 0)]
+        assert await _ancestor_state(runtime, _ANCESTOR_A) == (1, PermissionLevel.READ)
+    finally:
+        await runtime.aclose()
+
+
+async def test_gateway_partial_retry_finishes_remaining_ancestor_once(
+    tmp_path: Path,
+) -> None:
+    runtime, request_id = await _ancestor_world(
+        tmp_path, _ANCESTOR_A, _ANCESTOR_B, fail_on_permission=2
+    )
+    try:
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await _ingest_ancestor_review(runtime, request_id, "gateway-partial")
+        assert _ancestor_edits(runtime) == [(_ANCESTOR_A, 0)]
+        assert await _ancestor_state(runtime, _ANCESTOR_B) == (0, PermissionLevel.NONE)
+
+        for _ in range(2):
+            await _ingest_ancestor_review(runtime, request_id, "gateway-partial")
+        assert _ancestor_edits(runtime) == [(_ANCESTOR_A, 0), (_ANCESTOR_B, 0)]
+        assert await _ancestor_state(runtime, _ANCESTOR_A) == (1, PermissionLevel.READ)
+        assert await _ancestor_state(runtime, _ANCESTOR_B) == (1, PermissionLevel.READ)
+    finally:
+        await runtime.aclose()
