@@ -169,6 +169,7 @@ CODE_RUN_SUBMITTED = parse_message_name("code_run.submitted")
 INFERENCE_ENDED = parse_message_name("inference.reply_recorded")
 INFERENCE_REQUEST_RECORDED = parse_message_name("inference.request_recorded")
 CODE_RUN_NAMESPACE_OBSERVED = parse_message_name("code_run.namespace_observed")
+CODE_RUN_RELEASED = parse_message_name("code_run.released")
 
 
 def code_run_settlement_command_id(claim_id: MessageId) -> CommandId:

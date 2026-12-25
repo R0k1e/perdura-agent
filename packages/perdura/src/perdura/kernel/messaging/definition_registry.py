@@ -1,6 +1,6 @@
 """Kernel-owned immutable Message definition registry."""
 
-from perdura.abi.notice.message import revalidate_closed_frozen_model
+from perdura.abi.notice.message import Message, revalidate_closed_frozen_model
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
     MessageDefinitionNotFoundError,
@@ -26,6 +26,16 @@ class DefinitionRegistryClosedError(DefinitionRegistryError):
 
 class DefinitionRegistryNotClosedError(DefinitionRegistryError):
     """A caller attempted lookup before registry closure validation."""
+
+
+def folds_nothing(state: BaseModel, message: Message) -> BaseModel:
+    """The reducer every definition must name; the rows are the state."""
+
+    del state
+    raise RuntimeError(
+        "A fact is a record of what a Command wrote; nothing folds it; "
+        f"message_name={message.meta.name!r}"
+    )
 
 
 class MessageDefinitionRegistry:
@@ -184,4 +194,5 @@ __all__ = [
     "DefinitionRegistryError",
     "DefinitionRegistryNotClosedError",
     "MessageDefinitionRegistry",
+    "folds_nothing",
 ]

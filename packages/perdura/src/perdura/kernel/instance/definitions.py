@@ -7,7 +7,6 @@ the rows are the state.
 
 from __future__ import annotations
 
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.instance import context_provisioning_commands as contexts
@@ -27,7 +26,10 @@ from perdura.kernel.instance import plugin_messages as plugin_facts
 from perdura.kernel.instance import settings_models as models
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.rows import InstanceTransaction
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.definition_registry import (
+    MessageDefinitionRegistry,
+    folds_nothing,
+)
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.resource import commands as resource_commands
 from perdura.kernel.resource.messages import (
@@ -244,16 +246,6 @@ INSTANCE_FACTS: dict[MessageName, type[BaseModel]] = {
 }
 
 
-def _not_folded(state: BaseModel, message: Message) -> BaseModel:
-    """The reducer every definition must name; the rows are the state."""
-
-    del state
-    raise RuntimeError(
-        "An Instance fact is a record of what a Command wrote; nothing folds it; "
-        f"message_name={message.meta.name!r}"
-    )
-
-
 def instance_message_definitions() -> tuple[MessageDefinition, ...]:
     """Every fact the Instance log holds, in one enumeration."""
 
@@ -268,7 +260,7 @@ def instance_message_definitions() -> tuple[MessageDefinition, ...]:
             schema_version=(
                 migrations[name].current if name in migrations else SchemaVersion(1)
             ),
-            reducer=_not_folded,
+            reducer=folds_nothing,
             migration_chain=migrations.get(name),
         )
         for name, payload in INSTANCE_FACTS.items()

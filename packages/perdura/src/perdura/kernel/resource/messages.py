@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict
 
 INSTANCE_RESOURCE_REGISTERED = parse_message_name("instance.resource_registered")
 INSTANCE_RESOURCE_REMOVED = parse_message_name("instance.resource_removed")
+CONTEXT_RESOURCE_REGISTERED = parse_message_name("context.resource_registered")
+CONTEXT_RESOURCE_REMOVED = parse_message_name("context.resource_removed")
 
 
 def resource_registered_name(scope: ResourceScope) -> MessageName:
@@ -106,6 +108,8 @@ def reduce_resource_message(state: BaseModel, message: Message) -> ResourceState
 
 
 __all__ = [
+    "CONTEXT_RESOURCE_REGISTERED",
+    "CONTEXT_RESOURCE_REMOVED",
     "INSTANCE_RESOURCE_REGISTERED",
     "INSTANCE_RESOURCE_REMOVED",
     "ResourceRegistered",
