@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.code_call_operations import CodeCallContext, open_code_call_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
@@ -39,6 +39,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
     WorkRefusal,
@@ -53,25 +54,12 @@ from perdura.primitive.identities import (
 )
 
 
-def _apply_settings(boundary: NativeRunOperationBoundary, **values: object) -> None:
-    state = boundary.state
-    run = state.runs[-1]
-    boundary.state = state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(update=values)
-                    }
-                )
-            }
-        )
-    )
+async def _messages(context: CodeCallContext) -> tuple[object, ...]:
+    return await context.rows(lambda rows: rows.all(MESSAGE))
 
 
-async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    _apply_settings(boundary, network=False, approval=approval)
+async def _native_network_refusal(context: CodeCallContext):
+    context.network = False
     destination = NetworkDestinationRequirement(host="registry.npmjs.org", port=443)
     requirement = network_endpoint_requirement(
         destination,
@@ -79,37 +67,32 @@ async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
         namespace=NetworkNamespace.TASK,
         level=PermissionLevel.READ,
     )
-    before = boundary.state.communication.all_messages()
-    executor = boundary.executor(
-        "network.transport", {}, operation_id=OperationId("operation-2")
-    )
-    authority = TaskEgressAuthority(admission=executor)
+    before = await _messages(context)
+    call = await context.records_call("network.transport")
+    authority = TaskEgressAuthority(admission=context.executor(call))
     # Admission is already held, so on-request raises the card instead of waiting.
-    async with boundary.coordinator.hold():
+    async with context.coordinator.hold():
         with pytest.raises(NetworkEgressDenied) as captured:
             await authority.authorize(destination, level=PermissionLevel.READ)
-    if approval is ApprovalPolicy.NEVER:
+    if context.approval is ApprovalPolicy.NEVER:
         added = [
-            message
-            for message in boundary.state.communication.all_messages()
-            if message not in before
+            message for message in await _messages(context) if message not in before
         ]
         assert len(added) == 1
         content = added[0].content
         assert isinstance(content.request, ApprovalRequest)
         assert content.request.waits_for_decision is False
         assert content.request.permissions[0].requirements == (requirement,)
-    return boundary, requirement, captured.value
+    return call.operation_id, requirement, captured.value
 
 
 async def test_network_denial_keeps_the_exact_requestable_permission(
     tmp_path: Path,
 ) -> None:
-    boundary, requirement, denial = await _native_network_refusal(
-        tmp_path, approval=ApprovalPolicy.ON_REQUEST
-    )
+    context = await open_code_call_context(tmp_path)
+    operation_id, requirement, denial = await _native_network_refusal(context)
     normalized = normalize_vfs_error(
-        denial, "WebRequestDriver", operation_id=OperationId("operation-2")
+        denial, "WebRequestDriver", operation_id=operation_id
     )
     assert normalized.category is SyscallErrorCategory.POLICY
     assert normalized.code == SyscallErrorCode("object_permission_required")
@@ -118,11 +101,12 @@ async def test_network_denial_keeps_the_exact_requestable_permission(
     error = denial.refusal.to_exception()
     assert isinstance(error, PermissionRequiredError)
     (card_id,) = error.request_message_ids
-    posted = boundary.state.communication.posted_message(card_id)
+    posted = await context.rows(lambda rows: rows.get(MESSAGE, str(card_id)))
     assert posted.content.request.permissions[0].requirements == (requirement,)
     assert normalized.details["pending_approvals"][0]["request_message_id"] == str(
         card_id
     )
+    await context.held.close()
 
 
 def test_media_boundary_error_preserves_structured_diagnostic() -> None:
@@ -287,7 +271,7 @@ def _normalized(error: Exception) -> SyscallError:
 async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_decided(
     tmp_path: Path,
 ) -> None:
-    boundary = NativeRunOperationBoundary(tmp_path)
+    context = await open_code_call_context(tmp_path)
     requirement = PermissionRequirement(
         object=FilesystemPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
@@ -297,11 +281,8 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
         ),
         level=PermissionLevel.READ_WRITE,
     )
-    executor = boundary.executor(
-        "file.write", {}, operation_id=OperationId("file-write")
-    )
-    _apply_settings(boundary, approval=ApprovalPolicy.ON_REQUEST)
-    async with boundary.coordinator.hold():
+    executor = context.executor(await context.records_call("file.write"))
+    async with context.coordinator.hold():
         with pytest.raises(PermissionRequiredError) as captured:
             await executor.require_permissions(
                 (requirement,), reason="Write the held file"
@@ -310,9 +291,9 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert askable.code == SyscallErrorCode("object_permission_required")
     assert askable.expected is True
     assert askable.details["requirements"] == [requirement.model_dump(mode="json")]
-    _apply_settings(boundary, approval=ApprovalPolicy.NEVER)
-    before = boundary.state.communication.all_messages()
-    async with boundary.coordinator.hold():
+    context.approval = ApprovalPolicy.NEVER
+    before = await _messages(context)
+    async with context.coordinator.hold():
         with pytest.raises(PermissionDeniedError) as denied:
             await executor.require_permissions(
                 (requirement,), reason="Write the held file"
@@ -324,15 +305,16 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert isinstance(closed.details, dict)
     assert closed.details["requirements"] == [requirement.model_dump(mode="json")]
     assert "pending_approvals" not in closed.details
-    assert boundary.state.communication.all_messages() == before
+    assert await _messages(context) == before
+    await context.held.close()
 
 
 async def test_a_denied_network_destination_states_the_host_and_port(
     tmp_path: Path,
 ) -> None:
-    _, requirement, denial = await _native_network_refusal(
-        tmp_path, approval=ApprovalPolicy.NEVER
-    )
+    context = await open_code_call_context(tmp_path)
+    context.approval = ApprovalPolicy.NEVER
+    _, requirement, denial = await _native_network_refusal(context)
     closed_path = _normalized(denial)
     assert closed_path.code == SyscallErrorCode("object_permission_denied")
     assert closed_path.expected is True
@@ -340,6 +322,7 @@ async def test_a_denied_network_destination_states_the_host_and_port(
     assert isinstance(closed_path.details, dict)
     assert closed_path.details["requirements"] == [requirement.model_dump(mode="json")]
     assert "pending_approvals" not in closed_path.details
+    await context.held.close()
 
 
 def test_a_network_refusal_that_is_not_a_permission_decision_stays_unexpected() -> None:
