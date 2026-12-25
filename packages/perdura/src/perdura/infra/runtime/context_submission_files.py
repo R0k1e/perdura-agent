@@ -10,6 +10,7 @@ from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
+    PermissionDeniedError,
 )
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceLocation, ResourceLocationRoot
@@ -37,6 +38,30 @@ class PreparedPublicationFile:
     content: bytes = field(repr=False)
     media_type: MediaType
     location: ResourceLocation | None
+
+
+def unpermitted_read(path: str) -> PermissionDeniedError:
+    """The refusal of a file that a call may not read without an approval.
+
+    The call may have been approved before the permission changed. The refusal
+    names no requirement: that would ask the person a second time.
+    """
+
+    return PermissionDeniedError(
+        (),
+        refusal=f"Reading {path} is not permitted now without the "
+        "person's approval, so the call did nothing.",
+    )
+
+
+def protected_by_policy(path: Path, policy: CurrentFilePolicy) -> bool:
+    """Whether the sandbox setting protects a path, and not Host storage."""
+
+    lineage = policy.lineage
+    private = lineage.instance_private_root
+    return any(path.is_relative_to(root) for root in lineage.protected_read_roots) and (
+        private is None or not path.is_relative_to(private)
+    )
 
 
 @dataclass(frozen=True)
@@ -75,7 +100,10 @@ class ManagedPublicationFileSource:
                 revision=policy,
             )
             if not isinstance(result, Success):
-                raise filesystem_refusal_error(result.failure())
+                refusal = result.failure()
+                if refusal.approval is not None:
+                    raise unpermitted_read(path)
+                raise filesystem_refusal_error(refusal)
             grant = result.unwrap()
             try:
                 actual_path = target.actual_path(grant.route)

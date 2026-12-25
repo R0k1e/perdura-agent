@@ -157,6 +157,11 @@ def test_a_register_that_uses_no_cpu_is_refused_after_the_stall_window(
     assert len(findings) == 1
     assert findings[0].severity is RuleSeverity.ERROR
     assert findings[0].rule_id is RuleId.SURFACE_REGISTER_RAISED
+    # A person reads what did not finish, why it was stopped and what to change.
+    remediation = findings[0].remediation
+    assert "register() for entrypoint" in remediation.problem
+    assert "did not complete: it used no CPU for 30s" in remediation.problem
+    assert "return promptly without blocking" in remediation.fix
 
 
 def _exit_before_ready(*args: object) -> None:

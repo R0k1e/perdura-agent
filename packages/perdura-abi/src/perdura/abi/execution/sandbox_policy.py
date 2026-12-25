@@ -118,7 +118,7 @@ class GrantExtent(StrEnum):
 class CommandSelector(BaseModel):
     """The command one leaving runs: its argv in one directory, as whom.
 
-    ``elevated`` is a command run as root. Nothing but its exact item ever
+    ``elevated`` is a ``shell.sudo`` command. Nothing but its exact item ever
     covers an elevated command. ``input_digest`` identifies what the command
     reads on standard input, so a grant of one script piped to an interpreter
     is not a grant of another one.
@@ -171,7 +171,7 @@ class AlwaysAllowEntry(BaseModel):
             and self.command.elevated
             and self.extent is not GrantExtent.EXACT
         ):
-            raise ValueError("A command run as root is granted only exactly")
+            raise ValueError("A shell.sudo command is granted only exactly")
         return self
 
 
@@ -463,11 +463,9 @@ def path_is_temporary(path: PurePath) -> bool:
 
 
 def _is_relative_to(path: PurePath, root: PurePath) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
+    # Every checked file asks this of every root; `relative_to` builds a path
+    # for each parent.
+    return path.parts[: len(root.parts)] == root.parts
 
 
 def _token(value: object) -> str | None:

@@ -30,6 +30,8 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.permission import PermissionCancelledError
+from perdura.abi.plugin.security import SecretMaskedError
+from perdura.abi.plugin.shell_runtime import ShellCommandOutcomeUnknown
 from perdura.infra.runtime.effects.outcomes import (
     CallableDocumentationLike,
     cancelled_authorization_error,
@@ -38,6 +40,7 @@ from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
     request_call_label,
     syscall_guard_error,
+    unknown_command_error,
     work_timed_out_error,
 )
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
@@ -161,6 +164,21 @@ class DriverCall:
                 )
             return RecordedSyscallOutcomeUnknown(error=error)
         except Exception as error:
+            cause = error
+            while isinstance(cause, SecretMaskedError):
+                cause = cause.error
+            if isinstance(cause, ShellCommandOutcomeUnknown):
+                # Its start or its end got no answer: it may have run.
+                return RecordedSyscallOutcomeUnknown(
+                    error=redact_syscall_error(
+                        unknown_command_error(
+                            cause,
+                            operation_id=operation_id,
+                            call=request_call_label(request, replacements),
+                        ),
+                        replacements,
+                    )
+                )
             normalized_error = normalize_vfs_error(
                 error,
                 type(self.dispatcher).__name__,

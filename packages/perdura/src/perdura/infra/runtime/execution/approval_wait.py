@@ -34,7 +34,9 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.kernel.communication.interaction_commands import answered_for_the_goal
+from perdura.kernel.communication.interaction_commands import (
+    covered_by_a_standing_grant,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -103,16 +105,16 @@ async def finish_posted_approvals(
     message_ids: tuple[MessageId, ...],
     requirements: tuple[PermissionRequirement, ...],
     disclosure: PermissionDisclosureContext,
-    remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-    | None = None,
+    standing: Callable[[], tuple[AlwaysAllowEntry, ...]] = tuple,
 ) -> None:
     """Wait outside admission until the pending call may continue.
 
     The admission lock is held only while reading. Allow once admits this
     call only. A task answer is held by the requesting Host for this
-    Context's current goal. Always allow is persisted when
-    ``remember_always`` is wired. Deny raises a final refusal that names the
-    boundary and carries what the person told the Agent.
+    Context's current goal. An answer for good grants nothing here: this call
+    and later ones read its entry in Settings, which ``standing`` reads for
+    a card that another answer covers. Deny raises a final refusal that names
+    the boundary and carries what the person told the Agent.
 
     A Host stop, or the end of the code that asks, suspends only this wait:
     the call and its card stay open, and a later decision continues the call.
@@ -145,13 +147,9 @@ async def finish_posted_approvals(
                 ) from error
             for message_id in tuple(pending):
                 response = interaction_response_for(state.communication, message_id)
-                covered = (
-                    answered_for_the_goal(state, message_id)
-                    if response is None
-                    else None
-                )
-                if covered is not None:
-                    answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
+                if response is None and covered_by_a_standing_grant(
+                    state, message_id, standing()
+                ):
                     pending.discard(message_id)
                     continue
                 if response is None or not isinstance(
@@ -225,8 +223,9 @@ async def finish_posted_approvals(
         raise PermissionDeniedError(
             requirements, disclosure=disclosure, refusal=refusal
         )
-    # Allow once admits this call and spends its cards; a task or always
-    # answer admits the current goal within the scope the person chose.
+    # Allow once admits this call and spends its cards; a task answer admits
+    # the current goal within the scope the person chose. The caller resolves
+    # its requirements again, which reads what Settings allow for good.
     note_allow_once(
         tuple(
             entry
@@ -244,18 +243,10 @@ async def finish_posted_approvals(
         tuple(
             entry
             for decision, _termination, entries in answered.values()
-            if decision is not ApprovalDecision.APPROVE
+            if decision is ApprovalDecision.TASK
             for entry in entries
         )
     )
-    durable = tuple(
-        entry
-        for decision, _termination, entries in answered.values()
-        if decision is ApprovalDecision.ALWAYS
-        for entry in entries
-    )
-    if durable and remember_always is not None:
-        await remember_always(durable, ",".join(str(item) for item in message_ids))
 
 
 def _domain_denial_sentence(requirements: tuple[PermissionRequirement, ...]) -> str:

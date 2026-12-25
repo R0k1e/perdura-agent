@@ -41,6 +41,7 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     SettleCodeRun,
     SubmitCodeRun,
+    with_refusals,
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
@@ -381,7 +382,7 @@ def _settlement(
             "unread_answers": tuple(_unread_answers(tx, operations)),
         }
     )
-    fact = _ended_by_change(tx, fact)
+    fact = with_refusals(_ended_by_change(tx, fact), operations)
     chain, progress = _progress(tx, submission, fact, operations)
     limited = progress is not None and progress.streak >= data.progress_limit
     # An Inference that ended, or stopped waiting, leaves the result to wake

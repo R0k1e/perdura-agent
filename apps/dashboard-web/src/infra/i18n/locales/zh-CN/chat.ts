@@ -50,17 +50,19 @@ export const zhCNChat = {
     "approvalRequestBadge": "审批请求",
     "pluginRequest": { "installTitle": "Perdura 想安装插件：{name}", "enableTitle": "Perdura 想启用插件：{name}", "genericTitle": "Perdura 想安装或启用插件", "version": "版本 {version}", "sourceLine": "{version} · 来自{source}", "sources": { "workspace": "这个工作区里的文件夹", "library": "你的插件库", "claude_code": "Claude Code", "codex": "Codex" }, "details": "技术细节", "package": "软件包", "digest": "内容指纹", "duration": "允许一次只对这次请求有效；始终允许会一直记住，直到你修改。" },
     "approvalTitle": { "object": "允许对 {name} {level}？", "many": "允许 {count} 项权限？" },
-    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "在沙盒外运行命令", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
+    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "{place}运行命令", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
+    // Where an approved command runs, by the operation that asked.
+    "commandPlace": { "external": "在沙盒外", "sudo": "按当前沙盒设置" },
     "sandbox": {
       "title": {
         "write-outside": "写入可写范围之外的文件",
         "read-protected": "读取受保护的文件",
-        "shell-external": "在沙盒外运行命令",
+        "shell-external": "{place}运行命令",
         "plugin-change": "安装或启用插件",
         "network": "访问网站",
-        "root": "以 root 身份运行命令",
-        "script": { one: "在沙盒外运行 {program} 脚本（{count} 行）", other: "在沙盒外运行 {program} 脚本（{count} 行）" },
-        "rootScript": { one: "以 root 身份运行 {program} 脚本（{count} 行）", other: "以 root 身份运行 {program} 脚本（{count} 行）" },
+        "root": "以 root 身份{place}运行命令",
+        "script": { one: "{place}运行 {program} 脚本（{count} 行）", other: "{place}运行 {program} 脚本（{count} 行）" },
+        "rootScript": { one: "以 root 身份{place}运行 {program} 脚本（{count} 行）", other: "以 root 身份{place}运行 {program} 脚本（{count} 行）" },
         "watchProtected": "监视受保护的文件夹",
         "scheduledCommand": "定时命令：{action}",
         "workspace-folder": "在这个文件夹里打开工作区"
@@ -68,7 +70,7 @@ export const zhCNChat = {
       "titleMany": {
         "write-outside": "写入 {count} 个可写范围之外的文件",
         "read-protected": "读取 {count} 个受保护的文件",
-        "shell-external": "在沙盒外运行 {count} 条命令",
+        "shell-external": "{place}运行 {count} 条命令",
         "plugin-change": "安装或启用 {count} 个插件",
         "network": "访问 {count} 个网站",
         "mixed": "批准 {count} 项请求"

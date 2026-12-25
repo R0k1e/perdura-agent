@@ -15,6 +15,7 @@ from perdura.abi.plugin.permission import (
     BrowserWorkspacePermissionObject,
     ChannelPermissionObject,
     CommandAction,
+    CommandOperation,
     CommandRunsAs,
     CommandScript,
     CommandScriptSource,
@@ -143,6 +144,21 @@ SCRIPT_PREVIEW_LINES = 20
 """The lines of a command's script a plain-text card shows before it counts the rest."""
 
 
+def _command_place(action: CommandAction) -> str:
+    """Where an approved command runs, and as root when it does.
+
+    ``shell.sudo`` starts under the sandbox setting in force at that moment,
+    which full access leaves without a sandbox, so its card names the setting.
+    """
+
+    where = (
+        "outside the sandbox"
+        if action.operation is CommandOperation.EXTERNAL
+        else "under the current sandbox setting"
+    )
+    return f"as root {where}" if action.runs_as is CommandRunsAs.ROOT else where
+
+
 def _script_title(action: CommandAction, where: str) -> str | None:
     script = action.script
     if script is None or not action.runs_any_code:
@@ -171,12 +187,9 @@ def leaving_title(
     if len(kinds) != 1:
         return None
     (kind,) = kinds
-    if isinstance(action, CommandAction) and action.runs_as is CommandRunsAs.ROOT:
-        return _script_title(action, "as root") or "Run a command as root"
-    if isinstance(action, CommandAction) and len(items) == 1:
-        script_title = _script_title(action, "outside the sandbox")
-        if script_title is not None:
-            return script_title
+    if isinstance(action, CommandAction) and kind is EscalationKind.SHELL_EXTERNAL:
+        where = _command_place(action)
+        return _script_title(action, where) or f"Run a command {where}"
     if isinstance(action, WebRequestAction) and len(items) == 1:
         return "Send a web request while the network is off"
     if isinstance(action, SubscriptionAction) and kind is EscalationKind.READ_PROTECTED:
@@ -282,14 +295,20 @@ def _script_lines(script: CommandScript) -> tuple[str, ...]:
 def _command_scope_lines(action: CommandAction) -> tuple[str, ...]:
     """What approving allows, when the command runs code or reads input."""
 
+    once_only = action.operation is CommandOperation.SUDO
     if action.runs_any_code:
-        return (
+        warning = (
             "This program runs any code it is given. Read the script before "
-            "you allow it.",
+            "you allow it."
+        )
+        if once_only:
+            return (warning, "Allow once runs it this one time.")
+        return (
+            warning,
             "Allow once runs it this one time. Allowing it for this task "
             "covers only this exact command and script in this directory.",
         )
-    if action.script is not None or action.stdin_secret is not None:
+    if not once_only and (action.script is not None or action.stdin_secret is not None):
         return (
             "Allowing it for this task or always covers this exact command "
             "with this exact input in this directory.",

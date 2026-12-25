@@ -175,7 +175,7 @@ class ApprovalRequest(BaseModel):
     # are not sandbox leavings.
     always_allow: tuple[AlwaysAllowEntry, ...] = ()
     # Wider grants the person may choose for this task or always. Each covers
-    # at least one item; none covers a command run as root.
+    # at least one item; none covers a `shell.sudo` command.
     scope_options: tuple[AlwaysAllowEntry, ...] = ()
     allow_task: bool = True
     allow_always: bool = True
@@ -208,7 +208,7 @@ class ApprovalRequest(BaseModel):
             item.command is not None and item.command.elevated
             for item in self.always_allow
         ) and (self.allow_task or self.allow_always or self.scope_options):
-            raise ValueError("A command run as root is allowed only once")
+            raise ValueError("A shell.sudo command is allowed only once")
         return self
 
     def sandbox_entries_for(

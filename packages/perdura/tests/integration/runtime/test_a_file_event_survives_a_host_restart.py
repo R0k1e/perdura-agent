@@ -5,6 +5,9 @@ and is killed by SIGKILL. The restarted Host receives no message for the
 Context: only the binding itself can wake it. The wake then reports how often
 each subscription fired, after further log advances have given the comparison
 more chances to fire something twice.
+
+A restarted Host answers before it watches the files of every Agent. What is
+written in between reaches the subscription that had already fired too.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from anyio.abc import TaskGroup
 from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
@@ -33,7 +37,10 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import EventSubscriptionStatus, FileEventSource
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.infra.runtime.event_source_binding import FILE_SETTLE_SECONDS
+from perdura.infra.runtime.event_source_binding import (
+    FILE_SETTLE_SECONDS,
+    EventSourceBindingRuntime,
+)
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.primitive.identities import ContextId
@@ -287,3 +294,53 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
         assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == {_WAITED: 1, _OLDER: 0, _FIRED: 1}
         assert inference.unserved_turns == 0
+
+
+async def test_files_written_before_the_answering_host_watches_reach_their_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    context_id = _ParkedContext.model_validate_json(
+        await kill_host_at_cut(_park_then_hold_for_the_kill, root, "before_the_watch")
+    ).context_id
+    fired = context_workspace_root(root, context_id) / "fired"
+    (fired / "while-down.txt").write_text("written while down\n", encoding="utf-8")
+    # Its times are older than the restarted Host, as those of a saved download.
+    aside = tmp_path / "moved.txt"
+    aside.write_text("moved in\n", encoding="utf-8")
+    may_watch = anyio.Event()
+    start = EventSourceBindingRuntime.start
+
+    async def held_start(
+        self: EventSourceBindingRuntime, context: ContextId, group: TaskGroup
+    ) -> None:
+        await may_watch.wait()
+        await start(self, context, group)
+
+    monkeypatch.setattr(EventSourceBindingRuntime, "start", held_start)
+    async with (
+        scripted_inference(
+            root, monkeypatch, ("A file came.", "Another file came.")
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        answered = await host.sdk.contexts.list()
+        assert isinstance(answered, Success), answered
+        (fired / "written.txt").write_text("written\n", encoding="utf-8")
+        aside.rename(fired / "moved.txt")
+        may_watch.set()
+
+        def told() -> str:
+            return str([payload["messages"] for payload in inference.received_payloads])
+
+        settled = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(context_id),
+            predicate=lambda snapshot: inference_parked(snapshot)
+            and all(
+                name in told() for name in ("fired/written.txt", "fired/moved.txt")
+            ),
+            what="both files to reach the Agent",
+        )
+        assert _fire_count(settled, _FIRED) == 3
+        assert "while-down.txt" not in told()

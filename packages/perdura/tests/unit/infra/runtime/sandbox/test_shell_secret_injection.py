@@ -33,6 +33,7 @@ from helpers.handle_work import HandleWorkHost
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.setup_service import FakeInstanceActorRef
 from helpers.shell_filesystem_plan import compiled_shell_filesystem_plan
 from helpers.shell_runtime import default_shell_runtime_services
@@ -41,14 +42,23 @@ from helpers.task_environment import (
     host_file_service_context,
 )
 from perdura.abi.execution.agent_failure import ToolArgumentsRefused
-from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.process_environment import HostExecutionPolicy
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     ApprovalPolicy,
     EscalationKind,
 )
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    RecordedSyscallSuccess,
+    SyscallName,
+    SyscallRequest,
+    recorded_outcome_kind,
+)
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
@@ -89,11 +99,14 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.process.managed_process import ProcessOutput, ProcessRegistry
+from perdura.infra.process.process_broker import ProcessStartUnanswered
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.infra.runtime.sandbox.shell_runtime_ports import (
+    bind_external_shell_process_port,
     detect_boundary_violation,
     open_persistent_shell_session,
 )
@@ -102,6 +115,7 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.shell.driver import (
     ShellDriver,
     ShellSudoTool,
@@ -660,6 +674,124 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
         assert _TOKEN_VALUE not in str(caught.value)
         assert "isolated process rejected" in str(caught.value)
         assert isinstance(caught.value.error, RuntimeError)
+
+
+class _RecordedCalls(HandleWorkHost):
+    committed_message_ids = ()
+
+    def secret_replacements(self, arguments: object) -> tuple[()]:
+        del arguments
+        return ()
+
+
+class _StartedCall:
+    """The entry of a call whose row the runner keeps."""
+
+    async def start(self, work: object) -> None:
+        del work
+
+    async def queue(self, work: object) -> None:
+        raise AssertionError("A command starts at once")
+
+    def hand_over(self, work: object) -> None:
+        del work
+
+    def measured(self, interval: object) -> None:
+        del interval
+
+
+class _AnsweringRegistry(ProcessRegistry):
+    """Answers the start of a one-shot command with one prepared result."""
+
+    def __init__(self, answer: ProcessStartUnanswered | ProcessOutput) -> None:
+        super().__init__(MagicMock())
+        self._answer = answer
+
+    async def spawn(self, *args: object, **kwargs: object):
+        if isinstance(self._answer, ProcessStartUnanswered):
+            raise self._answer
+        return SimpleNamespace(
+            returncode=self._answer.returncode,
+            communicate=AsyncMock(return_value=self._answer),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "outcome", "statement"),
+    [
+        pytest.param(
+            ProcessStartUnanswered("send-once", may_have_run=True),
+            OperationOutcome.OUTCOME_UNKNOWN,
+            "may or may not have taken effect: its start got no answer",
+            id="start-unanswered",
+        ),
+        pytest.param(
+            ProcessStartUnanswered("send-once", may_have_run=False),
+            OperationOutcome.FAILED,
+            "the command did not run and will not run",
+            id="never-released-to-run",
+        ),
+        pytest.param(
+            ProcessOutput(stdout=b"", stderr=b"", returncode=None),
+            OperationOutcome.OUTCOME_UNKNOWN,
+            "may or may not have taken effect: the command ended, but its exit "
+            "status was lost",
+            id="exit-status-lost",
+        ),
+    ],
+)
+async def test_a_one_shot_command_is_recorded_by_what_is_known_of_its_run(
+    tmp_path: Path,
+    answer: ProcessStartUnanswered | ProcessOutput,
+    outcome: OperationOutcome,
+    statement: str,
+) -> None:
+    driver = ShellDriver(
+        execution_environment=default_shell_runtime_services().execution_environment,
+        open_shell_session=open_persistent_shell_session,
+        boundary_violation_detector=detect_boundary_violation,
+        open_external_shell_process=bind_external_shell_process_port(
+            host_environment=real_host_execution_snapshot(),
+            host_execution=HostExecutionPolicy(),
+            process_registry=_AnsweringRegistry(answer),
+        ),
+    )
+    operations = _RecordedCalls()
+    dispatcher = VFSDispatcher()
+    request = SyscallRequest(
+        name=SyscallName("shell.external"),
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={
+            "command": ["send-once"],
+            "timeout": 1,
+            "justification": "Exercise a command that must not run twice",
+        },
+    )
+    async with _prepared_shell_context(tmp_path, operations) as (ctx, policies):
+        await driver.open_context(ctx.context_id)
+        try:
+            asked = await driver.prepare_external(request.arguments, ctx)
+            policies.grant(asked.requirements, ownership=asked.ownership)
+            asked.close()
+            dispatcher.register_kernel_ops(
+                driver.ops(), owner=(OwnerScopeKind.CONTEXT, ctx.context_id)
+            )
+            ctx.context_lineage = (ctx.context_id,)
+            ctx.settings = ExecutionSettings()
+            ctx.deadline = LocalDeadline(
+                asyncio.get_running_loop().time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+            # The grant above is read again where the command starts.
+            ctx.require_permissions = AsyncMock()
+            ended = await DriverCall(dispatcher, ctx).run(
+                request, operation_id=ctx.operation_id, entry=_StartedCall()
+            )
+            assert not isinstance(ended, RecordedSyscallSuccess)
+            assert recorded_outcome_kind(ended) is outcome
+            assert statement in ended.error.agent_sentence
+        finally:
+            await driver.release_context(ctx.context_id)
 
 
 @pytest.mark.asyncio

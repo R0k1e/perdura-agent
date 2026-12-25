@@ -6,7 +6,7 @@ import os
 import select
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import anyio
@@ -60,6 +60,10 @@ from perdura.kernel.context.events.source_failure import (
     SourceHandling,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
+from perdura.kernel.context.lifecycle_commands import (
+    CONTEXT_REOPENED,
+    ContextReopened,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.webhooks import InstanceWebhookState
@@ -97,6 +101,8 @@ class _Runtime:
         # Registrations the log already holds that the state a binding was last
         # shown does not yet list.
         self.logged: dict[MessageId, EventSubscription] = {}
+        # When the person last reopened the archived Context, if they did.
+        self.reopened_at: float | None = None
 
     async def read_by_name(
         self,
@@ -106,7 +112,29 @@ class _Runtime:
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage:
-        del context_id, name
+        del context_id
+        if name == CONTEXT_REOPENED and self.reopened_at is not None and after == 0:
+            return (
+                (
+                    LogPosition(1),
+                    SchemaVersion(1),
+                    Message(
+                        meta=MessageMeta(
+                            id=MessageId("reopened"),
+                            name=CONTEXT_REOPENED,
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test:reopening"),
+                            ),
+                            at=OccurredAt(self.reopened_at),
+                        ),
+                        data=ContextReopened(context_id=_CONTEXT, expected_revision=1),
+                    ),
+                ),
+            )
+        if name != EVENT_SUBSCRIPTION_REGISTERED:
+            return ()
         return tuple(
             (
                 LogPosition(position),
@@ -254,7 +282,11 @@ def _subscription(
         subscription_id=SubscriptionId(f"event:instructions:run_workdir:{run_id}"),
         owner_context_id=_CONTEXT,
         origin=origin,
-        source=FileEventSource(paths=("AGENTS.md",), changes=changes, recursive=False),
+        source=FileEventSource(
+            paths=("AGENTS.md",),
+            changes=changes,
+            recursive=False,
+        ),
     )
 
 
@@ -615,7 +647,7 @@ def _agent_context(
     """One workspace and an optional explicit subscription."""
 
     run_id = RunId("run-live")
-    workdir = root / str(run_id) / "workdir"
+    workdir = root / "workspace"
     workdir.mkdir(parents=True, exist_ok=True)
     events = EventState()
     if extra is not None:
@@ -640,7 +672,7 @@ def _agent_subscription(
     *paths: str,
     changes: tuple[FileChangeKind, ...] = (FileChangeKind.CREATED,),
 ) -> EventSubscription:
-    directory = root / "run-live" / "workdir"
+    directory = root / "workspace"
     directory.mkdir(parents=True, exist_ok=True)
     return EventSubscription(
         filesystem_source=prepared_host_watch_source(directory),
@@ -922,11 +954,17 @@ def _restarted_binding(
     subscription: EventSubscription,
     *,
     registered_at: float,
+    before: Mapping[str, float],
     fire_count: int = 0,
 ) -> tuple[_Runtime, EventSourceBindingRuntime, Path]:
-    """A new binding over a subscription a previous Host registered."""
+    """A new Host's binding over a subscription a previous Host registered.
+
+    `before` names what was written, and when, before the new Host opened.
+    """
 
     state, _, workdir = _agent_context(root, extra=subscription)
+    for relative, moment in before.items():
+        _write_at(workdir / relative, moment)
     events = state.events.model_copy(
         update={
             "subscriptions": tuple(
@@ -972,14 +1010,16 @@ async def test_an_unfired_subscription_fires_once_for_an_entry_written_since_reg
     expected: FileChangeKind,
 ) -> None:
     registered_at = time.time() - 100.0
-    runtime, bindings, workdir = _restarted_binding(
+    runtime, bindings, _ = _restarted_binding(
         tmp_path.resolve(),
         monkeypatch,
         _agent_subscription(tmp_path.resolve(), "inbox/*.txt", changes=changes),
         registered_at=registered_at,
+        before={
+            "inbox/older.txt": registered_at - 60.0,
+            "inbox/since.txt": registered_at + 60.0,
+        },
     )
-    _write_at(workdir / "inbox" / "older.txt", registered_at - 60.0)
-    _write_at(workdir / "inbox" / "since.txt", registered_at + 60.0)
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         for _ in range(3):
@@ -1000,9 +1040,9 @@ async def test_a_subscription_that_already_fired_takes_the_baseline_when_first_r
         monkeypatch,
         _agent_subscription(tmp_path.resolve(), "inbox/*.txt"),
         registered_at=registered_at,
+        before={"inbox/fired.txt": registered_at + 60.0},
         fire_count=1,
     )
-    _write_at(workdir / "inbox" / "fired.txt", registered_at + 60.0)
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         for _ in range(3):
@@ -1017,6 +1057,68 @@ async def test_a_subscription_that_already_fired_takes_the_baseline_when_first_r
         await bindings.close()
 
 
+async def _fires_of_a_binding(
+    runtime: _Runtime, bindings: EventSourceBindingRuntime, watchers: _Watchers
+) -> list[tuple[str, str, FileChangeKind]]:
+    """What one binding's first look fires, with no notification delivered."""
+
+    runtime.submitted.clear()
+    watchers.ready = anyio.Event()
+    async with anyio.create_task_group() as task_group:
+        await bindings.start(_CONTEXT, task_group)
+        await bindings.reconcile(_CONTEXT)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await watchers.ready.wait()
+        await _after_code_ran(bindings, runtime)
+        await bindings.stop(_CONTEXT)
+    return sorted(_fires(runtime.submitted))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("pattern", ["inbox/*.txt", "inbox/**/*.txt"])
+async def test_what_changes_while_no_binding_watches_fires_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    """A listed and a recursive pattern, before a first and a second binding."""
+
+    registered_at = time.time() - 100.0
+    watchers = _Watchers()
+    old = {"inbox/a/old.txt": registered_at - 60.0, "aside/a/x": registered_at - 60.0}
+    runtime, bindings, workdir = _restarted_binding(
+        tmp_path.resolve(),
+        monkeypatch,
+        _agent_subscription(tmp_path.resolve(), pattern),
+        registered_at=registered_at,
+        before={**old, "inbox/old.txt": registered_at + 60.0},
+        fire_count=1,
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
+    )
+    folder = "inbox" if pattern == "inbox/*.txt" else "inbox/a"
+    for moment in ("opening", "replacing"):
+        (workdir / folder / f"{moment}.txt").write_text("written\n")
+        # A move keeps the modification time, which says nothing here.
+        aside = workdir / "aside" / f"{moment}-moved.txt"
+        _write_at(aside, registered_at - 60.0)
+        aside.rename(workdir / folder / aside.name)
+        assert await _fires_of_a_binding(runtime, bindings, watchers) == [
+            (
+                "event:agent-notes",
+                f"{folder}/{moment}-moved.txt",
+                FileChangeKind.CREATED,
+            ),
+            ("event:agent-notes", f"{folder}/{moment}.txt", FileChangeKind.CREATED),
+        ]
+    assert await _fires_of_a_binding(runtime, bindings, watchers) == []
+
+    # An archived Context watches nothing: what is written then is its baseline.
+    (workdir / folder / "archived.txt").write_text("written\n")
+    runtime.reopened_at = time.time() + 1.0
+    assert await _fires_of_a_binding(runtime, bindings, watchers) == []
+    await bindings.close()
+
+
 @pytest.mark.anyio
 async def test_a_change_after_the_first_reading_of_an_unfired_subscription_fires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1029,9 +1131,9 @@ async def test_a_change_after_the_first_reading_of_an_unfired_subscription_fires
             tmp_path.resolve(), "inbox/*.txt", changes=tuple(FileChangeKind)
         ),
         registered_at=registered_at,
+        before={"inbox/entry.txt": registered_at - 60.0},
     )
     entry = workdir / "inbox" / "entry.txt"
-    _write_at(entry, registered_at - 60.0)
     async with anyio.create_task_group() as task_group:
         await bindings.start(_CONTEXT, task_group)
         await bindings.reconcile(_CONTEXT)
@@ -1286,17 +1388,16 @@ class _WriteBetweenCensuses(_Watchers):
 
 
 @pytest.mark.anyio
-async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
+async def test_a_write_between_start_up_censuses_fires_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A watcher start's two censuses are not a notification.
+    """A write while the first watcher starts fires once, whatever reports it.
 
-    The write lands after the first census and before the second, as a CodeRun's
-    own write can while its subscriptions restart the watcher. The subscription
-    already fired before this watcher started, so a census owes it nothing
-    written since its registration. The compared pattern fires from the
-    comparison; the recursive pattern follows notifications only and fires
-    when one arrives.
+    The write lands after the first census and before the second. The Host was
+    open by then, so the recursive pattern's first reading owes it, although
+    the subscription had fired before; the notification that arrives later
+    for the same write adds nothing. The compared pattern fires from the
+    comparison.
     """
 
     root = tmp_path.resolve()
@@ -1326,10 +1427,11 @@ async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
         await bindings.reconcile(_CONTEXT)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await watchers.ready.wait()
-        await anyio.wait_all_tasks_blocked()
-        assert deep.exists()
-        assert runtime.submitted == []
+        assert await _fired_once(runtime) == [
+            ("event:agent-notes", "logs/deep/run.log", FileChangeKind.CREATED)
+        ]
 
+        runtime.submitted.clear()
         shallow.write_text("a line\n")
         await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
@@ -1338,9 +1440,7 @@ async def test_a_write_between_start_up_censuses_fires_only_what_is_compared(
 
         runtime.submitted.clear()
         await watchers.deliver(watchers.batch({(Change.added, str(deep))}))
-        assert _fires(runtime.submitted) == [
-            ("event:agent-notes", "logs/deep/run.log", FileChangeKind.CREATED)
-        ]
+        assert runtime.submitted == []
         await bindings.close()
 
 

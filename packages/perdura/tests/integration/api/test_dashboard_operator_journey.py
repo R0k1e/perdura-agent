@@ -1,0 +1,562 @@
+"""What a person does with their work on the Dashboard of one real Host.
+
+Every step goes through the page: roles and visible text only. The model is
+scripted; its code runs for real and produces what the pages then show.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import textwrap
+import zipfile
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.http_sdk_lane_app import open_served_lane_host
+from helpers.queued_inference import (
+    ProviderRefusal,
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from playwright.async_api import Page, async_playwright, expect
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+
+_BUDGET_MS = RUNTIME_OBSERVATION_BUDGET_SECONDS * 1000
+
+# The browser's notification service is the operating system's; this records
+# what the Dashboard hands it and grants permission when the person asks.
+_SYSTEM_NOTIFICATIONS = """
+window.__shown = [];
+window.Notification = class {
+  static permission = "default";
+  static async requestPermission() { this.permission = "granted"; return "granted"; }
+  constructor(title, options) { window.__shown.push({ title, body: options?.body }); }
+  close() {}
+  addEventListener() {}
+};
+"""
+
+_RECORD_THE_LEDGER = """
+item = await work.create('Summarise the quince ledger', done_when='report delivered')
+report = me.workspace / 'quince-report.md'
+report.write_text('# Quince report\\nquince total 42\\n')
+await item.complete(files=[report], result='quince totals', title='Quince report')
+await me.dashboard.send('The quince harvest report is ready', files=[report])
+await wiki.write('rates/quince.md', type='insight', title='Quince rate',
+    content='The quince rate is 7.', description='Quince rate per crate')
+async def tally(event):
+    print('tally')
+await events.subscribe(events.source.timer.every(1.0, max_fires=3), tally)
+await events.subscribe(events.source.timer.every(3600.0), tally)
+"""
+
+_ASK_FOR_TWO_COMMANDS = """
+import asyncio
+outcomes = await asyncio.gather(
+    shell.external(['/bin/echo', 'first-crate'], 'Count the first crate'),
+    shell.external(['/bin/echo', 'second-crate'], 'Count the second crate'),
+    return_exceptions=True)
+print(outcomes)
+await me.dashboard.send('The crate count is finished', alert=True)
+"""
+
+# A tailscale client that is signed out until the person completes the link it
+# prints, and that remembers what it was told to publish.
+_TAILSCALE = """#!/bin/sh
+state="$(dirname "$0")/state"
+case "$1 $2" in
+  "status --json")
+    if [ -f "$state.in" ]; then
+      printf '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"],'
+      printf '"Self":{"UserID":1},"User":{"1":{"LoginName":"owner@example.test"}}}'
+    else printf '{"BackendState":"NeedsLogin"}'; fi ;;
+  "funnel status")
+    if [ -f "$state.on" ]; then
+      printf '{"Web":{"desk.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}},' \
+        "$(cat "$state.on")"
+      printf '"AllowFunnel":{"desk.example.ts.net:8443":true}}'
+    else printf '{}'; fi ;;
+  "funnel --yes") for last; do :; done; printf '%s' "$last" > "$state.on" ;;
+  "funnel --https=8443") rm -f "$state.on" ;;
+  "up "*)
+    echo "To authenticate, visit https://login.tailscale.com/a/ledger"
+    while [ ! -f "$state.in" ]; do sleep 0.2; done ;;
+esac
+"""
+
+
+def _install_tailscale(bin_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put the fixture client first on PATH and let nothing leave this machine."""
+
+    bin_dir.mkdir()
+    for name, script in (("tailscale", _TAILSCALE), ("sudo", '#!/bin/sh\nexec "$@"\n')):
+        (bin_dir / name).write_text(script)
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost")
+
+
+@dataclass
+class Desk:
+    """One signed-in person and the scripted model behind their Host."""
+
+    page: Page
+    inference: QueuedInferenceServer
+    base_url: str
+    create_workspace: Callable[[str], Awaitable[None]]
+
+    def script(self, code: str) -> None:
+        self.inference.enqueue_response(
+            execute_python_turn(
+                "Doing it.",
+                textwrap.dedent(code).strip() + "\n" + return_expression(),
+            )
+        )
+
+    async def consumed(self) -> None:
+        await self.inference.await_script_consumed(
+            timeout_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+
+    async def turn_over(self, code: str) -> None:
+        """Wait until the model has been given what the code holding this did."""
+
+        def answered(payload: dict) -> bool:
+            call, result = payload["messages"][-2:]
+            return result["role"] == "tool" and code in str(call)
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not any(map(answered, self.inference.received_payloads)):
+                await anyio.sleep(0.2)
+
+    async def agent_reads(self, text: str) -> None:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while text not in str(self.inference.received_payloads):
+                await anyio.sleep(0.2)
+
+    async def send(self, workspace: str, text: str) -> None:
+        await self.page.get_by_role("textbox", name=f"Message {workspace}").fill(text)
+        await self.page.get_by_role("button", name="Send message").click()
+
+    async def open_home(self) -> None:
+        await self.page.goto(f"{self.base_url}/dashboard/ui")
+
+    async def open_workspace(self, name: str) -> None:
+        await (
+            self.page.get_by_role("navigation", name="Perdura")
+            .get_by_role("button", name=re.compile(rf"^{name} · "))
+            .click()
+        )
+
+
+@asynccontextmanager
+async def _desk(root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Desk]:
+    async with (
+        scripted_inference(root, monkeypatch, ("Ready.",)) as inference,
+        open_served_lane_host(root) as host,
+    ):
+        completed = await host.http.post(
+            "/ui-api/v1/setup/complete", headers={"Idempotency-Key": "setup"}
+        )
+        completed.raise_for_status()
+        issued = await host.http.post(
+            "/ui-api/v1/auth/sign-in-codes", headers={"Idempotency-Key": "sign-in"}
+        )
+        issued.raise_for_status()
+
+        async def create_workspace(name: str) -> None:
+            created = await host.http.post(
+                "/ui-api/v1/contexts",
+                json={"name": name, "instructions": f"Keep the {name}."},
+                headers={"Idempotency-Key": name},
+            )
+            created.raise_for_status()
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            try:
+                page = await browser.new_page(
+                    viewport={"width": 1440, "height": 900},
+                    locale="en-US",
+                    accept_downloads=True,
+                )
+                page.set_default_timeout(_BUDGET_MS)
+                expect.set_options(timeout=_BUDGET_MS)
+                await page.add_init_script(_SYSTEM_NOTIFICATIONS)
+                await page.goto(
+                    f"{host.base_url}/dashboard/ui#code={issued.json()['code']}"
+                )
+                await expect(
+                    page.get_by_role("navigation", name="Perdura")
+                ).to_be_visible()
+                yield Desk(page, inference, host.base_url, create_workspace)
+            finally:
+                await browser.close()
+
+
+async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        main = page.get_by_role("main")
+        sidebar = page.get_by_role("navigation", name="Perdura")
+        desk.script(_RECORD_THE_LEDGER)
+        await desk.create_workspace("Quince ledger")
+        await desk.consumed()
+
+        # The delivered report is in the conversation once the code has run.
+        await desk.open_home()
+        await desk.open_workspace("Quince ledger")
+        await expect(
+            page.get_by_role("article").filter(has_text="quince harvest report")
+        ).to_be_visible()
+
+        # Home shows the work by state and filters it by name (D1).
+        await desk.open_home()
+        await expect(page.get_by_role("heading", name="Now")).to_be_visible()
+        states = page.get_by_role("group", name="Workspace state")
+        await expect(states.get_by_role("button", name="All 1")).to_be_visible()
+        finder = page.get_by_role("searchbox", name="Search workspaces", exact=True)
+        await finder.fill("no such workspace")
+        await expect(main.get_by_text("Quince ledger")).to_have_count(0)
+        await finder.fill("quince")
+        await expect(
+            main.get_by_role("listitem").filter(has_text="Quince ledger")
+        ).to_contain_text("Waiting for a timer · Fires")
+
+        # One search finds the workspace, work item, message and file (D17).
+        await sidebar.get_by_role("button", name="Search", exact=True).click()
+        search = page.get_by_role("dialog", name="Search")
+        box = search.get_by_role(
+            "searchbox",
+            name="Search workspaces, Work items, conversations and files",
+        )
+        await box.fill("quince")
+        await box.press("Enter")
+        for region, hit in (
+            ("Workspaces", "Quince ledger"),
+            ("Work items", "Summarise the quince ledger"),
+            ("Conversations", "quince harvest report"),
+            ("Files", "quince-report.md"),
+        ):
+            await expect(
+                search.get_by_role("region", name=region)
+                .get_by_role("button")
+                .filter(has_text=hit)
+                .first
+            ).to_be_visible()
+        await page.keyboard.press("Escape")
+
+        # A timer's runs are listed, and a person stops one for good (E8, E9).
+        await desk.open_workspace("Quince ledger")
+        pages = page.get_by_role("navigation", name="Work pages")
+        await pages.get_by_role("button", name="Automatic runs").click()
+        fired = main.get_by_role("listitem").filter(has_text="Every 1 second")
+        await expect(fired).to_contain_text("3 triggers")
+        await fired.get_by_role("button", name="Details").click()
+        timer = page.get_by_role("dialog", name="Timer")
+        await expect(
+            timer.get_by_role("listitem").filter(has_text="Succeeded")
+        ).to_have_count(3)
+        await timer.get_by_role("button", name="Close dialog").click()
+        hourly = main.get_by_role("listitem").filter(has_text="Every 1 hour")
+        await hourly.get_by_role("button", name="Details").click()
+        await timer.get_by_role("button", name="Stop this trigger").click()
+        await (
+            page.get_by_role("dialog", name="Stop this trigger?")
+            .get_by_role("button", name="Stop trigger")
+            .click()
+        )
+        await expect(timer).to_contain_text("Stopped")
+        await timer.get_by_role("button", name="Close dialog").click()
+        await expect(hourly).to_contain_text("Stopped")
+        await page.reload()
+        await expect(hourly).to_contain_text("Stopped")
+
+        # What the Agent remembered is readable, with who wrote it (T20).
+        await pages.get_by_role("button", name="Files").click()
+        for folder in ("memory", "rates"):
+            await main.get_by_role("button", name=folder, exact=True).click()
+        await main.get_by_role("button", name="quince.md").click()
+        memory = page.get_by_role("dialog", name="rates/quince.md")
+        await expect(memory).to_contain_text("The quince rate is 7.")
+        await expect(memory).to_contain_text("Quince rate per crate")
+        await expect(memory).to_contain_text("Written by")
+        await page.keyboard.press("Escape")
+        await pages.get_by_role("button", name="Overview").click()
+
+        # A file attached in the composer reaches the Agent (M3).
+        note = tmp_path / "harvest-notes.txt"
+        note.write_text("north orchard: 12 crates\n")
+        await page.get_by_role("button", name="Open actions menu").click()
+        async with page.expect_file_chooser() as chooser:
+            await page.get_by_role("button", name="Add from file").click()
+        await (await chooser.value).set_files(str(note))
+        await expect(
+            page.get_by_role("button", name="Remove attachment harvest-notes.txt")
+        ).to_be_visible()
+        desk.script("print('noted')")
+        await desk.send("Quince ledger", "Record these notes")
+        await desk.consumed()
+        await expect(
+            page.get_by_role("article").get_by_role(
+                "button", name=re.compile(r"harvest-notes\.txt")
+            )
+        ).to_be_visible()
+        assert "harvest-notes.txt" in str(desk.inference.received_payloads[-1])
+
+        # A secret is collected without ever being shown (M17).
+        secret = "quince-token-5d1f09"  # pragma: allowlist secret
+        desk.script(
+            """
+            print(await me.dashboard.request_secret(
+                'Ledger token', body='Enter it.', fields=['TOKEN']))
+            """
+        )
+        await desk.send("Quince ledger", "Ask me for the token")
+        card = page.get_by_role("article").filter(has_text="Ledger token")
+        await card.get_by_label("TOKEN").fill(secret)
+        # Answer once that turn is over, so the answer wakes the Agent.
+        await desk.turn_over("request_secret")
+        desk.script("await me.dashboard.send('The ledger token is stored')")
+        await card.get_by_role("button", name="Submit", exact=True).click()
+        await expect(
+            page.get_by_role("article").filter(has_text="ledger token is stored")
+        ).to_be_visible()
+        await page.reload()
+        await expect(
+            page.get_by_role("article").filter(has_text="ledger token is stored")
+        ).to_be_visible()
+        assert secret not in await page.locator("body").inner_text()
+        assert secret not in str(desk.inference.received_payloads)
+        logs = [
+            log.read_text(errors="replace")
+            for log in (tmp_path / "instance").rglob("*.log")
+        ]
+        assert not any(secret in log for log in logs)
+
+        # Refusing with a direction, allowing for good, and being told by the
+        # system that something waits (M12, P5, D32).
+        desk.script(_ASK_FOR_TWO_COMMANDS)
+        await desk.send("Quince ledger", "Count the crates")
+        first = page.get_by_role("article").filter(has_text="Count the first crate")
+        second = page.get_by_role("article").filter(has_text="Count the second crate")
+        notices = page.get_by_role("region", name="System notifications")
+        await notices.get_by_role("button", name="Enable").click()
+        await first.get_by_role(
+            "button", name="Deny, tell Perdura what to do instead"
+        ).click()
+        await first.get_by_role("textbox", name="What should Perdura do instead?").fill(
+            "Count it by hand in the yard log"
+        )
+        await first.get_by_role("button", name="Deny", exact=True).click()
+        await second.get_by_role("button", name="Allow, never ask again").click()
+        await page.wait_for_function(
+            "() => window.__shown.some(n => n.body?.includes('count is finished'))"
+        )
+        await desk.agent_reads("Count it by hand in the yard log")
+
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Permissions").click()
+        allowed = page.get_by_role("listitem").filter(has_text="second-crate")
+        await allowed.get_by_role("button", name="Revoke", exact=True).click()
+        nothing_allowed = page.get_by_text("No actions are permanently allowed yet.")
+        await expect(nothing_allowed).to_be_visible()
+        await page.reload()
+        await expect(nothing_allowed).to_be_visible()
+
+        await desk.open_home()
+
+        # The receipt list shows the delivered job (D10), and an archived
+        # workspace leaves it until asked for, then comes back (D5).
+        await sidebar.get_by_role("button", name="Work", exact=True).click()
+        await main.get_by_role("button", name="Work actions").first.click()
+        await page.get_by_role("menuitem", name="Archive").click()
+        await page.get_by_role("button", name="Archive workspace").click()
+        archived = main.get_by_role("button", name="Archived · 1")
+        await expect(archived).to_be_visible()
+        await sidebar.get_by_role("button", name="Receipts").click()
+        await expect(page.get_by_role("heading", name="Receipts")).to_be_visible()
+        delivered = main.get_by_text("Summarise the quince ledger")
+        await expect(delivered.first).to_be_visible()
+        include_archived = page.get_by_role("checkbox", name="Include archived")
+        await include_archived.uncheck()
+        await expect(delivered).to_have_count(0)
+        await include_archived.check()
+        await expect(delivered.first).to_be_visible()
+        await sidebar.get_by_role("button", name="Work", exact=True).click()
+        await archived.click()
+        await main.get_by_role("button", name="Work actions").first.click()
+        await page.get_by_role("menuitem", name="Restore").click()
+        await expect(archived).to_have_count(0)
+
+        # A failed job offers its diagnostics as a download (D36).
+        desk.inference.enqueue_response(
+            ProviderRefusal(400, {"error": {"message": "This model is not served."}})
+        )
+        await desk.create_workspace("Crate watch")
+        await desk.open_home()
+        await expect(
+            main.get_by_role("listitem").filter(has_text="Crate watch")
+        ).to_contain_text("The model provider refused the request")
+        await desk.open_workspace("Crate watch")
+        async with page.expect_download() as download:
+            await main.get_by_role("button", name="Export diagnostics").click()
+        exported = Path(await (await download.value).path()).read_bytes()
+        assert zipfile.ZipFile(io.BytesIO(exported)).namelist()
+
+        # Remote access is signed in, turned on and turned off again (R4).
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        scope = connection.get_by_role("group", name="Access scope")
+        anywhere = scope.get_by_role("button", name="Anywhere")
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        (tailscale / "state.in").touch()
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(connection).to_contain_text("owner@example.test")
+        await expect(connection).to_contain_text("Access from anywhere is ready.")
+        # A reload offers the now possible choice again; choosing it publishes.
+        async with page.expect_response("**/backend/section**"):
+            await page.reload()
+        await expect(connection).not_to_contain_text("Loading remote access")
+        await anywhere.click()
+        published = tailscale / "state.on"
+        await expect(connection).to_contain_text("Opening public access")
+        assert published.is_file()
+        local_only = scope.get_by_role("button", name="Local only")
+        await local_only.click()
+        await expect(local_only).to_have_attribute("aria-pressed", "true")
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while published.exists():
+                await anyio.sleep(0.2)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "Approvals one code run asks for together carry no inference id on their "
+        "messages, so the Dashboard never forms their checklist"
+    ),
+)
+async def test_approvals_of_one_call_are_decided_as_one_checklist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        desk.script(_ASK_FOR_TWO_COMMANDS)
+        await desk.create_workspace("Crate counter")
+        await desk.consumed()
+        await desk.open_home()
+        await desk.open_workspace("Crate counter")
+        await expect(
+            page.get_by_role("article").filter(has_text="Count the second crate")
+        ).to_be_visible()
+        assert await page.get_by_role("checkbox").count() == 2
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "A Work item's receipt is never given the timer's firings, so the row "
+        "that folds repeated wakes cannot appear"
+    ),
+)
+async def test_a_receipt_folds_the_repeated_wakes_of_one_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        desk.script(
+            """
+            import asyncio
+            item = await work.create('Count the crates', done_when='counted')
+            async def tick(event):
+                print('tick')
+            await events.subscribe(
+                events.source.timer.every(1.0, max_fires=3), tick)
+            await asyncio.sleep(8)
+            await item.complete(result='counted')
+            await me.dashboard.send('The crates are counted')
+            """
+        )
+        await desk.create_workspace("Crate counter")
+        await desk.consumed()
+        await desk.open_home()
+        await desk.open_workspace("Crate counter")
+        await expect(
+            page.get_by_role("article").filter(has_text="crates are counted")
+        ).to_be_visible()
+        pages = page.get_by_role("navigation", name="Work pages")
+        await pages.get_by_role("button", name="Automatic runs").click()
+        await expect(page.get_by_role("main")).to_contain_text("3 triggers")
+        await (
+            page.get_by_role("navigation", name="Perdura")
+            .get_by_role("button", name="Receipts")
+            .click()
+        )
+        await page.get_by_role("main").get_by_text("Count the crates").click()
+        receipt = page.get_by_role("dialog", name="Receipt")
+        await expect(receipt).to_contain_text("Work item")
+        full = receipt.get_by_role("button", name="Show full record")
+        if await full.count():
+            await full.click()
+        assert "3 times" in await receipt.inner_text()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "After signing in from the Connection page, Anywhere stays selected and "
+        "nothing is published; choosing it again does nothing until a reload"
+    ),
+)
+async def test_access_opens_for_the_person_who_has_just_signed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        anywhere = connection.get_by_role("group", name="Access scope").get_by_role(
+            "button", name="Anywhere"
+        )
+        await anywhere.click()
+        await connection.get_by_role("button", name="Start sign-in").click()
+        await expect(
+            connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
+        ).to_be_visible()
+        (tailscale / "state.in").touch()
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(connection).to_contain_text("Access from anywhere is ready.")
+        await anywhere.click()
+        # A second observation answers only after any opening this choice began.
+        async with page.expect_response("**/backend/**"):
+            await connection.get_by_role("button", name="Re-check").click()
+        assert (tailscale / "state.on").is_file()
