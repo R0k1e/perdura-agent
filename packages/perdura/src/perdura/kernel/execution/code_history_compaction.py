@@ -21,7 +21,7 @@ from enum import StrEnum, unique
 from typing import Self
 
 from perdura.primitive.identities import StepSeq
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # The one name a Compression Step's code assigned its summary to.
 COMPRESSION_OUTPUT_NAME = "compressed_code_history"
@@ -109,29 +109,9 @@ class CodeHistoryCompactionPlan(BaseModel):
     source_characters: int = Field(ge=0)
 
 
-class CodeHistoryCompactionResult(BaseModel):
-    """Range-anchored Agent result for one atomic prefix replacement."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source_step_range: CodeHistorySourceRange
-    range_anchored_intent_index: str = Field(min_length=1)
-
-    @field_validator("range_anchored_intent_index")
-    @classmethod
-    def _require_non_empty_index(cls, value: str) -> str:
-        if value.strip() == "":
-            raise ValueError(
-                "CodeHistoryCompactionResult.range_anchored_intent_index must be "
-                "non-empty"
-            )
-        return value
-
-
 __all__ = [
     "COMPRESSION_OUTPUT_NAME",
     "CodeHistoryCompactionPlan",
-    "CodeHistoryCompactionResult",
     "CodeHistorySourceRange",
     "CompactablePrefixMode",
     "CompactionReplacement",

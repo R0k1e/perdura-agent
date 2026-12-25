@@ -30,15 +30,13 @@ from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.delivery.models import DeliveryError, OutboundDelivery
-from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.legacy.steps import StepPromptRecord
+from perdura.kernel.execution.step_prompt_record import StepPromptRecord
 from perdura.kernel.operation.lifecycle import (
     transition_operation,
 )
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
-    NativeOperationState,
     validate_native_source,
 )
 from perdura.kernel.operation.result_storage import ResultValueRef
@@ -235,32 +233,6 @@ if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
     )
 
 
-SYSCALL_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
-    (SYSCALL_REQUESTED, SyscallRequested),
-    (SYSCALL_AUTHORIZATION_NOTED, SyscallAuthorizationNoted),
-    (SYSCALL_QUEUED, SyscallQueued),
-    (SYSCALL_EXECUTION_STARTED, SyscallExecutionStarted),
-    (SYSCALL_POSTPONED, SyscallPostponed),
-    (SYSCALL_SUCCEEDED, SyscallSucceeded),
-    *((name, SyscallSettledInError) for name in SETTLEMENT_OUTCOME_BY_MESSAGE),
-)
-
-
-def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperationState:
-    current = require_closed_frozen_model_instance(
-        state,
-        model_type=NativeOperationState,
-        location="syscall.messages.reduce_syscall_message.state",
-    )
-    held = current.get(_operation_id(message))
-    if held is not None and not isinstance(held, NativeOperationRecord):
-        raise TypeError("A recorded call requires its native Operation")
-    after = operation_after(held, message)
-    if held is None:
-        return current.append(after)
-    return current if after is held else current.replace(after)
-
-
 def operation_after(
     held: NativeOperationRecord | None, message: Message
 ) -> NativeOperationRecord:
@@ -400,31 +372,6 @@ def _with_delivery(
     )
 
 
-def requested_prompt_definition(
-    message: Message,
-) -> RetainedDefinitionSegment | None:
-    """The static front one request Message carries, or None."""
-
-    if message.meta.name != SYSCALL_REQUESTED:
-        return None
-    payload = _payload(message, SyscallRequested)
-    if payload.definition is None:
-        return None
-    return RetainedDefinitionSegment.model_validate(payload.definition)
-
-
-def requested_step_prompt(message: Message) -> StepPromptRecord | None:
-    """The prompt projection one request Message carries, or None.
-
-    The Job aggregate reducer's own read: every other Message name, and every
-    request that is not a Step's decision, carries none.
-    """
-
-    if message.meta.name != SYSCALL_REQUESTED:
-        return None
-    return _payload(message, SyscallRequested).prompt
-
-
 def _settled(
     held: NativeOperationRecord,
     message: Message,
@@ -544,7 +491,6 @@ __all__ = [
     "SYSCALL_EXECUTION_STARTED",
     "SYSCALL_FAILED",
     "SYSCALL_OUTCOME_UNKNOWN",
-    "SYSCALL_PAYLOADS",
     "SYSCALL_POSTPONED",
     "SYSCALL_QUEUED",
     "SYSCALL_REQUESTED",
@@ -558,7 +504,4 @@ __all__ = [
     "SyscallSettledInError",
     "SyscallSucceeded",
     "operation_after",
-    "reduce_syscall_message",
-    "requested_prompt_definition",
-    "requested_step_prompt",
 ]

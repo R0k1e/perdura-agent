@@ -16,8 +16,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.communication.transform import (
     MESSAGE_PREVIEW_CHARS,
     project_agent_interaction_request,
@@ -26,8 +24,6 @@ from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel
-
-_PARENT_PREVIEW_MAX_CHARS = 512
 
 
 def interaction_request_headline(request: AgentInteractionRequest) -> str:
@@ -49,19 +45,10 @@ def interaction_request_headline(request: AgentInteractionRequest) -> str:
     )
 
 
-def message_preview_text(
-    message: PostedCommunicationMessage,
-    *,
-    communication: CommunicationState | None = None,
-) -> str:
-    """One bounded preview, using the answered request's title when available."""
+def message_preview_text(message: PostedCommunicationMessage) -> str:
+    """One bounded preview of a Message read alone."""
 
-    asked = (
-        None
-        if communication is None or message.reply_to is None
-        else message_by_id(communication, message.reply_to)
-    )
-    return _preview(message, asked)
+    return _preview(message, None)
 
 
 def message_preview(rows: RowReader, message: PostedCommunicationMessage) -> str:

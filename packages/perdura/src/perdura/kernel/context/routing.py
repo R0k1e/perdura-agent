@@ -14,34 +14,18 @@ from __future__ import annotations
 from enum import StrEnum
 
 from perdura.abi.notice.message import (
-    Message,
-    MessageMeta,
     MessageSource,
-    require_closed_frozen_model_instance,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.events import (
-    EventSubscriptionStatus,
-    MessageEventSource,
     MessageEventValue,
     SubscriptionId,
-)
-from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
 )
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
     OccurredAt,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -112,74 +96,6 @@ class RouteInput(BaseModel):
     source: MessageSource
 
 
-def _state(state: BaseModel) -> ContextState:
-    return require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="routing.state"
-    )
-
-
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=RouteInput, location="routing.route"
-    )
-    context = _state(state)
-    pending = next(
-        (
-            item
-            # A settled input was taken: only a live one can be pending.
-            for item in context.inbox.entries
-            if item.source_message_id == command.routed.input_message_id
-        ),
-        None,
-    )
-    # The claim is decided here, against the state it commits on.
-    if pending is None or not pending.unowned:
-        raise ContextCommandRefused("The input has already been taken")
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.message_id,
-                name=INPUT_ROUTED,
-                source=command.source,
-                at=command.occurred_at,
-            ),
-            data=command.routed,
-        ),
-    )
-
-
-def _retained(state: BaseModel, message: Message) -> BaseModel:
-    del message
-    return state
-
-
-def routing_command_definitions() -> tuple[CommandDefinition, ...]:
-    return (
-        CommandDefinition(
-            name=ROUTE_INPUT,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=RouteInput,
-            fingerprint_projector=default_fingerprint_projector(RouteInput),
-            authorizer=lambda data, state: isinstance(data, RouteInput)
-            and isinstance(state, ContextState),
-            decision=_decide,
-            emitted_message_names=(INPUT_ROUTED,),
-        ),
-    )
-
-
-def routing_message_definitions() -> tuple[MessageDefinition, ...]:
-    return (
-        MessageDefinition(
-            name=INPUT_ROUTED,
-            scope=MessageScope.CONTEXT,
-            payload=InputRouted,
-            schema_version=SchemaVersion(1),
-            reducer=_retained,
-        ),
-    )
-
-
 CLAIM_MESSAGE_FOR_SUBSCRIPTION = CommandName("events.claim_message")
 
 
@@ -200,69 +116,6 @@ class ClaimMessageForSubscription(BaseModel):
     source: MessageSource
 
 
-def _decide_claim(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=ClaimMessageForSubscription, location="routing.claim"
-    )
-    context = _state(state)
-    pending = next(
-        (
-            item
-            # A settled input was taken: only a live one can be pending.
-            for item in context.inbox.entries
-            if item.message_id == command.input_message_id
-        ),
-        None,
-    )
-    if pending is None or not pending.unowned:
-        raise ContextCommandRefused("The input has already been taken")
-    record = context.events.require(command.subscription_id)
-    source = record.subscription.source
-    value = command.value
-    if (
-        record.status is not EventSubscriptionStatus.ACTIVE
-        or not isinstance(source, MessageEventSource)
-        or not source.matches(
-            channel=value.channel, sender=value.sender, reply_to=value.reply_to
-        )
-    ):
-        raise ContextCommandRefused("The subscription does not take this message")
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.event_message_id,
-                name=EVENT_FIRED,
-                source=command.source,
-                at=command.occurred_at,
-                caused_by=command.input_message_id,
-            ),
-            data=EventFired(
-                subscription_id=command.subscription_id,
-                source=value,
-                action=record.subscription.action,
-                claimed_input=command.input_message_id,
-            ),
-        ),
-    )
-
-
-def subscription_claim_command_definitions() -> tuple[CommandDefinition, ...]:
-    return (
-        CommandDefinition(
-            name=CLAIM_MESSAGE_FOR_SUBSCRIPTION,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=ClaimMessageForSubscription,
-            fingerprint_projector=default_fingerprint_projector(
-                ClaimMessageForSubscription
-            ),
-            authorizer=lambda data, state: isinstance(data, ClaimMessageForSubscription)
-            and isinstance(state, ContextState),
-            decision=_decide_claim,
-            emitted_message_names=(EVENT_FIRED,),
-        ),
-    )
-
-
 __all__ = [
     "CLAIM_MESSAGE_FOR_SUBSCRIPTION",
     "INPUT_ROUTED",
@@ -272,7 +125,4 @@ __all__ = [
     "DeliveryRouting",
     "InputRouted",
     "RouteInput",
-    "routing_command_definitions",
-    "routing_message_definitions",
-    "subscription_claim_command_definitions",
 ]

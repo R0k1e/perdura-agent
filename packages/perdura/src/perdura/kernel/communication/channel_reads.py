@@ -16,10 +16,14 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.pending_requests import dashboard_endpoints
-from perdura.kernel.communication.queries import CommunicationQueryError
 from perdura.kernel.context.rows import MEMBERSHIP, MESSAGE, READ_CURSOR
 from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
+
+
+class CommunicationQueryError(ValueError):
+    """A query cursor or selected communication identity is invalid."""
+
 
 # How many rows are looked at a time for the first unread Message.
 _UNREAD_PAGE = 20
@@ -287,6 +291,7 @@ def _require_positive(channel_id: ChannelId, limit: int) -> None:
 
 __all__ = [
     "ChannelSlice",
+    "CommunicationQueryError",
     "ReplyThread",
     "Unread",
     "channel_messages",

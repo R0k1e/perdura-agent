@@ -24,26 +24,10 @@ class TextSizeMeasurement(NamedTuple):
     utf8_bytes: int
 
 
-class TextSizeDelta(NamedTuple):
-    current: TextSizeMeasurement
-    character_delta: int
-    utf8_byte_delta: int
-
-
 def text_size(value: str) -> TextSizeMeasurement:
     return TextSizeMeasurement(
         characters=len(value),
         utf8_bytes=len(value.encode("utf-8")),
-    )
-
-
-def text_size_delta(current: str, previous: str) -> TextSizeDelta:
-    current_size = text_size(current)
-    previous_size = text_size(previous)
-    return TextSizeDelta(
-        current=current_size,
-        character_delta=current_size.characters - previous_size.characters,
-        utf8_byte_delta=current_size.utf8_bytes - previous_size.utf8_bytes,
     )
 
 
@@ -162,10 +146,8 @@ def variable_deltas_between(
 __all__ = [
     "NamespaceDiffKind",
     "NamespaceItemDelta",
-    "TextSizeDelta",
     "TextSizeMeasurement",
     "namespace_category_diff",
     "text_size",
-    "text_size_delta",
     "variable_deltas_between",
 ]

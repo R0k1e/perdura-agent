@@ -401,23 +401,10 @@ async def plan_handle_recovery(
 
 
 __all__ = [
-    "BROWSER_WAIT_HANDLE_TYPE",
-    "CODE_HANDLE_TYPE",
-    "EMAIL_CONNECT_HANDLE_TYPE",
-    "EVENT_SUBSCRIPTION_HANDLE_TYPE",
-    "IM_ACTIVATION_HANDLE_TYPE",
-    "IM_SETUP_HANDLE_TYPE",
-    "WEB_REQUEST_HANDLE_TYPE",
-    "WEB_SEARCH_HANDLE_TYPE",
-    "WORK_ITEM_HANDLE_TYPE",
     "DurableControlAuthority",
     "DurableControlObservation",
-    "EventSubscriptionAuthority",
     "HandleRecoveryPlan",
-    "InteractionRequestAuthority",
-    "OperationAuthority",
     "ResourceAuthorityIndex",
-    "WorkItemAuthority",
     "context_state_durable_control_authorities",
     "plan_handle_recovery",
 ]

@@ -41,7 +41,6 @@ from perdura.kernel.context.rows import (
     PERMISSION_RULE,
     SUBSCRIPTION,
     WORKSPACE_GRANTS,
-    context_of,
 )
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -385,20 +384,6 @@ def approval_still_applies(
     )
 
 
-def unanswered_cards(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
-    """The cards of this Context a person can still answer, oldest first."""
-
-    context = context_of(rows)
-    return tuple(
-        posted
-        for posted in rows.where(MESSAGE, "request", "1")
-        if isinstance(content := posted.content, InteractionRequestContent)
-        and content.context_id == context.context_id
-        and response_to(rows, posted.message_id) is None
-        and approval_still_applies(rows, context, content, posted.message_id)
-    )
-
-
 __all__ = [
     "ApprovalCard",
     "allowed_once_for_call",
@@ -413,6 +398,5 @@ __all__ = [
     "covered_by_a_standing_grant",
     "denied_card",
     "pending_card",
-    "unanswered_cards",
     "unspent_approval",
 ]

@@ -165,8 +165,7 @@ process startup and provider work.
 
 ## Inbox and wakes
 
-Every reason to wake a model is one typed Inbox input in the Context's Inbox
-partition. Each fact has exactly one consumer, claimed atomically by the
+Every reason to wake a model is one typed input in the Context's Inbox. Each fact has exactly one consumer, claimed atomically by the
 ContextActor in fixed order:
 
 1. a live coroutine awaiting it (a reply, a card, an Operation, a WorkItem);

@@ -202,18 +202,6 @@ class ContextSections(BaseModel):
             return self.tail
         raise ValueError("Current state is derived, not stored")
 
-    def stored_entries(self) -> tuple[StoredContextEntry, ...]:
-        """Every stored entry in its place, the same objects while it stays there.
-
-        A commit that appends to the tail carries the stored entries forward
-        (`model_copy`), so planning it reads only what it appended.
-        """
-
-        derived = _derived(self)
-        if derived.stored is None:
-            derived.stored = _stored_entries(self)
-        return derived.stored
-
     def tail_ids(self) -> frozenset[str]:
         """The id of every tail entry."""
 

@@ -10,16 +10,12 @@ owner of the Context then reads that one configuration.
 from __future__ import annotations
 
 from hashlib import sha256
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import ClassVar, Self
 
-from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.kernel.context.resolution import ResolvedContext, addressed_body
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.json import canonical_json
 from pydantic import model_serializer
-
-if TYPE_CHECKING:
-    from perdura.kernel.run.models import RunRecord
 
 _BODIES: DerivedIndex[ResolvedContext, tuple[str, int]] = DerivedIndex()
 
@@ -30,10 +26,6 @@ class RunConfigurationNotRead(RuntimeError):
     def __init__(self, digest: str) -> None:
         self.digest = digest
         super().__init__(f"The stored Run configuration {digest} has not been read")
-
-
-class StoredRunConfigurationInvalid(ValueError):
-    """The stored configuration of an ended Run is absent or does not read."""
 
 
 class UnreadRunConfiguration(ResolvedContext):
@@ -95,21 +87,7 @@ def configuration_digest(configuration: ResolvedContext) -> str:
 
 __all__ = [
     "RunConfigurationNotRead",
-    "StoredRunConfigurationInvalid",
     "UnreadRunConfiguration",
     "configuration_digest",
     "configuration_identity",
-    "run_interaction_mode",
 ]
-
-
-def run_interaction_mode(run: RunRecord) -> RunInteractionMode | None:
-    """The mode a Run's Inferences are admitted under.
-
-    A Run that states none is interactive, as its admission records; a Run
-    whose configuration was not read states nothing that can be proven.
-    """
-
-    if isinstance(run.configuration, UnreadRunConfiguration):
-        return None
-    return run.configuration.settings.interaction_mode or RunInteractionMode.INTERACTIVE

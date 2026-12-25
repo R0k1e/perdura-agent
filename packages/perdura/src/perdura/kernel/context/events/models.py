@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
-from collections.abc import Callable, Mapping
-from itertools import pairwise
+from collections.abc import Callable
 
 from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.plugin.events import (
@@ -12,13 +10,11 @@ from perdura.abi.plugin.events import (
     EventSourceValue,
     EventSubscription,
     EventSubscriptionStatus,
-    FileEventValue,
     RecurringTimerEventSource,
     SubscriptionHoldReason,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
-    TimerEventValue,
     TimerEverySource,
     WebhookEventValue,
     WorkItemEventSource,
@@ -29,12 +25,10 @@ from perdura.primitive.identities import (
     OccurredAt,
     ScheduleId,
 )
-from perdura.primitive.identity_span import IdentitySpan
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    field_validator,
     model_validator,
 )
 
@@ -262,178 +256,9 @@ if len(_RULED_STATUSES) != len(EventSubscriptionStatus) or frozenset(
     )
 
 
-class EventState(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    subscriptions: tuple[EventSubscriptionRecord, ...] = ()
-
-    @field_validator("subscriptions")
-    @classmethod
-    def _canonical_records(
-        cls, value: tuple[EventSubscriptionRecord, ...]
-    ) -> tuple[EventSubscriptionRecord, ...]:
-        ids = tuple(record.subscription.subscription_id for record in value)
-        if len(ids) != len(frozenset(ids)):
-            raise ValueError("EventState requires unique subscription ids")
-        return tuple(
-            sorted(value, key=lambda record: str(record.subscription.subscription_id))
-        )
-
-    def get(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord | None:
-        position = bisect_left(
-            self.subscriptions,
-            subscription_id,
-            key=lambda record: record.subscription.subscription_id,
-        )
-        if position < len(self.subscriptions):
-            record = self.subscriptions[position]
-            if record.subscription.subscription_id == subscription_id:
-                return record
-        return None
-
-    def require(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord:
-        record = self.get(subscription_id)
-        if record is None:
-            raise KeyError(
-                f"Event subscription does not exist; subscription_id={subscription_id!r}"
-            )
-        return record
-
-    @classmethod
-    def admit_change(
-        cls,
-        *,
-        previous: BaseModel,
-        candidate: BaseModel,
-        fields: Mapping[str, object],
-        spans: Mapping[str, IdentitySpan],
-    ) -> EventState | None:
-        """Admit a change whose records stay in subscription-id order, unique.
-
-        Outside the span the records are the ones already admitted, in order,
-        so the order and uniqueness hold when they hold across the span and
-        its two neighbours. Anything else is left to the whole validator,
-        which sorts or refuses it.
-        """
-
-        del candidate
-        if not isinstance(previous, cls):
-            return None
-        admitted = cls.model_construct(set(fields), **fields)
-        span = spans.get("subscriptions")
-        if span is None:
-            return admitted
-        records = admitted.subscriptions
-        keys = tuple(
-            str(record.subscription.subscription_id)
-            for record in records[
-                max(span.start - 1, 0) : min(span.resulting_stop + 1, len(records))
-            ]
-        )
-        if any(left >= right for left, right in pairwise(keys)):
-            return None
-        return admitted
-
-    def _position(self, subscription_id: SubscriptionId) -> int:
-        return bisect_left(
-            self.subscriptions,
-            subscription_id,
-            key=lambda record: record.subscription.subscription_id,
-        )
-
-    def replace(self, replacement: EventSubscriptionRecord) -> EventState:
-        """This state with one record replaced where it stands.
-
-        Nothing is validated here: the state a command installs is validated
-        once, through `admit_change`, by the domain-command boundary.
-        """
-
-        subscription_id = replacement.subscription.subscription_id
-        self.require(subscription_id)
-        position = self._position(subscription_id)
-        records = self.subscriptions
-        return EventState.model_construct(
-            subscriptions=(
-                *records[:position],
-                replacement,
-                *records[position + 1 :],
-            )
-        )
-
-    def register(
-        self,
-        subscription: EventSubscription,
-        message_id: MessageId,
-        *,
-        code_goal_revision: int | None = None,
-    ) -> EventState:
-        if self.get(subscription.subscription_id) is not None:
-            raise ValueError(
-                "EventState.register: duplicate subscription; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        position = self._position(subscription.subscription_id)
-        records = self.subscriptions
-        return EventState.model_construct(
-            subscriptions=(
-                *records[:position],
-                EventSubscriptionRecord(
-                    subscription=subscription,
-                    registered_message_id=message_id,
-                    code_goal_revision=code_goal_revision,
-                ),
-                *records[position:],
-            )
-        )
-
-    def update(self, subscription: EventSubscription) -> EventState:
-        record = self.require(subscription.subscription_id)
-        if record.cancelled:
-            raise ValueError(
-                "EventState.update: subscription was cancelled; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        return self.replace(record.model_copy(update={"subscription": subscription}))
-
-    def resume(self, subscription_id: SubscriptionId) -> EventState:
-        """Clear a paused subscription's hold."""
-
-        record = self.require(subscription_id)
-        if record.status is not EventSubscriptionStatus.PAUSED:
-            raise ValueError(
-                "EventState.resume: subscription is not paused; "
-                f"subscription_id={subscription_id!r} status={record.status.value!r}"
-            )
-        return self.replace(record.model_copy(update={"hold": None}))
-
-    def cancel(self, subscription_ids: frozenset[SubscriptionId]) -> EventState:
-        """Record that these subscriptions will never fire again."""
-
-        already_cancelled = tuple(
-            subscription_id
-            for subscription_id in sorted(subscription_ids)
-            if self.require(subscription_id).cancelled
-        )
-        if already_cancelled:
-            raise ValueError(
-                "EventState.cancel: subscription was already cancelled; "
-                f"subscription_ids={already_cancelled!r}"
-            )
-        return EventState(
-            subscriptions=tuple(
-                record.model_copy(update={"cancelled": True})
-                if record.subscription.subscription_id in subscription_ids
-                else record
-                for record in self.subscriptions
-            )
-        )
-
-
 __all__ = [
     "EventFired",
     "EventSourceConditionFailed",
-    "EventSourceValue",
-    "EventState",
     "EventSubscription",
     "EventSubscriptionCancelled",
     "EventSubscriptionNotOwned",
@@ -442,9 +267,7 @@ __all__ = [
     "EventSubscriptionResumed",
     "EventSubscriptionUpdated",
     "EventTimerMissed",
-    "FileEventValue",
     "RuntimeSubscriptionNotCancellable",
-    "TimerEventValue",
     "WebhookEventValue",
     "timer_fires_once",
 ]

@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from perdura.abi.notice.message import Message, revalidate_closed_frozen_model
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessageProjection,
-    normalize_agent_visible_data,
-)
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     WakeNever,
 )
-from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN, ObservationShownFact
-from pydantic import BaseModel, ConfigDict
+from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN
 
 OBSERVATION_SHOWN_VISIBILITY = MessageVisibility(
     inbox=False,
@@ -21,49 +14,7 @@ OBSERVATION_SHOWN_VISIBILITY = MessageVisibility(
 )
 
 
-class ObservationShownPresentation:
-    """Project one contiguous page; the canonical Message keeps full text."""
-
-    def __call__(
-        self,
-        message: Message,
-        context: AgentViewContext,
-    ) -> AgentVisibleMessageProjection:
-        del context
-        fact = revalidate_closed_frozen_model(
-            message.data,
-            model_type=ObservationShownFact,
-            location="ObservationShownPresentation.payload",
-        )
-        return AgentVisibleMessageProjection(
-            data=normalize_agent_visible_data(
-                _ObservationShownData(
-                    source_name=fact.source_name,
-                    text=fact.text[fact.offset : fact.next_offset],
-                    offset=fact.offset,
-                    limit=fact.limit,
-                    total=fact.total,
-                    truncated=fact.truncated,
-                    next_offset=fact.next_offset,
-                )
-            )
-        )
-
-
-class _ObservationShownData(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source_name: str | None = None
-    text: str
-    offset: int
-    limit: int
-    total: int
-    truncated: bool
-    next_offset: int | None
-
-
 __all__ = [
     "OBSERVATION_SHOWN",
     "OBSERVATION_SHOWN_VISIBILITY",
-    "ObservationShownPresentation",
 ]

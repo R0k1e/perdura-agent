@@ -8,13 +8,8 @@ still decodes them. No exit decided now mints one.
 
 from __future__ import annotations
 
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.primitive.identities import ContextId, RunId, SchemaVersion, StepId
+from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel, ConfigDict, Field
 
 STEP_CHECK_RECEIPT = parse_message_name("step.check_receipt")
@@ -47,20 +42,7 @@ class StepCheckReceipt(BaseModel):
     checks_not_listed: int = Field(default=0, ge=0)
 
 
-def step_check_receipt_message_definition(
-    reducer: MessageReducer,
-) -> MessageDefinition:
-    return MessageDefinition(
-        name=STEP_CHECK_RECEIPT,
-        scope=MessageScope.CONTEXT,
-        payload=StepCheckReceipt,
-        schema_version=SchemaVersion(1),
-        reducer=reducer,
-    )
-
-
 __all__ = [
     "STEP_CHECK_RECEIPT",
     "StepCheckReceipt",
-    "step_check_receipt_message_definition",
 ]

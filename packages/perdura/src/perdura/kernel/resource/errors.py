@@ -23,10 +23,6 @@ class ResourceNotRegistered(ResourceError):
         )
 
 
-class ResourceScopeMismatch(ResourceError):
-    pass
-
-
 class ResourceAccessDenied(ResourceError):
     def __init__(self, *, scope: str, reason: str) -> None:
         super().__init__(
@@ -43,5 +39,4 @@ __all__ = [
     "ResourceCorrupt",
     "ResourceError",
     "ResourceNotRegistered",
-    "ResourceScopeMismatch",
 ]

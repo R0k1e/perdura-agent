@@ -19,19 +19,15 @@ Instance and Context actors use the same SQLite adapter:
 Physical Context placement is independent of logical ancestry. Execution content
 lives beneath its owning Context, not in a separate domain store.
 
-Raw records are queryable; the runtime reads snapshots. The ContextActor is the
-one writer: each commit appends the raw records and updates the snapshot of
-every affected object (Context, Inference, CodeRun, Operation, WorkItem,
-Subscription and the Inbox partition) in the same transaction. Restart, wake,
-routing, prompt rendering, parent views and the Dashboard read only those
-snapshots, never scanning or replaying raw records, and they share one stored
-snapshot rather than keeping writable copies. A snapshot holds current state,
-not history: a Channel's snapshot keeps its cursor, unread count and latest
-few Messages, and message bodies are read from raw records on demand. A
-snapshot missing a field is a defect of its write, never repaired by reading
-records. Raw records are indexed by object id, kind, time and source; every
-query pages and none truncates silently. Runtime hot paths do not import the
-raw-record query interface. A prompt is stored as a revision of section
+The rows are the truth; the log says why they changed. Every object of a store
+(for a Context: its Channels, Messages, inputs, Inferences, CodeRuns,
+Operations, WorkItems, Subscriptions and the rest) is one row. The owning Actor
+is the one writer: a Command writes the rows it changes and appends its facts in
+one transaction. Restart, wake, routing, prompt rendering, parent views and the
+Dashboard ask the rows by key or by a declared lookup, never scanning or
+replaying facts, and no reader keeps a writable copy. Facts are indexed by
+object id, kind, time and source; every query pages and none truncates
+silently. A prompt is stored as a revision of section
 references, never as a whole copy. Object ids are a one-letter class prefix
 and 12 base32 characters of the intent digest that already makes their
 creation idempotent, so a retry yields the same id; older long ids remain valid.
@@ -59,60 +55,26 @@ with the store, and nothing rebuilds it. A typed read restores the sections and
 checks each digest; raw history returns the digests. The request's `revision`
 is the digest of its whole content.
 
-An Instance Command is one function. It runs on the store's connection inside one
-`BEGIN IMMEDIATE` transaction that first answers a stored receipt and compares the
-log position with the one the owner holds. The function reads the rows it needs by
-key or by a declared lookup, puts and deletes rows, and appends its facts; the
-receipt, the facts and the rows commit together or not at all. A refusal leaves
-the store as it was. A lookup is indexed, so a Command's cost does not depend on
-how many rows the store holds. After the commit the owner replaces the changed
-rows in the copy its readers see; no Command reads that copy.
-
-Each accepted Context Command computes its frozen resulting state before persistence.
-One SQLite transaction:
-
-1. checks that each Message of one non-empty batch carries its current
-   definition's payload model, and appends the batch -- the domain-command
-   boundary validated each payload once and hands the validated Messages
-   down, so the store does not validate them again;
-2. stores the structural Command receipt;
-3. applies inserted, updated, and deleted bounded current-state records;
-4. updates changed partition descriptors;
-5. advances the single Actor state root.
+A Command is one function. It runs on the store's connection inside one
+`BEGIN IMMEDIATE` transaction that first answers a stored receipt. The function
+reads the rows it needs by key or by a declared lookup, puts and deletes rows,
+and appends its facts; the receipt, the facts and the rows commit together or
+not at all. A refusal leaves the store as it was. A lookup is indexed, so what a
+Command costs depends on the rows it names, not on how many the store holds.
+After the commit the Instance owner replaces the changed rows in the copy its
+readers see; a Context has no such copy. No Command reads one.
 
 The SQLite connection is touched only by its aiosqlite worker thread, and each
 submission to that thread is a round trip the event loop waits for, costing
-about one GIL switch interval when another Python thread is busy. The
-transaction therefore crosses to that thread a fixed number of times, whatever
-the batch or the owning Context holds: steps 1 to 5 run as one synchronous unit, and
-COMMIT is a second crossing, so a caller cancelled while the unit runs still
-rolls back before anything commits. An idempotent replay crosses once; a
-failure or cancellation adds one rollback crossing. The Command path's two
-pre-decision reads, the Command receipt and the high water, cross once each.
+about one GIL switch interval when another Python thread is busy. The whole
+Command therefore crosses to that thread once, and COMMIT is a second crossing,
+so a caller cancelled while the Command runs still rolls back before anything
+commits. An idempotent replay crosses once; a failure or cancellation adds one
+rollback crossing.
 
-Inside the unit, `sqlite3` releases the GIL around every statement it steps, and
-under the same contention each release waits about one switch interval, so the
-unit also runs a fixed set of statements: `BEGIN IMMEDIATE`, one read that
-returns as a single row every stored fact the checks use (the Command's stored
-receipt, the high water, the root, the partition descriptors, which of the
-batch's Message ids and relation targets are committed, and which of the
-delta's record keys exist), then one statement per kind of write -- the Message
-insert, the descriptor upsert, the record delete, the record upsert, and the
-root upsert. Row writes bind their values in one multi-row statement, split
-only when they exceed SQLite's per-statement variable limit. A partition's
-record count and the root digest are derived from that read and the plan, not
-re-read after the writes.
-
-The Context Actor installs the already computed state only after commit. The
-durable invariant of a Context store is:
-
-```text
-actor_state_root.position == message_log.high_water
-```
-
-Message rows and current-state rows have different roles. Message rows are
-immutable queryable evidence. Current-state rows are the sole Actor readiness
-authority. Neither is a duplicate display DTO.
+Facts and rows have different roles. Facts are immutable queryable evidence.
+Rows are the sole authority for what is so now. Neither is a duplicate display
+DTO.
 
 There is one exception to immutable Message rows. A Command may
 hand over tombstones; only `instance.mark_contexts_deleted` does. In the
@@ -145,99 +107,61 @@ scoped anchor IDs and validate the requested kind and ordinal. The views use
 the anchor's position, with idle at the command tail. Raw history exposes the
 compound payload and physical position. Command receipts remain physical.
 
-## Instance rows
+## Rows of a store
 
-An Instance store holds one row of the `object` table for each object: its kind,
-its key, its canonical JSON body, the position that last changed it, and the
-number it was first put in under, which orders a listing. `object_lookup` holds
-the values a kind declares for finding rows without their key. A kind names its
+A store holds one row of the `object` table for each object: its kind, its key,
+its canonical JSON body, the position that last changed it, and the number it
+was first put in under, which orders a listing. `object_lookup` holds the
+values a kind declares for finding rows without their key. A kind names its
 model and derives the key from it, in
-`perdura.kernel.instance.rows.INSTANCE_KINDS`. A row of an unknown kind, a body
-its model refuses, a key its body does not derive, and rows that contradict one
-another refuse the store. Nothing is rebuilt from history. A checksum over the
-kind, key and body is written with each row and checked whenever the row is
-read; a row whose bytes no Command wrote is refused by its kind and key.
+`perdura.kernel.instance.rows.INSTANCE_KINDS` and
+`perdura.kernel.context.rows.CONTEXT_KINDS`. A checksum over the kind, key and
+body is written with each row and checked whenever the row is read, so a row
+whose bytes no Command wrote is refused by its kind and key. A body its model
+refuses and a key its body does not derive are refused in the same way. Nothing
+is rebuilt from history.
 
-## Bounded current-state records of a Context
+An Instance store's rows are all read at Host start, and one that does not read
+is a readiness failure. A Context's rows are read when somebody asks for them.
+An unreadable row fails the question that needed it; one that the opening of its
+owner needs makes only that Context unavailable. An unknown version in any store
+is a readiness failure.
 
-A Context store holds its state in three tables.
+The lookup `live` of a Context kind holds the rows an owner may still act on:
+open Work, an unsettled CodeRun, an input whose consumer has not ended. A row
+leaves it by the Command that ends the object and stays in the table, so finding
+what is open costs the same however long the Context has run. A Message's
+identity and owner-log position are canonical only in `message_log`
+(`message_id` is unique, `seq` is the position).
 
-`actor_state_root` owns scope, Actor identity, schema version, exact log
-position, the closed ordered partition manifest, and its digest.
-`actor_state_partition` owns record count, schema version, and last-changed
-position. `actor_state_record` owns a domain identity key, an ordinal,
-record schema version, canonical UTF-8 JSON payload, digest, and
-last-changed position.
+An Inference's row holds its admission, with the exact input, model and
+configuration reference, and its lifecycle, with the phase, the terminal Message
+and the settlement time. A CodeRun's submission, claim, settlement and record are
+rows of their own. A Run or Step of a released store was given the rows of an
+Inference, its turns and its CodeRuns by the upgrade.
 
 Owners project their models, including Message aliases and excluded fields,
 before delegating compact sorted Unicode JSON to
 `perdura.primitive.json.canonical_json`. Command receipt fingerprints retain
 the RFC8785 encoding contract described below.
 
-One codec registry is the single mapping between the frozen `ContextState` and
-physical records. Collections persist
-one entity per record; no record may hide an unbounded peer collection.
-Ordinals preserve observable tuple order without creating a second domain
-identity. They only order a partition's records and need not be dense: each
-kind of a partition holds its own band of ordinals (`kind_band`), its records
-numbered consecutively from the band's start, so a kind that grows writes its
-own records and moves none of another kind's.
-
-Current state holds no record per committed Message. A Message's identity and
-owner-log position are canonical only in `message_log` (`message_id` is unique,
-`seq` is the position), and the state carries the high-water `log_position`.
-Record and partition last-changed positions remain storage metadata; reducers
-and schedulers do not derive causal order from them.
-
-A Context read of current state leaves the records of its history partitions
-unread and states them as omitted; their descriptors stay in the root, so the
-root digest and every partition count are still checked. The complete read
-reads them all.
-
-The native Inference admission and lifecycle are materialized in the
-Inference admission partition. Its immutable authority includes the exact
-input, model and configuration reference; its terminal projection states the
-phase, terminal Message and settlement time. A CodeRun's submission and
-settlement belong to its keyed record. Each unsettled Operation stays in
-current state.
-
-Retained Step history has a separate read projection. Old snapshots may keep
-a Step's execution record, including the code, output, whole namespace
-observation and originated Operations, for a previously executing Run. The
-execution and settled Operations of ended Steps remain available from the
-history partitions on demand, by key.
-
-Host start admits a Context store from its sealed root and its metadata
-record alone, together with the schema, revision and root-digest checks; the
-other partitions are decoded when the Context's owner opens, and an owner whose
-records fail that check is unavailable by itself. Instance rows are all read at
-start.
-
-Missing partitions, duplicate identities or ordinals, digest mismatches and
-root/high-water divergence make only that Context unavailable. An Instance store
-that does not read is a readiness failure. An unknown version in
-any store is a readiness failure. There is no whole-Actor snapshot fallback.
-
 The Instance directory records Context provisioning and opening acknowledgments.
 Each Context stores its metadata, declarations, Inference and CodeRun records, Inbox,
-WorkItems, subscriptions, communication, results and resources in the closed
-`CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
-records; inheritance does not introduce another store or copy ancestor state
+WorkItems, subscriptions, communication, results and resources as rows.
+Disabled declarations have rows of their own; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
-that execution. Admission, lifecycle history, and the execution partition refer
-to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The native Inference's keyed record stores its immutable admission and
-its lifecycle projection. The admission Message carries the configuration
+that execution. Admission, lifecycle and execution rows refer
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length.  The admission Message carries the configuration
 reference, and a transaction records the body in the same content-addressed
 configuration store. An input claim names the Inference's own identity;
 CodeRuns keep their separate claims and terminals. No new native execution
 emits a Run admission or Run terminal Message. The
-owning Context stores each configuration once under that digest in the keyed
-`context.run_configuration` partition: the revisions of its lineage, its short
+owning Context stores each configuration once under that digest in one row of
+the kind `configuration`: the revisions of its lineage, its short
 fields, and the content digest of each longer field. Each such field is kept
-once in `context.run_configuration_part`, so a settings change adds one small
-record and the fields it changed. A body an earlier release stored whole stays
-as it is and is read as it is. Configuration, parts and reference commit
-together. A Context opens without the configurations of its ended Inferences and Runs; see
+once in a row of the kind `configuration_part`, so a settings change adds one
+small row and the fields it changed. A body an earlier release stored whole stays
+as it is and is read as it is. Configuration, parts and reference commit together. A Context opens without reading any of them; see
 [Current state and recovery](current-state-and-recovery.md). Typed history resolves exact references by key in the same owner,
 puts the parts back, checks the content and the referring command's committed
 range, and restores the admitted configuration. Raw history returns the stored
@@ -257,7 +181,7 @@ MessageHistoryPage {
 
 The record includes scope, owner, position, Command batch metadata, Message
 identity/name/source/causality, stored schema version, and parsed JSON data.
-Reading raw history never imports a payload class, reducer, Plugin runtime,
+Reading raw history never imports a payload class, Plugin runtime,
 presentation model, or historical Tool implementation. After an external
 Plugin package is removed, its settled Messages remain available in this raw
 form. A retained Context definition pin preserves identity and provenance,
@@ -384,13 +308,12 @@ the same transaction as the fact, with immutable result publication references
 and the exact returned value or cancellation. The owner checks the required
 table and index at admission, and checks each returned record's identity and
 payload digest. A reader selects the first terminal after its owner-local
-cursor through the Context snapshot's position or reads one known terminal ID.
+cursor up to a committed position of the Context or reads one known terminal ID.
 Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
-Then (`message_index`) it packs each long Message
-record and rebuilds the `message_index` table from the Message records.
+Then it packs each long Message record.
 Before the object merge (`active_work`) it stores each WorkItem a released
 build left created, which it recorded as `ready`, as active, since a WorkItem
 now starts when it is created.
@@ -460,10 +383,6 @@ that provides its migration. This policy relies on that decision and its
 migration evidence. The declarations check validates current shapes and the
 compatibility test shard exercises store admission and upgrades.
 
-Revision 1 Context stores written before file publications may omit the result
-partition. Their stored roots are validated as written. The Context starts with
-an empty result store and records the partition with its first publication.
-
 Because an upgrade rewrites only these canonical stores, the upgrade snapshot a
 source version switch takes holds exactly them and the observation database,
 copied through the SQLite backup API under the Instance lock into
@@ -474,17 +393,14 @@ completes an interrupted one. The
 [installation, release, upgrade and rollback](installation-release-upgrade-and-rollback.md#upgrade-and-rollback)
 page owns when a snapshot is taken, restored and removed.
 
-Message history is immutable evidence. A Context owner first assembles current
-state, installs definitions for its current live bindings and nonterminal executions,
-then validates history before publishing its Actor. Rows with an installed
-definition receive typed validation in their own schema version; a Plugin row whose package is no longer
-installed receives envelope and JSON validation through the raw-history
-contract. That check does not reduce history into state. A CodeRun record,
-including its canonical code, belongs to its CodeRun partition. Current-state
-partitions are validated as one sealed root. Historical Step and Run records
-remain readable raw records. Prior native histories with an exact provider
-request can retain their Inference admission and configuration authority from
-upgrade evidence; a retained Run is not a new execution authority.
+Message history is immutable evidence. A Context owner first admits the rows its
+opening needs, with the Plugins its live bindings and unfinished executions name,
+then validates the history it has not validated before, and only then serves.
+Facts with an installed definition are validated in their own schema version; a
+Plugin fact whose package is no longer installed receives envelope and JSON
+validation through the raw-history contract. That check writes no row. Historical
+Step and Run facts remain readable as they were recorded, and a retained Run is
+not a new execution authority.
 
 Every generation stores Work restricted-Python expressions unchanged. Message and
 Webhook CEL conditions remain independently typed values and no persistence
@@ -516,7 +432,7 @@ fixture provenance and SHA-256 coverage, and checks the declared current shapes.
 Fixtures use a placeholder home (`/Users/someone`) to keep developer paths out
 of fixture bytes. Adding an
 upgrade requires fixture coverage for its source version. MessageDefinition
-uses the shared JSON migration chain. Partition payload changes belong to the root upgrader.
+uses the shared JSON migration chain. A changed shape of a row belongs to the store's upgrade.
 
 ## Composition and implementation entrypoints
 
@@ -525,15 +441,15 @@ uses the shared JSON migration chain. Partition payload changes belong to the ro
   persistence, application, and HTTP boundaries.
 - [`perdura.kernel.messaging.message_log`](../../packages/perdura/src/perdura/kernel/messaging/message_log.py)
   defines typed history, raw-page, receipt, and atomic commit protocols.
-- [`perdura.kernel.messaging.actor_current_state`](../../packages/perdura/src/perdura/kernel/messaging/actor_current_state.py)
-  defines the root, partition, record, and delta contracts.
 - [`perdura.kernel.messaging.rows`](../../packages/perdura/src/perdura/kernel/messaging/rows.py)
   and [`perdura.kernel.messaging.row_commands`](../../packages/perdura/src/perdura/kernel/messaging/row_commands.py)
   define kinds, the transaction and Commands that write rows;
-  [`perdura.kernel.instance.rows`](../../packages/perdura/src/perdura/kernel/instance/rows.py)
-  declares the Instance's kinds.
-- [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
-  owns the Context codec registry.
+    [`perdura.kernel.instance.rows`](../../packages/perdura/src/perdura/kernel/instance/rows.py)
+  and [`perdura.kernel.context.rows`](../../packages/perdura/src/perdura/kernel/context/rows.py)
+  declare the kinds of the two scopes.
+- [`perdura.kernel.context.definitions`](../../packages/perdura/src/perdura/kernel/context/definitions.py)
+  and [`perdura.kernel.context.command_table`](../../packages/perdura/src/perdura/kernel/context/command_table.py)
+  name every fact and every Command of a Context.
 - [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
   is the sole SQLite implementation.
 - [`perdura.infra.persistence.instance.generation_gate`](../../packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py)
@@ -553,8 +469,7 @@ uses the shared JSON migration chain. Partition payload changes belong to the ro
 
 ## Dependencies and consumers
 
-Persistence depends on canonical Commands, Message definitions, frozen state
-codecs, SQLite, and confined paths. Actors are the sole canonical writers;
+Persistence depends on canonical Commands, Message definitions, row kinds, SQLite, and confined paths. Actors are the sole canonical writers;
 observation readers write only their declared auxiliary projection table on the
 owning connection. Raw history, current fixtures, diagnostics, search, and
 HTTP projections consume stored data

@@ -23,7 +23,6 @@ type StructureShape = dict[str, object]
 """One structure node as JSON data: `{"kind": ..., ...}` per annotation kind."""
 
 _RECURSIVE = "<recursive>"
-_SEQUENCE_ORIGINS = (tuple, list, frozenset, set, Sequence)
 _MEMORY_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 

@@ -91,7 +91,7 @@ from perdura.kernel.context.value_index import (
     ResultBodyValue,
     StoredValue,
     message_values,
-    value_record_key,
+    value_identity,
 )
 from perdura.kernel.context.work.operations import changed_work_item
 from perdura.kernel.context.work.publications import (
@@ -104,7 +104,6 @@ from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.messaging.actor_current_state import parse_actor_state_record_key
 from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
 from perdura.kernel.messaging.rows import (
     CONTEXT_ROW_KIND,
@@ -594,7 +593,7 @@ GROUNDED_WRITE_VERSION = RowKind(
 VALUE = RowKind[ResultBodyValue | StoredValue](
     "value",
     (ResultBodyValue, StoredValue),
-    lambda row: parse_actor_state_record_key(value_record_key(row)),
+    value_identity,
     annotation=ContextValue,
 )
 

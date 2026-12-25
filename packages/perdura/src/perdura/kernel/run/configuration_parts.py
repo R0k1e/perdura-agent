@@ -179,32 +179,10 @@ def stored_configuration_digest(
     return configuration_ref(stored).sha256
 
 
-def restored_configurations(
-    stored: Iterable[ResolvedContext | StoredRunConfiguration],
-    parts: Iterable[RunConfigurationPart],
-) -> dict[str, ResolvedContext]:
-    """Every stored configuration by its digest, with its parts put back."""
-
-    values = {part.sha256: part.value for part in parts}
-
-    def value(digest: str) -> JsonValue:
-        if digest not in values:
-            raise ValueError("Run configuration names a part its owner does not hold")
-        return values[digest]
-
-    return {
-        stored_configuration_digest(item): item.hydrate(value)
-        if isinstance(item, StoredRunConfiguration)
-        else item
-        for item in stored
-    }
-
-
 __all__ = [
     "RunConfigurationPart",
     "StoredRunConfiguration",
     "configuration_parts",
-    "restored_configurations",
     "stored_configuration",
     "stored_configuration_digest",
 ]

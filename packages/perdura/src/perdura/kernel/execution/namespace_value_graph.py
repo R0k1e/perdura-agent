@@ -135,16 +135,6 @@ def _value_graph_parts(parts: tuple[_EncodedPart, ...]) -> object:
     )
 
 
-def _top_level_value(value: object) -> object:
-    """What a skeleton written as one stream encodes each top-level value as.
-
-    Such a skeleton is still a current revision-1 value graph and loads as
-    the mapping it encodes; a skeleton of parts never names this.
-    """
-
-    return value
-
-
 class _ValueGraphUnpickler(pickle.Unpickler):
     """Decode one value graph, binding its markers to the restoring runtime."""
 

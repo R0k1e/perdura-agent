@@ -6,7 +6,6 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
 )
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
-    build_data_plane_sections,
     render_data_plane_sections,
 )
 from perdura.kernel.execution.observation_render import to_single_line
@@ -15,19 +14,10 @@ from perdura.kernel.execution.observation_render import to_single_line
 # pair keeps reading it from this module's own path
 # (`agent_prompt_data_plane_rendering.py`).
 __all__ = [
-    "MAILBOX_WINDOW_JUMP_GUIDE",
-    "build_data_plane_sections",
     "render_data_plane_sections",
 ]
 
 
-MAILBOX_WINDOW_JUMP_GUIDE = (
-    "# guide\n"
-    "Older turns have left the rendered window. This Step's mailbox items "
-    "remain. Read a dropped item with me.mailbox[step][i]. Retrieve dropped code "
-    "with await me.context.search('<words>', plane='code'), or dropped output "
-    "with plane='observation'. Retrieve earlier evidence rather than re-running it."
-)
 # The same guide when exact history outside the retained window is not readable.
 # It does not offer a dropped mailbox coordinate or a search of dropped code.
 

@@ -11,7 +11,7 @@ add a supervisor for every ancestry edge.
 | Authority | Durable state | Volatile responsibility |
 | --- | --- | --- |
 | `InstanceActor` | Administration, Catalog and Context provisioning directory | Serializes Instance Commands |
-| `ContextActor` | Declarations, communication, Inferences, CodeRuns, Operations, WorkItems, Subscriptions, the Inbox partition, references and results | Serializes one Context's Commands; the only writer of its raw records and snapshots |
+| `ContextActor` | Declarations, communication, Inferences, CodeRuns, Operations, WorkItems, Subscriptions, Inbox inputs, references and results | Serializes one Context's Commands; the only writer of its rows and facts |
 | `ContextSupervisor` | None | Opens Context writers lazily, quarantines unavailable owners and retires a deleting Context's owner |
 | `ContextScheduler` | None | Runs one task per started Context in one Host task group, holding that Context's scheduler lanes, code host and operation dispatch |
 | Scheduler | None | Keeps the two lanes per Context, applies the wake table and grants atomic Inbox claims |
@@ -216,7 +216,7 @@ Each Context has two lanes, each with a global concurrency limit:
 | Inference | At most one at a time; input arriving during it waits for the next | Round-robin under each provider's concurrency limit |
 | Code | Several CodeRuns run concurrently on the resident event loop | Resident process count and CPU slots |
 
-The ready index is rebuilt at Host start from snapshots: unclaimed Inbox
+The ready index is rebuilt at Host start from the rows: unclaimed Inbox
 inputs, submitted CodeRuns and due timers. A claim records the Host session
 and attempt number.
 
@@ -301,13 +301,6 @@ are excluded. A timeout adds no effect retry.
 
 Body-free log-advance subscriptions wake reconciliation and own no recovery
 cursor. There is no periodic state-polling loop.
-
-The Context writer publishes only generic committed partition/record keys into
-its bounded in-memory coverage ring before exposing the installed state.
-Snapshot capture is synchronous with that ring and identifies the owner
-incarnation. Projection readers cannot add work or awaits to the writer path;
-coverage loss asks those readers to rebuild from snapshots rather than
-retrying a writer.
 
 The first stop request assigns the existing complete cancellation escalation
 window to the execution subsystem's owned TaskGroup. Repeated or concurrent

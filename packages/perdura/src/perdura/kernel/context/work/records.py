@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from enum import StrEnum
-from types import MappingProxyType
 from typing import Annotated
 
 from perdura.abi.execution.run_owned_operations import (
@@ -15,8 +12,6 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.primitive.carried_index import remember_carried
-from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -27,7 +22,6 @@ from perdura.primitive.identities import (
     StepId,
     WorkItemId,
 )
-from perdura.primitive.identity_span import IdentitySpan
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -261,140 +255,3 @@ class WorkItemDefinition(BaseModel):
     @classmethod
     def _decode_claim(cls, value: object) -> tuple[str, ...] | None:
         return validate_claim(value)
-
-
-class WorkState(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    items: tuple[WorkItemRecord, ...] = ()
-
-    @field_validator("items")
-    @classmethod
-    def _validate_canonical_state(
-        cls, items: tuple[WorkItemRecord, ...]
-    ) -> tuple[WorkItemRecord, ...]:
-        item_ids = tuple(item.work_item_id for item in items)
-        if len(item_ids) != len(frozenset(item_ids)):
-            raise ValueError("WorkState requires unique WorkItemId values")
-        return items
-
-    def get(self, work_item_id: WorkItemId) -> WorkItemRecord | None:
-        return self.items_by_id().get(work_item_id)
-
-    def items_by_id(self) -> Mapping[WorkItemId, WorkItemRecord]:
-        """A shared lookup for readers projecting a set of WorkItems."""
-        return _work_index(self).by_id
-
-    def require(self, work_item_id: WorkItemId) -> WorkItemRecord:
-        item = self.get(work_item_id)
-        if item is None:
-            raise KeyError(
-                "WorkState.require: WorkItem does not exist; "
-                f"work_item_id={work_item_id!r}"
-            )
-        return item
-
-    def open_items(self, context_id: ContextId) -> tuple[WorkItemRecord, ...]:
-        """Every non-terminal WorkItem one Task still owns, in canonical order."""
-        return tuple(
-            self.items[position]
-            for position in _work_index(self).open_positions
-            if self.items[position].context_id == context_id
-        )
-
-    def replace(self, item: WorkItemRecord) -> WorkState:
-        index = _work_index(self)
-        position = index.positions.get(item.work_item_id)
-        if position is None:
-            return self
-        items = (*self.items[:position], item, *self.items[position + 1 :])
-        updated = self.model_copy(update={"items": items})
-        _carry_work_index(
-            self, updated, IdentitySpan(position, position + 1, position + 1)
-        )
-        return updated
-
-    @classmethod
-    def admit_change(
-        cls,
-        *,
-        previous: BaseModel,
-        candidate: BaseModel,
-        fields: Mapping[str, object],
-        spans: Mapping[str, IdentitySpan],
-    ) -> WorkState | None:
-        if not isinstance(previous, cls):
-            return None
-        admitted = cls.model_construct(set(fields), **fields)
-        span = spans.get("items")
-        if span is None:
-            return previous
-        if _carry_work_index(previous, admitted, span):
-            return admitted
-        return None
-
-
-@dataclass(frozen=True, slots=True)
-class _WorkIndex:
-    by_id: Mapping[WorkItemId, WorkItemRecord]
-    positions: Mapping[WorkItemId, int]
-    open_positions: tuple[int, ...]
-
-
-_WORK_ITEMS: DerivedIndex[WorkState, _WorkIndex] = DerivedIndex()
-
-
-def _build_work_index(state: WorkState) -> _WorkIndex:
-    return _WorkIndex(
-        by_id=MappingProxyType({item.work_item_id: item for item in state.items}),
-        positions={
-            item.work_item_id: position for position, item in enumerate(state.items)
-        },
-        open_positions=tuple(
-            position
-            for position, item in enumerate(state.items)
-            if not item.phase.is_terminal
-        ),
-    )
-
-
-def _work_index(state: WorkState) -> _WorkIndex:
-    return _WORK_ITEMS.of(state, lambda: _build_work_index(state))
-
-
-def _carry_work_index(
-    previous: WorkState, state: WorkState, span: IdentitySpan
-) -> bool:
-    # Work changes replace records in place or append new items.
-    if not span.appends_only and span.previous_stop != span.resulting_stop:
-        return False
-    index = _work_index(previous)
-    by_id = dict(index.by_id)
-    positions = dict(index.positions)
-    open_positions = set(index.open_positions)
-    for position in range(span.start, span.previous_stop):
-        identity = previous.items[position].work_item_id
-        del by_id[identity]
-        del positions[identity]
-        open_positions.discard(position)
-    for position in range(span.start, span.resulting_stop):
-        item = state.items[position]
-        identity = item.work_item_id
-        if identity in positions:
-            return False
-        by_id[identity] = item
-        positions[identity] = position
-        if not item.phase.is_terminal:
-            open_positions.add(position)
-    remember_carried(
-        _WORK_ITEMS,
-        state,
-        _WorkIndex(
-            by_id=MappingProxyType(by_id),
-            positions=positions,
-            open_positions=tuple(sorted(open_positions)),
-        ),
-        rebuilt=lambda: _build_work_index(state),
-        name="WorkItem index",
-    )
-    return True

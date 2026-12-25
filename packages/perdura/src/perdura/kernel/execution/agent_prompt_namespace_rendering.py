@@ -36,14 +36,6 @@ _VARIABLES_SECTION_CHAR_LIMIT = 8_000
 type NameAnnotation = Callable[[str, str | None], str]
 
 
-class AgentDataPlaneNamespaceRenderedSections(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    functions: str
-    handles: str
-    variables: str
-
-
 def render_variables_section(
     namespace: AgentDataPlaneNamespaceObservation,
     *,
@@ -154,33 +146,6 @@ def _double_quoted(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     escaped = to_single_line(escaped)
     return f'"{escaped}"'
-
-
-def render_agent_data_plane_namespace_sections(
-    namespace: AgentDataPlaneNamespaceObservation,
-) -> AgentDataPlaneNamespaceRenderedSections:
-    """Render namespace categories through the Data Plane's sole formatters."""
-
-    return AgentDataPlaneNamespaceRenderedSections(
-        functions=(
-            render_functions_section(namespace.functions) if namespace.functions else ""
-        ),
-        handles=(
-            render_handles_section(
-                namespace.handles,
-                flat_handle_container_public_paths=(
-                    namespace.flat_handle_container_public_paths
-                ),
-                container_tallies=handle_container_tallies(
-                    namespace.handles,
-                    namespace.flat_handle_container_public_paths,
-                ),
-            )
-            if namespace.handles
-            else ""
-        ),
-        variables=render_variables_section(namespace),
-    )
 
 
 def render_functions_section(
@@ -389,11 +354,9 @@ def render_handles_section(
 
 
 __all__ = [
-    "AgentDataPlaneNamespaceRenderedSections",
     "HandleContainerTally",
     "handle_container_tallies",
     "python_literal",
-    "render_agent_data_plane_namespace_sections",
     "render_functions_section",
     "render_handles_section",
     "render_variables_section",

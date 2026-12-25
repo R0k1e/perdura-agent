@@ -2,21 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_history import MessageHistoryPage
-from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorStateCommitPlan,
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -282,89 +272,6 @@ class MessageLogDecodeFailed(LegacyRuntimeStateDetected):
         )
 
 
-@runtime_checkable
-class MessageLog(Protocol):
-    """The sole durable history and current-state boundary for one Actor scope."""
-
-    @property
-    def owner_id(self) -> ActorStateOwnerId: ...
-
-    async def commit_batch(
-        self,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...] = (),
-    ) -> AppendReceipt:
-        """Commit the batch; `tombstones` are rewritten in the same transaction."""
-        ...
-
-    async def read_command_receipt(
-        self,
-        command_id: CommandId,
-    ) -> CommandCommitReceipt | None: ...
-
-    def iter_after(
-        self,
-        position: LogPosition,
-    ) -> AsyncGenerator[PositionedMessage]: ...
-
-    async def get(self, message_id: MessageId) -> PositionedMessage | None: ...
-
-    # Every named Message the log holds, keyed by identity, read in one round
-    # trip; an identity the log does not hold is absent from the answer.
-    async def get_many(
-        self,
-        message_ids: tuple[MessageId, ...],
-    ) -> Mapping[MessageId, PositionedMessage]: ...
-
-    async def read_after(
-        self,
-        position: LogPosition,
-        *,
-        limit: int,
-    ) -> MessageLogPage: ...
-
-    async def read_by_name(
-        self,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-        after_subposition: int | None = None,
-    ) -> MessageLogPage: ...
-
-    async def read_named_before_time(
-        self,
-        name: MessageName,
-        *,
-        high_water: LogPosition,
-        before: MessageTimeKey | None,
-        limit: int,
-        not_before: OccurredAt | None = None,
-    ) -> MessageLogPage: ...
-
-    async def read_history(
-        self,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageHistoryPage: ...
-
-    async def high_water(self) -> LogPosition: ...
-
-    async def read_current_state(self) -> ActorCurrentStateMaterialization: ...
-
-    async def read_complete_state(self) -> ActorCurrentStateMaterialization: ...
-
-    async def read_decision_state(self) -> ActorCurrentStateMaterialization: ...
-
-    async def close(self) -> None: ...
-
-
 __all__ = [
     "ActorCurrentStateInvalid",
     "AppendReceipt",
@@ -373,7 +280,6 @@ __all__ = [
     "ConcurrentWriterDetected",
     "FramedMessage",
     "LegacyRuntimeStateDetected",
-    "MessageLog",
     "MessageLogCapabilityUnavailable",
     "MessageLogClosed",
     "MessageLogDecodeFailed",

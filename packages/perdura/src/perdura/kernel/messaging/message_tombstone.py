@@ -9,8 +9,6 @@ recorded time. Only the delete of a Context declares it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from perdura.abi.notice.message_name import MessageName
 from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -34,8 +32,7 @@ class MessageTombstone(BaseModel):
         return self
 
 
-type CommandTombstones = Callable[[BaseModel, BaseModel], tuple[MessageTombstone, ...]]
 """Project validated Command input and pre-command state to its tombstones."""
 
 
-__all__ = ["CommandTombstones", "MessageTombstone"]
+__all__ = ["MessageTombstone"]

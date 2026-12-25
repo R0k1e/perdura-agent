@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from perdura.kernel.context.work.models import WorkItemRecord, WorkPhase, WorkState
+from perdura.kernel.context.work.models import WorkItemRecord, WorkPhase
 from perdura.kernel.context.work.refusal_sentences import phase_refusal_sentence
 from perdura.kernel.messaging.command_refusal import CommandRefusal
 from transitions import Machine
@@ -139,7 +139,3 @@ def require_phase(item: WorkItemRecord, trigger: str, *, call: str) -> None:
             trigger=cause.trigger,
             allowed_triggers=cause.allowed_triggers,
         ) from cause
-
-
-def replace_item(state: WorkState, replacement: WorkItemRecord) -> WorkState:
-    return state.replace(replacement)

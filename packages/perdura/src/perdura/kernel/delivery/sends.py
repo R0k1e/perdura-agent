@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from perdura.abi.execution.syscall import (
@@ -11,20 +10,13 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationRecord,
 )
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
-from perdura.kernel.communication.models import (
-    ImEndpointDescriptor,
-    PostedCommunicationMessage,
-)
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.delivery.models import (
     DeliveryError,
     OutboundDelivery,
     ProviderReceipt,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.primitive.derived_index import DerivedIndex
-from perdura.primitive.identities import MessageId, OperationId
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import MessageId
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,70 +71,4 @@ def send_of(operation: OperationRecord | None) -> Send | None:
     return Send(operation, origin.message_id, operation.delivery)
 
 
-def sends(operations: NativeOperationState) -> Mapping[OperationId, Send]:
-    """Every send, in the order the Messages were posted."""
-
-    return _SENDS.of(
-        operations,
-        lambda: {
-            operation.operation_id: send
-            for operation in operations.operations
-            if (send := send_of(operation)) is not None
-        },
-    )
-
-
-_SENDS: DerivedIndex[NativeOperationState, Mapping[OperationId, Send]] = DerivedIndex()
-
-
-def open_sends(operations: NativeOperationState) -> tuple[Send, ...]:
-    """The sends that have not ended, in the order the Messages were posted."""
-
-    return _OPEN.of(
-        operations,
-        lambda: tuple(send for send in sends(operations).values() if not send.settled),
-    )
-
-
-_OPEN: DerivedIndex[NativeOperationState, tuple[Send, ...]] = DerivedIndex()
-
-
-def sends_of(
-    operations: NativeOperationState, message_id: MessageId
-) -> tuple[Send, ...]:
-    """The sends of one Message, one for each external recipient."""
-
-    def build() -> Mapping[MessageId, tuple[Send, ...]]:
-        grouped: dict[MessageId, tuple[Send, ...]] = {}
-        for send in sends(operations).values():
-            grouped[send.message_id] = (*grouped.get(send.message_id, ()), send)
-        return grouped
-
-    return _BY_MESSAGE.of(operations, build).get(message_id, ())
-
-
-_BY_MESSAGE: DerivedIndex[
-    NativeOperationState, Mapping[MessageId, tuple[Send, ...]]
-] = DerivedIndex()
-
-
-def shown_on_dashboard(
-    communication: CommunicationState, posted: PostedCommunicationMessage
-) -> bool:
-    """Whether a Dashboard reads this Message, which storing it delivered."""
-
-    return any(
-        membership.channel_id == posted.channel_id
-        and membership.endpoint_id != posted.sender_endpoint_id
-        and isinstance(
-            descriptor := communication.endpoint(
-                membership.endpoint_id
-            ).endpoint.descriptor,
-            ImEndpointDescriptor,
-        )
-        and descriptor.platform == DASHBOARD_PLATFORM
-        for membership in communication.memberships
-    )
-
-
-__all__ = ["Send", "open_sends", "send_of", "sends", "sends_of", "shown_on_dashboard"]
+__all__ = ["Send", "send_of"]

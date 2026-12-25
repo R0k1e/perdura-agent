@@ -17,7 +17,6 @@ from perdura.kernel.execution.step_observation_delta import (
 )
 from perdura.kernel.messaging.json_codec import parse_json_value
 from perdura.kernel.run.messages import StepExitFacts, StepExitRecorded
-from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import MessageId
 
@@ -127,33 +126,6 @@ class StoredStepExit(StepExitFacts):
         return StepExitRecorded.model_validate(
             {
                 **{name: getattr(self, name) for name in StepExitFacts.model_fields},
-                "execution": None
-                if self.execution is None
-                else self.execution.hydrate(resolve),
-            },
-            context=INTERNAL_REVALIDATION_CONTEXT,
-        )
-
-
-class StoredStepProjection(StepProjectionFacts):
-    execution: StoredStepExecution | None = None
-
-    @classmethod
-    def from_step(cls, step: StepProjection) -> StoredStepProjection:
-        return cls.model_construct(
-            **{name: getattr(step, name) for name in StepProjectionFacts.model_fields},
-            execution=StoredStepExecution.from_execution(step.execution),
-        )
-
-    def hydrate(
-        self, resolve: Callable[[MessageId], StepExecutionRecord]
-    ) -> StepProjection:
-        return StepProjection.model_validate(
-            {
-                **{
-                    name: getattr(self, name)
-                    for name in StepProjectionFacts.model_fields
-                },
                 "execution": None
                 if self.execution is None
                 else self.execution.hydrate(resolve),

@@ -242,7 +242,7 @@ distinct type.
 
 Opening a child Context records its responsible endpoint and the explicit
 parent communication descriptor in the same native opening transaction.
-`kernel/context/communication.py` derives the parent Channel with those
+`kernel/context/code_run_binding_rows.py` reads the parent Channel with those
 Context endpoints. The Context's `me.parent` is the corresponding ChannelHandle when
 that relation exists; AgentHandle is not a Channel destination. Mailbox sender identity and selected-message reply Handles retain
 canonical Context/Message authority. An interaction still requires an

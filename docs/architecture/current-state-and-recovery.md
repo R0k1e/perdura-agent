@@ -7,12 +7,11 @@ Context owners, interrupted CodeRun settlement, operation reconciliation and
 namespace commit recovery. Ordered history and physical generation
 eligibility belong to [Event log and storage](event-log-and-storage.md).
 
-Raw records are queryable; the runtime reads snapshots. The ContextActor
-appends raw records and updates the snapshots of the objects they change in
-one transaction. Restart, wake, routing, prompt rendering, parent views and
-the Dashboard read those snapshots and never scan or replay raw records.
-Message history supplies queryable evidence and structural Command receipts;
-it is never reduced to reconstruct startup state.
+The rows of a store are its current state. A Command writes the rows it changes
+and appends the facts that say why in one transaction. Restart, wake, routing,
+prompt rendering, parent views and the Dashboard read rows and never replay
+facts. Message history supplies queryable evidence and structural Command
+receipts; it is never reduced to reconstruct startup state.
 
 ## Actor recovery
 
@@ -26,8 +25,8 @@ A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
 
 The owning Context's Work terminal index belongs to this admitted storage
-revision. Native waits read an exact terminal from the indexed projection through
-their observed owner snapshot. It commits with the terminal Message and never
+revision. Native waits read an exact terminal from that index through the
+position they observed. It commits with the terminal Message and never
 requires assembling past terminal observations at Context open. An interrupted
 CodeRun's recorded wait cannot acquire a new position during restart.
 
@@ -37,47 +36,27 @@ copy its readers see.
 
 1. creates its initial store only for a recorded provisioning intent, or opens
    its existing native store;
-2. assembles a `CurrentContextState` from its sealed root and its current
-   partitions, without reading the records of its history partitions;
+2. checks that the store is of this scope and belongs to this Context;
 3. checks Context identity, parent identity, provisioning identity and, for a
    ready directory entry, the exact opening acknowledgment;
 4. requires the Catalog packages that current live bindings and nonterminal
-   CodeRuns name, and validates rows with the definitions this Host ships;
-5. starts `ContextActor` on that validated current state.
+   CodeRuns name;
+5. checks the retained history it has not checked before, discards interrupted
+   Resource preparation, once in a Host's life, and starts `ContextActor`.
 
-A Context opens with current state only, so opening costs the same however long
-its history is. Host start reads only each Context's root and metadata, so its
-cost does not depend on the size of any Context. Startup reconciliation of
-closed Contexts, workspace reclaim and Context filesystem projections decide from
-current state; a Context loads its history only for a Command, a retained
-interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
-A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no active Inference, no unsettled historical Run and no
-retained active Step. Code may still run then: each of its calls
-finds what it repeats on the row of its Operation, whether that has ended or not.
-Current partitions hold snapshots: each object's current
-state, the latest namespace commit, the unclaimed Inbox, subscriptions,
-WorkItems, running CodeRuns and routing counts. A snapshot holds current
-state, not history: a Channel snapshot keeps its cursor, unread count and the
-latest few Messages, and Message bodies stay in raw records. History
-partitions keep every raw record, indexed by object id, kind, time and source,
-and are read only by an explicit paged query such as `me.history(refs=...)`
-or a Dashboard activity or audit page. A query never truncates silently. A
-snapshot field that is missing is a defect of the write, never filled by
-reading records.
+Opening reads the rows it names here and no others, so it costs the same however
+long the Context has run. An owner exists to write: a Host start opens only the
+Contexts that have something to do, any later Command opens the owner it needs,
+and the owner of a Context at rest closes again. It closes nothing else: event
+streams of the Context stay open and hear the commit that follows a new opening.
 
-`ContextSupervisor.snapshot` and the first Command make the owner check, once
-under the writer lock, that the current view its loaded state selects equals
-the stored one,
-prepare the writer indexes and discard interrupted Resource preparation before
-the first write. Reads use `ContextSupervisor.current`; a
-`CurrentContextState` refuses every read of history with
-`ContextHistoryNotLoaded` except that of an Operation it holds, by id, and
-runtime paths do not import the raw-record query
-interface. An import contract keeps them from naming the record of a model
-request, which changes no state. The current partitions are derived in the same commit as the raw
-records, so a crash leaves both or neither, and a rebuild from history gives
-the stored current state.
+`ContextSupervisor.read` answers one question from the stored rows at one
+committed position (`perdura.kernel.context.reads`). It opens no owner, so a
+Context that is closed, at rest or whose owner failed answers like any other.
+A caller that submitted a Command and got its receipt reads what that Command
+wrote. A question returns values and keeps nothing; a caller that needs a later
+answer asks again. `me.history(refs=...)` and the Dashboard's activity and audit
+pages read facts through explicit paged queries.
 
 Opening checks retained history only after what it already checked. The
 disposable `history_check` table records the position the log's row invariants
@@ -92,60 +71,11 @@ metadata of provisioned parents. It checks the Context's directory ownership
 and opening acknowledgement. The repair opens a parent only when it is
 closed and eligible for the existing descendant cascade.
 
-After a restart every runtime path serving a reopened Context reads
-snapshots: execution supervision reads running CodeRuns and unclaimed Inbox
-inputs; Operation recovery reads unsettled Operations; delivery catch-up reads
-unsettled deliveries; routing reads delegation anchors on WorkItems and
-subscriptions; a parent reads its child's WorkItem snapshots. None of them
-loads history. `ContextSupervisor.history_loads` counts the loads of each
-owner's life, which only explicit queries cause.
-
-Schedules, subscriptions, Work, declarations, lineage and configuration are
-current partitions and are read without history.
-
-A current view holds only some of a Context's Messages
-(`perdura.kernel.context.held_messages`): each Channel's 20 most recent, every
-Message after a reader's cursor that the reader did not send, every Message a current
-partition names (an unclaimed input, an unsettled delivery, an open
-Operation's awaited or approval Message, a WorkItem or delegation anchor, an
-open Inference's input, a CodeRun's claimed Message, a cursor's own Message),
-every open interaction request, each Message a live Message handle counts
-together with all its replies, and, to a fixed point, the reply parents of
-what it holds and the interaction response of each interaction request it
-holds. Opening asks that selection of
-the store through `message_index`
-(`perdura.infra.persistence.message_log.message_index`): one row per Message
-record, keyed by its ordinal and record key and unique by Message identity,
-with the Channel, kind, reply parent, request fields and the ordinal of the
-first response that answers it. The commit that writes a Message record writes
-its row, so open requests are one indexed lookup over the Channels asked.
-Message records rest packed like every other record; the table is derived and
-the 5->6 upgrade rebuilds it from the records. `ContextState.current_view()` asks
-the same selection of the complete Messages, so the two views are equal. A
-Message's order is its stored ordinal and its position among all Messages;
-read cursors are kept by that order. The view knows how many Messages are
-stored and the retired Steps that posted any of them (the index's origin
-columns), not their identities: a lookup of a Message it does not hold raises
-`MessageNotLoaded` until the store has answered it, and a walk over all
-Messages raises `ContextHistoryNotLoaded`. `ContextSupervisor.read_message`
-reads one Message by id from the store and keeps it in the view until the next
-selection, or remembers that the Context has none, without loading history.
-
-The owner decides a Command on its history with only the held Messages
-(`SQLiteMessageLog.read_decision_state`), never on every Message. A decision
-that reads a Message the view lacks, such as checking that a posted identity
-is new, stops before anything is written; the owner reads that Message by id
-and decides again. Only a decision that walks every Message loads them all. A
-commit writes the Message records it posted or rewrote, planned from the
-Messages the two states hold, so neither its time nor its reads grow with the
-Message history. The view holds what is posted into it until the owner selects
-it again from the store, which it does after 256 Messages past its selection
-and when it releases its idle history. A reader of the owner's state
-(`ContextSupervisor.current`) sees that history; one that walks every Message
-asks for the complete state, as it does of a current view. A
-complete state commits by appending too: its Message index is carried to the
-state the commit installs, so a commit on it does not index every Message
-again.
+After a restart every runtime path of a Context asks for what is open: execution
+supervision for running CodeRuns and unclaimed inputs, Operation recovery for
+unsettled Operations, delivery catch-up for unsettled sends, routing for the
+delegation anchors of WorkItems and for subscriptions, and a parent for its
+child's WorkItems. Each is one indexed lookup.
 
 The page of a Channel asks the rows of its Context in one question
 (`perdura.kernel.communication.channel_reads`), so a Message, its thread, its
@@ -154,32 +84,23 @@ own Messages; unread Messages and the length of the Channel are counted without
 reading a row, and a thread reads only the replies it shows. A reader who
 follows a Channel is sent the Messages each logged fact names, read again.
 
-An Inference owns one keyed current record under its admitted Inference
+An Inference is one row under its admitted Inference
 identity. Its admission freezes its input, model, configuration reference and
 request authority before dispatch. Its lifecycle stays queued during the
 model and code tool loop, including when the Host stops and restarts. A
-committed end or explicit failure, cancellation or pause advances that record
+committed end or explicit failure, cancellation or pause advances that row
 with the exact terminal Message and occurrence time. The Inference claims its
 canonical input at admission, after routing and existing CodeRun awaits and
 subscriptions have had their opportunity to claim it. Earlier Run records
 remain historical records and do not schedule an admitted native Inference.
 
-The configurations of ended Inferences and Runs stay stored when a Context
-opens. Only the configurations of unfinished Inferences and historical Runs
-still requiring recovery are read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
-the stored body and refuses any other read. Loading history follows the same
-rule.
-
-A native query asks `ContextRuntimeQueries.inference_execution` for the exact
-admitted configuration. A historical query asks
-`ContextRuntimeQueries.run_with_configuration` for it as admitted; the
-Context's owner then reads that one record and its parts and keeps them. A
-Command decision is pure and cannot read the store, so one that needs the
-configuration of an ended Run stops before anything is written, and the owner
-reads it and decides again. A configuration of an ended Run that is absent or
-does not read fails that query or Command with its cause. The Context opens and
-works without it, and its record keeps its place in the partition. A missing
-configuration of an unfinished Run still refuses the opening.
+The configurations of ended Inferences and Runs stay stored, and nobody reads
+them when a Context opens. A question or a Command that needs one reads that one
+row and its parts by the digest that names it. A configuration that is absent or
+does not read fails that question or Command with its cause; the Context works
+without it. A fact of the log that names a configuration holds an
+`UnreadRunConfiguration`, which has the digest of the stored body and refuses
+any other read.
 
 Code can outlive the Run whose flags it runs under. When those flags do not
 read, nothing knows what the code may do: code that has not started settles as
@@ -191,8 +112,8 @@ can lose them this way. The prompt after a Run whose model is lost names no
 change of model. Supervision completes an ended Run without its configuration,
 because a process that never read it holds no Plugin resource for that Run.
 
-The store checks record identities, order, digests and the root's equality
-with the MessageLog high-water. A malformed store cannot become an empty
+A row is checked against its checksum, its model and its key whenever it is
+read. A malformed store cannot become an empty
 replacement state. Reopening returns the same communication and execution facts;
 provisioning alone does not admit an execution or execute Agent code.
 
@@ -266,7 +187,7 @@ Workspace as unavailable with the same sentence instead of dropping it.
 `ContextScheduler` separately owns each Context's execution subsystem and
 replaceable resident processes. At a Context's open it closes what retired
 Runs left open, once, and settles interrupted CodeRuns before ordinary
-reconciliation. It consumes canonical snapshots and log
+reconciliation. It reads rows, consumes log
 advance notifications, and submits commands to the owning Context Actor;
 it owns no durable writer or replay database.
 
@@ -286,77 +207,40 @@ committing. A Context that cannot be read keeps every
 value until the next start.
 No recovery path copies plaintext into Actor state or replays a Message payload.
 
-The Dashboard reads Context snapshots and the receipt and usage buckets, which
-record tokens, cost and duration per Inference and CodeRun. There is no
+The Dashboard reads the rows of a Context, which record tokens, cost and
+duration per Inference and CodeRun. There is no
 derived execution table in the Instance store and no separate trace database
 for these reads.
 
-## Bounded records and incremental validation
+## What the rows of a Context hold
 
-Partition ordinals preserve the order of each state's tuples; each kind holds
-its own band of them, so they need not be dense. The Context
-partition catalog is organized by the seven objects (Context, Message,
-Inference, CodeRun, Operation, WorkItem, Subscription), the Inbox partition,
-communication and resources. There is no display-order partition or
+A listing follows the order in which its rows were first put in. The kinds follow
+the seven objects (Context, Message, Inference, CodeRun, Operation, WorkItem,
+Subscription), the inputs of the Inbox, communication and resources. There is no
 per-execution state container. Browser pins are not Actor state.
 
-`context.permission_rule` stores the Context's ordered object rules by their
-stable rule IDs. Each record retains its actual owner, level, lifetime and
-provenance. Recovery restores those rules without deriving grants
-from history or loading separate File, Tool, Network or unmatched-policy records.
-The current lineage resolver still decides their applicability when used.
+A row of the kind `permission_rule` is one of the Context's ordered object
+rules, under its stable rule ID, with its actual owner, level, lifetime and
+provenance. Recovery derives no grant from history. The current lineage resolver
+still decides which rules apply when they are used.
 
 A prompt is not stored whole: an Inference records its prompt revision and
-references to the five context sections it rendered. Recovery assembles those
-partitions without scanning historical request payloads. Operations retain
-request order; settlement replaces the existing record rather than changing
-its ordinal.
+references to the five context sections it rendered. Recovery reads those rows
+without scanning historical request payloads.
 
-Immutable values use `perdura.primitive.derived_index` for indexes held beside
-the value, outside equality and persistence. Operation, Inbox, WorkItem and
-communication indexes serve their respective readers. The Context prepares
-indexes of recovered state before accepting commands. Carried operation folds
-track measured input and read, shown and written paths. The file-path indexes
-share unchanged entries across states.
-
-Before commit, `revalidate_replaced_nodes` validates created or replaced nodes.
-Unchanged object identities remain trusted only within that already validated
-state. `IdentitySpan` bounds changed tuple members. `ContextState.admit_change`
-checks execution deltas against frozen configuration ownership, Inference and
-CodeRun links, Inbox claims and operation ownership. A claim checks the
-claimed inputs, the definition pins and the current authorization and
-instructions revision. Opening validates current state; loading history assembles and fully
-validates the complete graph.
-
-Partition planning compares predecessor and resulting ordered segments by
-identity, then by value where necessary, and serializes only changed records.
-The Context prepares the partition key index at writer startup using record
-identities. Payload projection runs when the planner compares or writes a
-changed record. The transaction verifies changed
-record counts from the planned upserts/deletes rather than recounting history.
-With `PERDURA_CROSS_CHECK_INCREMENTAL_STATE=1`, the validator and planner also
-compute the complete answer and refuse `IncrementalStateDiverged` on a mismatch.
-The test environment enables this independent oracle; it is not a second
-runtime state authority.
+A Command validates its input and each row it writes, and nothing it did not
+change. What must hold between rows (an input has one consumer, a call belongs to
+code that runs, a claim names the current authorization and instructions
+revision) is checked by the Command that would break it, on the rows of its own
+transaction.
 
 An Inference or CodeRun retains its claim and settlement Message identities
-and occurrence times. Recovery resolves its content-addressed configuration
-from the owning Context's configuration partition, independent of history
-reduction. A claim binds its Host session and attempt number. Physical record
-`last_changed_position` remains storage metadata, not a continuation authority.
+and occurrence times. Recovery reads its content-addressed configuration from the
+owning Context's rows. A claim binds its Host session and attempt number. The
+position a row was last changed at is storage metadata, not a continuation
+authority.
 
 ## Interrupted CodeRuns and operations
-
-Each Context owner also holds bounded, disposable committed record-key coverage.
-The command processor supplies its existing state commit plan after durable
-commit and before installing the new frozen state. The owner copies only the
-planned partition keys and their exact position interval. A synchronous
-capture pairs that state with its owner incarnation and either the contiguous
-requested interval or an explicit gap. Overflow or publication failure drops
-coverage, without faulting an otherwise committed owner. It contains no
-display calculation and is never loaded, persisted or replayed at recovery.
-Consumers rebuild disposable projections through existing canonical readers
-when coverage is missing. Log-advance streams retain their existing contracts.
 
 A CodeRun is the Python recovery unit. A Host restart, a crash or a process
 kill settles every CodeRun that was running in that process as `interrupted`,
@@ -592,9 +476,8 @@ steps, and unknown revisions receive typed refusals without source
 mutation. Format changes use the containing artifact's upgrade authority and
 retained source fixtures for its steps.
 
-Actor-state partitions own payload annotations and record keys; their shapes
-advance with the store root, without independent partition migration chains.
-Root steps upgrade stored payloads and preserve sealed-state validation.
+The shapes of the rows advance with the store's revision, not with versions of
+their own; an upgrade step rewrites the rows it changes.
 MessageDefinition exposes the shared JSON migration chain for immutable
 Message payload decoding. Current state is never reconstructed by replay.
 Closed Contexts keep the same canonical store.
@@ -621,18 +504,18 @@ There is no Home dispatch partition or relay. See
 
 ## Composition and implementation entrypoints
 
-- [`perdura.kernel.messaging.actor_current_state`](../../packages/perdura/src/perdura/kernel/messaging/actor_current_state.py)
-  defines bounded current-state storage contracts.
-- [`perdura.kernel.messaging.actor_state_contracts`](../../packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py)
-  owns each partition's payload annotation and record-key projection, and
-  decodes and identity-checks its records. A partition's shape advances with
-  the store's root revision, not with a version of its own.
+- [`perdura.kernel.context.rows`](../../packages/perdura/src/perdura/kernel/context/rows.py)
+  declares the kinds of a Context's rows and what they are found by.
+- [`perdura.kernel.context.reads`](../../packages/perdura/src/perdura/kernel/context/reads.py)
+  is how anything outside a Command asks them.
+- [`perdura.infra.runtime.context_supervisor`](../../packages/perdura/src/perdura/infra/runtime/context_supervisor.py)
+  opens, closes and quarantines the owners of Contexts and answers questions.
 - [`perdura.kernel.messaging.payload_digest`](../../packages/perdura/src/perdura/kernel/messaging/payload_digest.py)
   renders the structural digest that detects a changed persisted shape.
 - [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
-  atomically commits history and current-state deltas and loads current state.
+  runs a Command and commits its rows, facts and receipt together.
 - [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
-  validates and assembles current state.
+  reads the rows of the Instance store at Host start.
 - [`perdura.infra.coderun.code_residency`](../../packages/perdura/src/perdura/infra/coderun/code_residency.py)
   restores referenced generations and the Context environment.
 - [`perdura.infra.runtime.sandbox.namespace_generation_store`](../../packages/perdura/src/perdura/infra/runtime/sandbox/namespace_generation_store.py)
@@ -645,7 +528,8 @@ There is no Home dispatch partition or relay. See
 ## Validation entrypoints
 
 - `packages/perdura/tests/integration/runtime/test_actor_current_state_recovery.py`
-- `packages/perdura/tests/integration/runtime/test_a_store_opens_without_its_history.py`
+- `packages/perdura/tests/integration/runtime/test_an_idle_workspace_opens_when_something_reaches_it.py`
+- `packages/perdura/tests/unit/infra/runtime/test_a_context_is_read_without_its_owner.py`
 - `packages/perdura/tests/integration/api/test_a_restart_keeps_every_workspace_listed.py`
 - `packages/perdura/tests/integration/runtime/test_primitive_model_public_boundaries.py`
 - `packages/perdura/tests/integration/runtime/test_instance_state_restart.py`

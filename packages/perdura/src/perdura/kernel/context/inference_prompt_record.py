@@ -16,21 +16,9 @@ from typing import Annotated
 
 from perdura.abi.notice.message import (
     ExternalProtocolData,
-    Message,
-    MessageMeta,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.inference_admission import retained_inference_admission
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
-)
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -38,7 +26,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    SchemaVersion,
 )
 from perdura.primitive.json import canonical_json
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -97,91 +84,3 @@ def prompt_revision(messages: JsonValue, tools: JsonValue) -> str:
     return sha256(
         canonical_json({"messages": messages, "tools": tools}).encode()
     ).hexdigest()
-
-
-def _reduce(state: ContextState, message: Message) -> ContextState:
-    if (
-        not isinstance(message.data, InferencePromptRecorded)
-        or message.data.context_id != state.record.context_id
-    ):
-        raise ValueError("A request record belongs to the Context that sent it")
-    if (
-        message.data.purpose is InferencePromptPurpose.NAMING
-        or message.data.inference_id is None
-    ):
-        return state
-    if state.code_runs.inference_admission(message.data.inference_id) is not None:
-        return state
-    if message.data.run_id is None:
-        raise ValueError(
-            "A native model request requires its recorded Inference admission"
-        )
-    return retained_inference_admission(
-        state,
-        run_id=message.data.run_id,
-        inference_id=message.data.inference_id,
-        model_id=message.data.model_id,
-        evidence_message_id=message.meta.id,
-    )
-
-
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    return isinstance(data, RecordInferencePrompt) and isinstance(state, ContextState)
-
-
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    if not isinstance(state, ContextState) or not isinstance(
-        data, RecordInferencePrompt
-    ):
-        raise TypeError("Recording a request requires its Context")
-    request = data.request
-    if (
-        request.purpose is not InferencePromptPurpose.NAMING
-        and request.inference_id is not None
-    ):
-        admission = state.code_runs.inference_admission(request.inference_id)
-        if (
-            admission is None
-            or admission.lifecycle is None
-            or admission.lifecycle.phase is not InferencePhase.QUEUED
-            or admission.origin.run_id != request.run_id
-            or admission.model_id != request.model_id
-            or admission.maintenance
-            != (request.purpose is InferencePromptPurpose.MAINTENANCE)
-        ):
-            raise ContextCommandRefused(
-                "Model request must name the exact active Inference and admitted model"
-            )
-    message = Message(
-        meta=MessageMeta(
-            id=data.message_id,
-            name=INFERENCE_PROMPT_RECORDED,
-            at=data.occurred_at,
-            source=data.source,
-        ),
-        data=data.request,
-    )
-    _reduce(state, message)
-    return (message,)
-
-
-def inference_prompt_message_definition() -> MessageDefinition:
-    return MessageDefinition(
-        name=INFERENCE_PROMPT_RECORDED,
-        scope=MessageScope.CONTEXT,
-        payload=InferencePromptRecorded,
-        schema_version=SchemaVersion(1),
-        reducer=_reduce,
-    )
-
-
-def inference_prompt_command_definition() -> CommandDefinition:
-    return CommandDefinition(
-        name=RECORD_INFERENCE_PROMPT,
-        actor_scope=ActorScope.CONTEXT,
-        input_model=RecordInferencePrompt,
-        fingerprint_projector=default_fingerprint_projector(RecordInferencePrompt),
-        authorizer=_authorize,
-        decision=_decide,
-        emitted_message_names=(INFERENCE_PROMPT_RECORDED,),
-    )

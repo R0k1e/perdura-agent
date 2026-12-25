@@ -23,7 +23,6 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
     EndpointId,
@@ -43,22 +42,6 @@ from pydantic import (
     model_validator,
 )
 
-# A Run that ended in one of these may be gone on with: recovered, retried
-# or resumed in a native Inference that reads its input.
-CONTINUABLE_RUN_PHASES = frozenset({RunPhase.FAILED, RunPhase.PAUSED})
-SETTLED_RUN_PHASES = frozenset(
-    {
-        RunPhase.SUCCEEDED,
-        RunPhase.FAILED,
-        RunPhase.CANCELLED,
-        RunPhase.WAITING,
-        RunPhase.PAUSED,
-    }
-)
-MUTATING_RUN_PHASES = frozenset(
-    {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
-)
-
 
 class RunInvocation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -76,19 +59,6 @@ class RunInvocation(BaseModel):
 
         origin = self.communication_origin
         return self.wake_message_id if origin is None else origin.message_id
-
-
-class RunNameEntry(BaseModel):
-    """One Run's recorded name, kept beside its execution record.
-
-    A name never touches the RunRecord, so a name that lands while the Run
-    executes changes nothing an execution guard compares.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    run_id: RunId
-    record: RunNameRecord
 
 
 class RunFacts(BaseModel):
@@ -119,7 +89,7 @@ class RunFacts(BaseModel):
     cancellation_mode_origin: CancellationModeOrigin | None = None
     system_recovery_restarts: int = Field(default=0, ge=0)
     # The Host's recovery ceiling when this Run was admitted, so whether its
-    # failure is final is a fact of the record (`kernel/run/final_failure.py`).
+    # failure is final is a fact of the record.
     system_recovery_ceiling: int = Field(ge=0)
     observed_handle_types: tuple[str, ...] = ()
     execution_skills: tuple[ExecutionSkillPin, ...] = ()
@@ -141,12 +111,6 @@ class RunRecord(RunFacts):
         if isinstance(value, UnreadRunConfiguration):
             raise RunConfigurationNotRead(value.sha256)
         return handler(value)
-
-    @property
-    def effective_model_id(self) -> str | None:
-        """The model this invocation runs on: its driver's, else its default."""
-
-        return self.driver.model_id or self.configuration.settings.default_model_id
 
     @classmethod
     def admit_change(

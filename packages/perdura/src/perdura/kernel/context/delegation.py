@@ -12,60 +12,27 @@ retry or a Host restart repeats nothing.
 
 from __future__ import annotations
 
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
-    Message,
-    MessageMeta,
     MessageSource,
-    require_closed_frozen_model_instance,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
 )
-from perdura.kernel.communication.message_commands import (
-    PostCommunicationMessage,
-    decide_post_message,
-)
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.communication.policy import validate_registered_context_resources
-from perdura.kernel.context.change import CONTEXT_CHANGED
-from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
-from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
-    DelegationRecord,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.command_messages import message as work_message
-from perdura.kernel.context.work.command_messages import summarised
-from perdura.kernel.context.work.decisions import decide_create_work_item
-from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    WorkItemOrigin,
-    WorkStarted,
 )
 from perdura.kernel.context.work.records import (
     DelegatedObject,
-    WorkDelegation,
     WorkParentRef,
     WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
-from perdura.kernel.inbox.entries import inbox_entry
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
-)
 from perdura.primitive.identities import (
     ChannelId,
     CommandName,
@@ -75,7 +42,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    SchemaVersion,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -363,450 +329,6 @@ class RemindIdleWork(BaseModel):
     source: MessageSource
 
 
-def _state(state: BaseModel) -> ContextState:
-    return require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="delegation.state"
-    )
-
-
-def _fact(
-    name: MessageName,
-    message_id: MessageId,
-    occurred_at: OccurredAt,
-    source: MessageSource,
-    data: BaseModel,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=message_id,
-            name=name,
-            source=source,
-            at=occurred_at,
-        ),
-        data=data,
-    )
-
-
-def _authorize_record(data: BaseModel, state: BaseModel) -> bool:
-    return (
-        isinstance(data, RecordDelegation)
-        and isinstance(state, ContextState)
-        and state.record.context_id == data.sent.delegator_context_id
-    )
-
-
-def _decide_record(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=RecordDelegation, location="delegation.record"
-    )
-    context = _state(state)
-    if context.record.lifecycle is not ContextLifecycle.OPEN:
-        raise ContextCommandRefused("A closed Agent cannot delegate")
-    sent = command.sent
-    if context.delegation(sent.delegation_id) is not None:
-        raise ContextCommandRefused("This delegation is already recorded")
-    if sent.parent is not None:
-        parent = context.work.get(sent.parent.work_item_id)
-        if parent is None or parent.phase.is_terminal:
-            raise ContextCommandRefused(
-                "parent must be an open WorkItem of the delegating Agent"
-            )
-    return (
-        _fact(
-            WORK_DELEGATED,
-            sent.delegation_id,
-            command.occurred_at,
-            command.source,
-            sent,
-        ),
-    )
-
-
-def _authorize_receive(data: BaseModel, state: BaseModel) -> bool:
-    return (
-        isinstance(data, ReceiveDelegation)
-        and isinstance(state, ContextState)
-        and state.record.context_id == data.receiver_context_id
-    )
-
-
-def _decide_receive(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=ReceiveDelegation, location="delegation.receive"
-    )
-    context = _state(state)
-    record = context.record
-    if record.lifecycle is not ContextLifecycle.OPEN:
-        raise ContextCommandRefused("The receiving Agent is not open")
-    if (
-        command.delegator_context_id is not None
-        and record.parent_context_id != command.delegator_context_id
-    ):
-        raise ContextCommandRefused(
-            "An Agent delegates only to the Agents directly below it"
-        )
-    channel_id, sender = delegation_channel(
-        command.receiver_context_id, command.delegator_context_id
-    )
-    if not context.communication.is_member(channel_id, sender):
-        raise ContextCommandRefused("The delegation channel is not open")
-    posted = decide_post_message(
-        PostCommunicationMessage(
-            channel_id=channel_id,
-            sender_endpoint_id=sender,
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=command.task),
-            attachments=command.attachments,
-            message_id=command.request_message_id,
-            occurred_at=command.occurred_at,
-            caused_by=command.created_message_id,
-            reply_to=None,
-            origin=None,
-            request_flags=command.request_flags,
-        ),
-        context.communication,
-        resources=context.resources,
-        resource_validator=validate_registered_context_resources,
-    )
-    created = decide_create_work_item(
-        CreateWorkItem(
-            work_item_id=command.work_item_id,
-            context_id=command.receiver_context_id,
-            goal=command.task,
-            done_when=command.done_when,
-            initial_refs=(command.request_message_id,),
-            origin=WorkItemOrigin.RUNTIME,
-            delegation=WorkDelegation(
-                delegation_id=command.delegation_id,
-                delegator_context_id=command.delegator_context_id,
-                anchor_message_id=command.anchor_message_id,
-                request_message_id=command.request_message_id,
-                parent=command.parent,
-                returns=command.returns,
-                inputs=command.inputs,
-            ),
-            message_id=command.created_message_id,
-            occurred_at=command.occurred_at,
-        ),
-        context.work,
-    )
-    work = summarised(
-        (
-            work_message(
-                WORK_CREATED,
-                command.created_message_id,
-                command.occurred_at,
-                created,
-            ),
-            work_message(
-                WORK_STARTED,
-                command.started_message_id,
-                command.occurred_at,
-                WorkStarted(work_item_id=command.work_item_id),
-            ),
-        ),
-        context.work,
-    )
-    # The WorkItem is created before the message that cites it is posted, in
-    # the same batch.
-    return (*work, posted)
-
-
-def _authorize_settle(data: BaseModel, state: BaseModel) -> bool:
-    return isinstance(data, SettleDelegation) and isinstance(state, ContextState)
-
-
-def _decide_settle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=SettleDelegation, location="delegation.settle"
-    )
-    context = _state(state)
-    record = context.delegation(command.settled.delegation_id)
-    if record is None:
-        raise ContextCommandRefused("This Agent did not make that delegation")
-    if (
-        record.receiver_context_id != command.settled.receiver_context_id
-        or record.work_item_id != command.settled.work_item_id
-    ):
-        raise ContextCommandRefused("The outcome belongs to another delegation")
-    if record.outcome == command.settled.outcome:
-        raise ContextCommandRefused("This outcome is already recorded")
-    return (
-        _fact(
-            DELEGATION_SETTLED,
-            command.message_id,
-            command.occurred_at,
-            command.source,
-            command.settled,
-        ),
-    )
-
-
-def _authorize_owner_lost(data: BaseModel, state: BaseModel) -> bool:
-    return isinstance(data, ReportOwnerLost) and isinstance(state, ContextState)
-
-
-def _decide_owner_lost(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=ReportOwnerLost, location="delegation.report_owner_lost"
-    )
-    context = _state(state)
-    record = context.delegation(command.lost.delegation_id)
-    if (
-        context.record.lifecycle is not ContextLifecycle.OPEN
-        or record is None
-        or record.receiver_context_id != command.lost.receiver_context_id
-        or record.work_item_id != command.lost.work_item_id
-    ):
-        raise ContextCommandRefused("This Agent holds no such delegation now")
-    if inbox_entry(context, command.message_id) is not None:
-        raise ContextCommandRefused("This loss is already reported")
-    return (
-        _fact(
-            DELEGATION_OWNER_LOST,
-            command.message_id,
-            command.occurred_at,
-            command.source,
-            command.lost,
-        ),
-    )
-
-
-def _authorize_cancel_request(data: BaseModel, state: BaseModel) -> bool:
-    return isinstance(data, RequestWorkCancel) and isinstance(state, ContextState)
-
-
-def _decide_cancel_request(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=RequestWorkCancel, location="delegation.cancel_request"
-    )
-    context = _state(state)
-    item = context.work.get(command.request.work_item_id)
-    if item is None or item.delegation is None:
-        raise ContextCommandRefused("Only a delegated WorkItem takes a cancel request")
-    if item.delegation.delegator_context_id != command.request.requested_by_context_id:
-        raise ContextCommandRefused("Only the delegator asks to cancel its WorkItem")
-    if item.phase.is_terminal:
-        raise ContextCommandRefused("The WorkItem has already ended")
-    return (
-        _fact(
-            WORK_CANCEL_REQUESTED,
-            command.message_id,
-            command.occurred_at,
-            command.source,
-            command.request,
-        ),
-    )
-
-
-def _authorize_idle(data: BaseModel, state: BaseModel) -> bool:
-    return isinstance(data, RemindIdleWork) and isinstance(state, ContextState)
-
-
-def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data, model_type=RemindIdleWork, location="delegation.idle_reminder"
-    )
-    context = _state(state)
-    reminder = command.reminder
-    if context.code_runs.admissions:
-        admission = context.code_runs.admissions[-1]
-        valid = (
-            (
-                reminder.after_inference_id == admission.origin.operation_id
-                if reminder.after_inference_id is not None
-                else reminder.after_run_id is not None
-                and admission.origin.run_id == reminder.after_run_id
-            )
-            and admission.lifecycle is not None
-            and admission.lifecycle.phase is not InferencePhase.QUEUED
-        )
-    else:
-        valid = bool(
-            reminder.after_inference_id is None
-            and reminder.after_run_id is not None
-            and legacy_runs.retained_runs(context)
-            and legacy_runs.retained_runs(context)[-1].invocation.run_id
-            == reminder.after_run_id
-        )
-    if (
-        reminder.context_id != context.record.context_id
-        or context.record.lifecycle is not ContextLifecycle.OPEN
-        or not valid
-    ):
-        raise ContextCommandRefused("The idle reminder belongs to another moment")
-    open_items = {
-        item.work_item_id for item in context.work.open_items(context.record.context_id)
-    }
-    if not set(reminder.open_work_item_ids) <= open_items:
-        raise ContextCommandRefused("The reminded WorkItems are no longer open")
-    return (
-        _fact(
-            WORK_IDLE_REMINDED,
-            command.message_id,
-            command.occurred_at,
-            command.source,
-            reminder,
-        ),
-    )
-
-
-def reduce_delegation_message(state: BaseModel, message: Message) -> BaseModel:
-    context = _state(state)
-    if message.meta.name == WORK_DELEGATED:
-        sent = require_closed_frozen_model_instance(
-            message.data, model_type=DelegationSent, location="delegation.sent"
-        )
-        return context.model_copy(
-            update={
-                "delegations": (
-                    *context.delegations,
-                    DelegationRecord(
-                        delegation_id=sent.delegation_id,
-                        receiver_context_id=sent.receiver_context_id,
-                        work_item_id=sent.work_item_id,
-                        request_message_id=sent.request_message_id,
-                        task=sent.task,
-                        anchor_message_id=sent.anchor_message_id,
-                        parent=sent.parent,
-                        sent_at=message.meta.at,
-                        code_run_id=sent.code_run_id,
-                    ),
-                )
-            }
-        )
-    if message.meta.name == DELEGATION_SETTLED:
-        settled = require_closed_frozen_model_instance(
-            message.data, model_type=DelegationSettled, location="delegation.settled"
-        )
-        return context.model_copy(
-            update={
-                "delegations": tuple(
-                    record.model_copy(update={"outcome": settled.outcome})
-                    if record.delegation_id == settled.delegation_id
-                    else record
-                    for record in context.delegations
-                )
-            }
-        )
-    return context
-
-
-def _retained(state: BaseModel, message: Message) -> BaseModel:
-    del message
-    return state
-
-
-def delegation_message_definitions() -> tuple[MessageDefinition, ...]:
-    return (
-        MessageDefinition(
-            name=WORK_DELEGATED,
-            scope=MessageScope.CONTEXT,
-            payload=DelegationSent,
-            schema_version=SchemaVersion(1),
-            reducer=reduce_delegation_message,
-        ),
-        MessageDefinition(
-            name=DELEGATION_SETTLED,
-            scope=MessageScope.CONTEXT,
-            payload=DelegationSettled,
-            schema_version=SchemaVersion(1),
-            reducer=reduce_delegation_message,
-        ),
-        MessageDefinition(
-            name=DELEGATION_OWNER_LOST,
-            scope=MessageScope.CONTEXT,
-            payload=DelegationOwnerLost,
-            schema_version=SchemaVersion(1),
-            reducer=_retained,
-        ),
-        MessageDefinition(
-            name=DELEGATION_OWNER_STOPPED,
-            scope=MessageScope.CONTEXT,
-            payload=DelegationOwnerStopped,
-            schema_version=SchemaVersion(1),
-            reducer=_retained,
-        ),
-        MessageDefinition(
-            name=WORK_CANCEL_REQUESTED,
-            scope=MessageScope.CONTEXT,
-            payload=WorkCancelRequested,
-            schema_version=SchemaVersion(1),
-            reducer=_retained,
-        ),
-        MessageDefinition(
-            name=WORK_IDLE_REMINDED,
-            scope=MessageScope.CONTEXT,
-            payload=WorkIdleReminded,
-            schema_version=SchemaVersion(1),
-            reducer=_retained,
-        ),
-    )
-
-
-def delegation_command_definitions() -> tuple[CommandDefinition, ...]:
-    return (
-        CommandDefinition(
-            name=RECORD_DELEGATION,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=RecordDelegation,
-            fingerprint_projector=default_fingerprint_projector(RecordDelegation),
-            authorizer=_authorize_record,
-            decision=_decide_record,
-            emitted_message_names=(WORK_DELEGATED,),
-        ),
-        CommandDefinition(
-            name=RECEIVE_DELEGATION,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=ReceiveDelegation,
-            fingerprint_projector=default_fingerprint_projector(ReceiveDelegation),
-            authorizer=_authorize_receive,
-            decision=_decide_receive,
-            emitted_message_names=(
-                WORK_CREATED,
-                WORK_STARTED,
-                CONTEXT_CHANGED,
-                MESSAGE_POSTED,
-            ),
-        ),
-        CommandDefinition(
-            name=SETTLE_DELEGATION,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=SettleDelegation,
-            fingerprint_projector=default_fingerprint_projector(SettleDelegation),
-            authorizer=_authorize_settle,
-            decision=_decide_settle,
-            emitted_message_names=(DELEGATION_SETTLED,),
-        ),
-        CommandDefinition(
-            name=REPORT_OWNER_LOST,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=ReportOwnerLost,
-            fingerprint_projector=default_fingerprint_projector(ReportOwnerLost),
-            authorizer=_authorize_owner_lost,
-            decision=_decide_owner_lost,
-            emitted_message_names=(DELEGATION_OWNER_LOST,),
-        ),
-        CommandDefinition(
-            name=REQUEST_WORK_CANCEL,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=RequestWorkCancel,
-            fingerprint_projector=default_fingerprint_projector(RequestWorkCancel),
-            authorizer=_authorize_cancel_request,
-            decision=_decide_cancel_request,
-            emitted_message_names=(WORK_CANCEL_REQUESTED,),
-        ),
-        CommandDefinition(
-            name=REMIND_IDLE_WORK,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=RemindIdleWork,
-            fingerprint_projector=default_fingerprint_projector(RemindIdleWork),
-            authorizer=_authorize_idle,
-            decision=_decide_idle,
-            emitted_message_names=(WORK_IDLE_REMINDED,),
-        ),
-    )
-
-
 __all__ = [
     "AWAIT_WORK_COMPLETION",
     "DELEGATION_OWNER_LOST",
@@ -825,7 +347,6 @@ __all__ = [
     "DelegationOutcome",
     "DelegationOwnerLost",
     "DelegationOwnerStopped",
-    "DelegationRecord",
     "DelegationSent",
     "DelegationSettled",
     "ReceiveDelegation",
@@ -838,6 +359,4 @@ __all__ = [
     "WorkCancelRequested",
     "WorkIdleReminded",
     "delegation_channel",
-    "delegation_command_definitions",
-    "delegation_message_definitions",
 ]

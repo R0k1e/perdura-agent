@@ -79,61 +79,6 @@ class StepObservationWires(BaseModel):
     runtime: ObservationWire
 
 
-def _same(left: JsonValue, right: JsonValue) -> bool:
-    if type(left) is not type(right) or left != right:
-        return False
-    if isinstance(left, dict) and isinstance(right, dict):
-        return all(_same(value, right[key]) for key, value in left.items())
-    if isinstance(left, list) and isinstance(right, list):
-        return all(_same(a, b) for a, b in zip(left, right, strict=True))
-    return True
-
-
-def _differences(
-    before: JsonValue,
-    after: JsonValue,
-    path: tuple[str | int, ...],
-    edits: list[ObservationEdit],
-) -> None:
-    if len(edits) > _MAX_EDITS or _same(before, after):
-        return
-    if len(path) < _MAX_PATH and isinstance(before, dict) and isinstance(after, dict):
-        edits.extend(
-            RemoveKey(path=(*path, key)) for key in sorted(before.keys() - after.keys())
-        )
-        for key, value in sorted(after.items()):
-            if key in before:
-                _differences(before[key], value, (*path, key), edits)
-            else:
-                edits.append(SetValue(path=(*path, key), value=value))
-        return
-    if isinstance(before, list) and isinstance(after, list):
-        if len(path) < _MAX_PATH and len(before) == len(after):
-            for index, (old, new) in enumerate(zip(before, after, strict=True)):
-                _differences(old, new, (*path, index), edits)
-            return
-        start = 0
-        while start < min(len(before), len(after)) and _same(
-            before[start], after[start]
-        ):
-            start += 1
-        stop = 0
-        while stop < min(len(before), len(after)) - start and _same(
-            before[-stop - 1], after[-stop - 1]
-        ):
-            stop += 1
-        edits.append(
-            SpliceArray(
-                path=path,
-                start=start,
-                removed=len(before) - start - stop,
-                added=after[start : len(after) - stop],
-            )
-        )
-        return
-    edits.append(SetValue(path=path, value=after))
-
-
 def _apply_edit(
     root: JsonValue, path: tuple[str | int, ...], edit: ObservationEdit
 ) -> JsonValue:

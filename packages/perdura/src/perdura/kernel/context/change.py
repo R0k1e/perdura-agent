@@ -31,19 +31,10 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     WakeNever,
-)
-from perdura.kernel.context.message_migrations import (
-    CONTEXT_MESSAGE_MIGRATIONS,
-    context_message_version,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -164,23 +155,6 @@ ContextChangeLine = Annotated[
 ]
 
 
-def line_addresses_context(line: ContextChangeLine, context_id: ContextId) -> bool:
-    """Whether one change line belongs in one Task's inbox."""
-
-    match line:
-        case ContextMetadataChangeLine():
-            return True
-        case WorkChangeLine():
-            return (
-                line.cause is WorkChangeCause.RUNTIME
-                and line.owner_context_id == context_id
-            )
-        case PluginChangeLine():
-            return line.context_id is None or line.context_id == context_id
-        case _:
-            assert_never(line)
-
-
 def _line_audience_key(line: ContextChangeLine) -> ContextId | None:
     match line:
         case ContextMetadataChangeLine():
@@ -260,17 +234,6 @@ def derive_context_changed_message_id(caused_by: MessageId) -> MessageId:
     return MessageId(f"context-change:{digest}")
 
 
-def context_changed_message_definition(reducer: MessageReducer) -> MessageDefinition:
-    return MessageDefinition(
-        name=CONTEXT_CHANGED,
-        scope=MessageScope.CONTEXT,
-        payload=ContextChanged,
-        schema_version=context_message_version(CONTEXT_CHANGED),
-        migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(CONTEXT_CHANGED),
-        reducer=reducer,
-    )
-
-
 def context_changed_messages(
     state_messages: tuple[Message, ...],
     lines: tuple[ContextChangeLine, ...],
@@ -320,8 +283,6 @@ __all__ = [
     "WorkChangeCause",
     "WorkChangeLine",
     "WorkChangeTransition",
-    "context_changed_message_definition",
     "context_changed_messages",
     "derive_context_changed_message_id",
-    "line_addresses_context",
 ]

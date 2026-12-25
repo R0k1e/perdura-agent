@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from anyio import to_thread
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleRecovery,
@@ -13,15 +11,10 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationAvailability,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
-    NamespaceGenerationRef,
     NamespaceGenerationStore,
     NamespaceLineageEntry,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.primitive.identities import ContextId, RunId
-
-if TYPE_CHECKING:
-    from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
 
 
 async def read_latest_namespace_generation(
@@ -94,78 +87,3 @@ def namespace_restore_notes(
         if entry.outcome is not AgentHandleRecoveryOutcome.RECONCILED
     )
     return tuple(notes)
-
-
-def namespace_lineage(
-    state: ContextState,
-    keep: int,
-) -> tuple[NamespaceLineageEntry, ...]:
-    """The head and the generations it replaced, newest first, at most `keep`.
-
-    The head names the newest generation of its owning Run; every link is the
-    head a terminal commit replaced, so the order is execution order across the
-    Context's Runs.
-    """
-    if keep < 1:
-        raise ValueError("Namespace generation retention must keep at least one")
-    head = state.namespace_head
-    if head is None:
-        return ()
-    if head.run_id is not None and head.generation != _newest_terminal_generation(
-        state, head.run_id
-    ):
-        raise ValueError(
-            "Context namespace head must equal its owner's newest terminal generation"
-        )
-    lineage = [head]
-    current = head
-    while len(lineage) < keep:
-        if current.step_id is not None:
-            predecessor = legacy_steps.step_by_id(
-                state, current.step_id
-            ).namespace_predecessor
-        else:
-            committed = next(
-                (
-                    item.namespace_commit
-                    for item in reversed(state.code_runs.settled)
-                    if item.claim.claim_id == current.code_run_claim_id
-                ),
-                None,
-            )
-            if committed is None or committed.generation != current.generation:
-                raise ValueError("CodeRun namespace lineage has no matching settlement")
-            predecessor = committed.predecessor
-        if predecessor is None:
-            break
-        lineage.append(predecessor)
-        current = predecessor
-    return tuple(lineage)
-
-
-def retained_generation_references(
-    state: ContextState,
-    keep: int,
-) -> tuple[NamespaceGenerationRef, ...]:
-    """The generations among the namespace lineage's newest `keep`.
-
-    The Context's one runtime cache entry keeps exactly what its lineage still
-    reaches, whichever Run wrote it.
-    """
-    return tuple(entry.generation for entry in namespace_lineage(state, keep))
-
-
-def _newest_terminal_generation(
-    state: ContextState, run_id: RunId
-) -> NamespaceGenerationRef | None:
-    for step in reversed(legacy_steps.steps_of(state, run_id)):
-        terminal = step.terminal
-        if terminal is None or terminal.namespace_manifest_sha256 is None:
-            continue
-        if step.terminal_message_id is None:
-            raise ValueError("Namespace generation requires its terminal Message")
-        return NamespaceGenerationRef(
-            step_terminal_message_id=step.terminal_message_id,
-            manifest_sha256=terminal.namespace_manifest_sha256,
-        )
-    return None

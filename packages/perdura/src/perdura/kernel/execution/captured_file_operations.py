@@ -129,25 +129,6 @@ def source_reads_request(captured: CapturedSourceReads) -> SyscallRequest:
     )
 
 
-def with_source_reads(
-    operations: NativeOperationState,
-    captured: CapturedSourceReads,
-    *,
-    context_id: ContextId,
-    origin: OperationOrigin,
-    anchor: MessageMeta,
-) -> NativeOperationState:
-    """The ledger with the reads a CodeRun's settlement carried."""
-
-    return operations.append_many(
-        (
-            source_reads_record(
-                captured, context_id=context_id, origin=origin, anchor=anchor
-            ),
-        )
-    )
-
-
 def source_reads_record(
     captured: CapturedSourceReads,
     *,

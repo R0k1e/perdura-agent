@@ -167,18 +167,6 @@ SOURCE_FAILURE_MESSAGE_NAMES: tuple[MessageName, ...] = tuple(
 )
 
 
-def source_failure_owner(message: Message) -> ContextId:
-    """The Context one source fact is addressed to."""
-
-    data = message.data
-    if isinstance(data, (SourceItemRefused, SourceUnavailable, SourceRestored)):
-        return data.owner_context_id
-    raise TypeError(
-        "source_failure_owner requires a source fact; "
-        f"name={message.meta.name!r} data_type={type(data).__name__!r}"
-    )
-
-
 def derive_source_failure_command_id(*parts: str) -> CommandId:
     """One stable identity per stated handling, so a retry states it once."""
 
@@ -255,5 +243,4 @@ __all__ = [
     "bounded_source_text",
     "decide_record_source_failure",
     "derive_source_failure_command_id",
-    "source_failure_owner",
 ]

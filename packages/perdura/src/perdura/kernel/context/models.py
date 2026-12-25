@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Self
 
 from perdura.abi.context import (
@@ -17,7 +17,6 @@ from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.initial_skill import InitialRunSkill
-from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -26,9 +25,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    PluginContentDigest,
     PluginName,
-    PluginVersion,
     RunId,
     SecretName,
 )
@@ -230,38 +227,3 @@ class ContextRecord(ContextMetadata):
         ):
             return None
         return cls.model_construct(set(fields), **fields)
-
-
-class ContextDefinitionPin(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    version: PluginVersion
-    content_digest: PluginContentDigest
-
-    @classmethod
-    def from_binding(cls, binding: PluginBinding) -> Self:
-        return cls(
-            name=binding.name,
-            version=binding.version,
-            content_digest=binding.content_digest,
-        )
-
-
-def retain_definition_pins(
-    existing: tuple[ContextDefinitionPin, ...], bindings: Iterable[PluginBinding]
-) -> tuple[ContextDefinitionPin, ...]:
-    """Add the pins of `bindings`; a core plugin is Host code and has none."""
-
-    pins = set(existing)
-    pins.update(
-        ContextDefinitionPin.from_binding(binding)
-        for binding in bindings
-        if binding.name not in CORE_PLUGINS
-    )
-    return tuple(
-        sorted(
-            pins,
-            key=lambda pin: (str(pin.name), str(pin.version), str(pin.content_digest)),
-        )
-    )

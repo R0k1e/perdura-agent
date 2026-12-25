@@ -6,7 +6,6 @@ from itertools import pairwise
 from typing import Annotated, Self
 
 from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionResult,
     CompactablePrefixMode,
 )
 from perdura.kernel.execution.models import (
@@ -14,10 +13,6 @@ from perdura.kernel.execution.models import (
 )
 from perdura.primitive.identities import StepId, StepSeq
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-
-class CompactionSourceChanged(ValueError):
-    """The frozen prefix can no longer be applied to current history."""
 
 
 class CodeHistoryEntry(BaseModel):
@@ -174,161 +169,7 @@ class CodeHistoryState(BaseModel):
         return self
 
 
-def append_code_history_entry(
-    state: CodeHistoryState,
-    entry: CodeHistoryEntry | None,
-) -> CodeHistoryState:
-    """Append one eligible entry idempotently; ``None`` represents no code."""
-    if entry is None:
-        return state
-    for existing in state.raw_tail:
-        identity_matches = (
-            existing.step_id == entry.step_id or existing.step_index == entry.step_index
-        )
-        if not identity_matches:
-            continue
-        if existing == entry:
-            return state
-        raise ValueError(
-            "append_code_history_entry: conflicting duplicate Step identity; "
-            f"step_id={entry.step_id!r} step_index={int(entry.step_index)}"
-        )
-    if state.compacted_until_step_index is not None:
-        if entry.step_index <= state.compacted_until_step_index:
-            raise ValueError(
-                "append_code_history_entry: Step index must be after compacted "
-                f"cursor; step_index={int(entry.step_index)} "
-                f"cursor={int(state.compacted_until_step_index)}"
-            )
-    if state.raw_tail and entry.step_index <= state.raw_tail[-1].step_index:
-        raise ValueError(
-            "append_code_history_entry: Step indexes must be strictly increasing; "
-            f"previous={int(state.raw_tail[-1].step_index)} "
-            f"received={int(entry.step_index)}"
-        )
-    return CodeHistoryState(
-        compacted_text=state.compacted_text,
-        compacted_until_step_index=state.compacted_until_step_index,
-        raw_tail=(*state.raw_tail, entry),
-        compacted_prefix_mode=state.compacted_prefix_mode,
-    )
-
-
-def apply_compacted_prefix(
-    state: CodeHistoryState,
-    result: CodeHistoryCompactionResult,
-    *,
-    keep_steps: int,
-    mode: CompactablePrefixMode,
-) -> CodeHistoryState:
-    """Atomically replace one target's compactable prefix with its result.
-
-    The Code History target replaces a prefix of the raw tail it holds. The
-    retained-transcript target's turns live in the Task's Step log, not in
-    this state, so it advances the cursor and keeps only the summary, which
-    is what makes the replaced turns unrecoverable to the Agent.
-    """
-
-    if mode is CompactablePrefixMode.CODE_HISTORY_INDEX:
-        return apply_code_history_compaction(state, result, keep_steps=keep_steps)
-    return _apply_retained_turns_summary(state, result)
-
-
-def _apply_retained_turns_summary(
-    state: CodeHistoryState,
-    result: CodeHistoryCompactionResult,
-) -> CodeHistoryState:
-    end_step_index = result.source_step_range.end_step_index
-    # A floor that advanced before the first summary left raw entries; the
-    # summary's source is the conversation, which still held their turns, so
-    # it subsumes every entry it covers.
-    if any(entry.step_index > end_step_index for entry in state.raw_tail):
-        raise CompactionSourceChanged(
-            "apply_compacted_prefix: a summary must cover every Step already "
-            "evicted into the raw tail; "
-            f"last_raw={int(state.raw_tail[-1].step_index)} "
-            f"received={int(end_step_index)}"
-        )
-    if (
-        state.compacted_until_step_index is not None
-        and end_step_index <= state.compacted_until_step_index
-    ):
-        raise CompactionSourceChanged(
-            "apply_compacted_prefix: source range must advance compacted cursor; "
-            f"cursor={int(state.compacted_until_step_index)} "
-            f"received={int(end_step_index)}"
-        )
-    return CodeHistoryState(
-        compacted_text=result.range_anchored_intent_index,
-        compacted_until_step_index=end_step_index,
-        raw_tail=(),
-        compacted_prefix_mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-    )
-
-
-def apply_code_history_compaction(
-    state: CodeHistoryState,
-    result: CodeHistoryCompactionResult,
-    *,
-    keep_steps: int,
-) -> CodeHistoryState:
-    """Atomically replace the exact compactable raw prefix with one index."""
-    if keep_steps < 0:
-        raise ValueError(
-            "apply_code_history_compaction: keep_steps must be non-negative; "
-            f"received={keep_steps}"
-        )
-    compactable_count = len(state.raw_tail) - keep_steps
-    if compactable_count <= 0:
-        raise CompactionSourceChanged(
-            "apply_code_history_compaction: expected a non-empty compactable prefix; "
-            f"raw_count={len(state.raw_tail)} keep_steps={keep_steps}"
-        )
-    source_range = result.source_step_range
-    if source_range.start_step_index != StepSeq(0):
-        raise ValueError(
-            "apply_code_history_compaction: source range must start at Step 0; "
-            f"received={int(source_range.start_step_index)}"
-        )
-    expected_end = source_range.end_step_index
-    # The admitted plan owns the end of its source. A later window advance
-    # can append entries while that plan is pending.
-    compacted_count = next(
-        (
-            index
-            for index, entry in enumerate(state.raw_tail[:compactable_count], 1)
-            if entry.step_index == expected_end
-        ),
-        None,
-    )
-    if compacted_count is None:
-        raise CompactionSourceChanged(
-            "apply_code_history_compaction: source range end must identify a "
-            "compactable raw Step; "
-            f"received={int(expected_end)}"
-        )
-    if (
-        state.compacted_until_step_index is not None
-        and expected_end <= state.compacted_until_step_index
-    ):
-        raise CompactionSourceChanged(
-            "apply_code_history_compaction: source range must advance compacted "
-            f"cursor; cursor={int(state.compacted_until_step_index)} "
-            f"received={int(expected_end)}"
-        )
-    return CodeHistoryState(
-        compacted_text=result.range_anchored_intent_index,
-        compacted_until_step_index=expected_end,
-        raw_tail=state.raw_tail[compacted_count:],
-        compacted_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-    )
-
-
 __all__ = [
     "CodeHistoryEntry",
     "CodeHistoryState",
-    "CompactionSourceChanged",
-    "append_code_history_entry",
-    "apply_code_history_compaction",
-    "apply_compacted_prefix",
 ]

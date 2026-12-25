@@ -40,8 +40,9 @@ _ACTIVITY_INDEX_SQL = (
     "CREATE INDEX idx_message_log_name_time_seq "
     "ON message_log (name, occurred_at DESC, seq DESC)"
 )
-# Each canonical table with the statements that read and copy it. An Instance
-# holds only its log and its objects; a Context also its current state.
+# Each canonical table with the statements that read and copy it: the log and
+# the objects of every store, and the state tables of a released Context that
+# this build has not upgraded yet.
 _CANONICAL_TABLES = {
     "message_log": (
         "SELECT * FROM message_log",

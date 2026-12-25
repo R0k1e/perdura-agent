@@ -7,26 +7,10 @@ in the execution that did so.
 
 from __future__ import annotations
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-    require_closed_frozen_model_instance,
-)
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     WakeAlways,
-)
-from perdura.kernel.context.aggregate_reduction import reduce_context_observation
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
 )
 from perdura.primitive.identities import (
     CommandName,
@@ -35,8 +19,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,77 +56,6 @@ class RecordContextResultDelivered(BaseModel):
     occurred_at: OccurredAt
 
 
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    return (
-        isinstance(data, RecordContextResultDelivered)
-        and isinstance(state, ContextState)
-        and data.context_id == state.record.context_id
-    )
-
-
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    command = require_closed_frozen_model_instance(
-        data,
-        model_type=RecordContextResultDelivered,
-        location="context.result_delivered.command",
-    )
-    context = require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="context.result_delivered.state"
-    )
-    delivered = command.delivered
-    operation = context.operations.require(delivered.operation_id)
-    # The upgrade of a released store names no Run on the Operation a Step
-    # made; the Run it was is the origin of its converted Inference.
-    converted = (
-        operation.run_id is None
-        and context.code_runs.admission_for_legacy_run(delivered.owner_run_id)
-        is not None
-    )
-    if operation.run_id != delivered.owner_run_id and not converted:
-        raise ValueError(
-            "A delivered result is told to the execution that created its Agent"
-        )
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.message_id,
-                name=CONTEXT_RESULT_DELIVERED,
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    component_id=RuntimeComponentId("context-result-delivery"),
-                    content_authority=MessageAuthority.RUNTIME,
-                ),
-                at=command.occurred_at,
-            ),
-            data=delivered,
-        ),
-    )
-
-
-def result_delivered_message_definition() -> MessageDefinition:
-    return MessageDefinition(
-        name=CONTEXT_RESULT_DELIVERED,
-        scope=MessageScope.CONTEXT,
-        payload=ContextResultDelivered,
-        schema_version=SchemaVersion(1),
-        reducer=reduce_context_observation,
-    )
-
-
-def result_delivered_command_definition() -> CommandDefinition:
-    return CommandDefinition(
-        name=RECORD_CONTEXT_RESULT_DELIVERED,
-        actor_scope=ActorScope.CONTEXT,
-        input_model=RecordContextResultDelivered,
-        fingerprint_projector=default_fingerprint_projector(
-            RecordContextResultDelivered
-        ),
-        authorizer=_authorize,
-        decision=_decide,
-        emitted_message_names=(CONTEXT_RESULT_DELIVERED,),
-    )
-
-
 # The creator's own input: a released child tells it once its store opens.
 # Only ReleasedResultDelivery submits this command, and only for an Inference
 # the upgrade marked `owes_results`, so a native child never sends it. v0.1.4
@@ -156,12 +67,6 @@ RESULT_DELIVERED_VISIBILITY = MessageVisibility(
 )
 
 
-def _payload(message: Message, location: str) -> ContextResultDelivered:
-    return require_closed_frozen_model_instance(
-        message.data, model_type=ContextResultDelivered, location=location
-    )
-
-
 __all__ = [
     "CONTEXT_RESULT_DELIVERED",
     "RECORD_CONTEXT_RESULT_DELIVERED",
@@ -169,6 +74,4 @@ __all__ = [
     "ContextResultDelivered",
     "DeliveredResultFile",
     "RecordContextResultDelivered",
-    "result_delivered_command_definition",
-    "result_delivered_message_definition",
 ]

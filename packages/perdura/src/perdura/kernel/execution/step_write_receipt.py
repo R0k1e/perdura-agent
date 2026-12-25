@@ -20,13 +20,8 @@ from perdura.abi.execution.file_write_capture import (
     CapturedFileChange,
     WriteContentCaptureStatus,
 )
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.primitive.identities import ContextId, RunId, SchemaVersion, StepId
+from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
@@ -36,9 +31,6 @@ STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
 # what the Mailbox puts in the item's `gist` line. It is the Mailbox's own bound for one item,
 # so a receipt is shown whole and never folded.
 
-# What one entry may cost. Maxima, never promises: whether a given entry gets
-# to spend them is the cap's decision, made in pass order.
-DIRECTORY_COUNT_LIMIT = 8
 
 # Paths over this many UTF-8 bytes are counted in `paths_not_listed` rather
 # than listed cut. Without a bound, eight directory rows of four-kilobyte
@@ -294,20 +286,7 @@ class StepWriteReceipt(StepWriteReceiptBody):
     step_id: StepId
 
 
-def step_write_receipt_message_definition(
-    reducer: MessageReducer,
-) -> MessageDefinition:
-    return MessageDefinition(
-        name=STEP_WRITE_RECEIPT,
-        scope=MessageScope.CONTEXT,
-        payload=StepWriteReceipt,
-        schema_version=SchemaVersion(1),
-        reducer=reducer,
-    )
-
-
 __all__ = [
-    "DIRECTORY_COUNT_LIMIT",
     "STEP_WRITE_RECEIPT",
     "StepWriteReceipt",
     "WriteReceiptCheckableWorkItem",
@@ -321,5 +300,4 @@ __all__ = [
     "WriteReceiptObservationSource",
     "WriteReceiptProjection",
     "WriteReceiptSample",
-    "step_write_receipt_message_definition",
 ]

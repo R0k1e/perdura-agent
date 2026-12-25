@@ -14,19 +14,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.notice.message import RuntimeMessageSource
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
     ENTRY_SOURCE_LIMIT,
     ENTRY_TEXT_CHARS,
     INSTRUCTIONS_KIND,
     NO_EDIT_SOURCES,
     ContextEdit,
-    ContextEditEntry,
     ContextEntry,
-    ContextEntryRead,
     ContextSections,
     ContextSegment,
     ContextSegmentEdit,
@@ -36,22 +32,12 @@ from perdura.kernel.context.context_sections import (
     context_entry_id,
 )
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_mailbox_protection import (
     MailboxRowProtection,
     context_entry_protection,
 )
 from perdura.kernel.execution.context_state_elements import (
     WORKSPACE_ENTRY_PREFIX,
-    StateReading,
-    WorkspaceReading,
-    current_state_entries,
-    overridden,
-)
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
 )
 from perdura.primitive.identities import (
     CommandName,
@@ -59,7 +45,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -123,42 +108,6 @@ class ContextView(BaseModel):
             "state": rows(self.state),
             "state_facts": dict(self.state_facts),
         }
-
-
-def context_view(
-    state: ContextState,
-    *,
-    maintenance_run: RunId | None = None,
-    maintenance_inference: OperationId | None = None,
-    now: OccurredAt | None = None,
-    workspaces: tuple[WorkspaceReading, ...] = (),
-) -> ContextView:
-    """The lists ``me.context`` holds: staged ones inside Maintenance."""
-
-    sections = state.context_sections
-    staged = (
-        sections.head.maintenance
-        if sections.head.maintenance is not None
-        and sections.head.maintenance.matches(
-            maintenance_run, inference_id=maintenance_inference
-        )
-        else None
-    )
-    facts = current_state_entries(StateReading(state, now=now, workspaces=workspaces))
-    shown = overridden(facts, sections.head.state_overrides)
-    by_id = {entry.id: entry.digest() for entry in facts}
-    return ContextView(
-        version=sections.head.version,
-        maintenance=staged is not None,
-        standing=(
-            instructions_entry(state.record),
-            *(sections.standing if staged is None else staged.standing),
-        ),
-        history=sections.history if staged is None else staged.history,
-        tail=sections.tail if staged is None else staged.tail,
-        state=shown,
-        state_facts={entry.id: by_id[entry.id] for entry in shown},
-    )
 
 
 class ContextEdited(BaseModel):
@@ -495,46 +444,6 @@ def _differs(change: ContextSegmentEdit) -> bool:
     )
 
 
-def _reduce_edited(state: BaseModel, message: Message) -> BaseModel:
-    if not isinstance(state, ContextState) or not isinstance(
-        message.data, ContextEdited
-    ):
-        raise ValueError("A context edit requires Context state")
-    sections, _ = apply_context_edit(
-        state.context_sections,
-        message.data.edit,
-        instructions=instructions_entry(state.record),
-        current_state=lambda: current_state_entries(
-            StateReading(state, now=message.meta.at)
-        ),
-        author=str(message.data.claim_id),
-        maintenance_run=message.data.maintenance_run,
-        maintenance_inference=message.data.maintenance_inference,
-        links=message.data.sources,
-    )
-    return state.model_copy(update={"context_sections": sections})
-
-
-def context_edited_message(
-    edited: ContextEdited,
-    *,
-    message_id: MessageId,
-    at: OccurredAt,
-    source: RuntimeMessageSource,
-) -> Message:
-    """The edit fact, committed just before the settlement it belongs to."""
-
-    return Message(
-        meta=MessageMeta(
-            id=message_id,
-            name=CONTEXT_EDITED,
-            at=at,
-            source=source,
-        ),
-        data=edited,
-    )
-
-
 class RequestMaintenance(BaseModel):
     """Ask that the Context's next inference run as Maintenance."""
 
@@ -546,84 +455,14 @@ class RequestMaintenance(BaseModel):
     source: RuntimeMessageSource
 
 
-def _decide_request(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    if not isinstance(data, RequestMaintenance) or not isinstance(state, ContextState):
-        raise ValueError("A Maintenance request requires Context state")
-    if data.request.request_id != data.message_id:
-        raise ContextCommandRefused("A Maintenance request is named by its message")
-    return (
-        Message(
-            meta=MessageMeta(
-                id=data.message_id,
-                name=MAINTENANCE_REQUESTED,
-                at=data.occurred_at,
-                source=data.source,
-            ),
-            data=data.request,
-        ),
-    )
-
-
-def _reduce_requested(state: BaseModel, message: Message) -> BaseModel:
-    if not isinstance(state, ContextState) or not isinstance(
-        message.data, MaintenanceRequest
-    ):
-        raise ValueError("A Maintenance request requires Context state")
-    return state.model_copy(
-        update={"context_sections": state.context_sections.requested(message.data)}
-    )
-
-
-def context_editing_command_definitions() -> tuple[CommandDefinition, ...]:
-    return (
-        CommandDefinition(
-            name=REQUEST_MAINTENANCE,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=RequestMaintenance,
-            fingerprint_projector=default_fingerprint_projector(RequestMaintenance),
-            authorizer=lambda data, state: isinstance(data, RequestMaintenance)
-            and isinstance(state, ContextState),
-            decision=_decide_request,
-            emitted_message_names=(MAINTENANCE_REQUESTED,),
-        ),
-    )
-
-
-def context_editing_message_definitions() -> tuple[MessageDefinition, ...]:
-    return (
-        MessageDefinition(
-            name=CONTEXT_EDITED,
-            scope=MessageScope.CONTEXT,
-            payload=ContextEdited,
-            schema_version=SchemaVersion(1),
-            reducer=_reduce_edited,
-        ),
-        MessageDefinition(
-            name=MAINTENANCE_REQUESTED,
-            scope=MessageScope.CONTEXT,
-            payload=MaintenanceRequest,
-            schema_version=SchemaVersion(1),
-            reducer=_reduce_requested,
-        ),
-    )
-
-
 __all__ = [
     "CONTEXT_EDITED",
     "MAINTENANCE_REQUESTED",
     "OUTSIDE_MAINTENANCE_NOTE",
     "REQUEST_MAINTENANCE",
-    "ContextEdit",
-    "ContextEditEntry",
     "ContextEdited",
-    "ContextEntryRead",
-    "ContextSegmentEdit",
     "ContextView",
     "RequestMaintenance",
     "apply_context_edit",
-    "context_edited_message",
-    "context_editing_command_definitions",
-    "context_editing_message_definitions",
-    "context_view",
     "instructions_entry",
 ]

@@ -11,18 +11,15 @@ takes it, is decided by the Inbox claim below.
 ## The Inbox
 
 Every reason to wake a model is one typed input in the Inbox of the Context it
-addresses. The Inbox is a partition of Context state, not an object of its
+addresses. The Inbox is the `input` rows of a Context, not an object of its
 own: the ContextActor writes an input in the same transaction as the fact it
-stands for, keyed by that fact's Message, and the snapshot holds the pending
-set only. There are no per-execution frames, no audiences, no lanes and no
+stands for, keyed by that fact's Message, and the lookup `live` finds the
+pending ones. There are no per-execution frames, no audiences, no lanes and no
 second wake predicate beside the wake table; the Inbox is the one wake entry.
 
-Readers outside the Inbox read an input through `kernel/inbox/entries.py`
-(its name, time, committed body, conversation source and claim) and ask
-`kernel/inbox/wakes.py` whether it wakes the model. The table itself is
-`kernel/inbox/wake_table.py`; only the Inbox and a CodeRun's settlement,
-which records its row when it settles, import it. Deliveries kept for Runs
-recorded before native execution are read through `kernel/inbox/retained.py`.
+Readers outside the Inbox read an input's row and ask
+`kernel/inbox/wake_rows.py` whether it wakes the model. The table itself is
+`kernel/inbox/wake_table.py`; only the Inbox imports it.
 
 ### Claim order
 
@@ -163,7 +160,7 @@ creation, progress and waiting declaration reach its delegator as current
 state without waking it; its terminal follows the claim order.
 `ContextChanged` requires its lines to share their addressed Contexts and
 cause. `context.opened`, `context.metadata_changed`, and Plugin facts remain
-canonical evidence. Canonical definitions, reducers and Dashboard readers
+canonical evidence. Canonical definitions, Commands and Dashboard readers
 remain their respective authorities.
 
 ## Authority and kind
@@ -253,7 +250,7 @@ record. An inference records its prompt as a revision with references to the
 section snapshots it rendered, not as a whole copy. Earlier inputs are read
 back through `me.history(...)`, cursor-paged and never silently truncated;
 there is no historical mailbox indexed by execution. A delegated WorkItem's
-result reaches its delegator from the owner's WorkItem snapshot; a CodeRun
+result reaches its delegator from the owner's WorkItem row; a CodeRun
 ending completes no work. Event fires deliver input to their owning Context
 and expose fire, delivery and consumption evidence, without an event result
 lifecycle.

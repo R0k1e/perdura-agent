@@ -17,55 +17,21 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibilityContext,
     WakeAlways,
 )
-from perdura.abi.plugin.events import (
-    EventSourceValue,
-    SubscriptionId,
-)
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.message_visibility_state import context_visibility_state
 
 
-def _wake_fire(
-    message: Message, *, location: str
-) -> tuple[SubscriptionId, EventSourceValue, bool] | None:
-    """The subscription and firing an event.fired without an action carries.
-
-    Returns None for a firing that runs an action.
-    """
-
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=EventFired,
-        location=location,
+def _runs_no_action(message: Message, context: MessageVisibilityContext) -> bool:
+    del context
+    fired = require_closed_frozen_model_instance(
+        message.data, model_type=EventFired, location="context.event_fired.admit"
     )
-    if payload.action is not None:
-        return None
-    return (
-        payload.subscription_id,
-        payload.source,
-        payload.last_firing,
-    )
-
-
-def _addresses_owner_task(
-    message: Message,
-    context: MessageVisibilityContext,
-) -> bool:
-    fired = _wake_fire(message, location="job.event_fired.admit")
-    if fired is None:
-        return False
-    subscription_id = fired[0]
-    state = context_visibility_state(context, location="job.event_fired.admit")
-    owner_context_id = state.events.require(
-        subscription_id
-    ).subscription.owner_context_id
-    return owner_context_id == context.context_id
+    return fired.action is None
 
 
 EVENT_FIRED_VISIBILITY = MessageVisibility(
     inbox=True,
     admit=MessageVisibilityCondition(
-        predicate=_addresses_owner_task,
+        predicate=_runs_no_action,
         rule=(
             "Admits the Context that owns the fired subscription, only when "
             "the subscription has no action. A firing with an action runs it "

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TypeGuard
 
-from perdura.abi.tool.handle import BaseHandle, handle_states
+from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleSpec
 from perdura.kernel.execution.handle_registry import handle_spec_for_type_name
 
@@ -48,17 +48,8 @@ def handle_lifecycle_kind(value: object) -> HandleLifecycleKind:
     return handle_spec_for_type_name(handle_type).lifecycle_kind
 
 
-def handle_state_summary(value: object) -> str:
-    """Render every state a handle object declares, or nothing for a non-handle."""
-
-    if not isinstance(value, BaseHandle):
-        return ""
-    return handle_states(value).describe()
-
-
 __all__ = [
     "handle_lifecycle_kind",
-    "handle_state_summary",
     "handle_type_name",
     "is_handle_value",
 ]

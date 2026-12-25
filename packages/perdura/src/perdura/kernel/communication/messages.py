@@ -6,7 +6,6 @@ from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
 from perdura.abi.execution.sandbox_policy import RequestFlags
-from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.channel import CommunicationSource
 from perdura.abi.plugin.email import EmailDeliveryRoute
@@ -26,9 +25,8 @@ from perdura.primitive.identities import (
     ChannelId,
     EndpointId,
     MessageId,
-    SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ENDPOINT_REGISTERED: MessageName = parse_message_name(
     "communication.endpoint_registered"
@@ -218,22 +216,6 @@ def delivery_provider_name(target: ProviderTarget) -> str:
     return target.kind.value
 
 
-_JSON_OBJECT = TypeAdapter(JsonObject)
-
-
-MESSAGE_POSTED_SCHEMA_VERSION = SchemaVersion(1)
-MESSAGE_POSTED_DECODABLE_VERSIONS = frozenset({MESSAGE_POSTED_SCHEMA_VERSION})
-
-
-def decode_message_posted(
-    payload: JsonValue, *, schema_version: SchemaVersion
-) -> MessagePosted:
-    """Decode current posted-message evidence without historical conversion."""
-    if schema_version != MESSAGE_POSTED_SCHEMA_VERSION:
-        raise ValueError(f"Posted message revision is unsupported: {schema_version}")
-    return MessagePosted.model_validate(payload)
-
-
 __all__ = [
     "CHANNEL_CLOSED",
     "CHANNEL_CREATED",
@@ -242,8 +224,6 @@ __all__ = [
     "ENDPOINT_REMOVED",
     "MEMBER_ADDED",
     "MEMBER_REMOVED",
-    "MESSAGE_POSTED_DECODABLE_VERSIONS",
-    "MESSAGE_POSTED_SCHEMA_VERSION",
     "READ_CURSOR_ADVANCED",
     "ChannelClosed",
     "ChannelCreated",
@@ -259,6 +239,5 @@ __all__ = [
     "MessagePosted",
     "ProviderTarget",
     "ReadCursorAdvanced",
-    "decode_message_posted",
     "delivery_provider_name",
 ]

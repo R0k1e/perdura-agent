@@ -12,9 +12,6 @@ from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
 )
-from perdura.abi.notice.message_transform import (
-    resolve_message_source_authority,
-)
 from perdura.abi.plugin.channel import CommunicationSource
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -444,5 +441,4 @@ __all__ = [
     "PostedCommunicationMessage",
     "TextMessageContent",
     "resolve_endpoint_authority",
-    "resolve_message_source_authority",
 ]

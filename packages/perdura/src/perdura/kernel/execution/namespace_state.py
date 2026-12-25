@@ -8,18 +8,12 @@ from perdura.abi.execution.file_write_capture import (
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.runtime_context import (
-    StepContextBinding,
-    StepDashboardBinding,
     StepParentBinding,
-    StepRuntimeContext,
-    StepRuntimeWorkItemBinding,
     StepSettingsBinding,
 )
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    MessageId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -79,20 +73,6 @@ class StepParentChannelHandle(Protocol):
     def owner_context_id(self) -> ContextId: ...
 
 
-class StepRuntimeMailboxHandleBinding(BaseModel):
-    """Private non-durable capability inputs keyed by canonical MessageId."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    step: StepSeq
-    message_id: MessageId
-    # A person sent the message, so its reply Handle also asks typed cards.
-    person_present: bool
-    channel_id: ChannelId
-    owner_context_id: ContextId
-    reply_to_message_id: MessageId
-
-
 class CodeRuntimePreparation(BaseModel):
     """One-shot inputs installed into an isolated Code Resource namespace."""
 
@@ -133,12 +113,7 @@ __all__ = [
     "CodeRuntimePreparation",
     "RuntimeMailboxReplyHandle",
     "RuntimeUserMailboxReplyHandle",
-    "StepContextBinding",
-    "StepDashboardBinding",
     "StepDashboardHandle",
     "StepParentBinding",
     "StepParentChannelHandle",
-    "StepRuntimeContext",
-    "StepRuntimeMailboxHandleBinding",
-    "StepRuntimeWorkItemBinding",
 ]

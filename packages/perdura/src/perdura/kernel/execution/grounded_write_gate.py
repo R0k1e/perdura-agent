@@ -11,22 +11,14 @@ from perdura.abi.execution.file_write_capture import (
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
-    OperationState,
 )
-from perdura.kernel.config import SecurityConfig
 from perdura.kernel.vfs.policy.access_policy import (
     FileOperationDirection,
     file_operation_direction,
     recorded_file_path,
 )
-from perdura.primitive.identities import ContextId
 
 _MEMORY_WRITE_ENTRY = "memory.write_entry"
-
-# The mutation check and its projection share the configured capture bound.
-_DEFAULT_GROUNDING_CAPTURE_THRESHOLD_BYTES = (
-    SecurityConfig().write_capture_threshold_bytes
-)
 
 
 class GroundedWriteVersion(GroundedWriteGrant):
@@ -271,32 +263,9 @@ def grants_for_known_versions(
     )
 
 
-def grounded_write_grants(
-    *,
-    context_id: ContextId,
-    operations: OperationState,
-    threshold_bytes: int = _DEFAULT_GROUNDING_CAPTURE_THRESHOLD_BYTES,
-) -> tuple[GroundedWriteGrant, ...]:
-    """Project every known byte version for the next Context Step."""
-
-    versions = merge_grounded_write_versions(
-        (),
-        (
-            grant
-            for operation in operations.of_context(context_id)
-            if operation.context_id == context_id
-            for grant in operation_grounded_write_versions(
-                operation, threshold_bytes=threshold_bytes
-            )
-        ),
-    )
-    return grants_for_known_versions(versions, threshold_bytes=threshold_bytes)
-
-
 __all__ = [
     "GroundedWriteVersion",
     "grants_for_known_versions",
-    "grounded_write_grants",
     "merge_grounded_write_versions",
     "operation_grounded_write_versions",
 ]

@@ -23,20 +23,11 @@ from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
 )
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
     WakeWhen,
-)
-from perdura.kernel.context.message_migrations import (
-    CONTEXT_MESSAGE_MIGRATIONS,
-    context_message_version,
 )
 from perdura.kernel.execution.step_report_body import (
     STEP_REPORT,
@@ -104,21 +95,9 @@ STEP_REPORT_VISIBILITY = MessageVisibility(
 )
 
 
-def step_report_message_definition(reducer: MessageReducer) -> MessageDefinition:
-    return MessageDefinition(
-        name=STEP_REPORT,
-        scope=MessageScope.CONTEXT,
-        payload=StepReport,
-        schema_version=context_message_version(STEP_REPORT),
-        migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(STEP_REPORT),
-        reducer=reducer,
-    )
-
-
 __all__ = [
     "STEP_REPORT",
     "STEP_REPORT_VISIBILITY",
     "StepReport",
     "StepReportOutcome",
-    "step_report_message_definition",
 ]

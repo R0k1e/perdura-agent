@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from functools import cached_property
 from typing import Literal, Self
 
 from perdura.abi.plugin.events import FireOrdinal, SubscriptionId
@@ -15,7 +14,6 @@ from perdura.primitive.identities import (
 from pydantic import (
     BaseModel,
     ConfigDict,
-    field_validator,
     model_validator,
 )
 
@@ -48,34 +46,6 @@ class EventTimerTarget(BaseModel):
 
 
 ScheduleTarget = EventTimerTarget
-
-
-class RegisterSchedule(BaseModel):
-    """Validated input for creating one pending durable schedule."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schedule_id: ScheduleId
-    purpose: SchedulePurpose
-    due_at: OccurredAt
-    target: ScheduleTarget
-
-    @model_validator(mode="after")
-    def _validate_purpose_target(self) -> Self:
-        if self.target.purpose is not self.purpose:
-            raise ValueError(
-                "RegisterSchedule purpose and target purpose must match; "
-                f"purpose={self.purpose.value!r} "
-                f"target_purpose={self.target.purpose.value!r}"
-            )
-        return self
-
-
-class FireSchedule(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schedule_id: ScheduleId
-    fired_at: OccurredAt
 
 
 class CancelSchedule(BaseModel):
@@ -150,82 +120,10 @@ class ScheduleRecord(BaseModel):
         return self
 
 
-class ScheduleState(BaseModel):
-    """Canonical immutable schedule slice reduced from the Job MessageLog."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schedules: tuple[ScheduleRecord, ...] = ()
-
-    @field_validator("schedules")
-    @classmethod
-    def _validate_canonical_schedules(
-        cls,
-        value: tuple[ScheduleRecord, ...],
-    ) -> tuple[ScheduleRecord, ...]:
-        ids = tuple(record.schedule_id for record in value)
-        if len(ids) != len(frozenset(ids)):
-            raise ValueError("ScheduleState requires unique schedule ids")
-        return tuple(sorted(value, key=lambda record: str(record.schedule_id)))
-
-    # An index of `schedules`, built at most once per tuple. It keeps the tuple
-    # it indexed so a copy whose `schedules` was replaced builds its own
-    # rather than reading this one, which `model_copy` would carry over.
-    @cached_property
-    def _index(
-        self,
-    ) -> tuple[
-        tuple[ScheduleRecord, ...],
-        dict[ScheduleId, ScheduleRecord],
-        tuple[ScheduleRecord, ...],
-    ]:
-        return (
-            self.schedules,
-            {record.schedule_id: record for record in self.schedules},
-            tuple(
-                record
-                for record in self.schedules
-                if record.phase is SchedulePhase.PENDING
-            ),
-        )
-
-    def _current_index(
-        self,
-    ) -> tuple[
-        tuple[ScheduleRecord, ...],
-        dict[ScheduleId, ScheduleRecord],
-        tuple[ScheduleRecord, ...],
-    ]:
-        index = self._index
-        if index[0] is not self.schedules:
-            del self.__dict__["_index"]
-            index = self._index
-        return index
-
-    def get(self, schedule_id: ScheduleId) -> ScheduleRecord | None:
-        return self._current_index()[1].get(schedule_id)
-
-    def pending(self) -> tuple[ScheduleRecord, ...]:
-        """Every schedule still waiting to fire, in canonical order."""
-
-        return self._current_index()[2]
-
-    def require(self, schedule_id: ScheduleId) -> ScheduleRecord:
-        record = self.get(schedule_id)
-        if record is None:
-            raise KeyError(
-                "ScheduleState.require: schedule does not exist; "
-                f"schedule_id={schedule_id!r}"
-            )
-        return record
-
-
 __all__ = [
     "CancelSchedule",
     "EventTimerTarget",
     "FireOrdinal",
-    "FireSchedule",
-    "RegisterSchedule",
     "ScheduleCancelReason",
     "ScheduleCancelled",
     "ScheduleFired",
@@ -234,7 +132,6 @@ __all__ = [
     "SchedulePurpose",
     "ScheduleRecord",
     "ScheduleRegistered",
-    "ScheduleState",
     "ScheduleTarget",
     "SubscriptionId",
 ]

@@ -19,7 +19,6 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
     WorkRef,
     WorkReturn,
-    WorkState,
     WorkWait,
 )
 from perdura.primitive.identities import (
@@ -239,13 +238,10 @@ __all__ = [
     "WorkCancelled",
     "WorkCompleted",
     "WorkCreated",
-    "WorkItemDefinition",
     "WorkItemOrigin",
     "WorkItemRecord",
     "WorkPhase",
     "WorkRef",
     "WorkStarted",
-    "WorkState",
     "WorkUpdated",
-    "WorkWait",
 ]

@@ -211,8 +211,8 @@ answer in English.
 Interaction-arrival popup and sound preferences are the two global-only
 runtime-mutable Instance settings. The popup preference's built-in value is
 `true` and the sound preference's is `false`. Both are persisted through the
-canonical Instance settings Message and `instance.settings` current-state
-partition, and the Dashboard scoped Settings document reads the same state.
+canonical Instance settings Message and `settings`
+row, and the Dashboard scoped Settings document reads the same state.
 The popup control and its allowed on/off note use one value: the scope's local
 value when one is set, otherwise the effective value, including an inherited
 built-in default and an unsaved edit. Browser and Tauri notification permission
@@ -466,8 +466,8 @@ resource scope opens. Domain layers never receive the dependency container.
 
 Persistence readiness holds the Instance lock, creates the Instance root and its
 fixed directories (`_instance`, `_instance/db`, `contexts`), inspects canonical Instance and
-Context stores (the root, the format identity and the metadata of each Context,
-never its other partitions), plans registered upgrades for the complete set, and
+Context stores (the format identity and the `context` row of each Context,
+never its other rows), plans registered upgrades for the complete set, and
 validates the resulting current stores before opening services. Unknown
 revisions are refused before any upgrade. Damage is not a format: a Context
 store that SQLite cannot read, or whose root or metadata does not decode, is

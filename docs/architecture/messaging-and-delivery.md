@@ -100,8 +100,7 @@ read from `operator_channel_id` with membership verification, independently of
 those additional memberships. A Channel without a Dashboard reader cannot be
 acknowledged, because the reader is not in it.
 
-Read acknowledgements are monotonic at the command-decision and reducer
-boundaries. If a valid request names a message older than the committed cursor,
+Read acknowledgements are monotonic at the Command. If a valid request names a message older than the committed cursor,
 the existing read-cursor Message advances to the already committed target and
 the public `ChannelSeen` result returns that committed MessageId. The request is
 therefore idempotent under out-of-order completion without introducing a second
@@ -145,10 +144,10 @@ WorkItem results; Inference and CodeRun attribution belongs to Dashboard reads.
 
 Inbound adapters validate provider payloads, register immutable media
 Resources, and submit typed communication Commands. Endpoint-to-channel
-membership is reducer state; adapters do not maintain persistent JSON binding
+membership is a row; adapters do not maintain persistent JSON binding
 registries. IM gateway session metadata is committed separately as an instance
-fact before attach; the communication reducer receives the resolved label in
-the attach command and uses it for both the IM endpoint descriptor and the
+fact before attach; the attach Command receives the resolved label
+and uses it for both the IM endpoint descriptor and the
 initial Channel name. Later channel renames remain Communication facts and are
 not overwritten by gateway discovery.
 

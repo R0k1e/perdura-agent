@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
@@ -17,7 +12,6 @@ from perdura.kernel.execution.opening_statement import (
 )
 from perdura.primitive.identities import (
     RunId,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,21 +40,8 @@ RUN_OPENING_BRIEF_VISIBILITY = MessageVisibility(
 )
 
 
-def run_opening_brief_message_definition(
-    reducer: MessageReducer,
-) -> MessageDefinition:
-    return MessageDefinition(
-        name=RUN_OPENING_BRIEF,
-        scope=MessageScope.CONTEXT,
-        payload=RunOpeningBrief,
-        schema_version=SchemaVersion(1),
-        reducer=reducer,
-    )
-
-
 __all__ = [
     "RUN_OPENING_BRIEF",
     "RUN_OPENING_BRIEF_VISIBILITY",
     "RunOpeningBrief",
-    "run_opening_brief_message_definition",
 ]

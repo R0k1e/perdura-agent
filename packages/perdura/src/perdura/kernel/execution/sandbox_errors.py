@@ -10,7 +10,6 @@ from __future__ import annotations
 from signal import Signals
 
 from perdura.abi.execution.agent_signal import AgentSignal
-from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
@@ -168,21 +167,6 @@ def error_category(error: BaseException) -> ErrorCategory:
     return ErrorCategory.EXECUTION_FAILED
 
 
-def runtime_failure_limit(error: BaseException) -> RunLimit | None:
-    """The declared limit a Task-ending exception reached, if it is one.
-
-    A compute ceiling and a Step compute deadline are limits the Host declared
-    and the Step reached; every other exception that ends a Task from the
-    runtime's side is a fault.
-    """
-
-    if isinstance(error, SandboxComputeCeilingExceeded):
-        return RunLimit.COMPUTE_CEILING
-    if isinstance(error, SandboxExecDeadlineExceeded):
-        return RunLimit.STEP_COMPUTE_DEADLINE
-    return None
-
-
 __all__ = [
     "SANDBOX_DEATH_STEP_ERROR_LOCATION",
     "SandboxComputeCeilingExceeded",
@@ -192,6 +176,5 @@ __all__ = [
     "TaskEnvironmentUnavailable",
     "WorkspaceFolderMissing",
     "error_category",
-    "runtime_failure_limit",
     "sandbox_process_ending",
 ]

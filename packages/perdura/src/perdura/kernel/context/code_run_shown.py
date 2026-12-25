@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import Message, revalidate_closed_frozen_model
 from perdura.abi.notice.message_transform import MediaRefBlock
@@ -36,7 +35,6 @@ from perdura.kernel.context.rows import (
     INPUT,
     TURN,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
 
@@ -79,28 +77,6 @@ def shown_item(message: Message) -> CodeRunShown | None:
             next_offset=value.next_offset,
         )
     return None
-
-
-def record_code_run_shown(state: ContextState, message: Message) -> ContextState:
-    """Keep a show fact on the record of the running CodeRun that committed it."""
-
-    item = shown_item(message)
-    if item is None:
-        return state
-    operation = state.operations.get(item.operation_id)
-    if operation is None or not isinstance(operation.origin, CodeRunOperationOrigin):
-        return state
-    claim = state.code_runs.running_claim(operation.origin.claim_message_id)
-    record = None if claim is None else state.code_runs.record(claim.code_run_id)
-    if record is None:
-        return state
-    return state.model_copy(
-        update={
-            "code_runs": state.code_runs.with_record(
-                record.model_copy(update={"shown": (*record.shown, item)})
-            )
-        }
-    )
 
 
 def code_run_shown(
@@ -222,7 +198,6 @@ __all__ = [
     "SHOWN_MEDIA_LIMIT",
     "ShownDelivery",
     "code_run_shown",
-    "record_code_run_shown",
     "shown_delivery",
     "shown_item",
     "undelivered_shown",
