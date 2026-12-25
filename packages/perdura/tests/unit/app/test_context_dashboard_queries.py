@@ -2,9 +2,11 @@
 
 import gc
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import SOURCE
@@ -1850,4 +1852,275 @@ async def test_closed_child_home_cache_evicts_least_recently_used_at_its_bound(
         assert children[2].store.context_id not in port.asked
     finally:
         for store in (personal, workspace, *children):
+            await store.close()
+
+
+async def test_concurrent_drain_does_not_let_an_in_flight_read_cache_a_reopened_child(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        workspace.time = 100.0
+        ws_inf = await workspace.answers(await workspace.hears("Workspace work"))
+        await workspace.thinks_and_runs(
+            "ws-run", ws_inf, UsageMetrics(input_tokens=100, output_tokens=20)
+        )
+        await workspace.concludes(ws_inf, turn=1)
+
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.concurrent_reopen")
+        read_started = anyio.Event()
+        release_read = anyio.Event()
+        hold_once = True
+
+        class BarrierFamilyReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def read[AnswerT](
+                self,
+                call_ctx: object,
+                context_id: ContextId,
+                question: Callable[[object], AnswerT],
+            ) -> AnswerT:
+                nonlocal hold_once
+                answer = await super().read(call_ctx, context_id, question)
+                if context_id == child.store.context_id and hold_once:
+                    hold_once = False
+                    read_started.set()
+                    await release_read.wait()
+                return answer
+
+        port = BarrierFamilyReads(personal.store, workspace.store, child.store)
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(10_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(10_000.0)
+            ),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        async def request_a() -> None:
+            await queries.workspaces(call(), include_home=True)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(request_a)
+            await read_started.wait()
+            personal_rec = await personal.store.read(context_record)
+            ws_rec = await workspace.store.read(context_record)
+            await child.reopens(personal_rec, ws_rec)
+            child.time = 6_000.0
+            reopened_inf = await child.answers(await child.hears("After reopen"))
+            await child.thinks_and_runs(
+                "child-run-2",
+                reopened_inf,
+                UsageMetrics(input_tokens=40, output_tokens=10),
+            )
+            await child.concludes(reopened_inf, turn=1)
+            pos = await child.store.read(lambda rows: rows.position)
+            hub.publish_for_context(child.store.context_id, pos).unwrap()
+            # Request B drains the shared subscription before Request A resumes.
+            await queries.workspaces(call(), include_home=False)
+            release_read.set()
+
+        port.asked.clear()
+        after = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert child.store.context_id in port.asked
+        assert after.totals.input_tokens == 209
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_unscoped_change_clears_cached_closed_children_and_discards_in_flight_reads(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.unscoped_invalidation")
+        read_started = anyio.Event()
+        release_read = anyio.Event()
+        hold_next = False
+
+        class UnscopedReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def read[AnswerT](
+                self,
+                call_ctx: object,
+                context_id: ContextId,
+                question: Callable[[object], AnswerT],
+            ) -> AnswerT:
+                nonlocal hold_next
+                answer = await super().read(call_ctx, context_id, question)
+                if context_id == child.store.context_id and hold_next:
+                    hold_next = False
+                    read_started.set()
+                    await release_read.wait()
+                return answer
+
+        port = UnscopedReads(personal.store, workspace.store, child.store)
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(10_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(10_000.0)
+            ),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        # Warm the cache and confirm a repeated read hits it.
+        await queries.workspaces(call(), include_home=True)
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id not in port.asked
+
+        # An unscoped change clears the whole cache.
+        hub.publish(LogPosition(99)).unwrap()
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id in port.asked
+
+        # An unscoped change while Request A is in flight, drained by Request B,
+        # must prevent Request A from caching its in-flight read.
+        hub.publish(LogPosition(100)).unwrap()
+        hold_next = True
+        port.asked.clear()
+
+        async def request_a() -> None:
+            await queries.workspaces(call(), include_home=True)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(request_a)
+            await read_started.wait()
+            hub.publish(LogPosition(101)).unwrap()
+            await queries.workspaces(call(), include_home=False)
+            release_read.set()
+
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id in port.asked
+    finally:
+        for store in (personal, workspace, child):
             await store.close()

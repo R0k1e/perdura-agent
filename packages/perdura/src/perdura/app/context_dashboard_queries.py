@@ -6,7 +6,7 @@ such as who opened a Context or where a fact stands in its log, is read beside i
 
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -27,6 +27,10 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.closed_child_figures import (
+    ClosedChildFigures,
+    ClosedChildFiguresCache,
+)
 from perdura.app.code_run_facts import require_code_run
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import (
@@ -122,7 +126,6 @@ from perdura.contracts.dashboard.work_items import (
     DashboardPersonalDelegationView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
-from perdura.kernel.actor.log_advance import ContextChangeSubscription
 from perdura.kernel.communication.deliveries import delivered_messages
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
@@ -244,19 +247,6 @@ class _Row[AnswerT]:
     more: AnswerT | None = None
 
 
-# Maximum closed child Contexts kept in the in-memory Home/period figures cache.
-# Entries are O(models) regardless of turn count and evicted least-recently-used.
-CLOSED_CHILD_HOME_CACHE_LIMIT = 16_384
-
-
-@dataclass(frozen=True, slots=True)
-class _ClosedChildHome:
-    """Immutable Home and period bounds of one closed child Context."""
-
-    updated_at: OccurredAt | None
-    totals: ClosedReceiptTotals
-
-
 @dataclass(frozen=True, slots=True)
 class _OpenHomeSource:
     """One open Context contributing live work and totals to a Home row."""
@@ -278,13 +268,10 @@ class _ReceiptPage:
     positions: Mapping[MessageId, int]
 
 
-def _period_read(
+def _period_child_read(
     rows: ContextRows,
 ) -> tuple[ReceiptPeriodFacts, HomeChildFacts | None]:
-    if (
-        rows.context.layer is AgentRole.CHILD
-        and rows.context.lifecycle is ContextLifecycle.CLOSED
-    ):
+    if rows.context.lifecycle is ContextLifecycle.CLOSED:
         child = home_child_facts(rows)
         return child.home.period, child
     return ReceiptPeriodFacts.of(rows), None
@@ -359,7 +346,7 @@ class ContextDashboardQueries:
         clock: Callable[[], OccurredAt],
         result_queries: ContextResultQueries,
         activity_queries: ContextActivityQueries,
-        subscribe_changes: Callable[[], ContextChangeSubscription],
+        closed_children: ClosedChildFiguresCache,
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
             Awaitable[tuple[PersonalRequestDelegation, ...]],
@@ -374,10 +361,7 @@ class ContextDashboardQueries:
         inference_diagnostic: Callable[
             [ContextId, OperationId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _inference: None,
-        closed_child_cache_limit: int = CLOSED_CHILD_HOME_CACHE_LIMIT,
     ) -> None:
-        if closed_child_cache_limit < 1:
-            raise ValueError("closed_child_cache_limit must be positive")
         self._port = port
         self._clock = clock
         self._results = result_queries
@@ -388,49 +372,11 @@ class ContextDashboardQueries:
         self._read_model_prices = read_model_prices
         self._redact_failure = redact_failure
         self._inference_diagnostic = inference_diagnostic
-        self._changes = subscribe_changes()
-        self._closed_child_cache_limit = closed_child_cache_limit
-        self._closed_children: OrderedDict[ContextId, _ClosedChildHome] = OrderedDict()
+        self._closed_children = closed_children
 
-    def _drain_changes(self) -> frozenset[ContextId]:
-        changes = self._changes.take_nowait()
-        for context_id in changes.contexts:
-            self._closed_children.pop(context_id, None)
-        return changes.contexts
-
-    def _prune_closed_children(self, live_ids: frozenset[ContextId]) -> None:
-        self._drain_changes()
-        if not self._closed_children:
-            return
-        for context_id in tuple(self._closed_children):
-            if context_id not in live_ids:
-                del self._closed_children[context_id]
-
-    def _cached_closed_child(self, context_id: ContextId) -> _ClosedChildHome | None:
-        cached = self._closed_children.get(context_id)
-        if cached is not None:
-            self._closed_children.move_to_end(context_id)
-        return cached
-
-    def _remember_closed_child(
-        self,
-        context_id: ContextId,
-        entry: _ClosedChildHome,
-        changed_during: set[ContextId],
-    ) -> None:
-        changed_during.update(self._drain_changes())
-        if context_id in changed_during:
-            # The child committed while its closed rows were read; never cache it.
-            self._closed_children.pop(context_id, None)
-            return
-        self._closed_children[context_id] = entry
-        self._closed_children.move_to_end(context_id)
-        while len(self._closed_children) > self._closed_child_cache_limit:
-            self._closed_children.popitem(last=False)
-
-    async def _closed_child_entry(
+    async def _closed_child_figures(
         self, call: BoundaryCallContext, child: HomeChildFacts
-    ) -> _ClosedChildHome:
+    ) -> ClosedChildFigures:
         updated_at = max(
             (
                 at
@@ -441,10 +387,58 @@ class ContextDashboardQueries:
         )
         if updated_at is None:
             updated_at = await self._created_at(call, child.record)
-        return _ClosedChildHome(
+        return ClosedChildFigures(
             updated_at=updated_at,
             totals=ClosedReceiptTotals.of(child.home.period),
         )
+
+    async def _read_home_child(
+        self, call: BoundaryCallContext, child_id: ContextId, now: OccurredAt
+    ) -> tuple[
+        ClosedChildFigures
+        | _OpenHomeSource
+        | tuple[OccurredAt | None, ReceiptPeriodFacts]
+        | None,
+        ClosedChildFigures | None,
+    ]:
+        child = await self._ask(call, child_id, home_child_facts)
+        if child.record.lifecycle is ContextLifecycle.CLOSED:
+            figures = await self._closed_child_figures(call, child)
+            answer: (
+                ClosedChildFigures | tuple[OccurredAt | None, ReceiptPeriodFacts]
+            ) = (
+                figures
+                if figures.totals.lies_within(0.0, float(now))
+                else (figures.updated_at, child.home.period)
+            )
+            return answer, figures
+        if child.work is None:
+            return None, None
+        cards = await self._port.pending_requests(call, child_id)
+        created_at = await self._created_at(call, child.record)
+        return (
+            _OpenHomeSource(
+                context_id=child_id,
+                created_at=created_at,
+                latest_activity_at=child.latest_activity_at,
+                paused=child.record.paused,
+                work=child.work,
+                home=child.home,
+                pending_requests=request_views(child_id, cards),
+            ),
+            None,
+        )
+
+    async def _read_period_child(
+        self, call: BoundaryCallContext, child_id: ContextId
+    ) -> tuple[ReceiptPeriodFacts, ClosedChildFigures | None]:
+        period, closed_child = await self._ask(call, child_id, _period_child_read)
+        figures = (
+            None
+            if closed_child is None
+            else await self._closed_child_figures(call, closed_child)
+        )
+        return period, figures
 
     async def _read_row[AnswerT](
         self,
@@ -631,7 +625,7 @@ class ContextDashboardQueries:
             for entry in directory.entries
             if entry.phase is not ContextProvisioningPhase.DELETING
         )
-        self._prune_closed_children(
+        self._closed_children.prune(
             frozenset(entry.intent.context_id for entry in live)
         )
         children: dict[ContextId, list[ContextId]] = {}
@@ -724,52 +718,33 @@ class ContextDashboardQueries:
             workspace.item.latest_activity_at,
             home.updated_at,
         ]
-        self._drain_changes()
         for child_id in descendants:
             if self._observers_stopped(child_id) is not None:
                 continue
-            cached = self._cached_closed_child(child_id)
-            if cached is not None and cached.totals.lies_within(0.0, float(now)):
-                closed_totals.append(cached.totals)
-                updated.append(cached.updated_at)
-                continue
-            await checkpoint()
-            changed_during = set(self._drain_changes())
             try:
-                child = await self._ask(call, child_id, home_child_facts)
-            except ContextRuntimeUnavailableError:
-                self._drain_changes()
-                continue
-            if child.record.lifecycle is ContextLifecycle.CLOSED:
-                entry = await self._closed_child_entry(call, child)
-                self._remember_closed_child(child_id, entry, changed_during)
-                updated.append(entry.updated_at)
-                if entry.totals.lies_within(0.0, float(now)):
-                    closed_totals.append(entry.totals)
-                else:
-                    periods.append(child.home.period)
-                continue
-            if child.work is None:
-                self._drain_changes()
-                continue
-            cards = await self._port.pending_requests(call, child_id)
-            created_at = await self._created_at(call, child.record)
-            self._drain_changes()
-            open_sources.append(
-                _OpenHomeSource(
-                    context_id=child_id,
-                    created_at=created_at,
-                    latest_activity_at=child.latest_activity_at,
-                    paused=child.record.paused,
-                    work=child.work,
-                    home=child.home,
-                    pending_requests=request_views(child_id, cards),
+                outcome = await self._closed_children.get_or_read(
+                    child_id,
+                    accept=lambda cached: cached.totals.lies_within(0.0, float(now)),
+                    read=partial(self._read_home_child, call, child_id, now),
                 )
-            )
-            updated.extend(
-                (created_at, child.latest_activity_at, child.home.updated_at)
-            )
-            periods.append(child.home.period)
+            except ContextRuntimeUnavailableError:
+                continue
+            if isinstance(outcome, ClosedChildFigures):
+                updated.append(outcome.updated_at)
+                closed_totals.append(outcome.totals)
+            elif isinstance(outcome, _OpenHomeSource):
+                open_sources.append(outcome)
+                updated.extend(
+                    (
+                        outcome.created_at,
+                        outcome.latest_activity_at,
+                        outcome.home.updated_at,
+                    )
+                )
+                periods.append(outcome.home.period)
+            elif outcome is not None:
+                updated.append(outcome[0])
+                periods.append(outcome[1])
         active = False
         selected: tuple[ContextId, WorkItemRecord] | None = None
         triggers: list[DashboardContextContinuationView] = []
@@ -954,7 +929,7 @@ class ContextDashboardQueries:
             for entry in directory.entries
             if entry.phase is not ContextProvisioningPhase.DELETING
         )
-        self._prune_closed_children(
+        self._closed_children.prune(
             frozenset(entry.intent.context_id for entry in live)
         )
         now = self._clock()
@@ -967,27 +942,32 @@ class ContextDashboardQueries:
             if self._observers_stopped(owner) is not None:
                 incomplete = True
             if entry.intent.layer is AgentRole.CHILD:
-                cached = self._cached_closed_child(owner)
-                if cached is not None:
-                    if not cached.totals.overlaps(since, until):
-                        continue
-                    if not day_starts and cached.totals.lies_within(since, end_active):
-                        closed_totals.append(cached.totals)
-                        continue
-            await checkpoint()
-            changed_during = set(self._drain_changes())
-            try:
-                period, closed_child = await self._ask(call, owner, _period_read)
-            except ContextRuntimeUnavailableError:
-                self._drain_changes()
-                incomplete = True
+                try:
+                    outcome = await self._closed_children.get_or_read(
+                        owner,
+                        accept=lambda cached: (
+                            not cached.totals.overlaps(since, until)
+                            or (
+                                not day_starts
+                                and cached.totals.lies_within(since, end_active)
+                            )
+                        ),
+                        read=partial(self._read_period_child, call, owner),
+                    )
+                except ContextRuntimeUnavailableError:
+                    incomplete = True
+                    continue
+                if isinstance(outcome, ClosedChildFigures):
+                    if outcome.totals.overlaps(since, until):
+                        closed_totals.append(outcome.totals)
+                else:
+                    periods.append(outcome)
                 continue
-            periods.append(period)
-            if closed_child is not None:
-                cached_entry = await self._closed_child_entry(call, closed_child)
-                self._remember_closed_child(owner, cached_entry, changed_during)
-            else:
-                self._drain_changes()
+            await checkpoint()
+            try:
+                periods.append(await self._ask(call, owner, ReceiptPeriodFacts.of))
+            except ContextRuntimeUnavailableError:
+                incomplete = True
         prices = await to_thread.run_sync(self._read_model_prices)
         return await to_thread.run_sync(
             partial(

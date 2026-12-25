@@ -59,6 +59,9 @@ class ContextChanges:
     )
 
 
+_NO_CHANGES = ContextChanges(frozenset())
+
+
 class ContextChangeSubscription:
     """Coalesced change identities for one reader; no identity is ever dropped."""
 
@@ -83,7 +86,7 @@ class ContextChangeSubscription:
     def take_nowait(self) -> ContextChanges:
         """Return every change collected since the previous receive or take."""
         if self._closed:
-            return ContextChanges(frozenset())
+            return _NO_CHANGES
         try:
             self._receiver.receive_nowait()
         except (anyio.WouldBlock, anyio.EndOfStream, anyio.ClosedResourceError):
@@ -164,6 +167,8 @@ class LogAdvanceHub:
 
         def take() -> ContextChanges:
             with self._lock:
+                if not sink.contexts and not sink.unscoped:
+                    return _NO_CHANGES
                 taken = ContextChanges(
                     frozenset(sink.contexts),
                     sink.unscoped,

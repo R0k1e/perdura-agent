@@ -1208,6 +1208,7 @@ async def _open_context_services(
         context = compose_context_services(
             host, runtime, instance, owners, memory_runtimes
         )
+        resources.push_async_callback(context.closed_child_figures.aclose)
         host.diagnostics.listen(
             _ProviderRetryHint(owners.actors, from_thread.current_token(), get_ident())
         )

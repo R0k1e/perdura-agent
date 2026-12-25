@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
+from perdura.app.closed_child_figures import (
+    CLOSED_CHILD_FIGURES_LIMIT,
+    ClosedChildFiguresCache,
+)
 from perdura.app.context_activity_queries import (
     ContextActivityQueries,
     ContextActivityReadPort,
@@ -14,7 +18,7 @@ from perdura.app.context_dashboard_queries import (
     ContextDashboardReadPort,
 )
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.kernel.actor.log_advance import LogAdvanceHub
+from perdura.kernel.actor.log_advance import ContextChangeSubscription, LogAdvanceHub
 from perdura.primitive.identities import OccurredAt
 
 
@@ -38,9 +42,23 @@ def dashboard_queries(
         "activity_queries",
         ContextActivityQueries(cast("ContextActivityReadPort", _NoActivity())),
     )
+    subscribe_changes = cast(
+        "Callable[[], ContextChangeSubscription] | None",
+        options.pop("subscribe_changes", None),
+    )
+    limit = cast(
+        "int", options.pop("closed_child_cache_limit", CLOSED_CHILD_FIGURES_LIMIT)
+    )
     options.setdefault(
-        "subscribe_changes",
-        LogAdvanceHub(location="test.dashboard_queries").subscribe_changes,
+        "closed_children",
+        ClosedChildFiguresCache(
+            (
+                LogAdvanceHub(location="test.dashboard_queries").subscribe_changes
+                if subscribe_changes is None
+                else subscribe_changes
+            )(),
+            limit=limit,
+        ),
     )
     return ContextDashboardQueries(
         cast("ContextDashboardReadPort", port), clock=clock, **options

@@ -16,6 +16,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.ui import PluginUiUnavailable
 from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.channel_use_cases import ChannelUseCases
+from perdura.app.closed_child_figures import ClosedChildFiguresCache
 from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import ContextAccessDenied
@@ -124,6 +125,7 @@ class ContextServices:
     observer_quarantine: ObserverQuarantine
     open_requests: OpenModelRequests
     activity: ContextActivityQueries
+    closed_child_figures: ClosedChildFiguresCache
     inbound_workspaces: InboundWorkspaces
     refused_inputs: RefusedInputs
 
@@ -396,12 +398,13 @@ def compose_context_services(
             reads=context_reads,
         )
     )
+    closed_child_figures = ClosedChildFiguresCache(host.activity.subscribe_changes())
     context_service = ContextUseCases(
         ContextDashboardQueries(
             context_reads,
             clock=runtime.command_time,
             result_queries=context_results,
-            subscribe_changes=host.activity.subscribe_changes,
+            closed_children=closed_child_figures,
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             observers_stopped=observer_quarantine.reason,
@@ -509,6 +512,7 @@ def compose_context_services(
         execution_authorities=execution_authorities,
         observer_quarantine=observer_quarantine,
         activity=activity,
+        closed_child_figures=closed_child_figures,
         inbound_workspaces=inbound_workspaces,
     )
 
