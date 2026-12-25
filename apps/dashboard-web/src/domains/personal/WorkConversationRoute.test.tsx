@@ -1069,3 +1069,145 @@ it("updates live when a CodeRun starts and settles without posting a message, an
     expect(messageIds).toEqual(["m-1", "m-2"]);
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
 });
+
+it("continues automatically across empty has_more activity pages on open and when paging older history", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  const intersectionObservers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
+  class IntersectionObserverStub {
+    readonly targets = new Set<Element>();
+    constructor(callback: IntersectionObserverCallback) { intersectionObservers.push({ callback, targets: this.targets }); }
+    observe(target: Element) { this.targets.add(target); }
+    unobserve(target: Element) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+
+  const msg = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+  const makeRun = (id: string, orderKey: number, recordedAt: number, title: string) => ({
+    kind: "code_run" as const,
+    order_key: orderKey,
+    recorded_at: recordedAt,
+    group_duration_ms: null,
+    code_run: {
+      context_id: "owner",
+      code_run_id: id,
+      inference_id: "inf-sparse",
+      number: orderKey,
+      origin: "inference" as const,
+      wake_kind: "code" as const,
+      status: "succeeded" as const,
+      title,
+      head_call: `${id}()`,
+      submitted_at: recordedAt,
+      started_at: recordedAt,
+      settled_at: recordedAt + 0.1,
+      execution_ms: 100,
+      operations: [],
+      work_item_transitions: [],
+      namespace_change_counts: { variables: 1, functions: 0, handles: 0 },
+    },
+  });
+
+  const mOld = msg("m-old", "Earlier question", 10);
+  const mNew = msg("m-new", "Latest question", 30);
+  const activityCursors: (string | null)[] = [];
+
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [mNew], has_more: true, next_cursor: "m-new", stream_cursor: "10" });
+    }
+    if (url.pathname.endsWith("/activity")) {
+      const cursor = url.searchParams.get("cursor");
+      activityCursors.push(cursor);
+      if (cursor === null) {
+        return Response.json({ items: [], has_more: true, next_cursor: "scan:1", stream_cursor: "10" });
+      }
+      if (cursor === "scan:1") {
+        return Response.json({
+          items: [
+            { kind: "message", order_key: 30, recorded_at: 30, message: mNew },
+            makeRun("cr-new", 25, 25, "Recent channel run"),
+          ],
+          has_more: true,
+          next_cursor: "scan:2",
+          stream_cursor: "10",
+        });
+      }
+      if (cursor === "scan:2") {
+        return Response.json({ items: [], has_more: true, next_cursor: "scan:3", stream_cursor: "10" });
+      }
+      return Response.json({
+        items: [
+          makeRun("cr-old", 15, 15, "Older channel run"),
+          { kind: "message", order_key: 10, recorded_at: 10, message: mOld },
+        ],
+        has_more: false,
+        next_cursor: null,
+        stream_cursor: "10",
+      });
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 30, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Sparse scan", lifecycle: "open", revision: 1, cursor: "1", observed_at: 30, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Latest question"), untilObserved); });
+    // Open full detail: page 0 is empty with has_more=true, so the reader must advance to scan:1 by itself.
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Recent channel run"), untilObserved);
+    });
+    expect(activityCursors).toEqual([null, "scan:1"]);
+
+    // Trigger older history load: scan:2 is empty with has_more=true, so the reader must advance to scan:3 by itself.
+    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
+    await act(async () => {
+      for (const observer of intersectionObservers) {
+        if (observer.targets.has(sentinel)) {
+          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
+      }
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Earlier question"), untilObserved);
+    });
+    expect(activityCursors).toEqual([null, "scan:1", "scan:2", "scan:3"]);
+    // cr-old and cr-new are adjacent across the skipped empty page, forming one collapsed group.
+    await act(async () => { container.querySelector<HTMLButtonElement>(".step-group-head")?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Older channel run"), untilObserved);
+    });
+    const titles = Array.from(container.querySelectorAll<HTMLElement>(".fint")).map((el) => el.textContent);
+    expect(titles).toEqual(["Older channel run", "Recent channel run"]);
+    const messageIds = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id]")).map(
+      (el) => el.dataset.chatMessageId,
+    );
+    expect(messageIds).toEqual(["m-old", "m-new"]);
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});

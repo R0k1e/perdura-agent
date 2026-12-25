@@ -90,6 +90,27 @@ export function useChannelMessagesQuery(api: ApiClient | null, connectionId: str
   };
 }
 
+async function readActivitySlice(
+  read: (cursor: string | null) => Promise<DashboardChannelActivityPageOutput>,
+  startCursor: string | null,
+): Promise<DashboardChannelActivityPageOutput> {
+  let cursor = startCursor;
+  let page = await read(cursor);
+  // A bounded server scan may return an empty page with has_more=true when no
+  // channel CodeRuns fell inside that scan window; keep advancing until items
+  // arrive or history ends.
+  while (
+    page.items.length === 0 &&
+    page.has_more &&
+    page.next_cursor != null &&
+    page.next_cursor !== cursor
+  ) {
+    cursor = page.next_cursor;
+    page = await read(cursor);
+  }
+  return page;
+}
+
 export function useChannelActivityQuery(
   api: ApiClient | null,
   connectionId: string,
@@ -121,10 +142,11 @@ export function useChannelActivityQuery(
           { signal },
           requireApiClient(api, "channel activity").fetch,
         );
-      const newest = await read(null);
+      const newest = await readActivitySlice(read, null);
       const pages = [newest];
       const boundary = previous?.items[0] === undefined ? null : activityItemKey(previous.items[0]);
       let page = newest;
+      let lastCursor: string | null = null;
       // Catch up across pages when new messages or CodeRuns displace the previous head,
       // stopping as soon as the previous head boundary is reached.
       while (
@@ -132,9 +154,11 @@ export function useChannelActivityQuery(
         boundary !== null &&
         page.has_more &&
         page.next_cursor != null &&
+        page.next_cursor !== lastCursor &&
         !page.items.some((item) => activityItemKey(item) === boundary)
       ) {
-        page = await read(page.next_cursor);
+        lastCursor = page.next_cursor;
+        page = await read(lastCursor);
         pages.push(page);
       }
       const items = pages.flatMap((entry) => entry.items);
@@ -166,17 +190,20 @@ export function useChannelActivityQuery(
       if (channelId === null || head.data === undefined) {
         throw new Error("A channel activity head is required to read history");
       }
-      return pageParam === null
-        ? head.data
-        : dashboardChannelsActivity(
-            contextId,
-            channelId,
-            { cursor: pageParam, limit: 50 },
-            { signal },
-            requireApiClient(api, "channel activity").fetch,
-          );
+      if (pageParam === null) {
+        return head.data;
+      }
+      const read = (cursor: string | null) =>
+        dashboardChannelsActivity(
+          contextId,
+          channelId,
+          { cursor, limit: 50 },
+          { signal },
+          requireApiClient(api, "channel activity").fetch,
+        );
+      return readActivitySlice(read, pageParam);
     },
-    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    getNextPageParam: (lastPage) => (lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined),
     enabled: enabled && head.data !== undefined,
   });
   return {

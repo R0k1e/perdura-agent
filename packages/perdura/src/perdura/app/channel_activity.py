@@ -48,6 +48,8 @@ from perdura.primitive.identities import (
 )
 
 _ACTIVITY_CURSOR_PREFIX = "activity:v1:"
+_CODE_RUN_SCAN_BUDGET = 1_000
+_CODE_RUN_SCAN_BATCH_SIZE = 256
 _ACTIVE_STATUSES = frozenset(
     {DashboardCodeRunStatus.QUEUED, DashboardCodeRunStatus.RUNNING}
 )
@@ -65,6 +67,14 @@ class _CodeRunEntry:
     number: int
     recorded_at: float
     record: CodeRunRecord
+
+
+@dataclass(frozen=True, slots=True)
+class _CodeRunScan:
+    entries: tuple[_CodeRunEntry, ...]
+    scan_stopped_early: bool
+    frontier: tuple[float, int] | None
+    exhausted_resume_before: int | None
 
 
 type _MergedEntry = _MessageEntry | _CodeRunEntry
@@ -281,50 +291,128 @@ def _channel_code_runs(
     *,
     before: int | None,
     limit: int,
-) -> list[_CodeRunEntry]:
+    msg_floor: tuple[float, int] | None,
+    scan_budget: int = _CODE_RUN_SCAN_BUDGET,
+) -> _CodeRunScan:
+    """Scan channel CodeRuns bounded by both the message floor and a fixed scan budget.
+
+    `_CODE_RUN_SCAN_BUDGET` (1,000 rows) keeps one page request within a bounded
+    number of SQLite reads (~15-25 ms on a sparse Context) while still filling a
+    50-item page in a single request when background CodeRuns outnumber channel
+    CodeRuns by an order of magnitude.
+    """
+
     found: list[_CodeRunEntry] = []
     scan_before = before
+    scanned = 0
+    first_batch = True
+    floor_resume_before: int | None = None
+    last_scanned_number: int | None = None
+    min_scanned_key: tuple[float, int] | None = None
+    exhausted_table = False
     inference_cache: dict[InferenceAddress, frozenset[ChannelId]] = {}
     subscription_cache: dict[SubscriptionId, tuple[bool, ChannelId | None]] = {}
-    while len(found) <= limit:
+    while len(found) <= limit and scanned < scan_budget:
+        remaining = scan_budget - scanned
+        batch_limit = min(
+            limit + 1 if first_batch else _CODE_RUN_SCAN_BATCH_SIZE, remaining
+        )
+        first_batch = False
         batch = rows.page(
             CODE_RUN_RECORD,
-            RowPage(before=scan_before, limit=limit + 1, newest_first=True),
+            RowPage(before=scan_before, limit=batch_limit, newest_first=True),
         )
+        if not batch:
+            exhausted_table = True
+            break
         for number, record in batch:
+            entry_key = (float(record.submitted_at), number)
+            if msg_floor is not None and entry_key < msg_floor:
+                floor_resume_before = number + 1
+                break
+            scanned += 1
+            last_scanned_number = number
+            if min_scanned_key is None or entry_key < min_scanned_key:
+                min_scanned_key = entry_key
             if _code_run_belongs_to_channel(
                 rows, record, channel_id, inference_cache, subscription_cache
             ):
                 found.append(
                     _CodeRunEntry(
                         number=number,
-                        recorded_at=float(record.submitted_at),
+                        recorded_at=entry_key[0],
                         record=record,
                     )
                 )
-        if len(batch) <= limit:
+                if len(found) > limit:
+                    break
+        if floor_resume_before is not None or len(found) > limit:
+            break
+        if len(batch) < batch_limit:
+            exhausted_table = True
             break
         scan_before = batch[-1][0]
-    return found[: limit + 1]
+
+    if floor_resume_before is not None:
+        return _CodeRunScan(
+            entries=tuple(found),
+            scan_stopped_early=False,
+            frontier=None,
+            exhausted_resume_before=floor_resume_before,
+        )
+    if len(found) > limit:
+        return _CodeRunScan(
+            entries=tuple(found[: limit + 1]),
+            scan_stopped_early=False,
+            frontier=None,
+            exhausted_resume_before=last_scanned_number,
+        )
+    if exhausted_table or last_scanned_number is None:
+        return _CodeRunScan(
+            entries=tuple(found),
+            scan_stopped_early=False,
+            frontier=None,
+            exhausted_resume_before=last_scanned_number,
+        )
+    older_exists = bool(
+        rows.page(
+            CODE_RUN_RECORD,
+            RowPage(before=last_scanned_number, limit=1, newest_first=True),
+        )
+    )
+    return _CodeRunScan(
+        entries=tuple(found),
+        scan_stopped_early=older_exists,
+        frontier=min_scanned_key if older_exists else None,
+        exhausted_resume_before=last_scanned_number,
+    )
 
 
 def _merge_activity_streams(
     messages: list[_MessageEntry],
-    code_runs: list[_CodeRunEntry],
+    run_scan: _CodeRunScan,
     *,
     limit: int,
     msg_before: int | None,
     run_before: int | None,
 ) -> _MergedPage:
+    code_runs = run_scan.entries
+    frontier = run_scan.frontier
     entries: list[_MergedEntry] = []
     m_idx = 0
     r_idx = 0
     next_msg_before = msg_before
-    next_run_before = run_before
-    while len(entries) < limit and (m_idx < len(messages) or r_idx < len(code_runs)):
-        take_message = r_idx >= len(code_runs) or (
-            m_idx < len(messages)
-            and (messages[m_idx].recorded_at, messages[m_idx].number)
+    while len(entries) < limit:
+        message_eligible = m_idx < len(messages) and (
+            frontier is None
+            or (messages[m_idx].recorded_at, messages[m_idx].number) >= frontier
+        )
+        run_eligible = r_idx < len(code_runs)
+        if not message_eligible and not run_eligible:
+            break
+        take_message = message_eligible and (
+            not run_eligible
+            or (messages[m_idx].recorded_at, messages[m_idx].number)
             >= (code_runs[r_idx].recorded_at, code_runs[r_idx].number)
         )
         if take_message:
@@ -335,14 +423,28 @@ def _merge_activity_streams(
         else:
             entry = code_runs[r_idx]
             entries.append(entry)
-            next_run_before = entry.number
             r_idx += 1
-    has_more = m_idx < len(messages) or r_idx < len(code_runs)
-    next_is_code_run = r_idx < len(code_runs) and (
-        m_idx >= len(messages)
-        or (code_runs[r_idx].recorded_at, code_runs[r_idx].number)
-        > (messages[m_idx].recorded_at, messages[m_idx].number)
+    if r_idx < len(code_runs):
+        next_run_before: int | None = code_runs[r_idx].number + 1
+    elif run_scan.exhausted_resume_before is not None:
+        next_run_before = run_scan.exhausted_resume_before
+    else:
+        next_run_before = run_before
+    has_more = (
+        m_idx < len(messages) or r_idx < len(code_runs) or run_scan.scan_stopped_early
     )
+    if r_idx < len(code_runs):
+        next_is_code_run = m_idx >= len(messages) or (
+            (code_runs[r_idx].recorded_at, code_runs[r_idx].number)
+            > (messages[m_idx].recorded_at, messages[m_idx].number)
+        )
+    elif run_scan.scan_stopped_early and frontier is not None:
+        next_is_code_run = (
+            m_idx >= len(messages)
+            or (messages[m_idx].recorded_at, messages[m_idx].number) < frontier
+        )
+    else:
+        next_is_code_run = False
     return _MergedPage(
         entries=tuple(entries),
         has_more=has_more,
@@ -469,10 +571,21 @@ def channel_activity_page(
             ),
         )
     ]
-    run_entries = _channel_code_runs(rows, channel_id, before=run_before, limit=limit)
+    msg_floor = (
+        (msg_entries[-1].recorded_at, msg_entries[-1].number)
+        if len(msg_entries) > limit
+        else None
+    )
+    run_scan = _channel_code_runs(
+        rows,
+        channel_id,
+        before=run_before,
+        limit=limit,
+        msg_floor=msg_floor,
+    )
     merged = _merge_activity_streams(
         msg_entries,
-        run_entries,
+        run_scan,
         limit=limit,
         msg_before=msg_before,
         run_before=run_before,

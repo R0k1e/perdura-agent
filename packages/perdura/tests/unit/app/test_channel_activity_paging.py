@@ -60,7 +60,7 @@ from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import INFERENCE, OPERATION
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, OPERATION
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
@@ -695,6 +695,304 @@ async def test_activity_reuses_cached_ancestor_channels_across_inference_chain(
         # Each of the 60 Inferences in the chain is read once during channel resolution
         # plus at most once per projected page item (20); never O(limit * depth) (~1,000+).
         assert len(inference_reads) <= 100
+
+
+async def test_activity_stops_code_run_scan_at_message_floor(tmp_path: Path) -> None:
+    async with _opened(tmp_path) as (context, channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        rows: list[object] = [
+            timer_sub,
+            _channel_inference("inf-main", channel_id=_CHANNEL, input_message_id="m-0"),
+            _message(PERSON, "Opening", at=1.0, message_id="m-0"),
+        ]
+        # 50 older timer CodeRuns (t=10..59) plus 1 matching older CodeRun at t=5.0.
+        rows.extend(
+            _code_run_rows(
+                seq=0,
+                submitted_at=5.0,
+                inference_id="inf-main",
+                title="Older channel work",
+            )
+        )
+        for seq in range(1, 51):
+            rows.extend(
+                _code_run_rows(
+                    seq=seq,
+                    submitted_at=10.0 + seq,
+                    inference_id=None,
+                    subscription_id=timer_sub_id,
+                    origin=CodeRunOrigin.SUBSCRIPTION,
+                    title=f"Timer {seq}",
+                )
+            )
+        # 12 newer messages (t=100..111).
+        for idx in range(1, 13):
+            rows.append(
+                _message(PERSON, f"Msg {idx}", at=100.0 + idx, message_id=f"m-{idx}")
+            )
+        await context.store.step(lambda tx: tx.put(*rows))
+
+        scanned_run_batches: list[int] = []
+
+        class CountingRows:
+            def __init__(self, inner: ContextRows) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def page(self, kind, page):
+                result = self._inner.page(kind, page)
+                if kind is CODE_RUN_RECORD:
+                    scanned_run_batches.append(len(result))
+                return result
+
+        first = await context.read(
+            lambda r: channel_activity_page(
+                CountingRows(r),  # type: ignore[arg-type]
+                CONTEXT,
+                _CHANNEL,
+                limit=5,
+                cursor=None,
+            )
+        )
+        assert len(first.items) == 5
+        assert first.has_more is True
+        # Message floor stops after the first CodeRun batch (<= 6 rows), never scanning all 51.
+        assert sum(scanned_run_batches) <= 6
+
+        # Walking every page collects all 13 messages + the 1 older channel CodeRun with no skips or doubles.
+        collected: list[str] = []
+        cursor: str | None = None
+        while True:
+            page = (
+                await channels.list_activity_page(
+                    CONTEXT,
+                    _CHANNEL,
+                    limit=5,
+                    cursor=cursor,
+                    call_context=call_context(),
+                )
+            ).unwrap()
+            for item in page.items:
+                if item.kind is DashboardChannelActivityKind.MESSAGE and item.message:
+                    collected.append(f"msg:{item.message.message_id}")
+                elif (
+                    item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+                ):
+                    collected.append(f"run:{item.code_run.title}")
+            if not page.has_more:
+                break
+            assert page.next_cursor is not None
+            cursor = page.next_cursor
+        expected = [
+            *(f"msg:m-{idx}" for idx in range(12, 0, -1)),
+            "run:Older channel work",
+            "msg:m-0",
+        ]
+        assert collected == expected
+
+
+async def test_activity_bounds_code_run_scan_budget_and_preserves_border_items(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        # 2,500 CodeRuns: top 1,000 (seq 2499..1500) contain 0 matches in the first test window
+        # except we put matches right at the scan borders: seq 1500 (on border), 1499 (just past),
+        # 500 (second border), 499 (just past). Also a message right between 1500 and 1499.
+        matching_seqs = {1500, 1499, 500, 499}
+        await context.store.step(
+            lambda tx: tx.put(
+                timer_sub,
+                _channel_inference(
+                    "inf-main", channel_id=_CHANNEL, input_message_id="m-0"
+                ),
+                _message(PERSON, "Start", at=1.0, message_id="m-0"),
+                _message(PERSON, "Border msg", at=10.0 + 1499.5, message_id="m-border"),
+            )
+        )
+        for start in range(0, 2_500, 500):
+            batch: list[object] = []
+            for seq in range(start, start + 500):
+                if seq in matching_seqs:
+                    batch.extend(
+                        _code_run_rows(
+                            seq=seq,
+                            submitted_at=10.0 + seq,
+                            inference_id="inf-main",
+                            title=f"Match {seq}",
+                        )
+                    )
+                else:
+                    batch.extend(
+                        _code_run_rows(
+                            seq=seq,
+                            submitted_at=10.0 + seq,
+                            inference_id=None,
+                            subscription_id=timer_sub_id,
+                            origin=CodeRunOrigin.SUBSCRIPTION,
+                            title=f"Timer {seq}",
+                        )
+                    )
+            await context.store.step(lambda tx, b=batch: tx.put(*b))
+
+        # Page 1 scans at most 1,000 CodeRuns (seq 2499..1500): finds only Match 1500,
+        # holds m-border (t=1509.5 < t(1500)=1510.0) for the next page, and returns has_more=True.
+        first = (
+            await channels.list_activity_page(
+                CONTEXT, _CHANNEL, limit=50, cursor=None, call_context=call_context()
+            )
+        ).unwrap()
+        assert first.has_more is True
+        assert first.next_cursor is not None
+        assert [
+            item.code_run.title
+            for item in first.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+        ] == ["Match 1500"]
+
+        # Walking every page to exhaustion returns every item in exact order with no skips or doubles.
+        collected: list[str] = []
+        cursor: str | None = None
+        pages_read = 0
+        while True:
+            page = (
+                await channels.list_activity_page(
+                    CONTEXT,
+                    _CHANNEL,
+                    limit=50,
+                    cursor=cursor,
+                    call_context=call_context(),
+                )
+            ).unwrap()
+            pages_read += 1
+            for item in page.items:
+                if item.kind is DashboardChannelActivityKind.MESSAGE and item.message:
+                    collected.append(f"msg:{item.message.message_id}")
+                elif (
+                    item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+                ):
+                    collected.append(f"run:{item.code_run.title}")
+            if not page.has_more:
+                break
+            assert page.next_cursor is not None
+            cursor = page.next_cursor
+        assert pages_read == 3
+        assert collected == [
+            "run:Match 1500",
+            "msg:m-border",
+            "run:Match 1499",
+            "run:Match 500",
+            "run:Match 499",
+            "msg:m-0",
+        ]
+
+
+async def test_activity_returns_empty_page_with_has_more_when_scan_window_has_no_matches(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        await context.store.step(
+            lambda tx: tx.put(
+                timer_sub,
+                _channel_inference(
+                    "inf-main", channel_id=_CHANNEL, input_message_id="m-0"
+                ),
+                _message(PERSON, "Start", at=1.0, message_id="m-0"),
+                *_code_run_rows(
+                    seq=0,
+                    submitted_at=10.0,
+                    inference_id="inf-main",
+                    title="Deep match",
+                ),
+            )
+        )
+        for start in range(1, 1_201, 400):
+            batch: list[object] = []
+            for seq in range(start, start + 400):
+                batch.extend(
+                    _code_run_rows(
+                        seq=seq,
+                        submitted_at=10.0 + seq,
+                        inference_id=None,
+                        subscription_id=timer_sub_id,
+                        origin=CodeRunOrigin.SUBSCRIPTION,
+                        title=f"Timer {seq}",
+                    )
+                )
+            await context.store.step(lambda tx, b=batch: tx.put(*b))
+
+        first = (
+            await channels.list_activity_page(
+                CONTEXT, _CHANNEL, limit=50, cursor=None, call_context=call_context()
+            )
+        ).unwrap()
+        assert first.items == []
+        assert first.has_more is True
+        assert first.next_cursor is not None
+
+        second = (
+            await channels.list_activity_page(
+                CONTEXT,
+                _CHANNEL,
+                limit=50,
+                cursor=first.next_cursor,
+                call_context=call_context(),
+            )
+        ).unwrap()
+        assert second.has_more is False
+        assert [
+            (
+                item.kind.value,
+                item.code_run.title
+                if item.code_run
+                else item.message.message_id
+                if item.message
+                else None,
+            )
+            for item in second.items
+        ] == [("code_run", "Deep match"), ("message", "m-0")]
 
 
 async def test_activity_rejects_malformed_cursor(tmp_path: Path) -> None:
