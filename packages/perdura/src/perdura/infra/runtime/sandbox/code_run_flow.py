@@ -780,7 +780,7 @@ def _encode_value(value: object) -> bytes:
     return encoded
 
 
-async def _walk_workdir_shielded(root: str) -> WorkdirSnapshot:
+async def walk_workdir_to_its_end(root: str) -> WorkdirSnapshot:
     """Finish the closing walk even if a late cancellation reaches this task."""
 
     walk_task: asyncio.Task[WorkdirSnapshot] = asyncio.create_task(
@@ -790,7 +790,9 @@ async def _walk_workdir_shielded(root: str) -> WorkdirSnapshot:
         try:
             return await asyncio.shield(walk_task)
         except asyncio.CancelledError:
-            continue
+            # A loop that closes cancels the walk itself; that ends the wait.
+            if walk_task.cancelled():
+                raise
 
 
 async def _run(
@@ -895,7 +897,7 @@ async def _run(
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
         if workdir_before is not None:
-            workdir_after = await _walk_workdir_shielded(workdir_root)
+            workdir_after = await walk_workdir_to_its_end(workdir_root)
             workdir_delta = workdir_snapshot_delta(
                 root=workdir_root,
                 previous=workdir_before,
@@ -934,4 +936,5 @@ __all__ = [
     "cancel_code_run",
     "code_run_filename",
     "start_code_run",
+    "walk_workdir_to_its_end",
 ]

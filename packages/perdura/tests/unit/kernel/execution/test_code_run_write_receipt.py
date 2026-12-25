@@ -29,6 +29,7 @@ from perdura.infra.runtime.sandbox.code_run_flow import (
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
 from perdura.infra.runtime.sandbox.workdir_traversal import (
+    WorkdirSnapshot,
     walk_workdir,
     workdir_snapshot_delta,
 )
@@ -842,3 +843,27 @@ async def test_cancel_during_closing_walk_preserves_succeeded_value_and_file_wri
     changes = report["workspace_changes"]
     assert isinstance(changes, dict)
     assert [entry["path"] for entry in changes["entries"]] == ["result.txt"]
+
+
+def test_a_loop_that_closes_during_the_closing_walk_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def held_walk(root: str) -> WorkdirSnapshot:
+        started.set()
+        release.wait()
+        return WorkdirSnapshot()
+
+    monkeypatch.setattr(code_run_flow, "walk_workdir", held_walk)
+
+    async def closes_early() -> None:
+        walk = asyncio.create_task(code_run_flow.walk_workdir_to_its_end("."))
+        await asyncio.to_thread(started.wait)
+        assert not walk.done()
+        threading.Timer(0.1, release.set).start()
+
+    host = threading.Thread(target=lambda: asyncio.run(closes_early()), daemon=True)
+    host.start()
+    host.join(timeout=10)
+    assert not host.is_alive()
