@@ -672,15 +672,10 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
     async with scripted_inference(
         root, monkeypatch, (_TIMER_FAMILY, "The timers are registered.")
     ) as inference:
-        # A timer may fire before the pause and wakes the Context then.
-        for name, fires in (
-            ("absolute fire", 1),
-            ("bounded fire", 2),
-            ("cancelled_interval fire", 10),
-            ("fire after the registering execution settles", 10),
-        ):
-            for _ in range(fires):
-                inference.answer_when(name, "A timer fired.")
+        # A timer may fire before the pause and wakes the Context then. What
+        # wakes it names the subscription by its id, not by its name.
+        for _ in range(1 + 2 + 10 + 10):
+            inference.answer_when("event.fired", "A timer fired.")
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "record Context timer fires")
             await _finish_current_work(host, context_id)
