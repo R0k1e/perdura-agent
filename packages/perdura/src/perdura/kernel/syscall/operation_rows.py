@@ -25,6 +25,7 @@ from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
 )
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import AWAIT_WORK_COMPLETION
 from perdura.kernel.context.rows import (
@@ -75,7 +76,7 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
     """
 
     if data.request is not None:
-        _require_live_caller(tx, data.request)
+        _require_live_caller(tx, data.request, ended=data.end is not None)
     held = tx.get(OPERATION, str(data.operation_id))
     # A Handle stands for queued work, which leaves its queue without its code.
     has_handle = held is not None and held.returned_handle
@@ -190,8 +191,14 @@ def _consume_input(tx: ContextTransaction, operation: NativeOperationRecord) -> 
         consume_returned_input(tx, operation, MessageId(returned))
 
 
-def _require_live_caller(tx: ContextTransaction, request: RecordSyscallRequest) -> None:
-    """Refuse a call that no running code and no App of this Context makes."""
+def _require_live_caller(
+    tx: ContextTransaction, request: RecordSyscallRequest, *, ended: bool
+) -> None:
+    """Refuse a call that no running code and no App of this Context makes.
+
+    A call that has ended is recorded for the code that made it, whatever the
+    instructions are by now; only one that may still act needs the current ones.
+    """
 
     origin = request.origin
     if (
@@ -201,7 +208,7 @@ def _require_live_caller(tx: ContextTransaction, request: RecordSyscallRequest) 
             _app_calls(tx, request, origin)
             if isinstance(origin, AppPortOperationOrigin)
             else isinstance(origin, CodeRunOperationOrigin)
-            and _code_calls(tx, request, origin)
+            and _code_calls(tx, request, origin, ended=ended)
         )
     ):
         return
@@ -235,12 +242,16 @@ def _code_calls(
     tx: ContextTransaction,
     request: RecordSyscallRequest,
     origin: CodeRunOperationOrigin,
+    *,
+    ended: bool,
 ) -> bool:
     admission = request.host_admission
     transfer = admission if isinstance(admission, WebTransferAdmission) else None
     source_id = request.host_handle_source_operation_id
     if source_id is None:
-        return transfer is None and runs_now(tx, origin)
+        return transfer is None and (
+            _claimed(tx, origin) is not None if ended else runs_now(tx, origin)
+        )
     source = tx.get(OPERATION, str(source_id))
     if (
         source is None
@@ -251,9 +262,8 @@ def _code_calls(
     ):
         return False
     if transfer is None:
-        return runs_now(tx, origin)
-    # A call approved after its code ended still executes, and its transfer
-    # rests on that executing call.
+        return calling_code(tx, source) is not None
+    # A transfer rests on its executing call alone.
     return (
         transfer.source_operation_id == source_id
         and transfer.transfer_kind is WebTransferKind.DOWNLOAD
@@ -282,12 +292,16 @@ def _require_live_source(
 def runs_now(rows: RowReader, origin: CodeRunOperationOrigin) -> bool:
     """Whether the code that makes this call runs, under the current goal."""
 
+    claim = _claimed(rows, origin)
+    return claim is not None and claim.goal_revision == goal_revision(rows)
+
+
+def _claimed(rows: RowReader, origin: CodeRunOperationOrigin) -> CodeRunClaim | None:
+    """The claim of this Context under which the code of a call still runs."""
+
     claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
-    return (
-        claim is not None
-        and claim.context_id == context_of(rows).context_id
-        and claim.goal_revision == goal_revision(rows)
-    )
+    held = claim is not None and claim.context_id == context_of(rows).context_id
+    return claim if held else None
 
 
 OPERATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

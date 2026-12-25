@@ -271,7 +271,8 @@ def calling_code(
     approval, or runs on one, is durable: it stays the call of the claim that
     made it, until its Context is closed, paused or cancelled, or works under
     other instructions. Code the Host lost while an effect of it may have run
-    leaves none of its calls open.
+    leaves none of its calls open. What a call started of its own, such as the
+    process it stands for, acts for the same claim on the same approval.
     """
 
     origin, context = operation.origin, context_of(rows)
@@ -279,7 +280,11 @@ def calling_code(
         return None
     claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
     if claim is None:
-        claim = _claim_of_ended_code(rows, operation, str(origin.claim_message_id))
+        starter = operation.host_handle_source_operation_id
+        asked = None if starter is None else rows.get(OPERATION, str(starter))
+        claim = _claim_of_ended_code(
+            rows, asked or operation, str(origin.claim_message_id)
+        )
     if (
         claim is None
         or operation.phase not in _OPEN_PHASES
