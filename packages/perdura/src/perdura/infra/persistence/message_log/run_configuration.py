@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
@@ -15,10 +16,13 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
 )
 from perdura.kernel.messaging.actor_state_contracts import PartitionKind
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.kernel.run.configuration_storage import RunConfigurationRef
+from perdura.primitive.identities import LogPosition
 
 from .current_state_record import CURRENT_STATE_RECORD_QUERY, stored_record
+from .object_rows import SQLiteRows
 from .schema import readonly_uri
 
 
@@ -76,14 +80,11 @@ def read_run_configuration(
     connection: sqlite3.Connection,
     reference: RunConfigurationRef,
     *,
-    command_tail: int,
-    cache: dict[str, tuple[ResolvedContext, int]],
+    cache: dict[str, ResolvedContext],
 ) -> ResolvedContext:
+    """The configuration a logged Run names, from the rows of its Context."""
+
     if reference.sha256 not in cache:
-        record = _record(connection, CONTEXT_RUN_CONFIGURATION, reference.sha256)
-        configuration = _decoded(connection, record)
-        cache[reference.sha256] = configuration, int(record.last_changed_position)
-    configuration, recorded_at = cache[reference.sha256]
-    if recorded_at > command_tail:
-        raise ValueError("Run configuration was recorded after the referring command")
-    return configuration
+        rows = RowReader(SQLiteRows(connection, LogPosition(0)))
+        cache[reference.sha256] = kept_configuration(rows, reference)
+    return cache[reference.sha256]

@@ -1109,7 +1109,7 @@ class SQLiteMessageLog:
             await cursor.close()
             rows = tuple(self._stored_row(raw_row) for raw_row in raw_rows)
             resolved: dict[MessageId, PositionedMessage] = {}
-            configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
+            configuration_cache: dict[str, ResolvedContext] = {}
             step_cache: dict[MessageId, RetainedStepCapture] = {}
             for row in rows:
                 if _holds_retired_fact(row):
@@ -2618,7 +2618,7 @@ class SQLiteMessageLog:
         row: StoredRow,
         *,
         definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, tuple[ResolvedContext, int]] | None,
+        configuration_cache: dict[str, ResolvedContext] | None,
         step_cache: dict[MessageId, RetainedStepCapture],
     ) -> Message:
         """One retained Message; without a cache its configuration stays unread."""
@@ -2667,7 +2667,6 @@ class SQLiteMessageLog:
                 run_configuration=partial(
                     read_run_configuration,
                     connection,
-                    command_tail=row.seq + row.batch_size - row.batch_index - 1,
                     cache=configuration_cache,
                 ),
             ),
@@ -2678,7 +2677,7 @@ class SQLiteMessageLog:
         row: StoredRow,
         *,
         definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, tuple[ResolvedContext, int]] | None = None,
+        configuration_cache: dict[str, ResolvedContext] | None = None,
         step_cache: dict[MessageId, RetainedStepCapture] | None = None,
     ) -> PositionedMessage:
         return (
@@ -2700,7 +2699,7 @@ class SQLiteMessageLog:
         *,
         definitions: MessageDefinitionRegistry | None = None,
     ) -> MessageLogPage:
-        configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
+        configuration_cache: dict[str, ResolvedContext] = {}
         step_cache: dict[MessageId, RetainedStepCapture] = {}
         page: list[PositionedMessage] = []
         for raw_row in raw_rows:
