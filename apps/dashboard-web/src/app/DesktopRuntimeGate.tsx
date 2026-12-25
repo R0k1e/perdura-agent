@@ -1,6 +1,7 @@
 import { Grid, Row } from "@/primitives/StyleUtilities";
 import { ArrowClockwise, WarningDiamond } from "@phosphor-icons/react";
 import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { z } from "zod";
 import { useClientConnectionState } from "./clientConnectionState";
 import { RuntimeHealthGate } from "./RuntimeHealthGate";
 import { RemoteBackendPrerequisiteGuide } from "./RemoteBackendPrerequisiteGuide";
@@ -9,7 +10,7 @@ import { HealthItemList } from "@/primitives/HealthItemList";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { Button } from "@/primitives/Button";
 import { t } from "@/infra/i18n/t";
-import { FailureNote } from "@/infra/platform/failurePresentation";
+import { FailureDetails, failureDiagnosticText, FailureNote } from "@/infra/platform/failurePresentation";
 import { ClientConnectionKind } from "@/infra/platform/connectionBook";
 import {
   runtimeOutputText,
@@ -105,6 +106,56 @@ function BootAlert({ title }: { title: string }) {
   );
 }
 
+const allowOpeningFailure = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("not_in_applications") }),
+  z.object({ kind: z.literal("command_failed"), detail: z.string() }),
+]);
+
+function AllowOpeningFailureNote({ failure }: { failure: unknown }) {
+  const stated = allowOpeningFailure.safeParse(failure);
+  if (stated.success && stated.data.kind === "not_in_applications") {
+    return <FailureNote failure={t("app.desktopRuntimeGate.notInApplications")} />;
+  }
+  return (
+    <FailureNote failure={t("app.desktopRuntimeGate.allowOpeningFailed")}>
+      <FailureDetails
+        evidence={
+          stated.success && stated.data.kind === "command_failed"
+            ? stated.data.detail
+            : failureDiagnosticText(failure)
+        }
+      />
+    </FailureNote>
+  );
+}
+
+/** The app quits when this succeeds, so only a failure has anything to show. */
+function AllowOpening() {
+  const [failure, setFailure] = useState<unknown>(null);
+  const [allowing, setAllowing] = useState(false);
+  return (
+    <>
+      <Row align="center" gap="normal" className="runtime-boot-actions">
+        <Button
+          disabled={allowing}
+          onClick={() => {
+            setFailure(null);
+            setAllowing(true);
+            void import("@tauri-apps/api/core")
+              .then((core) => core.invoke("clear_download_quarantine"))
+              .catch((error: unknown) => setFailure(error))
+              .finally(() => setAllowing(false));
+          }}
+          variant="primary"
+        >
+          {t("app.desktopRuntimeGate.allowOpeningButton")}
+        </Button>
+      </Row>
+      {failure === null ? null : <AllowOpeningFailureNote failure={failure} />}
+    </>
+  );
+}
+
 /**
  * The desktop app's local entry is the Runtime named by the shell: the child
  * it started, or a same-version Host it attached to. A translocated launch is
@@ -126,18 +177,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
       <BootCard>
         <BootAlert title={t("app.desktopRuntimeGate.translocatedTitle")} />
         <p>{t("app.desktopRuntimeGate.translocatedBody")}</p>
-        <Row align="center" gap="normal" className="runtime-boot-actions">
-          <Button
-            onClick={() => {
-              void import("@tauri-apps/api/core").then((core) =>
-                core.invoke("clear_download_quarantine"),
-              );
-            }}
-            variant="primary"
-          >
-            {t("app.desktopRuntimeGate.allowOpeningButton")}
-          </Button>
-        </Row>
+        <AllowOpening />
         <p>{t("app.desktopRuntimeGate.translocatedReopen")}</p>
       </BootCard>
     );

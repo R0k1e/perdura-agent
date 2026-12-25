@@ -23,7 +23,7 @@ SHELL_SESSION_SUMMARY = (
 def get_module_docs() -> ModuleDocs:
     """Return module-owned shell documentation."""
     prompt_summary = SHELL_SESSION_SUMMARY
-    info_doc = "Use sudo for elevated credentials inside the sandbox, and external only for a command that must run outside it; both are one-shot calls requiring justification and approval. A builtin or shell function (cd, export, source) runs in the session's own bash: its timeout or cancel() cannot stop it, only closing the session does."
+    info_doc = "Use sudo for one approved command in the sandbox, which runs as root only when the Host does, and external only for a command that must run outside it; both are one-shot calls requiring justification and approval. A builtin or shell function (cd, export, source) runs in the session's own bash: its timeout or cancel() cannot stop it, only closing the session does."
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
 
 

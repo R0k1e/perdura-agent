@@ -31,7 +31,6 @@ from perdura.kernel.context.scheduling.messages import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.execution.capability_listing import RunBoundCapabilityListing
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.opening_brief import (
@@ -77,7 +76,7 @@ from perdura.primitive.identities import (
     StepSeq,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 START_RUN = CommandName("run.start")
 START_STEP = CommandName("run.start_step")
@@ -88,10 +87,6 @@ RECORD_STEP_EXIT = CommandName("run.record_step_exit")
 
 class RunOpeningFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-    capabilities: RunBoundCapabilityListing = Field(
-        default_factory=RunBoundCapabilityListing
-    )
 
 
 class StartRun(RunCommand):

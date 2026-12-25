@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
+from os.path import normpath
 from pathlib import Path
 from secrets import token_hex
 from typing import Protocol
@@ -139,6 +140,8 @@ from perdura.infra.runtime.context_agent_creation import (
 from perdura.infra.runtime.context_submission_files import (
     ManagedPublicationFileSource,
     PreparedPublicationFile,
+    protected_by_policy,
+    unpermitted_read,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
@@ -182,7 +185,10 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     CodeRunLoopBlock,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
+from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    FilesystemViewLookup,
+    UnpublishedHostStorageError,
+)
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -617,15 +623,29 @@ _ANSWERED_HERE = frozenset(
 
 @dataclass(frozen=True)
 class _CodeSubmissionFiles:
-    """Read what code publishes through the files its own process holds."""
+    """Read what code publishes through the files its own process holds.
+
+    A call may wait for a person before its files are read, so each read asks
+    what the Context may read then.
+    """
 
     publications: PublicationFiles
-    policy: CurrentFilePolicy
+    context_id: ContextId
+    policy_held: Callable[[], Awaitable[CurrentFilePolicy]]
 
     async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile:
-        if caller.context_id != self.policy.context_id:
+        if caller.context_id != self.context_id:
             raise PermissionError("Publication belongs to another Context")
-        file = await to_thread.run_sync(self.publications.read, path, self.policy)
+        policy = await self.policy_held()
+        try:
+            file = await to_thread.run_sync(self.publications.read, path, policy)
+        except UnpublishedHostStorageError as error:
+            # A process of the narrower sandbox cannot see a protected file
+            # either, and then it is refused as Host storage is.
+            named = Path(normpath(self.publications.projection.workdir / path))
+            if protected_by_policy(named, policy):
+                raise unpermitted_read(path) from error
+            raise
         return SubmissionFile(
             name=file.name,
             content=file.content,
@@ -709,6 +729,14 @@ class ContextCodeEffects:
         return with_run_security(
             await self.runtime.configurations.runtime_file_policy(state),
             self.security,
+        )
+
+    async def _file_policy_held(self) -> CurrentFilePolicy:
+        """This Context's policy as it is; the caller holds the coordinator."""
+
+        self.runtime.coordinator.require_held()
+        return await self._file_policy(
+            await self.runtime.contexts.current(self.context_id)
         )
 
     async def execute(
@@ -809,7 +837,9 @@ class ContextCodeEffects:
             operations,
             services=replace(
                 operations.services,
-                submission_files=_CodeSubmissionFiles(self.publications, policy),
+                submission_files=_CodeSubmissionFiles(
+                    self.publications, self.context_id, self._file_policy_held
+                ),
                 cancel_delegated=self._cancel_delegated,
             ),
         )

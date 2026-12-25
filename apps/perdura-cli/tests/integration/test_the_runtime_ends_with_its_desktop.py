@@ -35,6 +35,10 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.host_restart import HostRestartReason, read_host_restart
+from perdura.infra.runtime.instance_lock import (
+    instance_lock_path,
+    read_instance_lock_holder,
+)
 from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -47,13 +51,14 @@ pytestmark = pytest.mark.contract_family("cli.public")
 _READY_LINE = b"[api] resident ApplicationServices ready"
 _SHUTDOWN_COMPLETE = "[api] shutdown complete"
 _RESOURCES_RELEASED = "[api] host resources released"
+_WAITING_LINE = b"waiting for the Host that is stopping"
 
 # The stand-in desktop. Like the Tauri shell it gives the Runtime a pipe on
 # stdin, stdout, and stderr, keeps the stdin pipe for its whole life, and drains
 # the output. It reports the Runtime's pid first, then forwards the output, and
 # returns normally -- without signalling its child -- when its own stdin closes.
 _STAND_IN_DESKTOP = """
-import json, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 
 argv = json.loads(sys.argv[1])
 runtime = subprocess.Popen(
@@ -66,6 +71,10 @@ def forward() -> None:
     for line in runtime.stdout:
         sys.stdout.buffer.write(line)
         sys.stdout.flush()
+    # As the shell does, it hears that its Runtime ended: its output closes.
+    runtime.wait()
+    os.close(1)
+    os.close(2)
 
 threading.Thread(target=forward, daemon=True).start()
 sys.stdin.buffer.read()
@@ -94,15 +103,15 @@ def _runtime_argv(instance_dir: Path, port: int) -> list[str]:
     ]
 
 
-async def _read_until_ready(
-    stream: ByteReceiveStream, received: bytearray, *, starts: int = 1
+async def _read_until(
+    stream: ByteReceiveStream, received: bytearray, line: bytes, *, times: int
 ) -> None:
-    while received.count(_READY_LINE) < starts:
+    while received.count(line) < times:
         try:
             received.extend(await stream.receive())
         except anyio.EndOfStream:
             raise AssertionError(
-                "the Runtime ended before it was ready; "
+                f"the Runtime ended before it wrote {line!r}; "
                 f"output_tail={bytes(received[-4000:])!r}"
             ) from None
 
@@ -134,16 +143,21 @@ async def _end_desktop(desktop: Process, ending: DesktopEnding) -> None:
 
 @dataclass
 class _Desktop:
-    """One stand-in desktop and the Runtime it started, ready to serve."""
+    """One stand-in desktop and the Runtime it started."""
 
     process: Process
-    runtime_pid: int
     received: bytearray
+    runtime_pid: int = 0
 
-    async def next_ready(self, *, starts: int) -> None:
+    async def wait_for(self, line: bytes, *, times: int = 1) -> None:
         assert self.process.stdout is not None
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await _read_until_ready(self.process.stdout, self.received, starts=starts)
+            await _read_until(self.process.stdout, self.received, b"\n", times=1)
+            self.runtime_pid = int(bytes(self.received).split(b"\n", 1)[0])
+            await _read_until(self.process.stdout, self.received, line, times=times)
+
+    async def next_ready(self, *, starts: int = 1) -> None:
+        await self.wait_for(_READY_LINE, times=starts)
 
     async def end(self, ending: DesktopEnding) -> None:
         await _end_desktop(self.process, ending)
@@ -168,10 +182,8 @@ async def _open_desktop(instance_dir: Path, port: int) -> AsyncIterator[_Desktop
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    desktop = _Desktop(process=process, runtime_pid=0, received=bytearray())
+    desktop = _Desktop(process=process, received=bytearray())
     try:
-        await desktop.next_ready(starts=1)
-        desktop.runtime_pid = int(bytes(desktop.received).split(b"\n", 1)[0])
         yield desktop
     finally:
         _end_what_the_test_started(
@@ -190,6 +202,7 @@ async def test_the_runtime_stops_when_its_desktop_is_gone(
 ) -> None:
     instance_dir = tmp_path / "instance"
     async with _open_desktop(instance_dir, reserve_local_port()) as desktop:
+        await desktop.next_ready()
         await desktop.end(ending)
         assert await desktop.runtime_is_gone(), (
             f"the Runtime (pid {desktop.runtime_pid}) outlived its desktop "
@@ -213,13 +226,49 @@ async def test_a_desktop_opened_again_after_its_death_gets_a_running_host(
     instance_dir = tmp_path / "instance"
     port = reserve_local_port()
     async with _open_desktop(instance_dir, port) as first:
+        await first.next_ready()
         await first.end(DesktopEnding.KILLED)
         assert await first.runtime_is_gone()
 
     # The same Instance and port, as soon as the first Runtime is over.
     async with _open_desktop(instance_dir, port) as second:
+        await second.next_ready()
         assert psutil.pid_exists(second.runtime_pid)
         assert read_host_restart(instance_dir) is None
+
+
+@local_launch_effect(
+    LaunchEffect.PREPARED_RUNTIME,
+    reason="The embedded desktop receives only the fixed perdura start argv as JSON; the selector proved its exact runtime before this test.",
+)
+async def test_a_desktop_reopened_while_the_last_host_is_stopping_gets_a_new_one(
+    tmp_path: Path,
+) -> None:
+    instance_dir = tmp_path / "instance"
+    port = reserve_local_port()
+    async with _open_desktop(instance_dir, port) as first:
+        await first.next_ready()
+        [host] = psutil.Process(first.runtime_pid).children()
+        await first.end(DesktopEnding.KILLED)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not (
+                (holder := read_instance_lock_holder(instance_lock_path(instance_dir)))
+                and holder.stopping
+            ):
+                await anyio.sleep(0.01)
+        # A frozen Host keeps the Instance until the new start has found it.
+        host.suspend()
+        try:
+            async with _open_desktop(instance_dir, port) as second:
+                await second.wait_for(_WAITING_LINE)
+                assert host.is_running()
+                host.resume()
+                await second.next_ready()
+                assert read_host_restart(instance_dir) is None
+        finally:
+            with suppress(psutil.NoSuchProcess):
+                host.resume()
+        assert await first.runtime_is_gone()
 
 
 @local_launch_effect(
@@ -231,6 +280,7 @@ async def test_a_host_that_crashes_while_its_desktop_lives_is_started_again(
 ) -> None:
     instance_dir = tmp_path / "instance"
     async with _open_desktop(instance_dir, reserve_local_port()) as desktop:
+        await desktop.next_ready()
         [host] = psutil.Process(desktop.runtime_pid).children()
         host.kill()
         await desktop.next_ready(starts=2)
@@ -269,7 +319,7 @@ async def test_start_admits_plugins_with_a_long_temporary_directory(
             try:
                 assert runtime.stdout is not None
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await _read_until_ready(runtime.stdout, bytearray())
+                    await _read_until(runtime.stdout, bytearray(), _READY_LINE, times=1)
                 token = InstanceApiToken(instance).read()
                 async with httpx.AsyncClient(
                     base_url=f"http://127.0.0.1:{port}",

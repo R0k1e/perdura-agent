@@ -124,14 +124,23 @@ registration clock slack declared in `infra/runtime/event_source_binding.py`,
 fires once: `created`, or `modified` when the subscription asks only for that,
 because the one reading cannot tell them apart. So a file written while the Host
 was down wakes a subscription that had not fired, an older file never fires it,
-and a subscription that already fired takes the baseline and is not fired again
-by a restart. No reading survives a restart, so an entry deleted while the Host
-was down fires nothing, a change made during downtime to a subscription that had
-already fired is not seen, and an entry an unfired subscription did not ask about
-when it was written can fire it once after a restart. The same holds when the
+and a subscription that already fired is not fired again by a restart.
+
+The API answers before each Context's observers have started, one Context after
+another, and no start waits for a watch. A first reading, compared or census,
+therefore also fires every active subscription the binding found for each entry
+that changed since the Host opened. The entry's change time (`st_ctime_ns`)
+decides that, because a file moved in keeps its modification time; a change of
+an entry's permissions or attributes alone in that interval fires it too. An
+interval begins when the Host composes its bindings, before it answers. When the
 Context's observers fail and the supervisor replaces their lifetime while the
-Host runs: the new binding has no readings, and the interval between the failure
-and its first look counts as downtime. The same module declares
+Host runs, it begins when the failed binding stopped, and for a Context reopened
+from the archive no earlier than the reopening. No interval is stored.
+
+No reading survives a restart, so a change made while the Host was down is not
+seen by a subscription that had already fired, an entry deleted before the first
+look fires nothing, and an entry an unfired subscription did not ask about when
+it was written can fire it once after a restart. The same module declares
 `COMPARED_DIRECTORY_ENTRY_LIMIT`; a directory exceeding it is not compared while
 it does.
 Every other pattern -- a wildcard in a directory component, `**`, a match
