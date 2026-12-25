@@ -18,6 +18,7 @@ the backup.
 
 from __future__ import annotations
 
+import filecmp
 import os
 import shutil
 import sqlite3
@@ -212,7 +213,11 @@ def _members(source: Path) -> tuple[Path, ...]:
 def _require_same(
     target: Path, source: Path, members: tuple[Path, ...], manifest: bytes
 ) -> None:
-    """Accept a directory an earlier upgrade published, without reading values."""
+    """Accept a directory an earlier upgrade published.
+
+    Its files are links to the released ones, so no value is read. A copy of
+    the Instance has no links, and there the contents are compared.
+    """
 
     published = tuple(
         sorted(
@@ -226,6 +231,7 @@ def _require_same(
         or (target / _MANIFEST_FILENAME).read_bytes() != manifest
         or any(
             not os.path.samefile(target / relative, source / relative)
+            and not filecmp.cmp(target / relative, source / relative, shallow=False)
             for relative in members
         )
     ):
