@@ -2,33 +2,34 @@
 
 Every runtime object below is a port implementation around the real production
 services: session discovery runs through the real instance gateway deciders and
-reducer, Context commands are decided and reduced by the real communication
-authority, and connection event streams use the production ingress-queue
+reducer, Context commands commit on real Context stores, and connection event streams use the production ingress-queue
 machinery. No Gateway application logic is re-implemented here.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 
 import anyio
 import httpx
 import pytest
-from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
+from helpers.conversation_rows import endpoint_row, post
 from helpers.instance_rows import (
     after_commands,
     instance_receipt,
-    instance_rows,
     run_command,
 )
-from helpers.instance_state import build_empty_instance_settings
-from helpers.native_work import with_code, with_inference
 from helpers.network_egress import configured_transport_egress
-from helpers.outbound_sends import outbound_send, outbound_sends
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.driver_spec import LlmDriverSpec
+from helpers.stored_ingress import (
+    StoredIngress,
+    agent_posts,
+    agent_sent,
+    open_ingress,
+    routed,
+)
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -37,7 +38,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -83,7 +83,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.plugin.webhook import WebhookIMSource
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_im_event,
@@ -91,35 +90,22 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import CommittedWebhookIngressSaga
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
+from perdura.kernel.communication.channel_commands import (
+    REMOVE_MEMBER,
+    RemoveChannelMember,
+)
+from perdura.kernel.communication.channel_rows import CHANNEL_COMMANDS
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
-    decide_resolve_interaction,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
-    decide_post_message,
 )
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    MEMBER_REMOVED,
-    ChannelCreated,
-    DeliveryTargetKind,
-    EndpointRegistered,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
-    MemberAdded,
-    MemberRemoved,
-    MessagePosted,
-)
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS, response_to
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
     CommunicationEndpoint,
-    ContextEndpointDescriptor,
     ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
@@ -128,22 +114,16 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.policy import requested_sends
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.communication.reducer import (
-    CommunicationState,
+    ChannelMembership,
     CommunicationTransitionError,
-    reduce_communication,
 )
-from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import ProviderReceipt
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
     RegisterGatewaySession,
 )
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.webhooks import (
     WEBHOOK_DELIVERY_RECEIVED,
     RegisterWebhookEndpoint,
@@ -156,7 +136,6 @@ from perdura.kernel.instance.webhooks import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.plugins.builtin.telegram.adapter import (
     enrich_telegram_webhook_event,
     parse_telegram_update,
@@ -171,7 +150,6 @@ from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
-    LogPosition,
     MessageId,
     OccurredAt,
     ResourceId,
@@ -262,140 +240,58 @@ def _runtime_message(
     )
 
 
-def _with_context_owned_channel(
-    state: CommunicationState,
-    *,
-    context_id: ContextId = _CONTEXT,
-    channel_id: ChannelId,
-    at: float,
-) -> CommunicationState:
-    context_endpoint = context_endpoint_id(context_id)
-    if not any(
-        item.endpoint.endpoint_id == context_endpoint for item in state.endpoints
-    ):
-        state = reduce_communication(
-            state,
-            _runtime_message(
-                "setup-context-endpoint",
-                ENDPOINT_REGISTERED,
-                EndpointRegistered(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=context_endpoint,
-                        descriptor=ContextEndpointDescriptor(
-                            kind=EndpointKind.CONTEXT,
-                            context_id=context_id,
-                            display_name="Agent",
-                            role="assistant",
-                            driver=LlmDriverSpec(description="gateway test"),
-                        ),
-                    )
-                ),
-                at,
-            ),
-        )
-    state = reduce_communication(
-        state,
-        _runtime_message(
-            f"setup-channel-{channel_id}",
-            CHANNEL_CREATED,
-            ChannelCreated(
-                channel=ChannelDefinition(
-                    channel_id=channel_id,
-                    name=ChannelName("Agent UI"),
-                )
-            ),
-            at + 0.01,
-        ),
-    )
-    return reduce_communication(
-        state,
-        _runtime_message(
-            f"setup-context-member-{channel_id}",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=context_endpoint),
-            at + 0.02,
-        ),
-    )
-
-
-def _with_im_member(
-    state: CommunicationState,
-    *,
-    context_id: ContextId = _CONTEXT,
+def _chat_endpoint(
     endpoint_id: EndpointId,
-    channel_id: ChannelId,
-    at: float,
+    *,
+    context_id: ContextId = _CONTEXT,
     account: MessagingAccountPermissionObject | None = None,
-) -> CommunicationState:
-    if not any(item.endpoint.endpoint_id == endpoint_id for item in state.endpoints):
-        platform, connection, session = str(endpoint_id).split(":")[1:4]
-        state = reduce_communication(
-            state,
-            _runtime_message(
-                f"setup-im-endpoint-{endpoint_id}",
-                ENDPOINT_REGISTERED,
-                EndpointRegistered(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=endpoint_id,
-                        descriptor=ImEndpointDescriptor(
-                            kind=EndpointKind.IM,
-                            platform=platform,
-                            connection=connection,
-                            session=session,
-                            name="Session",
-                            owner_context_id=context_id,
-                            profile_id=gateway_profile_id(
-                                IMProfileOwner.instance(), platform, connection
-                            ),
-                            profile_owner=IMProfileOwner.instance(),
-                            setup_account=account or _verified_account(connection),
-                        ),
-                    )
-                ),
-                at,
+) -> CommunicationEndpoint:
+    platform, connection, session = str(endpoint_id).split(":")[1:4]
+    return CommunicationEndpoint(
+        endpoint_id=endpoint_id,
+        descriptor=ImEndpointDescriptor(
+            kind=EndpointKind.IM,
+            platform=platform,
+            connection=connection,
+            session=session,
+            name="Session",
+            owner_context_id=context_id,
+            profile_id=gateway_profile_id(
+                IMProfileOwner.instance(), platform, connection
             ),
-        )
-    return reduce_communication(
-        state,
-        _runtime_message(
-            f"setup-im-member-{channel_id}-{endpoint_id}",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=endpoint_id),
-            at + 0.01,
+            profile_owner=IMProfileOwner.instance(),
+            setup_account=account or _verified_account(connection),
         ),
     )
 
 
-def _bound_communication(
-    *,
+def _bound_rows(
+    *endpoint_ids: EndpointId,
     context_id: ContextId = _CONTEXT,
-    endpoint_id: EndpointId | None = None,
     channel_id: ChannelId = _CHANNEL,
     account: MessagingAccountPermissionObject | None = None,
-) -> CommunicationState:
-    state = _with_context_owned_channel(
-        CommunicationState(),
-        context_id=context_id,
-        channel_id=channel_id,
-        at=0.1,
-    )
-    if endpoint_id is None:
-        return state
-    return _with_im_member(
-        state,
-        context_id=context_id,
-        endpoint_id=endpoint_id,
-        channel_id=channel_id,
-        at=0.4,
-        account=account,
+) -> tuple[BaseModel, ...]:
+    """The Agent in its Channel with these provider conversations."""
+
+    return routed(
+        context_id,
+        channel_id,
+        *(
+            _chat_endpoint(item, context_id=context_id, account=account)
+            for item in endpoint_ids
+        ),
     )
 
 
-class _ResourceService(ResourceApplicationService):
-    """Deterministic same-Context Resource authority for inbound attachment bytes."""
+class _RecordedResources(ResourceApplicationService):
+    """Keeps what the Context's Resource authority was asked to register."""
 
-    def __init__(self) -> None:
-        self.registered: list[tuple[IdempotencyKey, bytes, MediaType]] = []
+    def __init__(
+        self,
+        owner: ResourceApplicationService,
+        registered: list[tuple[IdempotencyKey, bytes, MediaType, ResourceId]],
+    ) -> None:
+        self._owner, self._registered = owner, registered
 
     async def register(
         self,
@@ -405,165 +301,104 @@ class _ResourceService(ResourceApplicationService):
         media_type: MediaType,
         occurred_at: OccurredAt,
     ) -> ResourceId:
-        del occurred_at
-        self.registered.append((idempotency_key, data, media_type))
-        return ResourceId(f"resource-{len(self.registered)}")
-
-
-def _receipt(message_id: str) -> AppendReceipt:
-    return AppendReceipt(
-        first_position=LogPosition(1),
-        last_position=LogPosition(1),
-        message_ids=(MessageId(message_id),),
-    )
-
-
-@dataclass
-class _GatewayRuntime:
-    """CommunicationIngressRuntime backed by Instance and Context owner ports."""
-
-    contexts: dict[ContextId, ContextState]
-    instance_state: InstanceRows = field(
-        default_factory=lambda: instance_rows(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(_profile(),)),
+        resource_id = await self._owner.register(
+            idempotency_key=idempotency_key,
+            data=data,
+            media_type=media_type,
+            occurred_at=occurred_at,
         )
-    )
-    effects: list[str] = field(default_factory=list)
-    context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
-    resources: _ResourceService = field(default_factory=_ResourceService)
-    expected_posts: int = 0
-    posts_reached: anyio.Event | None = None
+        self._registered.append((idempotency_key, data, media_type, resource_id))
+        return resource_id
 
-    @property
-    def state(self) -> InstanceRows:
-        return self.instance_state
 
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(10.0)
+class _GatewayRuntime(StoredIngress):
+    """Stored Contexts that also say in which order the Host was written to."""
 
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return tuple(self.contexts)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self.contexts[context_id]
+    def __init__(self, state, contexts) -> None:
+        super().__init__(state, contexts)
+        self.effects: list[str] = []
+        self.registered: list[tuple[IdempotencyKey, bytes, MediaType, ResourceId]] = []
+        self.expected_posts = 0
+        self.posts_reached: anyio.Event | None = None
 
     def context_resource_service(
         self, context_id: ContextId
     ) -> ResourceApplicationService:
-        if context_id not in self.contexts:
-            raise AssertionError(
-                f"unknown Context resource owner; context_id={context_id!r}"
-            )
-        return self.resources
-
-    async def read_instance_command_receipt(self, command_id):
-        """This routing fixture has no retained discovery source receipts."""
-        return None
+        return _RecordedResources(
+            super().context_resource_service(context_id), self.registered
+        )
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        self.instance_state, facts = run_command(self.instance_state, command.data)
+        self.state, facts = run_command(self.state, command.data)
         assert isinstance(command.data, RegisterGatewaySession)
         self.effects.append(f"session-registered:{command.data.session.session_id}")
-        return instance_receipt(self.instance_state, facts)
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
+        return instance_receipt(self.state, facts)
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
-        del deadline
-        if command.name == RESOLVE_INTERACTION:
-            resolution = ResolveInteraction.model_validate(command.data)
-            current = self.contexts[context_id]
-            definitions = context_message_registry()
-            for fact in decide_resolve_interaction(resolution, current):
-                reduced = definitions.resolve_current(fact.meta.name).reducer(
-                    current, fact
-                )
-                assert isinstance(reduced, ContextState)
-                current = reduced
-            self.contexts[context_id] = current
-            self.context_commands.append((context_id, command))
-            self.effects.append(f"message-posted:{resolution.response_message_id}")
-            return _receipt(str(resolution.response_message_id))
-        if command.name != POST_MESSAGE:
-            raise AssertionError(f"unexpected Context command; name={command.name!r}")
-        posted = PostCommunicationMessage.model_validate(command.data)
-        current = self.contexts[context_id]
-        if any(
-            existing.command_id == command.command_id
-            for _, existing in self.context_commands
-        ):
-            # The canonical MessageLog rejects a replayed CommandId without
-            # minting a second Message; record the replay and stop there.
-            self.context_commands.append((context_id, command))
-            self.effects.append(f"message-replayed:{posted.message_id}")
-            return _receipt(str(posted.message_id))
-        message = decide_post_message(
-            posted,
-            current.communication,
-            resources=current.resources,
-            resource_validator=lambda endpoint_id, resource_ids, resources: None,
+        receipt = await super().submit(context_id, command, deadline=deadline)
+        data = command.data
+        self.effects.append(
+            "message-posted:"
+            + str(
+                data.response_message_id
+                if command.name == RESOLVE_INTERACTION
+                else data.message_id
+            )
         )
-        communication = reduce_communication(current.communication, message)
-        operations = current.operations
-        for request in requested_sends(posted, current.communication, context_id):
-            operations = reduce_syscall_message(operations, request)
-        self.contexts[context_id] = current.model_copy(
-            update={"communication": communication, "operations": operations}
-        )
-        self.context_commands.append((context_id, command))
-        self.effects.append(f"message-posted:{posted.message_id}")
         if (
             self.posts_reached is not None
-            and len(self.context_commands) >= self.expected_posts
+            and len(self.submitted) >= self.expected_posts
         ):
             self.posts_reached.set()
-        return _receipt(str(posted.message_id))
+        return receipt
 
 
-def _context_state(
-    context_id: ContextId,
-    communication: CommunicationState,
-) -> ContextState:
-    state = ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            responsible_endpoint_id=context_endpoint_id(context_id),
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Gateway owner",
-            instructions="",
-            opened_message_id=MessageId(f"{context_id}-opened"),
-        ),
-        communication=communication,
+_OPENED: list[_GatewayRuntime] = []
+
+
+@pytest.fixture(autouse=True)
+async def _closes_contexts():
+    yield
+    while _OPENED:
+        await _OPENED.pop().aclose()
+
+
+async def _runtime(
+    folder: Path, contexts: dict[ContextId, tuple[BaseModel, ...]]
+) -> _GatewayRuntime:
+    runtime = await open_ingress(folder, _profile(), contexts, runtime=_GatewayRuntime)
+    _OPENED.append(runtime)
+    return runtime
+
+
+async def _bound_runtime(folder: Path) -> _GatewayRuntime:
+    return await _runtime(folder, {_CONTEXT: _bound_rows(_session_endpoint())})
+
+
+async def _messages(
+    runtime: _GatewayRuntime, context_id: ContextId = _CONTEXT
+) -> tuple[PostedCommunicationMessage, ...]:
+    return await runtime.read(context_id, lambda rows: rows.all(MESSAGE))
+
+
+async def _answer_to(
+    runtime: _GatewayRuntime, request_id: str
+) -> PostedCommunicationMessage | None:
+    return await runtime.read(
+        _CONTEXT, lambda rows: response_to(rows, MessageId(request_id))
     )
-    return with_code(with_inference(state))
 
 
-def _bound_runtime() -> _GatewayRuntime:
-    return _GatewayRuntime(
-        contexts={
-            _CONTEXT: _context_state(
-                _CONTEXT,
-                _bound_communication(endpoint_id=_session_endpoint()),
-            )
-        }
-    )
-
-
-def _posted(
+async def _posted(
     runtime: _GatewayRuntime, index: int
 ) -> PostCommunicationMessage | PostedCommunicationMessage:
-    context_id, command = runtime.context_commands[index]
+    context_id, command = runtime.submitted[index]
     if isinstance(command.data, ResolveInteraction):
-        response = message_by_id(
-            runtime.contexts[context_id].communication, command.data.response_message_id
+        response_id = str(command.data.response_message_id)
+        response = await runtime.read(
+            context_id, lambda rows: rows.get(MESSAGE, response_id)
         )
         assert response is not None
         return response
@@ -574,10 +409,10 @@ def _posted(
 
 
 @pytest.mark.anyio
-async def test_ingress_discovers_the_session_before_committing_one_routed_post() -> (
-    None
-):
-    runtime = _bound_runtime()
+async def test_ingress_discovers_the_session_before_committing_one_routed_post(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
 
     await CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
@@ -586,63 +421,26 @@ async def test_ingress_discovers_the_session_before_committing_one_routed_post()
     endpoint_id = _session_endpoint()
     assert runtime.effects == [
         f"session-registered:{endpoint_id}",
-        f"message-posted:{_posted(runtime, 0).message_id}",
+        f"message-posted:{(await _posted(runtime, 0)).message_id}",
     ]
     assert tuple(session.session_id for session in runtime.state.gateways.sessions) == (
         str(endpoint_id),
     )
-    assert len(runtime.context_commands) == 1
-    assert runtime.context_commands[0][0] == _CONTEXT
-    assert _posted(runtime, 0).channel_id == _CHANNEL
-    assert _posted(runtime, 0).sender_endpoint_id == endpoint_id
+    assert len(runtime.submitted) == 1
+    assert runtime.submitted[0][0] == _CONTEXT
+    assert (await _posted(runtime, 0)).channel_id == _CHANNEL
+    assert (await _posted(runtime, 0)).sender_endpoint_id == endpoint_id
 
 
 @pytest.mark.anyio
-async def test_provider_identity_is_preserved_without_becoming_the_message_id() -> None:
-    runtime = _bound_runtime()
+async def test_provider_identity_is_preserved_without_becoming_the_message_id(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
     endpoint_id = _session_endpoint()
     parent = MessageId("canonical-parent-1")
-    current = runtime.contexts[_CONTEXT]
-    with_parent = reduce_communication(
-        current.communication,
-        _runtime_message(
-            str(parent),
-            MESSAGE_POSTED,
-            MessagePosted(
-                origin=None,
-                channel_id=_CHANNEL,
-                sender_endpoint_id=context_endpoint_id(_CONTEXT),
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text="agent question"
-                ),
-                attachments=(),
-            ),
-            2.0,
-        ),
-    )
-    current = current.model_copy(update={"communication": with_parent})
-    runtime.contexts[_CONTEXT] = current.model_copy(
-        update={
-            "operations": outbound_sends(
-                outbound_send(
-                    context_id=_CONTEXT,
-                    message_id=parent,
-                    endpoint_id=endpoint_id,
-                    target=ImDeliveryTarget(
-                        binding=HostControlDeliveryBinding(),
-                        kind=DeliveryTargetKind.IM,
-                        provider=_PLATFORM,
-                        chat_id=_CHAT,
-                        profile_id=gateway_profile_id(
-                            IMProfileOwner.instance(), _PLATFORM, _CONNECTION
-                        ),
-                        profile_owner=IMProfileOwner.instance(),
-                    ),
-                    receipt=ProviderReceipt(receipt_id="provider-99"),
-                )
-            )
-        }
-    )
+    await agent_posts(runtime, _CONTEXT, _CHANNEL, str(parent))
+    await agent_sent(runtime, _CONTEXT, endpoint_id, "provider-99", parent)
     event = _text_event(
         message_id="provider-7", event_id="provider-event-8"
     ).model_copy(
@@ -662,7 +460,7 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), event)
 
-    posted = _posted(runtime, 0)
+    posted = await _posted(runtime, 0)
     assert str(posted.message_id) not in {
         event.message_id,
         event.event_id,
@@ -670,7 +468,8 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
     }
     assert posted.reply_to == parent
     assert posted.attachments[0].name == "photo.jpg"
-    assert posted.attachments[0].resource_id == ResourceId("resource-1")
+    (registration,) = runtime.registered
+    assert posted.attachments[0].resource_id == registration[3]
     envelope = normalize_im_event(_profile(), event, occurred_at=OccurredAt(10.0))
     assert envelope.provider_reply_to_message_id == "provider-99"
     assert envelope.endpoint_id == endpoint_id
@@ -684,8 +483,10 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
 
 
 @pytest.mark.anyio
-async def test_redelivered_event_is_idempotent_and_distinct_events_keep_order() -> None:
-    runtime = _bound_runtime()
+async def test_redelivered_event_is_idempotent_and_distinct_events_keep_order(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
@@ -696,33 +497,30 @@ async def test_redelivered_event_is_idempotent_and_distinct_events_keep_order() 
     await service.ingest_provider_event(_profile(), first)
     await service.ingest_provider_event(_profile(), second)
 
-    assert len(runtime.context_commands) == 2
-    assert (
-        runtime.context_commands[1][1].command_id
-        != runtime.context_commands[0][1].command_id
-    )
-    assert _posted(runtime, 1).message_id != _posted(runtime, 0).message_id
+    assert len(runtime.submitted) == 2
+    assert runtime.submitted[1][1].command_id != runtime.submitted[0][1].command_id
+    assert (await _posted(runtime, 1)).message_id != (
+        await _posted(runtime, 0)
+    ).message_id
     texts = tuple(
         item.content.text
-        for item in runtime.contexts[_CONTEXT].communication.all_messages()
+        for item in await _messages(runtime)
         if isinstance(item.content, TextMessageContent)
     )
     assert texts == ("one", "two")
 
 
 @pytest.mark.anyio
-async def test_telegram_chats_keep_distinct_messages_with_equal_provider_numbers() -> (
-    None
-):
-    communication = _bound_communication(endpoint_id=_session_endpoint(chat="100"))
-    communication = _with_im_member(
-        communication,
-        endpoint_id=_session_endpoint(chat="200"),
-        channel_id=_CHANNEL,
-        at=0.6,
-    )
-    runtime = _GatewayRuntime(
-        contexts={_CONTEXT: _context_state(_CONTEXT, communication)}
+async def test_telegram_chats_keep_distinct_messages_with_equal_provider_numbers(
+    tmp_path: Path,
+) -> None:
+    runtime = await _runtime(
+        tmp_path,
+        {
+            _CONTEXT: _bound_rows(
+                _session_endpoint(chat="100"), _session_endpoint(chat="200")
+            )
+        },
     )
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
@@ -746,15 +544,17 @@ async def test_telegram_chats_keep_distinct_messages_with_equal_provider_numbers
         await service.ingest_provider_event(_profile(), event)
     texts = tuple(
         message.content.text
-        for message in runtime.contexts[_CONTEXT].communication.all_messages()
+        for message in await _messages(runtime)
         if isinstance(message.content, TextMessageContent)
     )
     assert texts == ("first chat", "second chat")
 
 
 @pytest.mark.anyio
-async def test_telegram_utf16_mention_after_emoji_addresses_the_context() -> None:
-    runtime = _bound_runtime()
+async def test_telegram_utf16_mention_after_emoji_addresses_the_context(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
     event = parse_telegram_update(
         {
             "update_id": 51,
@@ -773,13 +573,13 @@ async def test_telegram_utf16_mention_after_emoji_addresses_the_context() -> Non
     await CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_profile(), event)
-    assert _posted(runtime, 0).addressing is MessageAddressing.DIRECTED
+    assert (await _posted(runtime, 0)).addressing is MessageAddressing.DIRECTED
 
 
 @pytest.mark.anyio
-async def test_committed_telegram_webhook_keeps_supported_media_before_posting() -> (
-    None
-):
+async def test_committed_telegram_webhook_keeps_supported_media_before_posting(
+    tmp_path: Path,
+) -> None:
     fail_download = True
     account = MessagingAccountPermissionObject(
         instance_id=LOCAL_INSTANCE_ID,
@@ -812,15 +612,9 @@ async def test_committed_telegram_webhook_keeps_supported_media_before_posting()
             egress=configured_transport_egress(httpx.MockTransport(provider)),
         )
 
-    runtime = _GatewayRuntime(
-        contexts={
-            _CONTEXT: _context_state(
-                _CONTEXT,
-                _bound_communication(
-                    endpoint_id=_session_endpoint(chat="100"), account=account
-                ),
-            )
-        }
+    runtime = await _runtime(
+        tmp_path,
+        {_CONTEXT: _bound_rows(_session_endpoint(chat="100"), account=account)},
     )
     endpoint = WebhookEndpointConfig(
         endpoint_id=WebhookEndpointId("im-telegram-main"),
@@ -833,7 +627,7 @@ async def test_committed_telegram_webhook_keeps_supported_media_before_posting()
         public_base_url="https://perdura.example",
         enabled_mechanisms=frozenset({IMIngressMechanism.WEBHOOK}),
     )
-    runtime.instance_state = after_commands(
+    runtime.state = after_commands(
         runtime.state,
         RegisterWebhookEndpoint(
             config=endpoint,
@@ -871,22 +665,22 @@ async def test_committed_telegram_webhook_keeps_supported_media_before_posting()
     )
     with pytest.raises(httpx.ConnectError):
         await saga.execute(runtime, committed)
-    assert runtime.resources.registered == []
-    assert runtime.context_commands == []
+    assert runtime.registered == []
+    assert runtime.submitted == []
     fail_download = False
     await saga.execute(runtime, committed)
-    assert tuple(content for _, content, _ in runtime.resources.registered) == (
+    assert tuple(content for _, content, _, _ in runtime.registered) == (
         b"complete report",
     )
-    assert _posted(runtime, 0).attachments[0].name == "report.txt"
+    assert (await _posted(runtime, 0)).attachments[0].name == "report.txt"
 
 
 @pytest.mark.anyio
-async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered() -> (
-    None
-):
+async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered(
+    tmp_path: Path,
+) -> None:
     approval_grants = HostApprovalGrants()
-    ownerless = _GatewayRuntime(contexts={})
+    ownerless = await _runtime(tmp_path / "ownerless", {})
 
     result = await CommunicationIngressService(
         ownerless, approval_grants=HostApprovalGrants(), always_allow=None
@@ -895,32 +689,27 @@ async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered()
     )
     assert result.route_count == 0
 
-    assert ownerless.context_commands == []
+    assert ownerless.submitted == []
     assert tuple(
         session.session_id for session in ownerless.state.gateways.sessions
     ) == (str(_session_endpoint()),)
 
-    ambiguous = _GatewayRuntime(
-        contexts={
-            _CONTEXT: _context_state(
-                _CONTEXT,
-                _bound_communication(endpoint_id=_session_endpoint()),
-            ),
-            _OTHER_CONTEXT: _context_state(
+    ambiguous = await _runtime(
+        tmp_path / "ambiguous",
+        {
+            _CONTEXT: _bound_rows(_session_endpoint()),
+            _OTHER_CONTEXT: routed(
                 _OTHER_CONTEXT,
-                _bound_communication(
-                    context_id=_OTHER_CONTEXT,
-                    endpoint_id=_session_endpoint(),
-                    channel_id=ChannelId("channel-2"),
-                ),
+                ChannelId("channel-2"),
+                _chat_endpoint(_session_endpoint(), context_id=_OTHER_CONTEXT),
             ),
-        }
+        },
     )
     with pytest.raises(RuntimeError, match="ambiguous"):
         await CommunicationIngressService(
             ambiguous, approval_grants=approval_grants, always_allow=None
         ).ingest_provider_event(_profile(), _text_event())
-    assert ambiguous.context_commands == []
+    assert ambiguous.submitted == []
 
     result = await CommunicationIngressService(
         ambiguous, approval_grants=approval_grants, always_allow=None
@@ -933,8 +722,10 @@ async def test_unbound_and_ambiguous_ingress_is_discoverable_but_not_delivered()
 
 
 @pytest.mark.anyio
-async def test_self_control_and_disallowed_ingress_is_dropped_with_a_reason() -> None:
-    runtime = _bound_runtime()
+async def test_self_control_and_disallowed_ingress_is_dropped_with_a_reason(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
@@ -946,7 +737,7 @@ async def test_self_control_and_disallowed_ingress_is_dropped_with_a_reason() ->
     await service.ingest_provider_event(_profile(), self_authored)
     await service.ingest_provider_event(_profile(), control_command)
 
-    assert runtime.context_commands == []
+    assert runtime.submitted == []
 
 
 def _agent_role() -> object:
@@ -954,63 +745,53 @@ def _agent_role() -> object:
 
 
 @pytest.mark.anyio
-async def test_rebound_membership_sends_future_ingress_only_to_the_new_owner() -> None:
+async def test_rebound_membership_sends_future_ingress_only_to_the_new_owner(
+    tmp_path: Path,
+) -> None:
     endpoint_id = _session_endpoint()
-    runtime = _GatewayRuntime(
-        contexts={
-            _CONTEXT: _context_state(
-                _CONTEXT, _bound_communication(endpoint_id=endpoint_id)
+    runtime = await _runtime(
+        tmp_path,
+        {
+            _CONTEXT: _bound_rows(endpoint_id),
+            _OTHER_CONTEXT: _bound_rows(
+                context_id=_OTHER_CONTEXT, channel_id=ChannelId("channel-2")
             ),
-            _OTHER_CONTEXT: _context_state(
-                _OTHER_CONTEXT,
-                _bound_communication(
-                    context_id=_OTHER_CONTEXT,
-                    channel_id=ChannelId("channel-2"),
-                ),
-            ),
-        }
+        },
     )
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
 
     await service.ingest_provider_event(_profile(), _text_event(message_id="first"))
-    assert [context_id for context_id, _ in runtime.context_commands] == [_CONTEXT]
+    assert [context_id for context_id, _ in runtime.submitted] == [_CONTEXT]
 
-    stale = runtime.contexts[_CONTEXT]
-    runtime.contexts[_CONTEXT] = stale.model_copy(
-        update={
-            "communication": reduce_communication(
-                stale.communication,
-                _runtime_message(
-                    "rebind-remove",
-                    MEMBER_REMOVED,
-                    MemberRemoved(channel_id=_CHANNEL, endpoint_id=endpoint_id),
-                    9.0,
-                ),
-            )
-        }
+    await runtime.contexts[_CONTEXT].store.run(
+        CHANNEL_COMMANDS,
+        REMOVE_MEMBER,
+        RemoveChannelMember(
+            channel_id=_CHANNEL,
+            endpoint_id=endpoint_id,
+            message_id=MessageId("rebind-remove"),
+            occurred_at=OccurredAt(9.0),
+        ),
+        command_id="rebind-remove",
     )
-    new_owner = runtime.contexts[_OTHER_CONTEXT]
-    runtime.contexts[_OTHER_CONTEXT] = new_owner.model_copy(
-        update={
-            "communication": _with_im_member(
-                new_owner.communication,
-                context_id=_OTHER_CONTEXT,
-                endpoint_id=endpoint_id,
-                channel_id=ChannelId("channel-2"),
-                at=9.1,
-            )
-        }
+    await runtime.contexts[_OTHER_CONTEXT].store.step(
+        lambda tx: tx.put(
+            endpoint_row(_chat_endpoint(endpoint_id, context_id=_OTHER_CONTEXT)),
+            ChannelMembership(
+                channel_id=ChannelId("channel-2"), endpoint_id=endpoint_id
+            ),
+        )
     )
 
     await service.ingest_provider_event(_profile(), _text_event(message_id="second"))
 
-    assert [context_id for context_id, _ in runtime.context_commands] == [
+    assert [context_id for context_id, _ in runtime.submitted] == [
         _CONTEXT,
         _OTHER_CONTEXT,
     ]
-    assert _posted(runtime, 1).channel_id == ChannelId("channel-2")
+    assert (await _posted(runtime, 1)).channel_id == ChannelId("channel-2")
 
 
 class _TypingAdapter(EventQueueAdapterMixin):
@@ -1060,8 +841,8 @@ class _FixedAdapterBuilder:
 
 
 @pytest.mark.anyio
-async def test_typing_starts_only_after_accepted_delivery() -> None:
-    runtime = _bound_runtime()
+async def test_typing_starts_only_after_accepted_delivery(tmp_path: Path) -> None:
+    runtime = await _bound_runtime(tmp_path)
     runtime.expected_posts = 1
     runtime.posts_reached = anyio.Event()
     adapter = _TypingAdapter()
@@ -1077,41 +858,37 @@ async def test_typing_starts_only_after_accepted_delivery() -> None:
             await runtime.posts_reached.wait()
         await transport.disconnect(platform=_PLATFORM, name=_CONNECTION)
 
-    assert len(runtime.context_commands) == 1
+    assert len(runtime.submitted) == 1
     assert adapter.typing_chats == [_CHAT]
 
 
 # --- GATEWAY-SALVAGE-006: interaction postback and pending state ---------
 
 
-def _with_interaction_request(
-    state: CommunicationState,
-    *,
-    request_id: str,
-    request: InteractionRequest,
-    channel_id: ChannelId = _CHANNEL,
-    at: float = 1.0,
-) -> CommunicationState:
-    return reduce_communication(
-        state,
-        _runtime_message(
-            request_id,
-            MESSAGE_POSTED,
-            MessagePosted(
-                origin=None,
-                channel_id=channel_id,
-                sender_endpoint_id=context_endpoint_id(_CONTEXT),
+async def _asking_runtime(
+    folder: Path, **requests: InteractionRequest
+) -> _GatewayRuntime:
+    """The bound Context after it asked these, each in a card of its own."""
+
+    runtime = await _bound_runtime(folder)
+    for name, request in requests.items():
+        await runtime.contexts[_CONTEXT].store.run(
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            post(
+                name.replace("_", "-"),
+                sender=context_endpoint_id(_CONTEXT),
+                channel_id=_CHANNEL,
                 content=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=_CONTEXT,
                     run_id=None,
                     request=request,
                 ),
-                attachments=(),
             ),
-            at,
-        ),
-    )
+            command_id=name,
+        )
+    return runtime
 
 
 def _approval_request() -> ApprovalRequest:
@@ -1163,21 +940,14 @@ def _postback_event(*, request_id: str, response: object, message_id: str) -> IM
 
 
 @pytest.mark.anyio
-async def test_form_and_approval_responses_preserve_request_identity_and_fields() -> (
-    None
-):
-    state = _with_interaction_request(
-        _bound_communication(endpoint_id=_session_endpoint()),
-        request_id="approval-request",
-        request=_INTERACTION_REQUEST.validate_python(_approval_request()),
+async def test_form_and_approval_responses_preserve_request_identity_and_fields(
+    tmp_path: Path,
+) -> None:
+    runtime = await _asking_runtime(
+        tmp_path,
+        approval_request=_INTERACTION_REQUEST.validate_python(_approval_request()),
+        form_request=_INTERACTION_REQUEST.validate_python(_collect_input_request()),
     )
-    state = _with_interaction_request(
-        state,
-        request_id="form-request",
-        request=_INTERACTION_REQUEST.validate_python(_collect_input_request()),
-        at=1.5,
-    )
-    runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
@@ -1206,8 +976,8 @@ async def test_form_and_approval_responses_preserve_request_identity_and_fields(
         ),
     )
 
-    approval_reply = _posted(runtime, 0)
-    form_reply = _posted(runtime, 1)
+    approval_reply = await _posted(runtime, 0)
+    form_reply = await _posted(runtime, 1)
     assert approval_reply.reply_to == MessageId("approval-request")
     assert form_reply.reply_to == MessageId("form-request")
     assert isinstance(approval_reply.content, InteractionResponseContent)
@@ -1223,13 +993,13 @@ async def test_form_and_approval_responses_preserve_request_identity_and_fields(
 
 
 @pytest.mark.anyio
-async def test_provider_callback_resolves_only_an_explicit_request_reference() -> None:
-    state = _with_interaction_request(
-        _bound_communication(endpoint_id=_session_endpoint()),
-        request_id="approval-request",
-        request=_INTERACTION_REQUEST.validate_python(_approval_request()),
+async def test_provider_callback_resolves_only_an_explicit_request_reference(
+    tmp_path: Path,
+) -> None:
+    runtime = await _asking_runtime(
+        tmp_path,
+        approval_request=_INTERACTION_REQUEST.validate_python(_approval_request()),
     )
-    runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
@@ -1253,7 +1023,7 @@ async def test_provider_callback_resolves_only_an_explicit_request_reference() -
         with pytest.raises(ValueError, match="request_message_id"):
             await service.ingest_provider_event(_profile(), event)
 
-    assert runtime.context_commands == []
+    assert runtime.submitted == []
 
     await service.ingest_provider_event(
         _profile(),
@@ -1263,17 +1033,17 @@ async def test_provider_callback_resolves_only_an_explicit_request_reference() -
             message_id="callback-ok",
         ),
     )
-    assert _posted(runtime, 0).reply_to == MessageId("approval-request")
+    assert (await _posted(runtime, 0)).reply_to == MessageId("approval-request")
 
 
 @pytest.mark.anyio
-async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
-    state = _with_interaction_request(
-        _bound_communication(endpoint_id=_session_endpoint()),
-        request_id="approval-request",
-        request=_INTERACTION_REQUEST.validate_python(_approval_request()),
+async def test_mismatched_missing_and_resolved_responses_are_refused(
+    tmp_path: Path,
+) -> None:
+    runtime = await _asking_runtime(
+        tmp_path,
+        approval_request=_INTERACTION_REQUEST.validate_python(_approval_request()),
     )
-    runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
     service = CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
     )
@@ -1309,12 +1079,7 @@ async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
             message_id="callback-1",
         ),
     )
-    assert (
-        interaction_response_for(
-            runtime.contexts[_CONTEXT].communication, MessageId("approval-request")
-        )
-        is not None
-    )
+    assert await _answer_to(runtime, "approval-request") is not None
 
     with pytest.raises(InboundEventRefused) as resolved:
         await service.ingest_provider_event(
@@ -1325,7 +1090,7 @@ async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
                 message_id="callback-2",
             ),
         )
-    assert len(runtime.context_commands) == 1
+    assert len(runtime.submitted) == 1
     assert [refused.value.kind for refused in (mismatched, missing, resolved)] == [
         InboundEventRefusalKind.CONTEXT_REFUSED,
         InboundEventRefusalKind.UNKNOWN_REQUEST,
@@ -1335,13 +1100,13 @@ async def test_mismatched_missing_and_resolved_responses_are_refused() -> None:
 
 
 @pytest.mark.anyio
-async def test_unreferenced_plain_text_remains_ordinary_inbound_content() -> None:
-    state = _with_interaction_request(
-        _bound_communication(endpoint_id=_session_endpoint()),
-        request_id="approval-request",
-        request=_INTERACTION_REQUEST.validate_python(_approval_request()),
+async def test_unreferenced_plain_text_remains_ordinary_inbound_content(
+    tmp_path: Path,
+) -> None:
+    runtime = await _asking_runtime(
+        tmp_path,
+        approval_request=_INTERACTION_REQUEST.validate_python(_approval_request()),
     )
-    runtime = _GatewayRuntime(contexts={_CONTEXT: _context_state(_CONTEXT, state)})
 
     await CommunicationIngressService(
         runtime, approval_grants=HostApprovalGrants(), always_allow=None
@@ -1349,16 +1114,11 @@ async def test_unreferenced_plain_text_remains_ordinary_inbound_content() -> Non
         _profile(), _text_event(text="just chatting", message_id="plain-1")
     )
 
-    posted = _posted(runtime, 0)
+    posted = await _posted(runtime, 0)
     assert isinstance(posted.content, TextMessageContent)
     assert posted.content.text == "just chatting"
     assert posted.reply_to is None
-    assert (
-        interaction_response_for(
-            runtime.contexts[_CONTEXT].communication, MessageId("approval-request")
-        )
-        is None
-    )
+    assert await _answer_to(runtime, "approval-request") is None
 
 
 # --- GATEWAY-SALVAGE-011: isolated connection event stream ---------------
@@ -1463,8 +1223,10 @@ async def test_disconnect_is_finite_and_tolerates_a_full_bounded_queue() -> None
 
 
 @pytest.mark.anyio
-async def test_host_consumes_connections_only_through_the_public_adapter_port() -> None:
-    runtime = _bound_runtime()
+async def test_host_consumes_connections_only_through_the_public_adapter_port(
+    tmp_path: Path,
+) -> None:
+    runtime = await _bound_runtime(tmp_path)
     runtime.expected_posts = 2
     runtime.posts_reached = anyio.Event()
     adapter = _StreamAdapter(maxsize=8, policy=QueueBackpressurePolicy.BLOCK)
@@ -1484,7 +1246,7 @@ async def test_host_consumes_connections_only_through_the_public_adapter_port() 
 
     texts = tuple(
         item.content.text
-        for item in runtime.contexts[_CONTEXT].communication.all_messages()
+        for item in await _messages(runtime)
         if isinstance(item.content, TextMessageContent)
     )
     assert texts == ("one", "two")
