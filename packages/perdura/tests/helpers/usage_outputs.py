@@ -154,6 +154,12 @@ async def cli_usage_outputs(
         "cli_wakes": await _cli(
             root, capsys, "observe", "wakes", "--context-id", context_id
         ),
+        "cli_observed_context": await _cli(
+            root, capsys, "observe", "context", "--context-id", context_id
+        ),
+        "cli_maintenance": await _cli(
+            root, capsys, "observe", "maintenance", "--context-id", context_id
+        ),
         "cli_export": usage,
         "usage_file": [
             bucket

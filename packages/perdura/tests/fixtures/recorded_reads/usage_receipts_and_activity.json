@@ -1,0 +1,5850 @@
+{
+ "summary": {
+  "context_id": "<context 1>",
+  "cursor": "<position>",
+  "observed_at": "<time>",
+  "created_at": "<time>",
+  "originating_requests": [],
+  "outcome_at": null,
+  "elapsed_seconds": "<time>",
+  "waiting_on_person_seconds": "<time>",
+  "active_seconds": "<time>",
+  "code_run_count": 2,
+  "request_count": 0,
+  "open_request_count": 0,
+  "input_tokens": 140,
+  "output_tokens": 27,
+  "cost_basis": "unknown",
+  "cost": null,
+  "failed_calls": {
+   "call_count": 3,
+   "unmeasured_call_count": 2,
+   "input_tokens": 100,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 7,
+   "total_cost": 0.114,
+   "cost_basis": "estimated",
+   "by_reason": [
+    {
+     "reason": "invalid_configuration",
+     "call_count": 1
+    },
+    {
+     "reason": "transport_failed",
+     "call_count": 1
+    },
+    {
+     "reason": "unavailable",
+     "call_count": 1
+    }
+   ]
+  },
+  "measured_cost": {
+   "total_cost": 0.194,
+   "cost_basis": "estimated",
+   "includes_subscription": false
+  },
+  "unmeasured_call_count": 2
+ },
+ "receipts": {
+  "context_id": "<context 1>",
+  "title": "Test workspace",
+  "totals": {
+   "context_id": "<context 1>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": "<time>",
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 2,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 140,
+   "output_tokens": 27,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 2
+  },
+  "items": [
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 2>",
+    "goal": "Write the report",
+    "phase": "completed",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 120,
+     "output_tokens": 17,
+     "cost_basis": "estimated",
+     "cost": 0.154,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.154,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 0
+    },
+    "outcome": "delivered",
+    "results": []
+   },
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 3>",
+    "goal": "Write the index",
+    "phase": "completed",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 120,
+     "output_tokens": 17,
+     "cost_basis": "estimated",
+     "cost": 0.154,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.154,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 0
+    },
+    "outcome": "delivered",
+    "results": []
+   },
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 4>",
+    "goal": "Check the report",
+    "phase": "cancelled",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 20,
+     "output_tokens": 10,
+     "cost_basis": "unknown",
+     "cost": null,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.04,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 1
+    },
+    "outcome": "not_finished",
+    "results": []
+   }
+  ],
+  "unattributed": {
+   "context_id": "<context 1>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": null,
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 0,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 1,
+    "unmeasured_call_count": 1,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     }
+    ]
+   },
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 1
+  },
+  "unassigned_results": [],
+  "pending_requests": [],
+  "continuation_conditions": []
+ },
+ "period": {
+  "active_seconds": "<time>",
+  "code_run_count": 2,
+  "input_tokens": 150,
+  "output_tokens": 32,
+  "cost": null,
+  "cost_basis": "unknown",
+  "failed_calls": {
+   "call_count": 3,
+   "unmeasured_call_count": 2,
+   "input_tokens": 100,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 7,
+   "total_cost": 0.114,
+   "cost_basis": "estimated",
+   "by_reason": [
+    {
+     "reason": "invalid_configuration",
+     "call_count": 1
+    },
+    {
+     "reason": "transport_failed",
+     "call_count": 1
+    },
+    {
+     "reason": "unavailable",
+     "call_count": 1
+    }
+   ]
+  },
+  "measured_cost": {
+   "total_cost": null,
+   "cost_basis": "none",
+   "includes_subscription": false
+  },
+  "unmeasured_call_count": 2,
+  "received_count": 0,
+  "answered_count": 0,
+  "recorded_days": "<time>",
+  "incomplete": false
+ },
+ "diagnostics": {
+  "summary": {
+   "model_call_count": 7,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "cache_hit_count": 0,
+   "total_input_tokens": 140,
+   "total_cached_input_tokens": 0,
+   "total_cache_write_input_tokens": 0,
+   "total_uncached_input_tokens": 140,
+   "total_output_tokens": 27,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   }
+  },
+  "history": [
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 7,
+    "failed_call_count": 3,
+    "cache_hit_count": 0,
+    "input_tokens": 140,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 140,
+    "output_tokens": 27,
+    "cache_hit_rate": 0.0
+   }
+  ],
+  "by_model": [
+   {
+    "provider": "openai",
+    "model_name": "<model 8>",
+    "model_call_count": 7,
+    "unmeasured_call_count": 2,
+    "failed_calls": {
+     "call_count": 3,
+     "unmeasured_call_count": 2,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": 0.114,
+     "cost_basis": "estimated",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      },
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      },
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    },
+    "cache_hit_count": 0,
+    "total_input_tokens": 140,
+    "total_cached_input_tokens": 0,
+    "total_cache_write_input_tokens": 0,
+    "cache_hit_rate": 0.0,
+    "total_cost": 0.0,
+    "cost_basis": "none",
+    "includes_subscription": false,
+    "measured_cost": {
+     "total_cost": 0.194,
+     "cost_basis": "estimated",
+     "includes_subscription": false
+    }
+   }
+  ]
+ },
+ "inference_diagnostics": {
+  "summary": {
+   "model_call_count": 1,
+   "unmeasured_call_count": 1,
+   "failed_calls": {
+    "call_count": 1,
+    "unmeasured_call_count": 1,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     }
+    ]
+   },
+   "cache_hit_count": 0,
+   "total_input_tokens": 0,
+   "total_cached_input_tokens": 0,
+   "total_cache_write_input_tokens": 0,
+   "total_uncached_input_tokens": 0,
+   "total_output_tokens": 0,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "history": [
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 1,
+    "failed_call_count": 1,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   }
+  ],
+  "by_model": [
+   {
+    "provider": "openai",
+    "model_name": "<model 8>",
+    "model_call_count": 1,
+    "unmeasured_call_count": 1,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      }
+     ]
+    },
+    "cache_hit_count": 0,
+    "total_input_tokens": 0,
+    "total_cached_input_tokens": 0,
+    "total_cache_write_input_tokens": 0,
+    "cache_hit_rate": 0.0,
+    "total_cost": 0.0,
+    "cost_basis": "none",
+    "includes_subscription": false,
+    "measured_cost": {
+     "total_cost": null,
+     "cost_basis": "none",
+     "includes_subscription": false
+    }
+   }
+  ]
+ },
+ "observability": {
+  "context_id": "<context 1>",
+  "inference_count": 3,
+  "code_run_count": 2,
+  "failed_inference_count": 1,
+  "failed_code_run_count": 0,
+  "usage": {
+   "model_call_count": 7,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 140,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "uncached_input_tokens": 140,
+   "output_tokens": 27,
+   "cache_hit_count": 0,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   }
+  },
+  "operations": {
+   "call_count": 6,
+   "succeeded_count": 6,
+   "failed_count": 0,
+   "by_name": [
+    {
+     "name": "work.create",
+     "call_count": 3,
+     "succeeded_count": 3,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    },
+    {
+     "name": "work.item.complete",
+     "call_count": 2,
+     "succeeded_count": 2,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    },
+    {
+     "name": "work.item.cancel",
+     "call_count": 1,
+     "succeeded_count": 1,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    }
+   ]
+  },
+  "model_ms": "<time>",
+  "code_ms": "<time>",
+  "warning_count": 2,
+  "error_count": 1,
+  "state_bytes": {
+   "bytes": "<size>",
+   "sampled_at": "<time>",
+   "unavailable_reason": null
+  },
+  "subtree_state_bytes": {
+   "bytes": "<size>",
+   "sampled_at": "<time>",
+   "unavailable_reason": null
+  },
+  "subtree_context_count": 1,
+  "inferences": [
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 5>",
+    "status": "succeeded",
+    "admitted_at": "<time>",
+    "usage": {
+     "model_call_count": 3,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 120,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "uncached_input_tokens": 120,
+     "output_tokens": 17,
+     "cache_hit_count": 0,
+     "cache_hit_rate": 0.0,
+     "total_cost": 0.154,
+     "cost_basis": "estimated",
+     "includes_subscription": false,
+     "measured_cost": {
+      "total_cost": 0.154,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     }
+    },
+    "operations": {
+     "call_count": 4,
+     "succeeded_count": 4,
+     "failed_count": 0,
+     "by_name": [
+      {
+       "name": "work.create",
+       "call_count": 2,
+       "succeeded_count": 2,
+       "failed_count": 0,
+       "total_duration_ms": "<time>",
+       "mean_duration_ms": "<time>",
+       "p95_duration_ms": "<time>"
+      },
+      {
+       "name": "work.item.complete",
+       "call_count": 2,
+       "succeeded_count": 2,
+       "failed_count": 0,
+       "total_duration_ms": "<time>",
+       "mean_duration_ms": "<time>",
+       "p95_duration_ms": "<time>"
+      }
+     ]
+    },
+    "compute_ms": "<time>",
+    "model_ms": "<time>",
+    "code_ms": "<time>",
+    "code_run_count": 1,
+    "failed_code_run_count": 0,
+    "warning_count": 1,
+    "error_count": 0
+   },
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 6>",
+    "status": "succeeded",
+    "admitted_at": "<time>",
+    "usage": {
+     "model_call_count": 3,
+     "unmeasured_call_count": 1,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 20,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "uncached_input_tokens": 20,
+     "output_tokens": 10,
+     "cache_hit_count": 0,
+     "cache_hit_rate": 0.0,
+     "total_cost": 0.0,
+     "cost_basis": "none",
+     "includes_subscription": false,
+     "measured_cost": {
+      "total_cost": 0.04,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     }
+    },
+    "operations": {
+     "call_count": 2,
+     "succeeded_count": 2,
+     "failed_count": 0,
+     "by_name": [
+      {
+       "name": "work.create",
+       "call_count": 1,
+       "succeeded_count": 1,
+       "failed_count": 0,
+       "total_duration_ms": "<time>",
+       "mean_duration_ms": "<time>",
+       "p95_duration_ms": "<time>"
+      },
+      {
+       "name": "work.item.cancel",
+       "call_count": 1,
+       "succeeded_count": 1,
+       "failed_count": 0,
+       "total_duration_ms": "<time>",
+       "mean_duration_ms": "<time>",
+       "p95_duration_ms": "<time>"
+      }
+     ]
+    },
+    "compute_ms": "<time>",
+    "model_ms": "<time>",
+    "code_ms": "<time>",
+    "code_run_count": 1,
+    "failed_code_run_count": 0,
+    "warning_count": 1,
+    "error_count": 0
+   },
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 7>",
+    "status": "failed",
+    "admitted_at": "<time>",
+    "usage": {
+     "model_call_count": 1,
+     "unmeasured_call_count": 1,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "uncached_input_tokens": 0,
+     "output_tokens": 0,
+     "cache_hit_count": 0,
+     "cache_hit_rate": 0.0,
+     "total_cost": 0.0,
+     "cost_basis": "none",
+     "includes_subscription": false,
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     }
+    },
+    "operations": {
+     "call_count": 0,
+     "succeeded_count": 0,
+     "failed_count": 0,
+     "by_name": []
+    },
+    "compute_ms": "<time>",
+    "model_ms": "<time>",
+    "code_ms": null,
+    "code_run_count": 0,
+    "failed_code_run_count": 0,
+    "warning_count": 0,
+    "error_count": 1
+   }
+  ],
+  "next_after": null
+ },
+ "inference_observability": {
+  "summary": {
+   "context_id": "<context 1>",
+   "inference_id": "<inference 7>",
+   "status": "failed",
+   "admitted_at": "<time>",
+   "usage": {
+    "model_call_count": 1,
+    "unmeasured_call_count": 1,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      }
+     ]
+    },
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_count": 0,
+    "cache_hit_rate": 0.0,
+    "total_cost": 0.0,
+    "cost_basis": "none",
+    "includes_subscription": false,
+    "measured_cost": {
+     "total_cost": null,
+     "cost_basis": "none",
+     "includes_subscription": false
+    }
+   },
+   "operations": {
+    "call_count": 0,
+    "succeeded_count": 0,
+    "failed_count": 0,
+    "by_name": []
+   },
+   "compute_ms": "<time>",
+   "model_ms": "<time>",
+   "code_ms": null,
+   "code_run_count": 0,
+   "failed_code_run_count": 0,
+   "warning_count": 0,
+   "error_count": 1
+  },
+  "diagnostics": [
+   {
+    "code": "inference.failed",
+    "severity": "error",
+    "summary": "invalid_configuration: inference failed model='<model 8>'",
+    "occurred_at": "<time>",
+    "code_run_id": null
+   }
+  ],
+  "turns": [
+   {
+    "turn": 0,
+    "status": "failed",
+    "input_tokens": null,
+    "cached_input_tokens": null,
+    "cache_write_input_tokens": null,
+    "uncached_input_tokens": null,
+    "output_tokens": null,
+    "model_ms": "<time>",
+    "code_ms": null,
+    "code_run_id": null,
+    "code_run_number": null,
+    "code_run_title": null,
+    "error": "Context inference failed: invalid_configuration",
+    "operation_count": 0,
+    "failed_operation_count": 0
+   }
+  ],
+  "total_turns": 1,
+  "next_after": null
+ },
+ "turns": {
+  "context_id": "<context 1>",
+  "inference_id": "<inference 7>",
+  "cursor": "<position>",
+  "observed_at": "<time>",
+  "items": [
+   {
+    "turn": 0,
+    "requested_at": "<time>",
+    "completed_at": "<time>",
+    "duration_ms": "<time>",
+    "text": null,
+    "finish_reason": "error",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "model_call_count": 1,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "code_run": null
+   }
+  ],
+  "next_after": null
+ },
+ "code_runs": {
+  "context_id": "<context 1>",
+  "inference_id": null,
+  "items": [
+   {
+    "context_id": "<context 1>",
+    "code_run_id": "<code_run 9>",
+    "number": 0,
+    "inference_id": "<inference 5>",
+    "subscription_id": null,
+    "origin": "inference",
+    "wake_kind": "message",
+    "title": null,
+    "head_call": "report = await work.create(\"Write the report\", done_when=\"It is written.\")",
+    "status": "succeeded",
+    "submitted_at": "<time>",
+    "started_at": "<time>",
+    "settled_at": "<time>",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 110,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 12,
+     "model_call_count": 2,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "inference_ms": "<time>",
+    "execution_ms": "<time>",
+    "operations": [
+     {
+      "operation_id": "<operation 10>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 11>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 12>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 13>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     }
+    ],
+    "work_item_transitions": [
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "completed"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "completed"
+     }
+    ],
+    "namespace_change_counts": {
+     "variables": 0,
+     "functions": 0,
+     "handles": 2
+    },
+    "error": null
+   },
+   {
+    "context_id": "<context 1>",
+    "code_run_id": "<code_run 14>",
+    "number": 1,
+    "inference_id": "<inference 6>",
+    "subscription_id": null,
+    "origin": "inference",
+    "wake_kind": "message",
+    "title": null,
+    "head_call": "check = await work.create(\"Check the report\", done_when=\"It is checked.\")",
+    "status": "succeeded",
+    "submitted_at": "<time>",
+    "started_at": "<time>",
+    "settled_at": "<time>",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "model_call_count": 2,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "inference_ms": "<time>",
+    "execution_ms": "<time>",
+    "operations": [
+     {
+      "operation_id": "<operation 15>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 16>",
+      "parent_operation_id": null,
+      "name": "work.item.cancel",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     }
+    ],
+    "work_item_transitions": [
+     {
+      "work_item_id": "<work_item 4>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 4>",
+      "transition": "cancelled"
+     }
+    ],
+    "namespace_change_counts": {
+     "variables": 0,
+     "functions": 0,
+     "handles": 1
+    },
+    "error": null
+   }
+  ],
+  "total": 2,
+  "next_after": null
+ },
+ "instance": {
+  "since": null,
+  "total": {
+   "model_call_count": 8,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 150,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 32,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "outside_contexts": {
+   "model_call_count": 0,
+   "unmeasured_call_count": 0,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "input_tokens": 0,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 0,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "workspaces": [
+   {
+    "context_id": "<context 17>",
+    "title": null,
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 1,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     }
+    }
+   },
+   {
+    "context_id": "<context 18>",
+    "title": "Personal",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 0,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     }
+    }
+   },
+   {
+    "context_id": "<context 1>",
+    "title": "Test workspace",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 7,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 140,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 27,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": 0.194,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     }
+    }
+   }
+  ],
+  "hours": [],
+  "unavailable_context_ids": []
+ },
+ "window": {
+  "since": "<time>",
+  "total": {
+   "model_call_count": 8,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 150,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 32,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": null
+   }
+  },
+  "outside_contexts": {
+   "model_call_count": 0,
+   "unmeasured_call_count": 0,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "input_tokens": 0,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 0,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": null
+   }
+  },
+  "workspaces": [
+   {
+    "context_id": "<context 17>",
+    "title": null,
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 1,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": null
+     }
+    }
+   },
+   {
+    "context_id": "<context 1>",
+    "title": "Test workspace",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 7,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 140,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 27,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": 0.194,
+      "cost_basis": "estimated",
+      "includes_subscription": null
+     }
+    }
+   }
+  ],
+  "hours": [
+   {
+    "hour_start": "<time>",
+    "usage": {
+     "model_call_count": 8,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 150,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 32,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": null
+     }
+    }
+   }
+  ],
+  "unavailable_context_ids": []
+ },
+ "receipt 0": {
+  "workspace_title": "Test workspace",
+  "item": {
+   "context_id": "<context 1>",
+   "work_item_id": "<work_item 2>",
+   "goal": "Write the report",
+   "phase": "completed",
+   "updated_at": "<time>",
+   "version": "<position>",
+   "unseen": true,
+   "unread_message_count": 0,
+   "latest_unread_excerpt": null,
+   "latest_inference": null,
+   "cancellation_note": null,
+   "pending_requests": [],
+   "summary": {
+    "context_id": "<context 1>",
+    "cursor": "<position>",
+    "observed_at": "<time>",
+    "created_at": "<time>",
+    "originating_requests": [],
+    "outcome_at": "<time>",
+    "elapsed_seconds": "<time>",
+    "waiting_on_person_seconds": "<time>",
+    "active_seconds": "<time>",
+    "code_run_count": 1,
+    "request_count": 0,
+    "open_request_count": 0,
+    "input_tokens": 120,
+    "output_tokens": 17,
+    "cost_basis": "estimated",
+    "cost": 0.154,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 0,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": 0.114,
+     "cost_basis": "estimated",
+     "by_reason": [
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      }
+     ]
+    },
+    "measured_cost": {
+     "total_cost": 0.154,
+     "cost_basis": "estimated",
+     "includes_subscription": false
+    },
+    "unmeasured_call_count": 0
+   },
+   "outcome": "delivered",
+   "results": []
+  },
+  "activity": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 19>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 19>"
+    }
+   }
+  ],
+  "code_run_counts": {},
+  "event_fire_counts": {},
+  "stopped_run": null,
+  "cancellation_note": null,
+  "compatibility": false
+ },
+ "work item 0": {
+  "context_id": "<context 1>",
+  "work_item_id": "<work_item 2>",
+  "goal": "Write the report",
+  "done_when": [
+   "It is written."
+  ],
+  "phase": "completed",
+  "result_ids": [],
+  "result_version": null,
+  "refs": [],
+  "origin": "agent",
+  "created_by_inference_id": null,
+  "created_from": {
+   "context_id": "<context 1>",
+   "inference_id": "<inference 5>",
+   "code_run_id": "<code_run 9>"
+  },
+  "cancellation_outcome": null,
+  "evidence": [],
+  "code_runs": [
+   {
+    "context_id": "<context 1>",
+    "code_run_id": "<code_run 9>",
+    "number": 0,
+    "inference_id": "<inference 5>",
+    "subscription_id": null,
+    "origin": "inference",
+    "wake_kind": "message",
+    "title": null,
+    "head_call": "report = await work.create(\"Write the report\", done_when=\"It is written.\")",
+    "status": "succeeded",
+    "submitted_at": "<time>",
+    "started_at": "<time>",
+    "settled_at": "<time>",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 110,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 12,
+     "model_call_count": 2,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "inference_ms": "<time>",
+    "execution_ms": "<time>",
+    "operations": [
+     {
+      "operation_id": "<operation 10>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 11>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 12>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 13>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     }
+    ],
+    "work_item_transitions": [
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "completed"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "completed"
+     }
+    ],
+    "namespace_change_counts": {
+     "variables": 0,
+     "functions": 0,
+     "handles": 2
+    },
+    "error": null
+   }
+  ]
+ },
+ "receipt 1": {
+  "workspace_title": "Test workspace",
+  "item": {
+   "context_id": "<context 1>",
+   "work_item_id": "<work_item 3>",
+   "goal": "Write the index",
+   "phase": "completed",
+   "updated_at": "<time>",
+   "version": "<position>",
+   "unseen": true,
+   "unread_message_count": 0,
+   "latest_unread_excerpt": null,
+   "latest_inference": null,
+   "cancellation_note": null,
+   "pending_requests": [],
+   "summary": {
+    "context_id": "<context 1>",
+    "cursor": "<position>",
+    "observed_at": "<time>",
+    "created_at": "<time>",
+    "originating_requests": [],
+    "outcome_at": "<time>",
+    "elapsed_seconds": "<time>",
+    "waiting_on_person_seconds": "<time>",
+    "active_seconds": "<time>",
+    "code_run_count": 1,
+    "request_count": 0,
+    "open_request_count": 0,
+    "input_tokens": 120,
+    "output_tokens": 17,
+    "cost_basis": "estimated",
+    "cost": 0.154,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 0,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": 0.114,
+     "cost_basis": "estimated",
+     "by_reason": [
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      }
+     ]
+    },
+    "measured_cost": {
+     "total_cost": 0.154,
+     "cost_basis": "estimated",
+     "includes_subscription": false
+    },
+    "unmeasured_call_count": 0
+   },
+   "outcome": "delivered",
+   "results": []
+  },
+  "activity": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 20>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 20>"
+    }
+   }
+  ],
+  "code_run_counts": {},
+  "event_fire_counts": {},
+  "stopped_run": null,
+  "cancellation_note": null,
+  "compatibility": false
+ },
+ "work item 1": {
+  "context_id": "<context 1>",
+  "work_item_id": "<work_item 3>",
+  "goal": "Write the index",
+  "done_when": [
+   "It is written."
+  ],
+  "phase": "completed",
+  "result_ids": [],
+  "result_version": null,
+  "refs": [],
+  "origin": "agent",
+  "created_by_inference_id": null,
+  "created_from": {
+   "context_id": "<context 1>",
+   "inference_id": "<inference 5>",
+   "code_run_id": "<code_run 9>"
+  },
+  "cancellation_outcome": null,
+  "evidence": [],
+  "code_runs": [
+   {
+    "context_id": "<context 1>",
+    "code_run_id": "<code_run 9>",
+    "number": 0,
+    "inference_id": "<inference 5>",
+    "subscription_id": null,
+    "origin": "inference",
+    "wake_kind": "message",
+    "title": null,
+    "head_call": "report = await work.create(\"Write the report\", done_when=\"It is written.\")",
+    "status": "succeeded",
+    "submitted_at": "<time>",
+    "started_at": "<time>",
+    "settled_at": "<time>",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 110,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 12,
+     "model_call_count": 2,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "inference_ms": "<time>",
+    "execution_ms": "<time>",
+    "operations": [
+     {
+      "operation_id": "<operation 10>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 11>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 12>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 13>",
+      "parent_operation_id": null,
+      "name": "work.item.complete",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     }
+    ],
+    "work_item_transitions": [
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 2>",
+      "transition": "completed"
+     },
+     {
+      "work_item_id": "<work_item 3>",
+      "transition": "completed"
+     }
+    ],
+    "namespace_change_counts": {
+     "variables": 0,
+     "functions": 0,
+     "handles": 2
+    },
+    "error": null
+   }
+  ]
+ },
+ "receipt 2": {
+  "workspace_title": "Test workspace",
+  "item": {
+   "context_id": "<context 1>",
+   "work_item_id": "<work_item 4>",
+   "goal": "Check the report",
+   "phase": "cancelled",
+   "updated_at": "<time>",
+   "version": "<position>",
+   "unseen": true,
+   "unread_message_count": 0,
+   "latest_unread_excerpt": null,
+   "latest_inference": null,
+   "cancellation_note": null,
+   "pending_requests": [],
+   "summary": {
+    "context_id": "<context 1>",
+    "cursor": "<position>",
+    "observed_at": "<time>",
+    "created_at": "<time>",
+    "originating_requests": [],
+    "outcome_at": "<time>",
+    "elapsed_seconds": "<time>",
+    "waiting_on_person_seconds": "<time>",
+    "active_seconds": "<time>",
+    "code_run_count": 1,
+    "request_count": 0,
+    "open_request_count": 0,
+    "input_tokens": 20,
+    "output_tokens": 10,
+    "cost_basis": "unknown",
+    "cost": null,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    },
+    "measured_cost": {
+     "total_cost": 0.04,
+     "cost_basis": "estimated",
+     "includes_subscription": false
+    },
+    "unmeasured_call_count": 1
+   },
+   "outcome": "not_finished",
+   "results": []
+  },
+  "activity": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 21>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.cancelled",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": "abandoned",
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 14>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 21>"
+    }
+   }
+  ],
+  "code_run_counts": {},
+  "event_fire_counts": {},
+  "stopped_run": null,
+  "cancellation_note": null,
+  "compatibility": false
+ },
+ "work item 2": {
+  "context_id": "<context 1>",
+  "work_item_id": "<work_item 4>",
+  "goal": "Check the report",
+  "done_when": [
+   "It is checked."
+  ],
+  "phase": "cancelled",
+  "result_ids": [],
+  "result_version": null,
+  "refs": [],
+  "origin": "agent",
+  "created_by_inference_id": null,
+  "created_from": {
+   "context_id": "<context 1>",
+   "inference_id": "<inference 6>",
+   "code_run_id": "<code_run 14>"
+  },
+  "cancellation_outcome": "abandoned",
+  "evidence": [],
+  "code_runs": [
+   {
+    "context_id": "<context 1>",
+    "code_run_id": "<code_run 14>",
+    "number": 1,
+    "inference_id": "<inference 6>",
+    "subscription_id": null,
+    "origin": "inference",
+    "wake_kind": "message",
+    "title": null,
+    "head_call": "check = await work.create(\"Check the report\", done_when=\"It is checked.\")",
+    "status": "succeeded",
+    "submitted_at": "<time>",
+    "started_at": "<time>",
+    "settled_at": "<time>",
+    "usage": {
+     "model_id": "<model 8>",
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "model_call_count": 2,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     }
+    },
+    "inference_ms": "<time>",
+    "execution_ms": "<time>",
+    "operations": [
+     {
+      "operation_id": "<operation 15>",
+      "parent_operation_id": null,
+      "name": "work.create",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     },
+     {
+      "operation_id": "<operation 16>",
+      "parent_operation_id": null,
+      "name": "work.item.cancel",
+      "outcome": "succeeded",
+      "certainty": "terminal_result",
+      "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+      "error_summary": null,
+      "source_line": null,
+      "requested_at": "<time>",
+      "duration_ms": "<time>",
+      "external_effect": false,
+      "committed_message_ids": []
+     }
+    ],
+    "work_item_transitions": [
+     {
+      "work_item_id": "<work_item 4>",
+      "transition": "created"
+     },
+     {
+      "work_item_id": "<work_item 4>",
+      "transition": "cancelled"
+     }
+    ],
+    "namespace_change_counts": {
+     "variables": 0,
+     "functions": 0,
+     "handles": 1
+    },
+    "error": null
+   }
+  ]
+ },
+ "code run 0": {
+  "code_run": {
+   "context_id": "<context 1>",
+   "code_run_id": "<code_run 9>",
+   "number": 0,
+   "inference_id": "<inference 5>",
+   "subscription_id": null,
+   "origin": "inference",
+   "wake_kind": "message",
+   "title": null,
+   "head_call": "report = await work.create(\"Write the report\", done_when=\"It is written.\")",
+   "status": "succeeded",
+   "submitted_at": "<time>",
+   "started_at": "<time>",
+   "settled_at": "<time>",
+   "usage": {
+    "model_id": "<model 8>",
+    "input_tokens": 110,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 12,
+    "model_call_count": 2,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 0,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      }
+     ]
+    }
+   },
+   "inference_ms": "<time>",
+   "execution_ms": "<time>",
+   "operations": [
+    {
+     "operation_id": "<operation 10>",
+     "parent_operation_id": null,
+     "name": "work.create",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    },
+    {
+     "operation_id": "<operation 11>",
+     "parent_operation_id": null,
+     "name": "work.create",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    },
+    {
+     "operation_id": "<operation 12>",
+     "parent_operation_id": null,
+     "name": "work.item.complete",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    },
+    {
+     "operation_id": "<operation 13>",
+     "parent_operation_id": null,
+     "name": "work.item.complete",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    }
+   ],
+   "work_item_transitions": [
+    {
+     "work_item_id": "<work_item 2>",
+     "transition": "created"
+    },
+    {
+     "work_item_id": "<work_item 3>",
+     "transition": "created"
+    },
+    {
+     "work_item_id": "<work_item 2>",
+     "transition": "completed"
+    },
+    {
+     "work_item_id": "<work_item 3>",
+     "transition": "completed"
+    }
+   ],
+   "namespace_change_counts": {
+    "variables": 0,
+    "functions": 0,
+    "handles": 2
+   },
+   "error": null
+  },
+  "cursor": "<position>",
+  "observed_at": "<time>",
+  "code": "report = await work.create(\"Write the report\", done_when=\"It is written.\")\nindex = await work.create(\"Write the index\", done_when=\"It is written.\")\nawait report.complete(result=\"The report\")\nawait index.complete()\n",
+  "value": "{'phase': 'completed', 'goal': 'Write the index', 'done_when': ['It is written.'], 'active_subscriptions': []}",
+  "stdout": null,
+  "stderr": null,
+  "error": null,
+  "stopped_at": null,
+  "decision_reason": null,
+  "finish_reason": "tool_calls"
+ },
+ "code run 1": {
+  "code_run": {
+   "context_id": "<context 1>",
+   "code_run_id": "<code_run 14>",
+   "number": 1,
+   "inference_id": "<inference 6>",
+   "subscription_id": null,
+   "origin": "inference",
+   "wake_kind": "message",
+   "title": null,
+   "head_call": "check = await work.create(\"Check the report\", done_when=\"It is checked.\")",
+   "status": "succeeded",
+   "submitted_at": "<time>",
+   "started_at": "<time>",
+   "settled_at": "<time>",
+   "usage": {
+    "model_id": "<model 8>",
+    "input_tokens": 10,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 5,
+    "model_call_count": 2,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    }
+   },
+   "inference_ms": "<time>",
+   "execution_ms": "<time>",
+   "operations": [
+    {
+     "operation_id": "<operation 15>",
+     "parent_operation_id": null,
+     "name": "work.create",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    },
+    {
+     "operation_id": "<operation 16>",
+     "parent_operation_id": null,
+     "name": "work.item.cancel",
+     "outcome": "succeeded",
+     "certainty": "terminal_result",
+     "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+     "error_summary": null,
+     "source_line": null,
+     "requested_at": "<time>",
+     "duration_ms": "<time>",
+     "external_effect": false,
+     "committed_message_ids": []
+    }
+   ],
+   "work_item_transitions": [
+    {
+     "work_item_id": "<work_item 4>",
+     "transition": "created"
+    },
+    {
+     "work_item_id": "<work_item 4>",
+     "transition": "cancelled"
+    }
+   ],
+   "namespace_change_counts": {
+    "variables": 0,
+    "functions": 0,
+    "handles": 1
+   },
+   "error": null
+  },
+  "cursor": "<position>",
+  "observed_at": "<time>",
+  "code": "check = await work.create(\"Check the report\", done_when=\"It is checked.\")\nawait check.cancel()\n",
+  "value": "{'phase': 'cancelled', 'goal': 'Check the report', 'done_when': ['It is checked.'], 'active_subscriptions': []}",
+  "stdout": null,
+  "stderr": null,
+  "error": null,
+  "stopped_at": null,
+  "decision_reason": null,
+  "finish_reason": "tool_calls"
+ },
+ "activity": {
+  "context_id": "<context 1>",
+  "filter": "work",
+  "work_item_id": null,
+  "event_id": null,
+  "creation_evidence": "available",
+  "projection_version": "<position>",
+  "source_high_water": "<position>",
+  "ordering": "recorded_time_desc_with_creation_anchor",
+  "items": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 22>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Drop the check",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 6>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 6>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 21>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.cancelled",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": "abandoned",
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 14>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 21>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 23>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 14>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 23>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 24>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Write the report and its index",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 5>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 5>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 20>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 20>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 19>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 19>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 25>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 25>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 26>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 26>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 27>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "creation",
+    "category": "progress",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 27>"
+    }
+   }
+  ],
+  "next_cursor": null
+ },
+ "receipts in a range": {
+  "context_id": "<context 1>",
+  "title": "Test workspace",
+  "totals": {
+   "context_id": "<context 1>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": "<time>",
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 2,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 140,
+   "output_tokens": 27,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 2
+  },
+  "items": [
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 2>",
+    "goal": "Write the report",
+    "phase": "completed",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 120,
+     "output_tokens": 17,
+     "cost_basis": "estimated",
+     "cost": 0.154,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.154,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 0
+    },
+    "outcome": "delivered",
+    "results": []
+   },
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 3>",
+    "goal": "Write the index",
+    "phase": "completed",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 120,
+     "output_tokens": 17,
+     "cost_basis": "estimated",
+     "cost": 0.154,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 0,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.154,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 0
+    },
+    "outcome": "delivered",
+    "results": []
+   },
+   {
+    "context_id": "<context 1>",
+    "work_item_id": "<work_item 4>",
+    "goal": "Check the report",
+    "phase": "cancelled",
+    "updated_at": "<time>",
+    "version": "<position>",
+    "unseen": true,
+    "unread_message_count": 0,
+    "latest_unread_excerpt": null,
+    "latest_inference": null,
+    "cancellation_note": null,
+    "pending_requests": [],
+    "summary": {
+     "context_id": "<context 1>",
+     "cursor": "<position>",
+     "observed_at": "<time>",
+     "created_at": "<time>",
+     "originating_requests": [],
+     "outcome_at": "<time>",
+     "elapsed_seconds": "<time>",
+     "waiting_on_person_seconds": "<time>",
+     "active_seconds": "<time>",
+     "code_run_count": 1,
+     "request_count": 0,
+     "open_request_count": 0,
+     "input_tokens": 20,
+     "output_tokens": 10,
+     "cost_basis": "unknown",
+     "cost": null,
+     "failed_calls": {
+      "call_count": 1,
+      "unmeasured_call_count": 1,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": [
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.04,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 1
+    },
+    "outcome": "not_finished",
+    "results": []
+   }
+  ],
+  "unattributed": {
+   "context_id": "<context 1>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": null,
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 0,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 1,
+    "unmeasured_call_count": 1,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     }
+    ]
+   },
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 1
+  },
+  "unassigned_results": [],
+  "pending_requests": [],
+  "continuation_conditions": []
+ },
+ "unpriced activity": {
+  "context_id": "<context 17>",
+  "filter": "work",
+  "work_item_id": null,
+  "event_id": null,
+  "creation_evidence": "available",
+  "projection_version": "<position>",
+  "source_high_water": "<position>",
+  "ordering": "recorded_time_desc_with_creation_anchor",
+  "items": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 17>",
+    "message_id": "<message 28>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Acknowledge",
+    "trigger": "message",
+    "produced": false,
+    "result_count": 0,
+    "inference_id": "<inference 29>",
+    "detail": {
+     "context_id": "<context 17>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 29>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 17>",
+    "message_id": "<message 30>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "creation",
+    "category": "progress",
+    "detail": {
+     "context_id": "<context 17>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 30>"
+    }
+   }
+  ],
+  "next_cursor": null
+ },
+ "unpriced receipts in a range": {
+  "context_id": "<context 17>",
+  "title": "Answer each message.",
+  "totals": {
+   "context_id": "<context 17>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": "<time>",
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 0,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 10,
+   "output_tokens": 5,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 0
+  },
+  "items": [],
+  "unattributed": {
+   "context_id": "<context 17>",
+   "cursor": "<position>",
+   "observed_at": "<time>",
+   "created_at": null,
+   "originating_requests": [],
+   "outcome_at": null,
+   "elapsed_seconds": "<time>",
+   "waiting_on_person_seconds": "<time>",
+   "active_seconds": "<time>",
+   "code_run_count": 0,
+   "request_count": 0,
+   "open_request_count": 0,
+   "input_tokens": 10,
+   "output_tokens": 5,
+   "cost_basis": "unknown",
+   "cost": null,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   },
+   "unmeasured_call_count": 0
+  },
+  "unassigned_results": [],
+  "pending_requests": [],
+  "continuation_conditions": []
+ },
+ "home": {
+  "observed_at": "<time>",
+  "items": [
+   {
+    "context_id": "<context 1>",
+    "parent_context_id": "<context 18>",
+    "layer": "workspace",
+    "title": "Test workspace",
+    "title_is_fallback": false,
+    "descendant_context_ids": [],
+    "instructions": "",
+    "lifecycle": "open",
+    "revision": "<position>",
+    "availability": "available",
+    "created_at": "<time>",
+    "latest_activity_at": "<time>",
+    "created_from": null,
+    "unavailable_reason": null,
+    "unavailable_context_id": null,
+    "unavailable_cause": null,
+    "unavailable_failure": null,
+    "unavailable_plugins": null,
+    "cursor": "<position>",
+    "responsible": {
+     "endpoint_id": "<endpoint 31>",
+     "display_name": "Assistant",
+     "role": "Workspace agent",
+     "driver": {
+      "kind": "llm",
+      "model_id": null,
+      "description": ""
+     }
+    },
+    "pending_request_count": 0,
+    "unread_count": 0,
+    "first_unread": null,
+    "latest_unread_excerpt": null,
+    "failed_inference_count": 1,
+    "active_work_item_count": 0,
+    "result_head_count": 0,
+    "contextual_preview": null,
+    "latest_inference": {
+     "context_id": "<context 1>",
+     "inference_id": "<inference 7>",
+     "name": "Say it once more",
+     "name_source": null,
+     "trigger_excerpt": "Say it once more",
+     "maintenance": null,
+     "phase": "failed",
+     "admitted_at": "<time>",
+     "started_at": "<time>",
+     "settled_at": "<time>",
+     "wait_reason": null,
+     "failure": "BadRequestError: (HTTP 400) refused",
+     "failure_cause": "model_request_failed",
+     "failure_limit": null,
+     "model_failure": {
+      "code": "invalid_configuration",
+      "attempts": null,
+      "upstream": "(HTTP 400) refused",
+      "category": "configuration",
+      "cause_type": "BadRequestError",
+      "cause": null,
+      "status": 400,
+      "response_shape": null,
+      "elapsed_ms": "<time>",
+      "calls": 1,
+      "request_url": null,
+      "timeout_wait": null,
+      "timeout_seconds": null
+     }
+    },
+    "next_timer_fire_at": null,
+    "waits_only_for_reply": false,
+    "paused": false,
+    "provider_retry": null,
+    "code_execution": null
+   },
+   {
+    "context_id": "<context 17>",
+    "parent_context_id": "<context 18>",
+    "layer": "workspace",
+    "title": "Answer each message.",
+    "title_is_fallback": true,
+    "descendant_context_ids": [],
+    "instructions": "Answer each message.",
+    "lifecycle": "open",
+    "revision": "<position>",
+    "availability": "available",
+    "created_at": "<time>",
+    "latest_activity_at": null,
+    "created_from": null,
+    "unavailable_reason": null,
+    "unavailable_context_id": null,
+    "unavailable_cause": null,
+    "unavailable_failure": null,
+    "unavailable_plugins": null,
+    "cursor": "<position>",
+    "responsible": {
+     "endpoint_id": "<endpoint 32>",
+     "display_name": "Assistant",
+     "role": "Workspace agent",
+     "driver": {
+      "kind": "llm",
+      "model_id": "<model 33>",
+      "description": ""
+     }
+    },
+    "pending_request_count": 0,
+    "unread_count": 0,
+    "first_unread": null,
+    "latest_unread_excerpt": null,
+    "failed_inference_count": 0,
+    "active_work_item_count": 0,
+    "result_head_count": 0,
+    "contextual_preview": null,
+    "latest_inference": {
+     "context_id": "<context 17>",
+     "inference_id": "<inference 29>",
+     "name": "Acknowledge",
+     "name_source": null,
+     "trigger_excerpt": "Acknowledge",
+     "maintenance": null,
+     "phase": "succeeded",
+     "admitted_at": "<time>",
+     "started_at": "<time>",
+     "settled_at": "<time>",
+     "wait_reason": null,
+     "failure": null,
+     "failure_cause": null,
+     "failure_limit": null,
+     "model_failure": null
+    },
+    "next_timer_fire_at": null,
+    "waits_only_for_reply": false,
+    "paused": false,
+    "provider_retry": null,
+    "code_execution": null
+   }
+  ],
+  "home": [
+   {
+    "context_id": "<context 1>",
+    "updated_at": "<time>",
+    "totals": {
+     "active_seconds": "<time>",
+     "code_run_count": 2,
+     "input_tokens": 140,
+     "output_tokens": 27,
+     "cost": null,
+     "cost_basis": "unknown",
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "measured_cost": {
+      "total_cost": 0.194,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 2,
+     "received_count": 0,
+     "answered_count": 0,
+     "recorded_days": "<time>",
+     "incomplete": false
+    },
+    "working": false,
+    "work": null,
+    "triggers": []
+   },
+   {
+    "context_id": "<context 17>",
+    "updated_at": "<time>",
+    "totals": {
+     "active_seconds": "<time>",
+     "code_run_count": 0,
+     "input_tokens": 10,
+     "output_tokens": 5,
+     "cost": null,
+     "cost_basis": "unknown",
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     },
+     "unmeasured_call_count": 0,
+     "received_count": 0,
+     "answered_count": 0,
+     "recorded_days": "<time>",
+     "incomplete": false
+    },
+    "working": false,
+    "work": null,
+    "triggers": []
+   }
+  ]
+ },
+ "global activity": {
+  "filter": "work",
+  "projection_version": "<position>",
+  "sources": [
+   {
+    "context_id": "<context 1>",
+    "high_water": "<position>"
+   },
+   {
+    "context_id": "<context 17>",
+    "high_water": "<position>"
+   },
+   {
+    "context_id": "<context 18>",
+    "high_water": "<position>"
+   }
+  ],
+  "ordering": "recorded_time_desc",
+  "items": [
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 22>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Drop the check",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 6>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 6>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 21>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.cancelled",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": "abandoned",
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 14>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 21>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 23>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 14>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 23>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 24>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Write the report and its index",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 5>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 5>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 20>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 20>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 19>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 19>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 25>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 25>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 26>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.created",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 26>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 17>",
+    "message_id": "<message 28>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Acknowledge",
+    "trigger": "message",
+    "produced": false,
+    "result_count": 0,
+    "inference_id": "<inference 29>",
+    "detail": {
+     "context_id": "<context 17>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 29>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 17>",
+    "message_id": "<message 30>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "creation",
+    "category": "progress",
+    "detail": {
+     "context_id": "<context 17>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 30>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 27>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "creation",
+    "category": "progress",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 27>"
+    }
+   }
+  ],
+  "next_cursor": null
+ },
+ "inference": {
+  "context_id": "<context 1>",
+  "inference_id": "<inference 7>",
+  "cursor": "<position>",
+  "observed_at": "<time>",
+  "inference": {
+   "context_id": "<context 1>",
+   "inference_id": "<inference 7>",
+   "name": "Say it once more",
+   "name_source": null,
+   "trigger_excerpt": "Say it once more",
+   "maintenance": null,
+   "phase": "failed",
+   "admitted_at": "<time>",
+   "started_at": "<time>",
+   "settled_at": "<time>",
+   "wait_reason": null,
+   "failure": "BadRequestError: (HTTP 400) refused",
+   "failure_cause": "model_request_failed",
+   "failure_limit": null,
+   "model_failure": {
+    "code": "invalid_configuration",
+    "attempts": null,
+    "upstream": "(HTTP 400) refused",
+    "category": "configuration",
+    "cause_type": "BadRequestError",
+    "cause": null,
+    "status": 400,
+    "response_shape": null,
+    "elapsed_ms": "<time>",
+    "calls": 1,
+    "request_url": null,
+    "timeout_wait": null,
+    "timeout_seconds": null
+   }
+  },
+  "turn_count": 1,
+  "code_run_count": 0,
+  "failed_code_run_count": 0,
+  "active_code_run_count": 0,
+  "configuration": {
+   "lineage": [
+    {
+     "context_id": "<context 18>",
+     "revision": "<position>"
+    },
+    {
+     "context_id": "<context 1>",
+     "revision": "<position>"
+    }
+   ],
+   "settings": {
+    "default_model_id": "<model 8>",
+    "user_timezone": "Asia/Singapore",
+    "operation_timeout": null,
+    "progress_reminder": null,
+    "sandbox": "workspace-write",
+    "approval": "on-request",
+    "network": true,
+    "code_program_timeout_seconds": "<time>",
+    "interaction_mode": "interactive",
+    "subagents_enabled": true
+   },
+   "setting_origins": [
+    {
+     "name": "default_model_id",
+     "scope": "instance",
+     "origin": null
+    },
+    {
+     "name": "user_timezone",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "operation_timeout",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "progress_reminder",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "sandbox",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "approval",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "network",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "code_program_timeout_seconds",
+     "scope": "instance",
+     "origin": null
+    },
+    {
+     "name": "interaction_mode",
+     "scope": null,
+     "origin": null
+    },
+    {
+     "name": "subagents_enabled",
+     "scope": null,
+     "origin": null
+    }
+   ],
+   "plugins": [
+    {
+     "name": "claude-code-provider",
+     "binding": {
+      "name": "claude-code-provider",
+      "version": "<position>",
+      "content_digest": "<content_digest 34>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "email",
+     "binding": {
+      "name": "email",
+      "version": "<position>",
+      "content_digest": "<content_digest 36>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "feishu",
+     "binding": {
+      "name": "feishu",
+      "version": "<position>",
+      "content_digest": "<content_digest 37>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "im",
+     "binding": {
+      "name": "im",
+      "version": "<position>",
+      "content_digest": "<content_digest 38>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "litellm",
+     "binding": {
+      "name": "litellm",
+      "version": "<position>",
+      "content_digest": "<content_digest 39>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "llm-wiki",
+     "binding": {
+      "name": "llm-wiki",
+      "version": "<position>",
+      "content_digest": "<content_digest 40>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "openai-codex-provider",
+     "binding": {
+      "name": "openai-codex-provider",
+      "version": "<position>",
+      "content_digest": "<content_digest 41>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "plugin",
+     "binding": {
+      "name": "plugin",
+      "version": "<position>",
+      "content_digest": "<content_digest 42>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "primitives",
+     "binding": {
+      "name": "primitives",
+      "version": "<position>",
+      "content_digest": "<content_digest 43>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "skill",
+     "binding": {
+      "name": "skill",
+      "version": "<position>",
+      "content_digest": "<content_digest 44>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "telegram",
+     "binding": {
+      "name": "telegram",
+      "version": "<position>",
+      "content_digest": "<content_digest 45>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-browser",
+     "binding": {
+      "name": "tool-browser",
+      "version": "<position>",
+      "content_digest": "<content_digest 46>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-context",
+     "binding": {
+      "name": "tool-context",
+      "version": "<position>",
+      "content_digest": "<content_digest 47>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-events",
+     "binding": {
+      "name": "tool-events",
+      "version": "<position>",
+      "content_digest": "<content_digest 48>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-file",
+     "binding": {
+      "name": "tool-file",
+      "version": "<position>",
+      "content_digest": "<content_digest 49>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-mcp",
+     "binding": {
+      "name": "tool-mcp",
+      "version": "<position>",
+      "content_digest": "<content_digest 50>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-shell",
+     "binding": {
+      "name": "tool-shell",
+      "version": "<position>",
+      "content_digest": "<content_digest 51>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-web",
+     "binding": {
+      "name": "tool-web",
+      "version": "<position>",
+      "content_digest": "<content_digest 52>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "tool-work",
+     "binding": {
+      "name": "tool-work",
+      "version": "<position>",
+      "content_digest": "<content_digest 53>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    },
+    {
+     "name": "weixin",
+     "binding": {
+      "name": "weixin",
+      "version": "<position>",
+      "content_digest": "<content_digest 54>",
+      "binding_message_id": "<binding_message 35>"
+     },
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     }
+    }
+   ],
+   "secrets": [],
+   "permission_scopes": [
+    {
+     "origin": {
+      "context_id": "<context 18>",
+      "revision": "<position>"
+     },
+     "permissions": {
+      "rules": []
+     }
+    },
+    {
+     "origin": {
+      "context_id": "<context 1>",
+      "revision": "<position>"
+     },
+     "permissions": {
+      "rules": []
+     }
+    }
+   ]
+  },
+  "naming_usage": null
+ },
+ "instance diagnostics": {
+  "summary": {
+   "model_call_count": 8,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "cache_hit_count": 0,
+   "total_input_tokens": 150,
+   "total_cached_input_tokens": 0,
+   "total_cache_write_input_tokens": 0,
+   "total_uncached_input_tokens": 150,
+   "total_output_tokens": 32,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "history": [
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 8,
+    "failed_call_count": 3,
+    "cache_hit_count": 0,
+    "input_tokens": 150,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 150,
+    "output_tokens": 32,
+    "cache_hit_rate": 0.0
+   }
+  ],
+  "by_model": [
+   {
+    "provider": "openai",
+    "model_name": "<model 8>",
+    "model_call_count": 8,
+    "unmeasured_call_count": 2,
+    "failed_calls": {
+     "call_count": 3,
+     "unmeasured_call_count": 2,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": 0.114,
+     "cost_basis": "estimated",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      },
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      },
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    },
+    "cache_hit_count": 0,
+    "total_input_tokens": 150,
+    "total_cached_input_tokens": 0,
+    "total_cache_write_input_tokens": 0,
+    "cache_hit_rate": 0.0,
+    "total_cost": 0.0,
+    "cost_basis": "none",
+    "includes_subscription": false,
+    "measured_cost": {
+     "total_cost": null,
+     "cost_basis": "none",
+     "includes_subscription": false
+    }
+   }
+  ]
+ },
+ "cli_instance": {
+  "since": null,
+  "total": {
+   "model_call_count": 8,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 150,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 32,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "outside_contexts": {
+   "model_call_count": 0,
+   "unmeasured_call_count": 0,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "input_tokens": 0,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 0,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": false
+   }
+  },
+  "workspaces": [
+   {
+    "context_id": "<context 17>",
+    "title": null,
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 1,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     }
+    }
+   },
+   {
+    "context_id": "<context 18>",
+    "title": "Personal",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 0,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": false
+     }
+    }
+   },
+   {
+    "context_id": "<context 1>",
+    "title": "Test workspace",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 7,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 140,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 27,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": 0.194,
+      "cost_basis": "estimated",
+      "includes_subscription": false
+     }
+    }
+   }
+  ],
+  "hours": [],
+  "unavailable_context_ids": []
+ },
+ "cli_window": {
+  "since": "<time>",
+  "total": {
+   "model_call_count": 8,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 150,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 32,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": null
+   }
+  },
+  "outside_contexts": {
+   "model_call_count": 0,
+   "unmeasured_call_count": 0,
+   "failed_calls": {
+    "call_count": 0,
+    "unmeasured_call_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null,
+    "cost_basis": "none",
+    "by_reason": []
+   },
+   "input_tokens": 0,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 0,
+   "total_cost": null,
+   "cost_basis": "none",
+   "measured_cost": {
+    "total_cost": null,
+    "cost_basis": "none",
+    "includes_subscription": null
+   }
+  },
+  "workspaces": [
+   {
+    "context_id": "<context 17>",
+    "title": null,
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 1,
+     "unmeasured_call_count": 0,
+     "failed_calls": {
+      "call_count": 0,
+      "unmeasured_call_count": 0,
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 0,
+      "total_cost": null,
+      "cost_basis": "none",
+      "by_reason": []
+     },
+     "input_tokens": 10,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 5,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": null
+     }
+    }
+   },
+   {
+    "context_id": "<context 1>",
+    "title": "Test workspace",
+    "context_count": 1,
+    "usage": {
+     "model_call_count": 7,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 140,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 27,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": 0.194,
+      "cost_basis": "estimated",
+      "includes_subscription": null
+     }
+    }
+   }
+  ],
+  "hours": [
+   {
+    "hour_start": "<time>",
+    "usage": {
+     "model_call_count": 8,
+     "unmeasured_call_count": 2,
+     "failed_calls": {
+      "call_count": 3,
+      "unmeasured_call_count": 2,
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 7,
+      "total_cost": 0.114,
+      "cost_basis": "estimated",
+      "by_reason": [
+       {
+        "reason": "invalid_configuration",
+        "call_count": 1
+       },
+       {
+        "reason": "transport_failed",
+        "call_count": 1
+       },
+       {
+        "reason": "unavailable",
+        "call_count": 1
+       }
+      ]
+     },
+     "input_tokens": 150,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 32,
+     "total_cost": null,
+     "cost_basis": "none",
+     "measured_cost": {
+      "total_cost": null,
+      "cost_basis": "none",
+      "includes_subscription": null
+     }
+    }
+   }
+  ],
+  "unavailable_context_ids": []
+ },
+ "cli_context": {
+  "summary": {
+   "model_call_count": 7,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "cache_hit_count": 0,
+   "total_input_tokens": 140,
+   "total_cached_input_tokens": 0,
+   "total_cache_write_input_tokens": 0,
+   "total_uncached_input_tokens": 140,
+   "total_output_tokens": 27,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   }
+  },
+  "history": [
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 0,
+    "failed_call_count": 0,
+    "cache_hit_count": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 0,
+    "output_tokens": 0,
+    "cache_hit_rate": 0.0
+   },
+   {
+    "bucket_start": "<time>",
+    "model_call_count": 7,
+    "failed_call_count": 3,
+    "cache_hit_count": 0,
+    "input_tokens": 140,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "uncached_input_tokens": 140,
+    "output_tokens": 27,
+    "cache_hit_rate": 0.0
+   }
+  ],
+  "by_model": [
+   {
+    "provider": "openai",
+    "model_name": "<model 8>",
+    "model_call_count": 7,
+    "unmeasured_call_count": 2,
+    "failed_calls": {
+     "call_count": 3,
+     "unmeasured_call_count": 2,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": 0.114,
+     "cost_basis": "estimated",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      },
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      },
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    },
+    "cache_hit_count": 0,
+    "total_input_tokens": 140,
+    "total_cached_input_tokens": 0,
+    "total_cache_write_input_tokens": 0,
+    "cache_hit_rate": 0.0,
+    "total_cost": 0.0,
+    "cost_basis": "none",
+    "includes_subscription": false,
+    "measured_cost": {
+     "total_cost": 0.194,
+     "cost_basis": "estimated",
+     "includes_subscription": false
+    }
+   }
+  ]
+ },
+ "cli_wakes": {
+  "summary": {
+   "inferences": 3,
+   "succeeded": 2,
+   "empty": 0,
+   "empty_share": 0.0,
+   "model_calls": 7,
+   "failed_model_calls": 3,
+   "events": 3,
+   "events_by_category": {
+    "user_message": 3
+   },
+   "model_calls_per_event": 2.333333333,
+   "median_model_calls_per_event": 3.0,
+   "max_model_calls_per_event": 3.0,
+   "model_calls_without_event": 0.0,
+   "model_calls_for_earlier_events": 0.0
+  },
+  "rows": [
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 5>",
+    "admitted_at": "<time>",
+    "settled_at": "<time>",
+    "phase": "succeeded",
+    "reasons": [
+     "message"
+    ],
+    "inputs": [
+     {
+      "message_id": "<message 55>",
+      "name": "communication.message_posted",
+      "kind": "message",
+      "event": "user_message"
+     }
+    ],
+    "code_runs": 1,
+    "messages_sent": 0,
+    "work_changes": 4,
+    "context_edits": 0,
+    "empty": false,
+    "model_calls": 3,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 0,
+     "input_tokens": 100,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 7,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "transport_failed",
+       "call_count": 1
+      }
+     ]
+    },
+    "input_tokens": 120,
+    "output_tokens": 17,
+    "total_cost": null
+   },
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 6>",
+    "admitted_at": "<time>",
+    "settled_at": "<time>",
+    "phase": "succeeded",
+    "reasons": [
+     "message"
+    ],
+    "inputs": [
+     {
+      "message_id": "<message 56>",
+      "name": "communication.message_posted",
+      "kind": "message",
+      "event": "user_message"
+     }
+    ],
+    "code_runs": 1,
+    "messages_sent": 0,
+    "work_changes": 2,
+    "context_edits": 0,
+    "empty": false,
+    "model_calls": 3,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "unavailable",
+       "call_count": 1
+      }
+     ]
+    },
+    "input_tokens": 20,
+    "output_tokens": 10,
+    "total_cost": null
+   },
+   {
+    "context_id": "<context 1>",
+    "inference_id": "<inference 7>",
+    "admitted_at": "<time>",
+    "settled_at": "<time>",
+    "phase": "failed",
+    "reasons": [
+     "message"
+    ],
+    "inputs": [
+     {
+      "message_id": "<message 57>",
+      "name": "communication.message_posted",
+      "kind": "message",
+      "event": "user_message"
+     }
+    ],
+    "code_runs": 0,
+    "messages_sent": 0,
+    "work_changes": 0,
+    "context_edits": 0,
+    "empty": false,
+    "model_calls": 1,
+    "failed_calls": {
+     "call_count": 1,
+     "unmeasured_call_count": 1,
+     "input_tokens": 0,
+     "cached_input_tokens": 0,
+     "cache_write_input_tokens": 0,
+     "output_tokens": 0,
+     "total_cost": null,
+     "cost_basis": "none",
+     "by_reason": [
+      {
+       "reason": "invalid_configuration",
+       "call_count": 1
+      }
+     ]
+    },
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": null
+   }
+  ],
+  "omitted_rows": 0
+ },
+ "cli_observed_context": {
+  "context_id": "<context 1>",
+  "inference_count": 3,
+  "code_run_count": 2,
+  "failed_inference_count": 1,
+  "failed_code_run_count": 0,
+  "usage": {
+   "model_call_count": 7,
+   "unmeasured_call_count": 2,
+   "failed_calls": {
+    "call_count": 3,
+    "unmeasured_call_count": 2,
+    "input_tokens": 100,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 7,
+    "total_cost": 0.114,
+    "cost_basis": "estimated",
+    "by_reason": [
+     {
+      "reason": "invalid_configuration",
+      "call_count": 1
+     },
+     {
+      "reason": "transport_failed",
+      "call_count": 1
+     },
+     {
+      "reason": "unavailable",
+      "call_count": 1
+     }
+    ]
+   },
+   "input_tokens": 140,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "uncached_input_tokens": 140,
+   "output_tokens": 27,
+   "cache_hit_count": 0,
+   "cache_hit_rate": 0.0,
+   "total_cost": 0.0,
+   "cost_basis": "none",
+   "includes_subscription": false,
+   "measured_cost": {
+    "total_cost": 0.194,
+    "cost_basis": "estimated",
+    "includes_subscription": false
+   }
+  },
+  "operations": {
+   "call_count": 6,
+   "succeeded_count": 6,
+   "failed_count": 0,
+   "by_name": [
+    {
+     "name": "work.create",
+     "call_count": 3,
+     "succeeded_count": 3,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    },
+    {
+     "name": "work.item.complete",
+     "call_count": 2,
+     "succeeded_count": 2,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    },
+    {
+     "name": "work.item.cancel",
+     "call_count": 1,
+     "succeeded_count": 1,
+     "failed_count": 0,
+     "total_duration_ms": "<time>",
+     "mean_duration_ms": "<time>",
+     "p95_duration_ms": "<time>"
+    }
+   ]
+  },
+  "model_ms": "<time>",
+  "code_ms": "<time>",
+  "warning_count": 2,
+  "error_count": 1,
+  "state_bytes": {
+   "bytes": "<size>",
+   "sampled_at": "<time>",
+   "unavailable_reason": null
+  },
+  "subtree_state_bytes": {
+   "bytes": "<size>",
+   "sampled_at": "<time>",
+   "unavailable_reason": null
+  },
+  "subtree_context_count": 1
+ },
+ "cli_maintenance": {
+  "rows": [],
+  "omitted_rows": 0
+ },
+ "cli_export": {
+  "cache_write_input_tokens": null,
+  "cached_input_tokens": null,
+  "code_run_count": 2,
+  "cost_basis": "none",
+  "deviation_counts": {
+   "invalid_configuration": 1,
+   "transport_failed": 1,
+   "unavailable": 1
+  },
+  "failed_requests": {
+   "by_reason": [
+    {
+     "call_count": 1,
+     "reason": "invalid_configuration"
+    },
+    {
+     "call_count": 1,
+     "reason": "transport_failed"
+    },
+    {
+     "call_count": 1,
+     "reason": "unavailable"
+    }
+   ],
+   "cache_write_input_tokens": 0,
+   "cached_input_tokens": 0,
+   "call_count": 3,
+   "cost_basis": "none",
+   "input_tokens": 100,
+   "output_tokens": 7,
+   "total_cost": null,
+   "unmeasured_call_count": 2
+  },
+  "inference_count": 3,
+  "input_tokens": 140,
+  "output_tokens": 27,
+  "reasoning_tokens": null,
+  "request_count": 7,
+  "step_count": 0,
+  "total_cost": 0.0,
+  "total_tokens": 167,
+  "unmeasured_request_count": 2
+ },
+ "usage_file": {
+  "model_calls": 7,
+  "unmeasured_calls": 2,
+  "failed_calls": {
+   "call_count": 3,
+   "unmeasured_call_count": 2,
+   "input_tokens": 100,
+   "cached_input_tokens": 0,
+   "cache_write_input_tokens": 0,
+   "output_tokens": 7,
+   "total_cost": 0.114,
+   "cost_basis": "estimated",
+   "by_reason": [
+    {
+     "reason": "invalid_configuration",
+     "call_count": 1
+    },
+    {
+     "reason": "transport_failed",
+     "call_count": 1
+    },
+    {
+     "reason": "unavailable",
+     "call_count": 1
+    }
+   ]
+  },
+  "input_tokens": 140,
+  "cached_input_tokens": 0,
+  "cache_write_input_tokens": 0,
+  "output_tokens": 27,
+  "priced_cost": 0.194,
+  "unpriced_calls": 2,
+  "estimated": true,
+  "context_id": "<context 1>",
+  "hour": "<time>"
+ }
+}
