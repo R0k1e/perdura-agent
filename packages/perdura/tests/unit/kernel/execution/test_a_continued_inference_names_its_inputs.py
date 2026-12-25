@@ -134,17 +134,23 @@ async def test_a_full_inference_claimed_beside_a_message_names_its_inputs(
         await context.close()
 
 
-async def test_a_message_that_got_its_reply_is_not_handed_on(tmp_path: Path) -> None:
+async def test_a_message_that_got_a_reply_is_handed_on_and_marked(
+    tmp_path: Path,
+) -> None:
     context = await open_lived_context(tmp_path / "context.db")
     try:
         first, second = await context.hears("first"), await context.hears("second")
-        taken = await context.answers(first, claims=(second,))
+        third = await context.hears("third")
+        taken = await context.answers(first, claims=(second, third))
         await _replies(context, second)
         named = await _input(
             context, await context.goes_on(await _runs_full(context, taken))
         )
-        assert named["continue"]["message_id"] == "first"
-        assert "continue_also" not in named
-        assert "this input" in named["note"]
+        assert "replied" not in named["continue"]
+        marked = {
+            item["message_id"]: item.get("replied", False)
+            for item in named["continue_also"]
+        }
+        assert marked == {"second": True, "third": False}
     finally:
         await context.close()

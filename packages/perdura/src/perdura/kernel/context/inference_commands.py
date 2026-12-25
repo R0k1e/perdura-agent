@@ -107,7 +107,6 @@ from perdura.kernel.inbox.claims import (
     goal_revision,
     receive_own_fact,
 )
-from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
@@ -572,12 +571,12 @@ def continued_inference(
 def unfinished_inputs(
     rows: RowReader, continued: InferenceContextFull
 ) -> tuple[MessageId, ...]:
-    """The inputs a full Inference hands on, the one its work answers first.
+    """Every input a full Inference claimed, the one its work answers first.
 
     An Inference may claim several inputs, and one that ran full may itself go
     on with the work of another. Each input stays claimed by the Inference that
-    took it, so the claims say what is left. A message the Agent replied to is
-    answered; of any other input no row can say so, and it is handed on.
+    took it, so the claims say which. A reply does not take a message out: it
+    may only say that the work has begun.
     """
 
     left: dict[MessageId, MessageId] = {}
@@ -600,7 +599,7 @@ def unfinished_inputs(
                 earlier = InferenceContextFull.model_validate(entry.body)
                 hand_on(earlier.input_message_id)
                 holders.append(str(earlier.inference_origin.operation_id))
-            elif not _replied_to(rows, entry):
+            else:
                 hand_on(entry.message_id)
         admission = rows.get(INFERENCE, holder)
         if admission is not None and admission.continued_from is not None:
@@ -608,12 +607,18 @@ def unfinished_inputs(
     return tuple(left.values())
 
 
-def _replied_to(rows: RowReader, entry: InboxEntry) -> bool:
+def replied_to(rows: RowReader, message_id: MessageId) -> bool:
+    """Whether the Agent posted a reply to a message it received."""
+
     own = context_endpoint_id(context_of(rows).context_id)
+    held = find_input(rows, message_id)
+    names = {message_id}
+    if held is not None:
+        names |= {held.message_id, held.source_message_id}
     return any(
         reply.sender_endpoint_id == own
-        for message_id in {entry.message_id, entry.source_message_id}
-        for reply in rows.where(MESSAGE, "reply_to", str(message_id))
+        for name in names
+        for reply in rows.where(MESSAGE, "reply_to", str(name))
     )
 
 

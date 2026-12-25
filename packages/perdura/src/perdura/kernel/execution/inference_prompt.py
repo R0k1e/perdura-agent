@@ -57,6 +57,7 @@ from perdura.kernel.context.context_tail import (
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
 from perdura.kernel.context.inference_commands import (
     continued_inference,
+    replied_to,
     unfinished_inputs,
 )
 from perdura.kernel.context.metadata_commands import (
@@ -721,7 +722,7 @@ def _claimed_beside(
             continue
         if (continued := continued_inference(rows, input_id)) is not None:
             claimed.append(
-                {"continue": _claimed_beside(rows, unfinished_inputs(rows, continued))}
+                {"continue": _left_unfinished(rows, unfinished_inputs(rows, continued))}
             )
             continue
         item = rows.get(INPUT, str(input_id))
@@ -754,6 +755,18 @@ def _claimed_beside(
     return claimed
 
 
+def _left_unfinished(
+    rows: RowReader, input_ids: tuple[MessageId, ...]
+) -> list[dict[str, object]]:
+    """Inputs a full inference had claimed; a message it replied to says so."""
+
+    return [
+        {**view, "replied": True} if replied_to(rows, input_id) else view
+        for input_id in input_ids
+        for view in _claimed_beside(rows, (input_id,))
+    ]
+
+
 def _continued_input(
     rows: RowReader,
     origin: ContextInferenceOrigin,
@@ -776,7 +789,9 @@ def _continued_input(
         work = _wake_input(
             rows, origin.model_copy(update={"input_message_id": message_id})
         )
-    also = _claimed_beside(rows, tuple(others))
+    if replied_to(rows, message_id):
+        work["replied"] = True
+    also = _left_unfinished(rows, tuple(others))
     return {
         "continue": work,
         **({"continue_also": also} if also else {}),
@@ -785,7 +800,8 @@ def _continued_input(
             + ("these inputs" if also else "this input")
             + " when your context became full. What "
             "your code did is recorded in your context; go on from there and do "
-            "not do it again."
+            "not do it again. An input marked replied has a message from you, "
+            "which need not have finished it."
         ),
     }
 
