@@ -2241,6 +2241,7 @@ class ShellDriver(ResourceDriver):
         return PreparedHandleWork(
             provider_input=request,
             begin=begin,
+            kept_timeout_seconds=request.timeout,
             requirements=launch.requirements,
             ownership=launch.ownership,
             refusal_aliases=launch.refusal_aliases,
@@ -2305,6 +2306,7 @@ class ShellDriver(ResourceDriver):
         return PreparedHandleWork(
             provider_input=placed,
             begin=partial(self._start_one_shot, placed, launch),
+            kept_timeout_seconds=placed.timeout,
             requirements=launch.requirements,
             ownership=launch.ownership,
             refusal_aliases=launch.refusal_aliases,
