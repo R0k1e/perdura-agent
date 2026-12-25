@@ -772,13 +772,13 @@ class FeiShuAdapter:
         connection = self._connection
         queue = self._queue
         while not self._stopped:
-            offered: asyncio.Future[IMEvent] = asyncio.ensure_future(queue.get())
-            stop_wait: asyncio.Future[bool] = asyncio.ensure_future(
-                self._stop_event.wait()
+            offered = asyncio.ensure_future(queue.get())
+            stop_wait = asyncio.ensure_future(self._stop_event.wait())
+            waiters = (
+                {offered, stop_wait, connection.failure}
+                if connection is not None
+                else {offered, stop_wait}
             )
-            waiters: set[asyncio.Future[object]] = {offered, stop_wait}
-            if connection is not None:
-                waiters.add(connection.failure)
             try:
                 await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
                 if connection is not None and connection.failure.done():
