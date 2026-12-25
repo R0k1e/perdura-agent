@@ -870,6 +870,87 @@ async def test_what_changes_while_no_binding_watches_fires_once(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("pattern", ["inbox/*.txt", "inbox/**/*.txt"])
+async def test_what_a_killed_binding_had_not_told_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    """A kill keeps what was stored before it, so the test puts that back."""
+
+    registered_at = time.time() - 100.0
+    watchers = _Watchers()
+    runtime, bindings, workdir = await _restarted_binding(
+        tmp_path.resolve(),
+        monkeypatch,
+        _agent_subscription(
+            tmp_path.resolve(),
+            pattern,
+            changes=(FileChangeKind.CREATED, FileChangeKind.MODIFIED),
+        ),
+        registered_at=registered_at,
+        before={"inbox/a/old.txt": registered_at - 60.0},
+        fired="inbox/earlier.txt",
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
+    )
+    folder = "inbox" if pattern == "inbox/*.txt" else "inbox/a"
+    for name in ("told", "rewritten"):
+        (workdir / folder / f"{name}.txt").write_text("written\n")
+    assert len(await _fires_of_a_binding(runtime, bindings, watchers)) == 2
+    (stored,) = tmp_path.resolve().rglob("files-read")
+    before_the_kill = stored.read_text()
+
+    (workdir / folder / "unread.txt").write_text("written while the Host ran\n")
+    (workdir / folder / "rewritten.txt").write_text("written again\n")
+    # Its content was told; only its attributes changed since.
+    (workdir / folder / "told.txt").chmod(0o600)
+    stored.write_text(before_the_kill)
+    restarted = _watch_bindings(runtime=runtime)
+    assert await _fires_of_a_binding(runtime, restarted, watchers) == [
+        ("event:agent-notes", f"{folder}/rewritten.txt", FileChangeKind.MODIFIED),
+        ("event:agent-notes", f"{folder}/unread.txt", FileChangeKind.CREATED),
+    ]
+    # Killed again before it could store that it told them.
+    stored.write_text(before_the_kill)
+    again = _watch_bindings(runtime=runtime)
+    assert await _fires_of_a_binding(runtime, again, watchers) == []
+    await _closed(bindings, runtime)
+
+
+@pytest.mark.anyio
+async def test_a_file_still_settling_when_the_host_dies_is_told_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registered_at = time.time() - 100.0
+    watchers = _Watchers()
+    runtime, _, workdir = await _restarted_binding(
+        tmp_path.resolve(),
+        monkeypatch,
+        _agent_subscription(tmp_path.resolve(), "inbox/*.txt"),
+        registered_at=registered_at,
+        before={"inbox/old.txt": registered_at - 60.0},
+        fired="inbox/earlier.txt",
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
+    )
+    slow = _watch_bindings(runtime=runtime, settle_seconds=3600.0)
+    async with anyio.create_task_group() as task_group:
+        await slow.start(_CONTEXT, task_group)
+        await slow.reconcile(_CONTEXT)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await watchers.ready.wait()
+        (workdir / "inbox" / "slow.txt").write_text("written\n")
+        await _after_code_ran(slow, runtime)
+        assert runtime.submitted == []
+        await slow.stop(_CONTEXT)
+    assert await _fires_of_a_binding(
+        runtime, _watch_bindings(runtime=runtime), watchers
+    ) == [("event:agent-notes", "inbox/slow.txt", FileChangeKind.CREATED)]
+    await _closed(slow, runtime)
+
+
+@pytest.mark.anyio
 async def test_a_change_after_the_first_reading_of_an_unfired_subscription_fires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     personal_context_id,
@@ -25,7 +26,7 @@ from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.inbox.scheduler import ExecuteCodeRun
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -91,12 +92,16 @@ async def test_code_keeps_its_process_when_permissions_change_while_they_are_rea
         async with open_lane_host(tmp_path) as host:
 
             async def change_then_read(
-                self: ContextRuntimeQueries, state: ContextState
+                self: ContextRuntimeQueries, now: ContextNow
             ) -> CurrentFilePolicy:
-                if state.code_runs.running and not changed:
-                    changed.append(str(state.record.context_id))
+                here = now.record.context_id
+                if (
+                    not changed
+                    and (await view_context(server.services.runtime, here)).running_code
+                ):
+                    changed.append(str(here))
                     await permitted_personal_context(host)
-                return await read_policy(self, state)
+                return await read_policy(self, now)
 
             server = host_server_state(host.app)
             context = await personal_context_id(host)

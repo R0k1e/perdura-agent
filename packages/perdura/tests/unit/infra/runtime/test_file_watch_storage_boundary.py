@@ -1,6 +1,8 @@
 """Recovered watches retain Host publication boundaries under broad grants."""
 
+import os
 from pathlib import Path
+from threading import Event
 
 import anyio
 import pytest
@@ -78,17 +80,19 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             with pytest.raises(PermissionError):
                 source.observe(private_relative)
             with pytest.raises(PermissionError):
-                source.list_directory(str(secret.relative_to(tmp_path)), limit=10)
+                await source.list_directory(str(secret.relative_to(tmp_path)), limit=10)
             with pytest.raises(PermissionError):
                 source.notification_observe(private_relative)
             assert source.observe("workspace/public.txt") is not None
-            frontier = source.notification_page(
-                "", watch_directory=lambda _: None, limit=None
+            frontier = (
+                await source.notification_page("", watch_directory=lambda _: None)
             ).entries
             assert "instance" not in {entry.name for entry in frontier}
             assert "workspace" in {entry.name for entry in frontier}
-            visible = source.notification_page(
-                "workspace", watch_directory=lambda _: None, limit=None
+            visible = (
+                await source.notification_page(
+                    "workspace", watch_directory=lambda _: None
+                )
             ).entries
             assert {entry.name for entry in visible} == {"public.txt"}
             inbox = workspace / "inbox"
@@ -96,7 +100,7 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             (inbox / "first.txt").write_text("first publication")
             assert {
                 entry.name
-                for entry in source.list_directory("workspace/inbox", limit=10)
+                for entry in await source.list_directory("workspace/inbox", limit=10)
             } == {"first.txt"}
             (inbox / "first.txt").unlink()
             inbox.rmdir()
@@ -104,8 +108,33 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             (inbox / "second.txt").write_text("replacement publication")
             assert {
                 entry.name
-                for entry in source.list_directory("workspace/inbox", limit=10)
+                for entry in await source.list_directory("workspace/inbox", limit=10)
             } == {"second.txt"}
+
+            # A worker thread reads the folder. The loop runs meanwhile, and a
+            # release it makes then closes the source after this observation.
+            scandir, may_read = os.scandir, Event()
+
+            def wait_then_list(folder: int) -> object:
+                assert may_read.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+                return scandir(folder)
+
+            async def release_meanwhile() -> None:
+                authority.release(_OWNER, subscription.subscription_id)
+                may_read.set()
+
+            monkeypatch.setattr(os, "scandir", wait_then_list)
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(release_meanwhile)
+                assert [
+                    entry.name
+                    for entry in await source.list_directory(
+                        "workspace/inbox", limit=10
+                    )
+                ] == ["second.txt"]
+            monkeypatch.setattr(os, "scandir", scandir)
+        with pytest.raises(PermissionError):
+            source.observe("workspace/public.txt")
 
         # A fresh observer owns no prepared view. Cancel the watch during
         # preparation; the original record must not authorize a later read.

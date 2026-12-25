@@ -83,16 +83,16 @@ class WatchedContext(LivedContext):
     ) -> None:
         """An earlier Host fired this watch once."""
 
+        # Its time is compared with the times of files.
+        at = self.command_time()
         await self.happens(
             RECORD_EXTERNAL_EVENT_FIRE,
             RecordExternalEventFire(
                 subscription_id=identity,
-                source=FileEventValue(
-                    path=path, change=change, occurred_at=OccurredAt(self.time)
-                ),
+                source=FileEventValue(path=path, change=change, occurred_at=at),
                 event_message_id=MessageId(f"{identity}:fired"),
                 instance_delivery_message_id=None,
-                occurred_at=OccurredAt(self.time),
+                occurred_at=at,
             ),
         )
 
