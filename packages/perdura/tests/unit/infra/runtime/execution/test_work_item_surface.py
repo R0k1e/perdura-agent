@@ -385,19 +385,33 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
     ],
     ids=["omitted", "none", "blank"],
 )
-async def test_a_failed_cancel_without_a_note_settles(
+async def test_a_failed_cancel_without_a_note_is_refused(
     context: CodeCallContext,
     kwargs: dict[str, object],
 ) -> None:
-    """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
+    """CANCEL-OUTCOME-002: a failed cancel without a note is refused and leaves the item active."""
 
     work_item, _sandbox = _bound_work_item(context)
 
-    after = await work_item.cancel(**kwargs)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="note="):
+        await work_item.cancel(**kwargs)  # type: ignore[arg-type]
 
-    submitted = CancelWorkItem.model_validate(context.commands[-1].data)
-    assert submitted.result is WorkCancellationOutcome.FAILED
-    assert after["phase"] == WorkPhase.CANCELLED.value
+    assert context.receipts == []
+    assert (await _work(context)).phase is WorkPhase.ACTIVE
+    assert work_item.phase == WorkPhase.ACTIVE.value
+
+
+def test_cancel_contract_states_failed_requires_a_note() -> None:
+    cancel_spec = next(
+        method
+        for method in WorkItemHandle.contract.custom_methods
+        if method.name == "cancel"
+    )
+    description = cancel_spec.description.lower()
+    assert "failed" in description
+    assert "note=" in description
+    assert "required" in description or "requires" in description
+    assert "optional account" not in description
 
 
 @pytest.mark.anyio

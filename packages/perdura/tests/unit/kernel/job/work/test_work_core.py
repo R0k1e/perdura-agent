@@ -163,19 +163,24 @@ def test_a_record_cancelled_before_it_stated_an_outcome_decodes() -> None:
     [None, "", "   ", "\n\t "],
     ids=["omitted", "empty", "blank", "whitespace"],
 )
-async def test_a_failed_cancel_without_a_note_is_admitted(
+async def test_a_failed_cancel_without_a_note_is_refused(
     tmp_path: Path, note: str | None
 ) -> None:
-    """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
+    """CANCEL-OUTCOME-002: a failed cancel with no account is refused."""
 
     store = await _store(tmp_path, work_item("work-1"))
-
-    failed = await _cancelled(
-        store, _cancel(result=WorkCancellationOutcome.FAILED, note=note)
-    )
-
-    assert failed.result is WorkCancellationOutcome.FAILED
-    await store.log.close()
+    try:
+        await refuse(
+            store,
+            WORK_COMMANDS,
+            CANCEL_WORK,
+            _cancel(result=WorkCancellationOutcome.FAILED, note=note),
+            error=WorkRefusal,
+            match="requires a note",
+        )
+        assert (await held_item(store, "work-1")).phase is WorkPhase.ACTIVE
+    finally:
+        await store.log.close()
 
 
 async def test_a_note_longer_than_its_bound_is_refused(tmp_path: Path) -> None:

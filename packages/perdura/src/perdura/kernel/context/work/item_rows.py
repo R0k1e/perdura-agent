@@ -66,6 +66,7 @@ from perdura.kernel.context.work.publications import (
 )
 from perdura.kernel.context.work.records import (
     WORK_CANCELLATION_NOTE_CHARS,
+    WorkCancellationOutcome,
     WorkCancellationReason,
     WorkItemDefinition,
     WorkItemRecord,
@@ -75,6 +76,7 @@ from perdura.kernel.context.work.records import (
     WorkWaitKind,
 )
 from perdura.kernel.context.work.refusal_sentences import (
+    failed_cancel_without_a_note_sentence,
     over_long_cancel_note_sentence,
     phase_refusal_sentence,
 )
@@ -319,6 +321,15 @@ def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
     item = require_item(tx, data.work_item_id)
     require_phase(item, "cancel", call="cancel")
     note = data.note
+    if data.result is WorkCancellationOutcome.FAILED and (
+        note is None or not note.strip()
+    ):
+        raise WorkRefusal(
+            "decide_cancel_work_item: a failed cancel requires a note",
+            agent_sentence=failed_cancel_without_a_note_sentence(
+                item.goal, note_chars=WORK_CANCELLATION_NOTE_CHARS
+            ),
+        )
     if note is not None and len(note) > WORK_CANCELLATION_NOTE_CHARS:
         raise WorkRefusal(
             "decide_cancel_work_item: cancel note exceeds "

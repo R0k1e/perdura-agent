@@ -47,6 +47,23 @@ def phase_refusal_sentence(call: str, goal: str, phase: WorkPhase) -> str:
     )
 
 
+def failed_cancel_without_a_note_sentence(goal: str, *, note_chars: int) -> str:
+    """A `cancel(result='failed')` refused for the account it does not carry.
+
+    The one thing the Agent must supply, and the call that means the other
+    outcome instead: a `failed` cancel is a claim the runtime commits as
+    durable evidence, so it is not accepted bare.
+    """
+
+    return (
+        f"The cancel method refused for {quoted_goal(goal)}: result='failed' says the work "
+        "was attempted and the goal was not met, so note= must carry your short "
+        f"account of what it tried and where it got stuck, at most {note_chars} "
+        "characters. Call await item.cancel() with no argument if the work is simply no "
+        "longer wanted."
+    )
+
+
 def over_long_cancel_note_sentence(goal: str, *, note_chars: int) -> str:
     """A `cancel` refused for an account longer than the bound it may carry."""
 

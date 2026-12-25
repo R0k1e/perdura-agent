@@ -141,9 +141,10 @@ class WorkItemHandle(BaseHandle):
                 "cancel",
                 description=(
                     "Cancel this open WorkItem: 'abandoned' when it is no longer "
-                    "wanted, 'failed' when the goal could not be met; note= is an "
-                    "optional account. On an item you delegated, this asks its "
-                    "owner to stop. An ended item is returned unchanged."
+                    "wanted (note= is optional), 'failed' when the goal could not "
+                    "be met and requires a non-empty note= describing what you "
+                    "tried and where you got stuck. On an item you delegated, "
+                    "this asks its owner to stop. An ended item is returned unchanged."
                 ),
                 signature=(
                     "async def cancel(result: Literal['abandoned', 'failed'] = 'abandoned', "
