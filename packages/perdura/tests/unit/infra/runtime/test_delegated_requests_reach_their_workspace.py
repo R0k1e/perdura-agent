@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from time import time
+from uuid import uuid4
 
 import anyio
 import pytest
@@ -19,6 +20,8 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
     SyscallName,
     SyscallRequest,
 )
@@ -49,7 +52,11 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
+    ClaimCodeRun,
+    SettleCodeRun,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -97,11 +104,13 @@ from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
+    RecordSyscallAuthorization,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
 )
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
@@ -109,6 +118,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     WorkItemId,
 )
+from pydantic import BaseModel
 
 _OWNER = ContextId("personal")
 _SOURCE = RuntimeMessageSource(
@@ -341,6 +351,19 @@ async def _complete_delegated(
     )
 
 
+async def _create_workspace(opened: NativeExternalRuns, key: str) -> ContextId:
+    response = await opened.client.post(
+        "/api/v1/contexts",
+        headers={"Idempotency-Key": key},
+        json={
+            "instructions": key,
+            "spec": {"model_id": "model", "mcp_servers": []},
+        },
+    )
+    assert response.status_code == 200, response.text
+    return ContextCreated.model_validate_json(response.content).context_id
+
+
 _FIRST_ANCHOR, _SECOND_ANCHOR = (
     MessageId("request-invoices"),
     MessageId("request-receipts"),
@@ -352,20 +375,8 @@ async def _delegate_two_requests(
 ) -> tuple[ContextId, ContextId, dict[MessageId, WorkItemId]]:
     """Let Personal delegate two requests of the person to two Workspaces."""
 
-    async def create_workspace(opened: NativeExternalRuns, key: str) -> ContextId:
-        response = await opened.client.post(
-            "/api/v1/contexts",
-            headers={"Idempotency-Key": key},
-            json={
-                "instructions": key,
-                "spec": {"model_id": "model", "mcp_servers": []},
-            },
-        )
-        assert response.status_code == 200, response.text
-        return ContextCreated.model_validate_json(response.content).context_id
-
-    first = await create_workspace(opened, "route-invoices")
-    second = await create_workspace(opened, "route-receipts")
+    first = await _create_workspace(opened, "route-invoices")
+    second = await _create_workspace(opened, "route-receipts")
     routes = {
         _FIRST_ANCHOR: (first, "Check invoices"),
         _SECOND_ANCHOR: (second, "Check receipts"),
@@ -520,6 +531,128 @@ async def test_two_delegations_reach_their_own_requests_across_restart(
                 _OWNER, lambda rows: rows.all(DELEGATION)
             )
         } == {_FIRST_ANCHOR: True, _SECOND_ANCHOR: True}
+
+
+async def test_a_delegation_approved_after_its_code_ended_answers_no_request(
+    tmp_path: Path,
+) -> None:
+    asked = MessageId("request-files")
+    async with native_external_runs(tmp_path) as opened:
+
+        async def happens(name: CommandName, data: BaseModel) -> None:
+            await opened.contexts.submit(
+                _OWNER,
+                Command(command_id=CommandId(uuid4().hex), name=name, data=data),
+                deadline=create_local_deadline(2),
+            )
+
+        workspace = await _create_workspace(opened, "files")
+        await _post_from_person(opened, asked, None)
+        await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+        (admission,) = await opened.contexts.read(_OWNER, _admissions)
+        assert admission.origin.input_message_id == asked
+        claim = CodeRunClaim(
+            code_run_id=CodeRunId("delegates"),
+            context_id=_OWNER,
+            claim_id=MessageId("claimed-delegates"),
+        )
+        await happens(
+            SUBMIT_CODE_RUN,
+            SubmitCodeRun(
+                message_id=MessageId("submitted-delegates"),
+                occurred_at=_now(),
+                source=_SOURCE,
+                submission=CodeRunSubmission(
+                    code_run_id=claim.code_run_id,
+                    context_id=_OWNER,
+                    canonical_code="workspace.delegate('Check', files=['a'])",
+                    inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                    inference_origin=admission.origin,
+                ),
+            ),
+        )
+        await happens(
+            CLAIM_CODE_RUN,
+            ClaimCodeRun(
+                claim=claim,
+                message_id=claim.claim_id,
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        )
+        request = ContextDelegateRequest(context_id=workspace, task="Check")
+        origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+        call, at = OperationId("delegate-files"), _now()
+        goal = (
+            await opened.contexts.read(_OWNER, context_record)
+        ).permission_goal_epoch
+        await happens(
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=call,
+                occurred_at=at,
+                request=RecordSyscallRequest(
+                    operation_id=call,
+                    context_id=_OWNER,
+                    run_id=None,
+                    origin=origin,
+                    request=SyscallRequest(
+                        name=SyscallName(ContextHostOperation.DELEGATE),
+                        arguments=request.model_dump(mode="json"),
+                        result_authority=MessageAuthority.RUNTIME,
+                    ),
+                    message_id=MessageId("requested-files"),
+                    occurred_at=at,
+                    deadline_at=None,
+                    host_handle_source_operation_id=None,
+                ),
+                authorization=RecordSyscallAuthorization(
+                    operation_id=call,
+                    authorization=OperationAuthorization(
+                        state=OperationAuthorizationState.AWAITING,
+                        request_message_ids=(MessageId("card"),),
+                        goal_epoch=goal,
+                    ),
+                    message_id=MessageId("asks-files"),
+                    occurred_at=at,
+                ),
+            ),
+        )
+        await happens(
+            SETTLE_CODE_RUN,
+            SettleCodeRun(
+                settlement=CodeRunSettlement(
+                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED
+                ),
+                message_id=MessageId("settled-delegates"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        )
+        started = _now()
+        await happens(
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=call,
+                occurred_at=started,
+                started=RecordSyscallExecutionStarted(
+                    operation_id=call,
+                    message_id=MessageId("started-files"),
+                    occurred_at=started,
+                ),
+            ),
+        )
+
+        item = await opened.conversation.delegate_from_code_operation(
+            _OWNER, origin, call, request
+        )
+
+        assert (item.goal, item.phase) == ("Check", WorkPhase.ACTIVE)
+        (record,) = await opened.contexts.read(
+            _OWNER, lambda rows: rows.all(DELEGATION)
+        )
+        # Code that has settled no longer answers for the request it came from.
+        assert record.anchor_message_id is None
 
 
 async def _post_from_person(
