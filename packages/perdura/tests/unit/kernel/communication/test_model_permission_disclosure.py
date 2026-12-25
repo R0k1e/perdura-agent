@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.communication_state import complete_communication
-from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.context_execution import bind_responsible
 from helpers.outbound_sends import outbound_send, outbound_sends
 from perdura.abi.notice.message import (
     Message,
@@ -60,7 +60,6 @@ from perdura.kernel.communication.reducer import (
     reduce_communication,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
     DeliveryError,
@@ -68,14 +67,12 @@ from perdura.kernel.delivery.models import (
 from perdura.kernel.execution.agent_projection import (
     message_preview_text,
 )
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     InstanceId,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
 )
@@ -115,7 +112,8 @@ def _posted(disclosure: PermissionDisclosureContext) -> PostedCommunicationMessa
         content=InteractionRequestContent(
             kind=MessageContentKind.INTERACTION_REQUEST,
             context_id=_CONTEXT,
-            run_id=RunId("run-model"),
+            # A card code asked belongs to its Context, not to a Run.
+            run_id=None,
             request=request,
             permission_disclosure=disclosure,
         ),
@@ -208,19 +206,6 @@ def test_reply_preview_does_not_recover_private_model_card_title() -> None:
 
 def _failed_delivery_state(posted: PostedCommunicationMessage) -> ContextState:
     state = _state(posted)
-    responsible = responsible_descriptor(_CONTEXT)
-    run = RunRecord(
-        invocation=RunInvocation(
-            context_id=_CONTEXT,
-            run_id=RunId("run-model"),
-            operation_id=OperationId("model-operation"),
-        ),
-        responsible_endpoint_id=posted.sender_endpoint_id,
-        driver=responsible.driver,
-        configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-        permission_goal_epoch=0,
-        system_recovery_ceiling=3,
-    )
     delivery = outbound_send(
         context_id=_CONTEXT,
         operation_id="model-delivery",
@@ -239,9 +224,7 @@ def _failed_delivery_state(posted: PostedCommunicationMessage) -> ContextState:
             detail=f"provider echoed {_ENDPOINT} {_REFERENCE} {_PROVIDER_ARGS}",
         ),
     )
-    return state.model_copy(
-        update={"runs": (run,), "operations": outbound_sends(delivery)}
-    )
+    return state.model_copy(update={"operations": outbound_sends(delivery)})
 
 
 @pytest.mark.parametrize("private", (True, False))

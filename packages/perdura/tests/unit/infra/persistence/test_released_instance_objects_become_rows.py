@@ -121,6 +121,12 @@ async def test_every_record_becomes_the_row_that_says_the_same(
     released_settings = {
         _RENAMED.get(name, name): value for name, value in stored.items()
     }
+    if released.parent.name == "grants_and_blocks":
+        # A grant becomes an always-allow entry; its own test names each one.
+        kept = released_settings["always_allow"]
+        assert len(settings["always_allow"]) > len(kept)
+        assert all(entry in settings["always_allow"] for entry in kept)
+        released_settings["always_allow"] = settings["always_allow"]
     assert {**settings, **released_settings} == settings
     added = {
         name: settings[name] for name in settings.keys() - released_settings.keys()
