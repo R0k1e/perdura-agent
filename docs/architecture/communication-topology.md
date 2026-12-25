@@ -81,6 +81,8 @@ adapter uploads every attachment to the CDN before posting any part of the
 message, so a failed upload sends nothing. A CDN server error is retried up to
 three times, as iLink's own client does; the failure names the HTTP status, the
 CDN's `x-error-message` and the media kind, never the upload URL's signed query.
+Feishu names a file it could not upload in the text, sends the rest and then
+states a partial delivery with the reason.
 
 An event ingress cannot admit is refused alone. `InboundEventRefused`
 (`perdura.abi.plugin.gateway`) is the one type that means the event is

@@ -49,6 +49,7 @@ from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
     ProviderDeliveryFailure,
+    ProviderDeliveryPartialError,
 )
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -812,17 +813,36 @@ class FeiShuAdapter:
 
         Feishu image/file messages carry no caption, so text is delivered as its
         own preceding text message — mirroring the platform's native behaviour.
+        A file that cannot be uploaded is named in the text, the rest arrives,
+        and the delivery then fails with the reason.
         """
-        last_response = None
-        if request.text:
-            last_response = await self._create_message(
-                client, request.chat_id, "text", {"text": request.text}
-            )
+        parts: list[tuple[str, dict[str, object]]] = []
+        text = [request.text] if request.text or not request.attachments else []
+        refused: Exception | None = None
         for attachment in request.attachments:
-            msg_type, content = await self._upload_attachment(client, attachment)
-            last_response = await self._create_message(
-                client, request.chat_id, msg_type, content
-            )
+            try:
+                parts.append(await self._upload_attachment(client, attachment))
+            except Exception as error:
+                refused = refused or error
+                text.append(f"[This file could not be sent: {attachment.name}]")
+        if text:
+            parts.insert(0, ("text", {"text": "\n\n".join(text)}))
+        last_response = None
+        sent_any = False
+        for msg_type, content in parts:
+            try:
+                last_response = await self._create_message(
+                    client, request.chat_id, msg_type, content
+                )
+                sent_any = True
+            except Exception as error:
+                if sent_any:
+                    raise ProviderDeliveryPartialError(error) from error
+                raise
+        if refused is not None:
+            if sent_any:
+                raise ProviderDeliveryPartialError(refused) from refused
+            raise refused
         logger.debug(
             f"[feishu] sent attachments chat_id={request.chat_id!r} "
             f"text_len={len(request.text)} attachment_count={len(request.attachments)}"

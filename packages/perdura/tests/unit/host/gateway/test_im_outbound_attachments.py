@@ -151,6 +151,35 @@ async def test_feishu_file_attachment_uploads_file_then_sends(
         assert client.im.v1.message.create.call_count == 1
 
 
+@pytest.mark.asyncio
+async def test_a_failed_feishu_upload_is_named_beside_what_arrives(
+    tmp_path: Path,
+) -> None:
+    async with _make_feishu() as (adapter, client):
+        client.im.v1.image.create.side_effect = OSError("upload refused")
+
+        with pytest.raises(ProviderDeliveryPartialError) as raised:
+            await adapter.send(
+                IMSendRequest(
+                    chat_id="c-1",
+                    text="caption",
+                    attachments=(
+                        _attachment(tmp_path, "pic.png", "image/png"),
+                        _attachment(tmp_path, "report.pdf", "application/pdf"),
+                    ),
+                )
+            )
+
+        assert isinstance(raised.value.cause, OSError)
+        text, file = (
+            call.args[0].request_body
+            for call in client.im.v1.message.create.call_args_list
+        )
+        assert "caption" in text.content
+        assert "pic.png" in text.content
+        assert file.msg_type == "file"
+
+
 # ── Weixin ───────────────────────────────────────────────────────────────────
 
 
