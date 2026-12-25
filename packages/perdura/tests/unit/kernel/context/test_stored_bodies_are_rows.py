@@ -5,25 +5,16 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import CONTEXT, SOURCE, open_context_store
-from helpers.conversation_rows import code_call, code_claim
 from helpers.row_commands import commit, refuse
 from perdura.abi.execution.python_value import PythonValueId
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    SyscallResult,
-)
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
-from perdura.abi.tool.handle_ready import CodeHandleIdentity
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.rows import VALUE, ContextTransaction
+from perdura.kernel.context.rows import VALUE
 from perdura.kernel.context.value_commands import ADOPT_VALUES, AdoptValues
 from perdura.kernel.context.value_index import ResultBodyValue, StoredValue, ValueKind
 from perdura.kernel.context.value_rows import (
     VALUE_COMMANDS,
     committed_digests,
-    discardable_digests,
 )
 from perdura.kernel.resource.commands import (
     RegisterResource,
@@ -159,71 +150,17 @@ async def test_a_resource_is_registered_once_and_only_with_its_bytes(
     await store.log.close()
 
 
-async def test_cleanup_deletes_only_python_values_nothing_names(tmp_path: Path) -> None:
-    returned, handled = _value("returned"), _value("handled")
-    unnamed = _value("unnamed")
-    shares_text = _value("shares text", body="text")
-    shares_file = _value("shares file", body="file")
-    text = _value("text", ValueKind.LONG_TEXT)
-    settlement = CodeRunSettlement(
-        claim=code_claim("done"),
-        outcome=CodeRunOutcome.SUCCEEDED,
-        result=returned.ref,
-    )
-    handle = code_call(
-        "handle",
-        "code",
-        {
-            "identity": CodeHandleIdentity(code_id="code-1", name="watcher").model_dump(
-                mode="json"
-            )
-        },
-    ).model_copy(
-        update={
-            "phase": OperationPhase.SETTLED,
-            "outcome": OperationOutcome.SUCCEEDED,
-            "result": SyscallResult(value=handled.ref.model_dump(mode="json")),
-            "terminal_message_id": MessageId("handle:done"),
-            "terminal_at": OccurredAt(1.5),
-        }
-    )
+async def test_every_indexed_body_and_resource_is_committed(tmp_path: Path) -> None:
+    value, text = _value("value"), _value("text", ValueKind.LONG_TEXT)
     body = ResultBodyValue(digest=_digest("body"), size=ByteCount(4))
     store = await open_context_store(
-        tmp_path / "domain.db",
-        *(returned, handled, unnamed, shares_text, shares_file, text, body),
-        settlement,
-        handle,
-        _resource("file", body="file"),
+        tmp_path / "domain.db", value, text, body, _resource("file", body="file")
     )
 
-    assert await store.read(discardable_digests) == {unnamed.digest}
     assert await store.read(committed_digests) == {
-        item.digest for item in (returned, handled, unnamed, text, body)
-    } | {_digest("file")}
-    await store.log.close()
-
-
-async def test_cleanup_waits_while_something_may_still_write_a_value(
-    tmp_path: Path,
-) -> None:
-    store = await open_context_store(tmp_path / "domain.db", _value("unnamed"))
-    claim, call = code_claim("busy"), code_call("busy", "tool", {})
-
-    for row in (claim, call):
-        await store.step(lambda tx, row=row: tx.put(row))
-        assert await store.read(discardable_digests) is None
-        await store.step(lambda tx, row=row: tx.delete(row))
-
-    def waits_for_activation(tx: ContextTransaction) -> None:
-        tx.put(tx.context.model_copy(update={"creation_requires_activation": True}))
-
-    await store.step(waits_for_activation)
-    assert await store.read(discardable_digests) is None
-
-    await store.step(
-        lambda tx: tx.put(
-            tx.context.model_copy(update={"creation_message_id": MessageId("created")})
-        )
-    )
-    assert await store.read(discardable_digests) == {_digest("unnamed")}
+        value.digest,
+        text.digest,
+        body.digest,
+        _digest("file"),
+    }
     await store.log.close()

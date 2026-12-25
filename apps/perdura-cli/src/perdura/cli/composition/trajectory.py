@@ -82,7 +82,6 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import ValueKind
@@ -550,7 +549,8 @@ def _python_value_bodies_member(
         for value in legacy_values(context_root)
         if value.entry.kind is ValueKind.LONG_TEXT
     }
-    for reference in text_value_refs(state):
+    for entry in state.value_index.stored(ValueKind.LONG_TEXT):
+        reference = entry.ref
         try:
             bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):

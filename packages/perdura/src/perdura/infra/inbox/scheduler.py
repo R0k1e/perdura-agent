@@ -16,7 +16,6 @@ from types import TracebackType
 from typing import Protocol
 
 import anyio
-from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextControlAction, ContextLifecycle
@@ -58,7 +57,6 @@ from perdura.app.context_actor_access import (
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
-    context_store_root,
 )
 from perdura.infra.runtime.code_residency_pool import CodeResidencyPool
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -67,9 +65,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunLoopBlock,
     read_code_run_positions,
@@ -133,17 +128,11 @@ from perdura.kernel.context.operation_source import (
     calls_left_by_code,
     outlived_its_code,
 )
-from perdura.kernel.context.python_value_retention import (
-    code_run_result_refs,
-    discardable_value_digests,
-    retained_python_value_refs,
-)
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import (
-    PythonValueCorrupt,
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
@@ -456,8 +445,6 @@ class ContextLanes:
         self._reconcile_scope: anyio.CancelScope | None = None
         # Admission is not a Step. Stop cancels only this wait.
         self._done = anyio.Event()
-        # Values are pruned once after the lanes start.
-        self._values_unpruned = True
         self.resource_release = _ExecutionResourceRelease()
         self._group: TaskGroup | None = None
 
@@ -726,9 +713,9 @@ class ContextLanes:
             return
         # A publishing executor may have written its generation before committing
         # the terminal fact. Reclaim only between dispatches.
-        # Generation retention and value pruning read history: a settled
-        # Context supervised from current state does them once its history
-        # is loaded for another reason.
+        # Generation retention reads history: a settled Context supervised
+        # from current state does it once its history is loaded for another
+        # reason.
         if self._dispatching is None and not isinstance(state, CurrentContextState):
             async with self._code_value_lock:
                 current = await self._contexts.current(self.context_id)
@@ -744,7 +731,6 @@ class ContextLanes:
                     self._generations.remove_orphans(
                         self.context_id, retained_generation_references(current, keep)
                     )
-            await self._prune_values(state)
         state = await self._supervised_state()
         if self._dispatching is not None or self._stopping:
             return
@@ -775,58 +761,6 @@ class ContextLanes:
             return
         self._dispatching = active.admission_message_id
         group.start_soon(self._dispatch_context_inference, execute, current, execution)
-
-    async def _prune_values(self, state: ContextState) -> None:
-        """Delete values no committed record references, once after the lanes start.
-
-        Only the Context's CodeRuns and unsettled Operations write a value before committing the record that references it, and an
-        unactivated creation still reads its prepared input. While none of
-        them can be in flight no live writer owns an unreferenced value.
-        """
-
-        if (
-            not self._values_unpruned
-            or (
-                state.record.creation_requires_activation
-                and state.record.creation_message_id is None
-            )
-            or any(
-                operation.phase is not OperationPhase.SETTLED
-                for operation in state.operations.operations
-            )
-        ):
-            return
-        repository = FilesystemPythonValueRepository(
-            context_store_root(self._instance_root, self.context_id)
-        )
-        self._values_unpruned = False
-        try:
-            async with self._code_value_lock:
-                current = await self._contexts.current(self.context_id)
-                if current.code_runs.running:
-                    self._values_unpruned = True
-                    return
-                retained = retained_python_value_refs(state) | code_run_result_refs(
-                    current
-                )
-                removed = await to_thread.run_sync(
-                    repository.discard, discardable_value_digests(state, retained)
-                )
-        except (OSError, PythonValueCorrupt) as error:
-            # The store is left as found; the next settlement retries.
-            logger.warning(
-                "[context-execution] value prune failed context_id={} error={}: {}",
-                self.context_id,
-                type(error).__name__,
-                error,
-            )
-            return
-        if removed:
-            logger.info(
-                "[context-execution] pruned unreferenced values context_id={} count={}",
-                self.context_id,
-                len(removed),
-            )
 
     async def _reconcile_code_effects(
         self,

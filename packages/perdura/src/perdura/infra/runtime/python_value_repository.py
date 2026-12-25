@@ -168,11 +168,6 @@ class FilesystemPythonValueRepository:
         )
         return str(manifest.checksum)
 
-    def discard(self, digests: frozenset[ResourceDigest]) -> tuple[ResourceDigest, ...]:
-        """Delete the bytes of each digest cleanup chose; return those removed."""
-
-        return tuple(digest for digest in sorted(digests) if self._store.remove(digest))
-
     def _digest(self, reference: PythonValueRef) -> ResourceDigest | None:
         if reference.digest is not None:
             return ResourceDigest(reference.digest)
