@@ -24,6 +24,7 @@ from perdura.abi.execution.syscall import AppPortOperationOrigin, OperationOutco
 from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.persistence.context.layout import context_app_data_dir
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, PluginName, PluginVersion
 
@@ -128,11 +129,13 @@ async def _presses(app, context: str, count: int) -> list[NativeOperationRecord]
     runtime = host_server_state(app).services.runtime
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while True:
-            # A snapshot reads the ended rows too, which no open Context holds.
-            state = await runtime.snapshot(ContextId(context))
+            # The rows hold the ended calls too, which no open Context holds.
+            rows_of_calls = await runtime.read(
+                ContextId(context), lambda rows: rows.all(OPERATION)
+            )
             presses = [
                 operation
-                for operation in state.operations.operations
+                for operation in rows_of_calls
                 if isinstance(operation.origin, AppPortOperationOrigin)
             ]
             if sum(press.outcome is not None for press in presses) == count:

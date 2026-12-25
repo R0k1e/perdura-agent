@@ -2,11 +2,14 @@
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
+from perdura.app.context_actor_access import ContextReads
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
 )
 from perdura.kernel.communication.reducer import EndpointProjection
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import ENDPOINT, context_of
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OccurredAt
 
@@ -44,6 +47,23 @@ def bind_responsible(state: ContextState) -> ContextState:
             "communication": communication,
         }
     )
+
+
+async def stored_responsible(
+    contexts: ContextReads, context_id: ContextId
+) -> ContextEndpointDescriptor:
+    """The responsible Endpoint a stored Context records."""
+
+    def question(rows: ContextRows) -> ContextEndpointDescriptor:
+        endpoint_id = context_of(rows).responsible_endpoint_id
+        held = None if endpoint_id is None else rows.get(ENDPOINT, str(endpoint_id))
+        if held is None or not isinstance(
+            descriptor := held.endpoint.descriptor, ContextEndpointDescriptor
+        ):
+            raise ValueError("Context has no responsible endpoint")
+        return descriptor
+
+    return await contexts.read(context_id, question)
 
 
 def read_responsible(state: ContextState) -> ContextEndpointDescriptor:

@@ -50,7 +50,5 @@ async def test_a_repeated_skill_is_refused_and_the_corrected_request_accepted(
             "/api/v1/contexts", headers=headers, json=body("review")
         )
         assert accepted.status_code == 200, accepted.text
-        created = await opened.contexts.snapshot(
-            ContextId(accepted.json()["context_id"])
-        )
+        created = await opened.contexts.now(ContextId(accepted.json()["context_id"]))
     assert [item.name for item in created.record.creation_skills] == ["review"]

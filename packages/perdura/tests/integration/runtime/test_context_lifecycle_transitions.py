@@ -9,7 +9,7 @@ import anyio
 import pytest
 from fastapi import APIRouter, FastAPI, Request
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible, responsible_descriptor
+from helpers.context_execution import responsible_descriptor, stored_responsible
 from helpers.context_view import view_context
 from helpers.dashboard_queries import dashboard_queries
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
@@ -241,9 +241,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
                 instructions="Keep the instructions",
                 initial_declarations=ContextDeclarations(),
                 initial_responsible=responsible_descriptor(owner),
-                parent_endpoint=read_responsible(
-                    await opened.contexts.snapshot(personal)
-                ),
+                parent_endpoint=await stored_responsible(opened.contexts, personal),
             )
         )
         sdk_owner = SdkContextId(owner)
@@ -433,7 +431,7 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
             raise TypeError("Resource grant ingress requires the operator runtime")
         state = await view_context(opened.contexts, context_id)
         configuration = await opened.configurations.configuration_for(
-            await opened.contexts.snapshot(context_id)
+            await opened.contexts.now(context_id)
         )
         secret_backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),
@@ -636,14 +634,12 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                 instructions="",
                 initial_declarations=ContextDeclarations(),
                 initial_responsible=responsible_descriptor(child),
-                parent_endpoint=read_responsible(
-                    await opened.contexts.snapshot(parent)
-                ),
+                parent_endpoint=await stored_responsible(opened.contexts, parent),
             )
         )
         runtime = opened.bootstrap.runtime
         configuration = await opened.configurations.configuration_for(
-            await opened.contexts.snapshot(child)
+            await opened.contexts.now(child)
         )
         backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),
