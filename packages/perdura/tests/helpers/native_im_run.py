@@ -312,7 +312,13 @@ class NativeIMRuntime:
         self._time = 50
 
     async def executor(
-        self, name: str, arguments: JsonObject, suffix: str, **collaborators: object
+        self,
+        name: str,
+        arguments: JsonObject,
+        suffix: str,
+        *,
+        request: SyscallRequest | None = None,
+        **collaborators: object,
     ):
         """The product's executor of one call the running code makes.
 
@@ -336,7 +342,8 @@ class NativeIMRuntime:
                     run_id=None,
                     operation_id=operation_id,
                     origin=origin,
-                    request=SyscallRequest(
+                    request=request
+                    or SyscallRequest(
                         name=SyscallName(name),
                         result_authority=MessageAuthority.RUNTIME,
                         arguments=arguments,
