@@ -17,6 +17,8 @@ after a retry or a Host restart, repeats nothing:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 from time import time
 from typing import Protocol
 
@@ -34,6 +36,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
+    EventSourceKind,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     MessageEventSource,
@@ -47,23 +50,27 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_command_admission import (
-    ContextCommandActorPort,
     ContextCommandAdmission,
 )
-from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.context_runtime_queries import ContextQuestions, ContextRuntimeQueries
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.kernel.communication.channel_rows import (
+    channel_members,
+    endpoint_row,
+    message_row,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
@@ -73,7 +80,6 @@ from perdura.kernel.context.delegation import (
     REPORT_OWNER_LOST,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
-    WORK_IDLE_REMINDED,
     DelegationOwnerLost,
     DelegationSent,
     DelegationSettled,
@@ -93,6 +99,8 @@ from perdura.kernel.context.delegation_records import (
 )
 from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
@@ -107,13 +115,20 @@ from perdura.kernel.context.routing import (
     InputRouted,
     RouteInput,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CHANNEL,
+    DELEGATION,
+    INPUT,
+    MESSAGE,
+    SUBSCRIPTION,
+    WORK_ITEM,
+)
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkParentRef,
     WorkPhase,
 )
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.frame import RunInboxFrame
@@ -124,6 +139,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -132,6 +148,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
+    SubscriptionId,
     WorkItemId,
 )
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
@@ -252,76 +269,144 @@ def operator_delegation(
     )
 
 
-def idle_work_reminder(state: ContextState) -> Command | None:
-    """Remind an Agent once when it goes idle still owning open WorkItems.
+@dataclass(frozen=True)
+class _Owner:
+    """An Agent that owns delegated WorkItems, with those items, at one position."""
 
-    Idle means its last execution has ended and no CodeRun runs or waits.
-    A WorkItem that waits for something is not forgotten and reminds
-    nothing. The reminder is keyed by the execution that ended, and the
-    execution it wakes is never followed by another one.
-    """
+    context: ContextMetadata
+    position: LogPosition
+    items: dict[WorkItemId, WorkItemRecord]
 
-    if (
-        state.record.lifecycle is not ContextLifecycle.OPEN
-        or state.record.paused
-        or state.code_runs.pending
-    ):
-        return None
-    if not state.code_runs.admissions:
-        return None
-    last = state.code_runs.admissions[-1]
-    lifecycle = last.lifecycle
-    if (
-        lifecycle is None
-        or lifecycle.phase is InferencePhase.QUEUED
-        or lifecycle.settled_at is None
-    ):
-        return None
-    woken_by = last.request_message_id
-    if woken_by is not None and state.inbox.name_of(woken_by) == WORK_IDLE_REMINDED:
-        return None
-    forgotten = tuple(
-        item.work_item_id
-        for item in state.work.open_items(state.record.context_id)
-        if item.waiting_for is None
+
+def _owner(rows: ContextRows, *, item_ids: frozenset[WorkItemId]) -> _Owner:
+    held = (rows.get(WORK_ITEM, str(item_id)) for item_id in item_ids)
+    return _Owner(
+        context=rows.context,
+        position=rows.position,
+        items={item.work_item_id: item for item in held if item is not None},
     )
-    if not forgotten:
-        return None
-    command_id = CommandId(
-        derive_intent_digest(
-            "work.remind_idle",
-            str(state.record.context_id),
-            str(last.origin.operation_id),
+
+
+def _knows_the_end(record: DelegationRecord, item: WorkItemRecord) -> bool:
+    """Whether the delegator recorded how the item ended last."""
+
+    return (
+        record.outcome is not None
+        and item.phase.is_terminal
+        and item.terminal_message_id == record.outcome.terminal_message_id
+    )
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """A message of the person under a request that another Agent works on."""
+
+    pending: InboxEntry
+    posted: PostedCommunicationMessage
+    sender: CommunicationEndpoint
+    record: DelegationRecord
+
+
+def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
+    context_id = rows.context.context_id
+    if rows.context.layer is not AgentRole.PERSONAL:
+        return ()
+    operator = operator_channel_id(context_id)
+    person = dashboard_endpoint_id(context_id)
+    replies = [
+        (entry, posted)
+        for entry in rows.where(INPUT, "unclaimed", "1")
+        if entry.channel_id == operator
+        and (posted := message_row(rows, entry.source_message_id)).sender_endpoint_id
+        == person
+        and posted.reply_to is not None
+    ]
+    if not replies:
+        return ()
+    anchored: dict[MessageId, list[DelegationRecord]] = {}
+    for record in rows.all(DELEGATION):
+        if record.anchor_message_id is not None:
+            anchored.setdefault(record.anchor_message_id, []).append(record)
+    return tuple(
+        _Reply(entry, posted, endpoint_row(rows, person).endpoint, record)
+        for entry, posted in replies
+        if (record := _route_of(rows, posted, anchored)) is not None
+    )
+
+
+def _route_of(
+    rows: ContextRows,
+    posted: PostedCommunicationMessage,
+    anchored: dict[MessageId, list[DelegationRecord]],
+) -> DelegationRecord | None:
+    """The one delegation a reply chain reaches, if exactly one."""
+
+    seen: set[MessageId] = set()
+    cursor = posted.reply_to
+    while cursor is not None and cursor not in seen:
+        seen.add(cursor)
+        if (records := anchored.get(cursor)) is not None:
+            return records[0] if len(records) == 1 else None
+        parent = rows.get(MESSAGE, str(cursor))
+        cursor = None if parent is None else parent.reply_to
+    return None
+
+
+def _messages_for_subscriptions(
+    rows: ContextRows,
+) -> tuple[tuple[InboxEntry, MessageEventValue, SubscriptionId], ...]:
+    """Each waiting message that a subscription of the Agent takes."""
+
+    context_id = rows.context.context_id
+    subscriptions = [
+        (record.subscription.subscription_id, source)
+        for record in rows.where(SUBSCRIPTION, "source", EventSourceKind.MESSAGE.value)
+        if isinstance(source := record.subscription.source, MessageEventSource)
+        and record.status is EventSubscriptionStatus.ACTIVE
+        and record.subscription.origin is EventSubscriptionOrigin.AGENT
+        and record.subscription.owner_context_id == context_id
+    ]
+    if not subscriptions or rows.context.paused:
+        return ()
+    taken = []
+    for entry in rows.where(INPUT, "unclaimed", "1"):
+        if entry.channel_id is None:
+            continue
+        posted = message_row(rows, entry.source_message_id)
+        if posted.sender_endpoint_id == context_endpoint_id(context_id):
+            continue
+        value = MessageEventValue(
+            id=posted.message_id,
+            channel=str(posted.channel_id),
+            sender=str(posted.sender_endpoint_id),
+            reply_to=posted.reply_to,
+            text=posted.content.text
+            if isinstance(posted.content, TextMessageContent)
+            else "",
+            attachments=tuple(item.name for item in posted.attachments),
+            occurred_at=posted.occurred_at,
         )
-    )
-    return Command(
-        command_id=command_id,
-        name=REMIND_IDLE_WORK,
-        data=RemindIdleWork(
-            reminder=WorkIdleReminded(
-                context_id=state.record.context_id,
-                after_inference_id=last.origin.operation_id,
-                open_work_item_ids=forgotten,
+        claimant = next(
+            (
+                subscription_id
+                for subscription_id, source in subscriptions
+                if source.matches(
+                    channel=value.channel, sender=value.sender, reply_to=value.reply_to
+                )
             ),
-            message_id=derive_message_id(command_id, 0),
-            occurred_at=lifecycle.settled_at,
-            source=_SOURCE,
-        ),
-    )
+            None,
+        )
+        if claimant is not None:
+            taken.append((entry, value, claimant))
+    return tuple(taken)
 
 
-class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
+class ContextDelegationActorPort(ContextQuestions, Protocol):
     def require_available(self, context_id: ContextId) -> None: ...
 
-    async def read_message(
+    async def get_message(
         self, context_id: ContextId, message_id: MessageId
-    ) -> PostedCommunicationMessage | None: ...
-
-    async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata: ...
-
-    async def read_work_end(
-        self, context_id: ContextId, work_item_id: WorkItemId
-    ) -> MessageId | None: ...
+    ) -> PositionedMessage | None: ...
 
     async def first_work_terminal_after(
         self,
@@ -360,14 +445,12 @@ class ContextDelegations:
         # Settled delegations of an owner that is not open with no later end to
         # record: such an owner commits none until its metadata changes.
         self._drained: set[tuple[MessageId, MessageId, int]] = set()
-        # Delegations whose delegator was found to have a loss of the owner.
-        self._loss_told: set[MessageId] = set()
 
     # -- delegation -------------------------------------------------------
 
     async def delegate_held(
         self,
-        delegator: ContextState,
+        delegator: ContextNow,
         request: ContextDelegateRequest,
         *,
         intent: str,
@@ -383,7 +466,7 @@ class ContextDelegations:
         if delegator.record.lifecycle is not ContextLifecycle.OPEN:
             raise DelegationRefused("A closed Agent cannot delegate")
         try:
-            receiver = await self._contexts.current(request.context_id)
+            receiver = await self._contexts.now(request.context_id)
         except ContextNotFoundError:
             raise DelegationRefused("No such Agent below you") from None
         if receiver.record.parent_context_id != delegator_id:
@@ -399,7 +482,10 @@ class ContextDelegations:
         if request.parent is not None:
             if request.parent.context_id != delegator_id:
                 raise DelegationRefused("parent names one of your own WorkItems")
-            own = delegator.work.get(request.parent.work_item_id)
+            parent_id = str(request.parent.work_item_id)
+            own = await self._contexts.read(
+                delegator_id, lambda rows: rows.get(WORK_ITEM, parent_id)
+            )
             if own is None or own.phase.is_terminal:
                 raise DelegationRefused("parent must be one of your open WorkItems")
             parent = WorkParentRef(
@@ -440,12 +526,20 @@ class ContextDelegations:
             deadline=self._deadline(),
         )
         await self._deliver_held(sent, occurred_at)
-        current = await self._contexts.current(request.context_id)
-        return current.work.require(sent.work_item_id)
+        item = await self._item(request.context_id, sent.work_item_id)
+        if item is None:
+            raise LookupError("The delegated WorkItem was not received")
+        return item
+
+    async def _item(
+        self, owner_id: ContextId, work_item_id: WorkItemId
+    ) -> WorkItemRecord | None:
+        return await self._contexts.read(
+            owner_id, lambda rows: rows.get(WORK_ITEM, str(work_item_id))
+        )
 
     async def _deliver_held(self, sent: DelegationSent, at: OccurredAt) -> None:
-        receiver = await self._contexts.current(sent.receiver_context_id)
-        if receiver.work.get(sent.work_item_id) is not None:
+        if await self._item(sent.receiver_context_id, sent.work_item_id) is not None:
             return
         command_id = CommandId(
             derive_intent_digest("work.receive_delegation", str(sent.delegation_id))
@@ -477,8 +571,7 @@ class ContextDelegations:
     ) -> WorkItemRecord:
         """Ask the owner of a WorkItem this Agent delegated to stop it."""
 
-        receiver = await self._contexts.current(receiver_id)
-        item = receiver.work.get(work_item_id)
+        item = await self._item(receiver_id, work_item_id)
         if (
             item is None
             or item.delegation is None
@@ -509,100 +602,189 @@ class ContextDelegations:
                 ),
                 deadline=self._deadline(),
             )
-        return (await self._contexts.current(receiver_id)).work.require(work_item_id)
+        return await self._item(receiver_id, work_item_id) or item
 
     # -- reconciliation on every advance ----------------------------------
 
-    async def reconcile_held(self, state: ContextState) -> None:
+    async def remind_held(self, reminder: WorkIdleReminded, at: OccurredAt) -> None:
+        """Remind an Agent, once per Inference that ended, of its open work."""
+
+        command_id = CommandId(
+            derive_intent_digest(
+                "work.remind_idle",
+                str(reminder.context_id),
+                str(reminder.after_inference_id),
+            )
+        )
+        await self._commands.submit_held(
+            reminder.context_id,
+            Command(
+                command_id=command_id,
+                name=REMIND_IDLE_WORK,
+                data=RemindIdleWork(
+                    reminder=reminder,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=at,
+                    source=_SOURCE,
+                ),
+            ),
+            deadline=self._deadline(),
+        )
+
+    async def reconcile_held(self, context_id: ContextId) -> None:
         """Bring every delegation this Context takes part in up to date."""
 
-        for record in state.delegations:
+        sent, received = await self._contexts.read(
+            context_id,
+            lambda rows: (
+                rows.all(DELEGATION),
+                _owner(
+                    rows,
+                    item_ids=frozenset(
+                        item.work_item_id
+                        for item in rows.all(WORK_ITEM)
+                        if item.delegation is not None
+                        and item.delegation.delegator_context_id is not None
+                    ),
+                ),
+            ),
+        )
+        by_owner: dict[ContextId, list[DelegationRecord]] = {}
+        for record in sent:
+            by_owner.setdefault(record.receiver_context_id, []).append(record)
+        for owner_id, records in by_owner.items():
+            await self._reconcile_sent(context_id, owner_id, tuple(records))
+        by_delegator: dict[ContextId, list[tuple[MessageId, WorkItemRecord]]] = {}
+        for item in received.items.values():
+            delegation = item.delegation
+            if (
+                delegation is not None
+                and (delegator := delegation.delegator_context_id) is not None
+            ):
+                by_delegator.setdefault(delegator, []).append(
+                    (delegation.delegation_id, item)
+                )
+        for delegator_id, items in by_delegator.items():
+            await self._deliver_ends(delegator_id, received, tuple(items))
+
+    async def _deliver_ends(
+        self,
+        delegator_id: ContextId,
+        owner: _Owner,
+        items: tuple[tuple[MessageId, WorkItemRecord], ...],
+    ) -> None:
+        """Tell a delegator each end of its work that it has not recorded."""
+
+        try:
+            records = await self._contexts.read(
+                delegator_id,
+                lambda rows: [rows.get(DELEGATION, str(key)) for key, _ in items],
+            )
+        except _COUNTERPART_UNAVAILABLE as error:
+            logger.debug("Results wait: {}", type(error).__name__)
+            return
+        for record, (delegation_id, item) in zip(records, items, strict=True):
+            if record is None or _knows_the_end(record, item):
+                continue
             try:
-                await self._reconcile_sent(state, record)
+                await self._settle(delegator_id, record, owner, item)
+            except _COUNTERPART_UNAVAILABLE as error:
+                logger.debug(
+                    "Delegation {} result is not delivered now: {}",
+                    delegation_id,
+                    type(error).__name__,
+                )
+
+    async def _reconcile_sent(
+        self,
+        delegator_id: ContextId,
+        owner_id: ContextId,
+        records: tuple[DelegationRecord, ...],
+    ) -> None:
+        """Bring what one Agent was asked to do up to date."""
+
+        item_ids = frozenset(record.work_item_id for record in records)
+        owner: _Owner | None = None
+        failure: Exception | None = None
+        try:
+            owner = await self._contexts.read(
+                owner_id, partial(_owner, item_ids=item_ids)
+            )
+            if any(record.outcome is None for record in records):
+                # An owner that failed never ends the item; its rows would not
+                # say so.
+                self._contexts.require_available(owner_id)
+        except _COUNTERPART_UNAVAILABLE as error:
+            failure = error
+        for record in records:
+            try:
+                if owner is None or (failure is not None and record.outcome is None):
+                    if failure is not None:
+                        raise failure
+                    continue
+                await self._reconcile_one(delegator_id, record, owner)
             except _COUNTERPART_UNAVAILABLE as error:
                 logger.debug(
                     "Delegation {} is not reconciled now: {}",
                     record.delegation_id,
                     type(error).__name__,
                 )
-                await self._report_unreadable_owner(state, record, error)
-        for item in state.work.items:
-            delegation = item.delegation
-            if delegation is None or delegation.delegator_context_id is None:
-                continue
-            try:
-                delegator = await self._contexts.current(
-                    delegation.delegator_context_id
-                )
-                record = delegator.delegation(delegation.delegation_id)
-                if record is not None:
-                    await self._settle(delegator, record, state, item)
-            except _COUNTERPART_UNAVAILABLE as error:
-                logger.debug(
-                    "Delegation {} result is not delivered now: {}",
-                    delegation.delegation_id,
-                    type(error).__name__,
-                )
+                await self._report_unreadable_owner(delegator_id, record, error)
 
-    async def _reconcile_sent(
-        self, delegator: ContextState, record: DelegationRecord
+    async def _reconcile_one(
+        self, delegator_id: ContextId, record: DelegationRecord, owner: _Owner
     ) -> None:
-        drained = None
-        if record.outcome is not None:
-            metadata = await self._contexts.read_routing_metadata(
-                record.receiver_context_id
-            )
-            if metadata.lifecycle is not ContextLifecycle.OPEN:
-                drained = (
-                    record.delegation_id,
-                    record.outcome.terminal_message_id,
-                    metadata.revision,
-                )
-                if drained in self._drained:
-                    return
-                if (
-                    await self._contexts.read_work_end(
-                        record.receiver_context_id, record.work_item_id
-                    )
-                    == record.outcome.terminal_message_id
-                ):
-                    self._drained.add(drained)
-                    return
-        # An owner that failed never ends the item; its rows would not say so.
-        self._contexts.require_available(record.receiver_context_id)
-        receiver = await self._contexts.current(record.receiver_context_id)
-        item = receiver.work.get(record.work_item_id)
+        item = owner.items.get(record.work_item_id)
         if item is None:
             if record.outcome is not None:
                 return
             positioned = await self._contexts.get_message(
-                delegator.record.context_id, record.delegation_id
+                delegator_id, record.delegation_id
             )
             if positioned is not None and isinstance(
                 sent := positioned[2].data, DelegationSent
             ):
                 await self._deliver_held(sent, positioned[2].meta.at)
             return
-        ended = await self._settle(delegator, record, receiver, item)
+        if _knows_the_end(record, item):
+            return
+        drained = None
+        if (
+            record.outcome is not None
+            and owner.context.lifecycle is not ContextLifecycle.OPEN
+        ):
+            drained = (
+                record.delegation_id,
+                record.outcome.terminal_message_id,
+                owner.context.revision,
+            )
+            if drained in self._drained:
+                return
+        ended = await self._settle(delegator_id, record, owner, item)
         if not ended and drained is not None:
             self._drained.add(drained)
-        open_revision = close_open_revision(receiver.record)
         if (
-            receiver.record.lifecycle is ContextLifecycle.CLOSED
+            owner.context.lifecycle is ContextLifecycle.CLOSED
             and not item.phase.is_terminal
         ):
             await self._report_owner_lost(
-                delegator.record.context_id,
+                delegator_id,
                 record,
                 OWNER_CLOSED_REASON,
-                episode=f"closed:{open_revision}",
+                episode=f"closed:{close_open_revision(owner.context)}",
                 last_progress=item.progress,
             )
             return
         parent = record.parent
         if parent is None or item.phase.is_terminal:
             return
-        own = delegator.work.get(parent.work_item_id)
+        position, own = await self._contexts.read(
+            delegator_id,
+            lambda rows: (
+                rows.position,
+                rows.get(WORK_ITEM, str(parent.work_item_id)),
+            ),
+        )
         if (
             own is None
             or own.phase is not WorkPhase.CANCELLED
@@ -610,15 +792,15 @@ class ContextDelegations:
         ):
             return
         cancelled = await self._contexts.read_work_terminal(
-            delegator.record.context_id,
+            delegator_id,
             own.work_item_id,
             own.terminal_message_id,
-            through=delegator.log_position,
+            through=position,
         )
         if cancelled is None:
             raise ValueError("Cancelled WorkItem has no committed terminal projection")
         await self.request_cancel_held(
-            delegator.record.context_id,
+            delegator_id,
             record.receiver_context_id,
             record.work_item_id,
             intent=f"parent-cancelled:{own.terminal_message_id}",
@@ -628,9 +810,9 @@ class ContextDelegations:
 
     async def _settle(
         self,
-        delegator: ContextState,
+        delegator_id: ContextId,
         record: DelegationRecord,
-        receiver: ContextState,
+        owner: _Owner,
         item: WorkItemRecord,
     ) -> bool:
         """Record the next end the delegator has not seen; say whether there was one."""
@@ -638,28 +820,28 @@ class ContextDelegations:
         delegation = item.delegation
         if delegation is None or (
             delegation.delegation_id != record.delegation_id
-            or delegation.delegator_context_id != delegator.record.context_id
+            or delegation.delegator_context_id != delegator_id
             or delegation.request_message_id != record.request_message_id
-            or record.receiver_context_id != receiver.record.context_id
+            or record.receiver_context_id != owner.context.context_id
             or item.work_item_id != record.work_item_id
         ):
             raise DelegationRefused("WorkItem delegation has another owner or request")
         after = LogPosition(0)
         if record.outcome is not None:
             delivered = await self._contexts.read_work_terminal(
-                receiver.record.context_id,
+                record.receiver_context_id,
                 item.work_item_id,
                 record.outcome.terminal_message_id,
-                through=receiver.log_position,
+                through=owner.position,
             )
             if delivered is None:
                 raise ValueError("Delegation outcome has no committed owner terminal")
             after = delivered.position
         terminal = await self._contexts.first_work_terminal_after(
-            receiver.record.context_id,
+            record.receiver_context_id,
             item.work_item_id,
             after=after,
-            through=receiver.log_position,
+            through=owner.position,
         )
         if terminal is None:
             if item.phase.is_terminal and (
@@ -680,7 +862,6 @@ class ContextDelegations:
             cancellation=terminal.cancellation,
         )
         at = terminal.occurred_at
-        delegator_id = delegator.record.context_id
         command_id = CommandId(
             derive_intent_digest(
                 "work.settle_delegation",
@@ -688,7 +869,7 @@ class ContextDelegations:
                 str(outcome.terminal_message_id),
             )
         )
-        await self._post_receipt(delegator, record, receiver, item, terminal)
+        await self._post_receipt(delegator_id, record, item, terminal)
         await self._commands.submit_held(
             delegator_id,
             Command(
@@ -711,7 +892,7 @@ class ContextDelegations:
         return True
 
     async def _report_unreadable_owner(
-        self, delegator: ContextState, record: DelegationRecord, error: Exception
+        self, delegator_id: ContextId, record: DelegationRecord, error: Exception
     ) -> None:
         """Tell the delegator an owner it waits for was deleted or is quarantined."""
 
@@ -723,13 +904,13 @@ class ContextDelegations:
             isinstance(error, ContextRuntimeUnavailableError)
             # Without a cause the owner may serve again at once.
             and error.cause is not None
-            and error.context_id != delegator.record.context_id
+            and error.context_id != delegator_id
         ):
             reason = error.agent_sentence
         else:
             return
         await self._report_owner_lost(
-            delegator.record.context_id,
+            delegator_id,
             record,
             reason,
             episode=None,
@@ -748,14 +929,9 @@ class ContextDelegations:
         """Give the delegator one input per loss of an open delegation's owner.
 
         `episode` names one close of the owner. A deletion or a quarantine has
-        none and is reported only when no loss of this delegation was. An idle
-        delegator, or one just opened, holds only the ids and names of the
-        inputs it read, so what an earlier loss said is read from its log.
+        none and is reported only when no loss of this delegation was.
         """
 
-        delegator = await self._contexts.current(delegator_id)
-        if delegator.record.lifecycle is not ContextLifecycle.OPEN:
-            return
         command_id = CommandId(
             derive_intent_digest(
                 "work.report_owner_lost",
@@ -764,9 +940,24 @@ class ContextDelegations:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        if delegator.inbox.name_of(message_id) is not None or (
-            episode is None and await self._was_told_of_a_loss(delegator, record)
-        ):
+
+        def is_told(rows: ContextRows) -> bool:
+            return (
+                rows.context.lifecycle is not ContextLifecycle.OPEN
+                or rows.get(INPUT, str(message_id)) is not None
+                or (
+                    episode is None
+                    and any(
+                        DelegationOwnerLost.model_validate(entry.body).delegation_id
+                        == record.delegation_id
+                        for entry in rows.where(
+                            INPUT, "name", str(DELEGATION_OWNER_LOST)
+                        )
+                    )
+                )
+            )
+
+        if await self._contexts.read(delegator_id, is_told):
             return
         try:
             await self._commands.submit_held(
@@ -792,29 +983,10 @@ class ContextDelegations:
         except ContextCommandRefused:
             logger.debug("Delegation {} loss was not recorded", record.delegation_id)
 
-    async def _was_told_of_a_loss(
-        self, delegator: ContextState, record: DelegationRecord
-    ) -> bool:
-        if record.delegation_id in self._loss_told:
-            return True
-        for input_id in delegator.inbox.ids_named(DELEGATION_OWNER_LOST):
-            positioned = await self._contexts.get_message(
-                delegator.record.context_id, input_id
-            )
-            if (
-                positioned is not None
-                and isinstance(lost := positioned[2].data, DelegationOwnerLost)
-                and lost.delegation_id == record.delegation_id
-            ):
-                self._loss_told.add(record.delegation_id)
-                return True
-        return False
-
     async def _post_receipt(
         self,
-        personal: ContextState,
+        personal_id: ContextId,
         record: DelegationRecord,
-        receiver: ContextState,
         item: WorkItemRecord,
         terminal: WorkTerminal,
     ) -> None:
@@ -824,18 +996,6 @@ class ContextDelegations:
         completion that returned neither words nor files posts nothing.
         """
 
-        personal_id = personal.record.context_id
-        anchor = (
-            None
-            if record.anchor_message_id is None
-            else message_by_id(personal.communication, record.anchor_message_id)
-        )
-        if (
-            personal.record.layer is not AgentRole.PERSONAL
-            or anchor is None
-            or anchor.channel_id != operator_channel_id(personal_id)
-        ):
-            return
         command_id = CommandId(
             derive_intent_digest(
                 "work.delegation_receipt",
@@ -844,9 +1004,22 @@ class ContextDelegations:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        if personal.communication.stores_message(message_id):
+        layer, anchor, posted = await self._contexts.read(
+            personal_id,
+            lambda rows: (
+                rows.context.layer,
+                rows.get(MESSAGE, str(record.anchor_message_id)),
+                rows.get(MESSAGE, str(message_id)),
+            ),
+        )
+        if (
+            layer is not AgentRole.PERSONAL
+            or anchor is None
+            or anchor.channel_id != operator_channel_id(personal_id)
+            or posted is not None
+        ):
             return
-        receiver_id = receiver.record.context_id
+        receiver_id = record.receiver_context_id
         at = terminal.occurred_at
         text = item.goal
         attachments: list[ResourceAttachment] = []
@@ -855,8 +1028,17 @@ class ContextDelegations:
             text = publication.title or text
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
-            for ref in publication.refs:
-                resource = work_results(receiver).resolve(ref).file.resource
+            versions = await self._contexts.read(
+                receiver_id,
+                lambda rows: [
+                    (ref, result_version(rows, ref.version_id))
+                    for ref in publication.refs
+                ],
+            )
+            for ref, version in versions:
+                if version is None:
+                    raise ValueError("A published result has no recorded version")
+                resource = version.version.file.resource
                 stored = await source.resolve_record(resource.resource_id)
                 resource_id = await target.register(
                     idempotency_key=IdempotencyKey(
@@ -909,47 +1091,16 @@ class ContextDelegations:
 
     # -- layer 1: routing between Agents ----------------------------------
 
-    def _route_of(
-        self, personal: ContextState, posted: PostedCommunicationMessage
-    ) -> DelegationRecord | None:
-        """The one delegation a reply chain reaches, if exactly one."""
-
-        seen: set[MessageId] = set()
-        cursor = posted.reply_to
-        while cursor is not None and cursor not in seen:
-            seen.add(cursor)
-            anchored = [
-                record
-                for record in personal.delegations
-                if record.anchor_message_id == cursor
-            ]
-            if anchored:
-                return anchored[0] if len(anchored) == 1 else None
-            parent = message_by_id(personal.communication, cursor)
-            cursor = None if parent is None else parent.reply_to
-        return None
-
-    async def route_inputs_held(self, personal: ContextState) -> None:
+    async def route_inputs_held(self, personal_id: ContextId) -> None:
         """Route the person's replies under delegated requests to their owners."""
 
-        personal_id = personal.record.context_id
-        if personal.record.layer is not AgentRole.PERSONAL or not personal.delegations:
-            return
-        operator = operator_channel_id(personal_id)
-        person = dashboard_endpoint_id(personal_id)
-        for pending in personal.inbox.entries:
-            if pending.channel_id != operator or not pending.unowned:
-                continue
-            posted = personal.communication.posted_message(pending.source_message_id)
-            if posted.sender_endpoint_id != person or posted.reply_to is None:
-                continue
-            record = self._route_of(personal, posted)
-            if record is None:
-                continue
-            refused = await self._deliver_routed(personal, pending, posted, record)
+        for reply in await self._contexts.read(personal_id, _replies_to_route):
+            refused = await self._deliver_routed(personal_id, reply)
             command_id = CommandId(
                 derive_intent_digest(
-                    "context.route_input", str(personal_id), str(pending.message_id)
+                    "context.route_input",
+                    str(personal_id),
+                    str(reply.pending.message_id),
                 )
             )
             try:
@@ -960,69 +1111,68 @@ class ContextDelegations:
                         name=ROUTE_INPUT,
                         data=RouteInput(
                             routed=InputRouted(
-                                input_message_id=pending.source_message_id,
-                                target_context_id=record.receiver_context_id,
+                                input_message_id=reply.pending.source_message_id,
+                                target_context_id=reply.record.receiver_context_id,
                                 basis=DeliveryBasis.REPLY_CHAIN,
-                                delegation_id=record.delegation_id,
+                                delegation_id=reply.record.delegation_id,
                                 refused=refused,
                             ),
                             message_id=derive_message_id(command_id, 0),
-                            occurred_at=posted.occurred_at,
+                            occurred_at=reply.posted.occurred_at,
                             source=_SOURCE,
                         ),
                     ),
                     deadline=self._deadline(),
                 )
             except ContextCommandRefused:
-                logger.debug("Input {} was taken before routing", pending.message_id)
-            personal = await self._contexts.current(personal_id)
+                logger.debug(
+                    "Input {} was taken before routing", reply.pending.message_id
+                )
 
     async def _deliver_routed(
-        self,
-        personal: ContextState,
-        pending: InboxEntry,
-        posted: PostedCommunicationMessage,
-        record: DelegationRecord,
+        self, personal_id: ContextId, reply: _Reply
     ) -> str | None:
         """Deliver one routed message; return why it could not be, if it could not."""
 
-        personal_id = personal.record.context_id
+        posted, record = reply.posted, reply.record
         receiver_id = record.receiver_context_id
+        channel_id, _sender = delegation_channel(receiver_id, personal_id)
         try:
             await self._configurations.require_context_access_held(receiver_id)
             self._contexts.require_available(receiver_id)
-            receiver = await self._contexts.current(receiver_id)
+            receiver, item, received, channel, members = await self._contexts.read(
+                receiver_id,
+                lambda rows: (
+                    rows.context,
+                    rows.get(WORK_ITEM, str(record.work_item_id)),
+                    any(
+                        entry.source_context_id == personal_id
+                        for entry in rows.where(INPUT, "source", str(posted.message_id))
+                    ),
+                    rows.get(CHANNEL, str(channel_id)),
+                    channel_members(rows, channel_id),
+                ),
+            )
         except (ContextAccessDenied, ContextNotFoundError):
             return "The Agent that owns this request is no longer reachable"
         except ContextDeletedError:
             return "The Agent that owns this request was deleted"
         except ContextRuntimeUnavailableError:
             return "The Agent that owns this request is unavailable"
-        if receiver.record.lifecycle is not ContextLifecycle.OPEN:
+        if receiver.lifecycle is not ContextLifecycle.OPEN:
             return "The Agent that owns this request is closed"
-        item = receiver.work.get(record.work_item_id)
         if item is None or item.delegation is None:
             return "The delegated WorkItem this request names is gone"
-        channel_id, _sender = delegation_channel(receiver_id, personal_id)
-        if not receiver.communication.is_member(
-            channel_id, context_endpoint_id(receiver_id)
+        if channel is None or all(
+            member.endpoint_id != context_endpoint_id(receiver_id) for member in members
         ):
             return "The Agent that owns this request no longer shares its channel"
-        if receiver.inbox.received_from(personal_id, posted.message_id):
+        if received:
             return None
         positioned = await self._contexts.get_message(personal_id, posted.message_id)
         if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
             return "The message to route is not in Personal's log"
         _, version, source_message = positioned
-        members = tuple(
-            member.endpoint_id
-            for member in receiver.communication.memberships
-            if member.channel_id == channel_id
-        )
-        endpoints = (
-            *(receiver.communication.endpoint(member).endpoint for member in members),
-            personal.communication.endpoint(posted.sender_endpoint_id).endpoint,
-        )
         command_id = CommandId(
             derive_intent_digest(
                 "context.message_routed",
@@ -1050,9 +1200,9 @@ class ContextDelegations:
                             meta=source_message.meta,
                             payload=source_message.data.model_dump(mode="json"),
                         ),
-                        channel=receiver.communication.channel(channel_id).definition,
-                        endpoints=endpoints,
-                        members=members,
+                        channel=channel.definition,
+                        endpoints=(*members, reply.sender),
+                        members=tuple(member.endpoint_id for member in members),
                         attachments=attachments,
                         routing=DeliveryRouting(
                             source_context_id=personal_id,
@@ -1105,54 +1255,10 @@ class ContextDelegations:
 
     # -- layer 2: a message-source subscription claims its message --------
 
-    async def claim_for_subscriptions_held(self, state: ContextState) -> None:
-        context_id = state.record.context_id
-        subscriptions = tuple(
-            record
-            for record in state.events.subscriptions
-            if isinstance(record.subscription.source, MessageEventSource)
-            and record.status is EventSubscriptionStatus.ACTIVE
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.subscription.owner_context_id == context_id
-        )
-        if not subscriptions or state.record.paused:
-            return
-        own = context_endpoint_id(context_id)
-        for pending in state.inbox.entries:
-            if pending.channel_id is None or not pending.unowned:
-                continue
-            posted = state.communication.posted_message(pending.source_message_id)
-            if posted.sender_endpoint_id == own:
-                continue
-            value = MessageEventValue(
-                id=posted.message_id,
-                channel=str(posted.channel_id),
-                sender=str(posted.sender_endpoint_id),
-                reply_to=posted.reply_to,
-                text=posted.content.text
-                if isinstance(posted.content, TextMessageContent)
-                else "",
-                attachments=tuple(item.name for item in posted.attachments),
-                occurred_at=posted.occurred_at,
-            )
-            claimant = next(
-                (
-                    record
-                    for record in subscriptions
-                    if isinstance(
-                        source := record.subscription.source, MessageEventSource
-                    )
-                    and source.matches(
-                        channel=value.channel,
-                        sender=value.sender,
-                        reply_to=value.reply_to,
-                    )
-                ),
-                None,
-            )
-            if claimant is None:
-                continue
-            subscription_id = claimant.subscription.subscription_id
+    async def claim_for_subscriptions_held(self, context_id: ContextId) -> None:
+        for pending, value, subscription_id in await self._contexts.read(
+            context_id, _messages_for_subscriptions
+        ):
             command_id = CommandId(
                 derive_intent_digest(
                     "events.claim_message",
@@ -1171,7 +1277,7 @@ class ContextDelegations:
                             input_message_id=pending.message_id,
                             value=value,
                             event_message_id=derive_message_id(command_id, 0),
-                            occurred_at=posted.occurred_at,
+                            occurred_at=value.occurred_at,
                             source=_SOURCE,
                         ),
                     ),
@@ -1189,7 +1295,6 @@ __all__ = [
     "ContextDelegations",
     "DelegationRefused",
     "delegation_result",
-    "idle_work_reminder",
     "operator_delegation",
     "terminal_result",
 ]

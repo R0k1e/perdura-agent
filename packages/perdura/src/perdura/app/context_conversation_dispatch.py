@@ -3,16 +3,17 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
-from typing import Protocol
 
-from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextDelegateRequest,
     ContextHostOperation,
     ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -24,7 +25,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.permission import (
@@ -47,7 +47,6 @@ from perdura.app.context_delegation import (
     Attach,
     ContextDelegationActorPort,
     ContextDelegations,
-    idle_work_reminder,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.reclaimed_workspace_reopening import (
@@ -64,7 +63,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
-    ContextEndpointDescriptor,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
@@ -78,45 +76,35 @@ from perdura.kernel.communication.shared_channels import (
     shown_under,
 )
 from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.code_run_definitions import continued_inference
-from perdura.kernel.context.code_run_state import (
-    CodeRunClaim,
-    InferencePhase,
-)
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
     ADMIT_CONVERSATION_INFERENCE,
     ADMIT_INFERENCE,
     AdmitConversationInference,
     AdmitInference,
-    ContextCommandRefused,
 )
 from perdura.kernel.context.conversation import (
     InferenceInvocation,
     RunCommunicationOrigin,
 )
-from perdura.kernel.context.conversation_projection import (
-    is_completed_blocking_approval_reply,
-)
 from perdura.kernel.context.delegation_records import DelegationRecord
-from perdura.kernel.context.execution_input import (
-    holds_input_to_judge,
-    pending_context_event_origins,
-)
-from perdura.kernel.context.flag_rows import posted_flags
-from perdura.kernel.context.inference_reading import controlled_inference
+from perdura.kernel.context.flag_rows import code_call_flags, posted_flags
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
-from perdura.kernel.context.operation_source import calling_code
-from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
     ReceiveContextMessage,
 )
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
-from perdura.kernel.context.state import (
-    ContextHistoryNotLoaded,
-    ContextState,
-    CurrentContextState,
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    DELEGATION,
+    MEMBERSHIP,
+    MESSAGE,
+    OPERATION,
+    WORK_ITEM,
 )
 from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.models import CancelWorkItem
@@ -124,11 +112,16 @@ from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
-from perdura.kernel.inbox.entries import require_inbox_entry
+from perdura.kernel.inbox.claims import calling_code, find_input
 from perdura.kernel.inbox.frame import RunInboxFrame
-from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.inbox.wakes import context_input_wakes
+from perdura.kernel.inbox.next_inference import (
+    NextInference,
+    forgotten_work,
+    may_start_inference,
+    next_inference,
+    responsible_endpoint,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -138,12 +131,11 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.messaging.message_log import MessageLogPage
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
 )
 from perdura.kernel.run.runtime_projection import (
-    code_call_security,
     flags_for_a_child,
     instance_flags,
 )
@@ -151,7 +143,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -160,99 +151,24 @@ from perdura.primitive.identities import (
 )
 
 
-def _controlled_phase(state: ContextState) -> InferencePhase | None:
-    admission = controlled_inference(state)
-    return (
-        None
-        if admission is None or admission.lifecycle is None
-        else admission.lifecycle.phase
-    )
+@dataclass(frozen=True)
+class _CodeCall:
+    """One call of running code, with who makes it, at one position."""
+
+    now: ContextNow
+    operation: NativeOperationRecord
+    claim: CodeRunClaim
+    flags: RequestFlags
 
 
-def _needs_history(
-    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
-) -> bool:
-    """Whether judging the pending input reads history current state lacks."""
-
-    try:
-        pending_context_event_origins(state, definitions)
-    except ContextHistoryNotLoaded:
-        return True
-    return False
-
-
-def _goes_on(state: ContextState, item: InboxEntry) -> bool:
-    """Whether a pending event hands on the work of an inference that ran full."""
-
-    return continued_inference(state, item.message_id) is not None
-
-
-def _message_may_be_admitted(
-    state: ContextState,
-    item: InboxEntry,
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> bool:
-    """Whether a pending message from someone else may start or join an inference.
-
-    It must still wake the model.
-    """
-
-    if item.channel_id is None or not item.unowned:
-        return False
-    posted = state.communication.posted_message(item.source_message_id)
-    return (
-        posted.sender_endpoint_id != context_endpoint_id(state.record.context_id)
-        and not is_completed_blocking_approval_reply(state, posted)
-        and context_input_wakes(state, item.message_id, definitions)
-    )
-
-
-def _claimed_beside(
-    state: ContextState,
-    lead: InboxEntry,
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> tuple[MessageId, ...]:
-    """Every other pending input the inference a message leads claims with it.
-
-    That is each other message that may be admitted, whatever it replies to,
-    and each waking event, so none of them wakes an inference of its own
-    afterwards. Work that goes on after an inference ran full keeps its own
-    inference, as does work waiting for its Maintenance.
-    """
-
-    waiting = _waits_for_maintenance(state)
-    events = {
-        item.message_id
-        for item in pending_context_event_origins(state, definitions)
-        if item.message_id not in waiting and not _goes_on(state, item)
-    }
-    # Each input it may claim is unclaimed, and so live.
-    return tuple(
-        item.message_id
-        for item in state.inbox.entries
-        if item.message_id != lead.message_id
-        and (
-            item.message_id in events
-            if item.channel_id is None
-            else _message_may_be_admitted(state, item, definitions)
-        )
-    )
-
-
-def _waits_for_maintenance(state: ContextState) -> frozenset[MessageId]:
-    """The unfinished work of full inferences whose Maintenance has not ended.
-
-    Maintenance answers the request each of them made or, failing, drops it;
-    the work goes on either way.
-    """
-
-    requested = {request.request_id for request in state.context_sections.head.requests}
-    return frozenset(
-        item.message_id
-        for item in state.inbox.entries
-        if item.unowned
-        and (full := continued_inference(state, item.message_id)) is not None
-        and full.maintenance_request_id in requested
+def _code_call(rows: ContextRows, operation_id: OperationId) -> _CodeCall | None:
+    operation = rows.get(OPERATION, str(operation_id))
+    claim = None if operation is None else calling_code(rows, operation)
+    if operation is None or claim is None:
+        return None
+    flags, _reason = code_call_flags(rows, operation_id)
+    return _CodeCall(
+        now=context_now(rows), operation=operation, claim=claim, flags=flags
     )
 
 
@@ -274,17 +190,6 @@ def sent_message_id(
     return derive_message_id(_send_command_id(sender_id, receiver_id, operation_id), 0)
 
 
-class ContextWakeActorPort(ContextDelegationActorPort, ContextReads, Protocol):
-    async def read_by_name(
-        self,
-        context_id: ContextId,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage: ...
-
-
 @dataclass(frozen=True)
 class PersonalRequestDelegation:
     """One delegation made under a Personal request, as Personal can show it."""
@@ -296,11 +201,51 @@ class PersonalRequestDelegation:
     unavailable: ContextRuntimeUnavailableError | None
 
 
+def _delegation_anchor(
+    rows: ContextRows, *, call: _CodeCall, request: ContextDelegateRequest
+) -> MessageId | None:
+    """The person's request a Personal delegation answers, if there is one.
+
+    A delegation made for one of the delegator's own WorkItems hangs under
+    that WorkItem, not under a message. Otherwise it answers the message that
+    woke the Inference, or the message a subscription claimed.
+    """
+
+    own = rows.context.context_id
+    if request.parent is not None or rows.context.layer is not AgentRole.PERSONAL:
+        return None
+    submission = rows.get(CODE_RUN, str(call.claim.code_run_id))
+    if submission is None:
+        return None
+    candidate = submission.claimed_message_id
+    if submission.inference_origin is not None:
+        candidate = submission.inference_origin.input_message_id
+        received = find_input(rows, candidate)
+        if received is not None and received.channel_id is not None:
+            candidate = received.source_message_id
+    posted = None if candidate is None else rows.get(MESSAGE, str(candidate))
+    if (
+        posted is None
+        or posted.channel_id != operator_channel_id(own)
+        or posted.sender_endpoint_id != dashboard_endpoint_id(own)
+    ):
+        return None
+    return posted.message_id
+
+
+def _source(component: str) -> RuntimeMessageSource:
+    return RuntimeMessageSource(
+        kind=MessageSourceKind.RUNTIME,
+        content_authority=MessageAuthority.RUNTIME,
+        component_id=RuntimeComponentId(component),
+    )
+
+
 class ContextConversationDispatcher:
     def __init__(
         self,
         *,
-        contexts: ContextWakeActorPort,
+        contexts: ContextDelegationActorPort,
         definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
         commands: ContextCommandAdmission,
         configurations: ContextRuntimeQueries,
@@ -348,260 +293,106 @@ class ContextConversationDispatcher:
         self, context_id: ContextId
     ) -> None:
         async with self._coordinator.hold():
-            state = await self._contexts.current(context_id)
             await self._forward_context_messages(context_id)
-            await self._delegations.reconcile_held(state)
-            await self._delegations.route_inputs_held(state)
-            await self._delegations.claim_for_subscriptions_held(state)
+            await self._delegations.reconcile_held(context_id)
+            await self._delegations.route_inputs_held(context_id)
+            await self._delegations.claim_for_subscriptions_held(context_id)
             if context_id in self._held:
                 # Messages still move; only admission waits for the
                 # interrupted CodeRuns to settle.
                 return
-            state = await self._contexts.current(context_id)
-            if (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or state.record.paused
-                or (
-                    state.record.creation_requires_activation
-                    and state.record.creation_message_id is None
-                )
-            ):
+            if not await self._contexts.read(context_id, may_start_inference):
                 return
             try:
                 await self._configurations.require_context_access_held(context_id)
             except ContextAccessDenied:
                 return
-            if state.code_runs.active_inference() is not None:
-                return
-            deferred: tuple[InboxEntry, ...] = ()
-            if (
-                isinstance(state, CurrentContextState)
-                and holds_input_to_judge(state)
-                and _needs_history(state, self._definitions(context_id))
-            ):
-                state = await self._contexts.snapshot(context_id)
-            elif (
-                not isinstance(state, CurrentContextState)
-                and not state.holds_whole_history
-                and _needs_history(state, self._definitions(context_id))
-            ):
-                # The owner holds its history with only some Messages.
-                state = await self._contexts.snapshot(context_id)
-            triggered = {
-                admission.request_message_id for admission in state.code_runs.admissions
-            }
-            waiting = _waits_for_maintenance(state)
-            opening = (
-                (state.record.creation_message_id or state.record.opened_message_id)
-                if not state.code_runs.admissions
-                and (
-                    state.record.creation_message_id is not None
-                    or (
-                        state.record.layer is not AgentRole.PERSONAL
-                        and bool(state.record.instructions.strip())
-                    )
-                )
-                else None
+            definitions = self._definitions(context_id)
+            due, forgotten = await self._contexts.read(
+                context_id,
+                lambda rows: (
+                    next_inference(rows, definitions),
+                    forgotten_work(rows, definitions),
+                ),
             )
-            resume = (
-                state.record.control_message_id
-                if state.record.control_action is ContextControlAction.RESUME
-                and state.record.control_message_id not in triggered
-                and _controlled_phase(state) is InferencePhase.PAUSED
-                else None
-            )
-            retry = (
-                state.record.control_message_id
-                if state.record.control_action is ContextControlAction.RETRY
-                and state.record.control_message_id not in triggered
-                and _controlled_phase(state) is InferencePhase.FAILED
-                else None
-            )
-            pending_conversation = any(
-                item.channel_id is not None
-                and state.communication.posted_message(
-                    item.source_message_id
-                ).sender_endpoint_id
-                != context_endpoint_id(context_id)
-                and item.unowned
-                for item in state.inbox.entries
-            )
-            if (
-                resume is not None
-                and state.record.control_occurred_at is not None
-                and not pending_conversation
-            ):
-                await self._admit_wake(state, resume, state.record.control_occurred_at)
-            elif (
-                retry is not None
-                and state.record.control_occurred_at is not None
-                and not pending_conversation
-            ):
-                await self._admit_wake(state, retry, state.record.control_occurred_at)
-            elif events := tuple(
-                item
-                for item in pending_context_event_origins(
-                    state, self._definitions(context_id)
-                )
-                if item.message_id not in waiting
-            ):
-                # One inference reads every waking input pending now, such
-                # as the settlements of all the code a Host stop ended. A
-                # pending message leads it: its inference claims them, and
-                # they wake one only if it does not come. Work to go on,
-                # such as that of an inference that ran full, keeps its own
-                # inference first.
-                if pending_conversation and not any(
-                    _goes_on(state, item) for item in events
-                ):
-                    deferred = events
-                else:
-                    await self._admit_events(state, events)
-            elif opening is not None and not (
-                pending_conversation and state.record.layer is AgentRole.WORKSPACE
-            ):
+            if due is None:
+                if forgotten is not None:
+                    await self._delegations.remind_held(*forgotten)
+            elif due.message is None:
+                if due.wake is None:
+                    raise ValueError("A wake names the fact it answers")
                 await self._admit_wake(
-                    state, opening, self._directory_occurrence(state)
+                    context_id, due.wake, due.occurred_at, claimed=due.claimed
                 )
-            elif (
-                not pending_conversation
-                and not waiting
-                and (reminder := idle_work_reminder(state)) is not None
-            ):
-                await self._commands.submit_held(
-                    context_id, reminder, deadline=self._deadline()
+            else:
+                await self._admit_message(context_id, due, due.message)
+
+    async def _admit_message(
+        self, context_id: ContextId, due: NextInference, lead: InboxEntry
+    ) -> None:
+        """Admit the Inference that answers a message."""
+
+        if lead.channel_id is None:
+            raise ValueError("A message arrives in a Channel")
+        now, responsible = await self._contexts.read(
+            context_id, lambda rows: (context_now(rows), responsible_endpoint(rows))
+        )
+        configuration = await self._configurations.configuration_for_admission_held(
+            now, input_message_id=lead.source_message_id
+        )
+        # The Runs it was given to before native execution: an input a paused
+        # Run never read is answered under another identity.
+        previous_runs = tuple(str(delivery.run_id) for delivery in lead.run_deliveries)
+        identity = sha256(
+            json.dumps(
+                (
+                    "context-conversation",
+                    context_id,
+                    lead.channel_id,
+                    lead.message_id,
+                    previous_runs,
+                ),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        command_id = (
+            CommandId(
+                derive_intent_digest(
+                    "conversation-admission", str(lead.message_id), *previous_runs
                 )
-            state = await self._contexts.current(context_id)
-            if state.code_runs.active_inference() is not None:
-                return
-            for pending in state.inbox.entries:
-                if pending.channel_id is None or not pending.unowned:
-                    continue
-                if state.communication.posted_message(
-                    pending.source_message_id
-                ).sender_endpoint_id == context_endpoint_id(context_id):
-                    continue
-                current = await self._contexts.current(context_id)
-                actual = current.inbox.live(pending.message_id)
-                if actual is None or actual.channel_id is None or not actual.unowned:
-                    continue
-                posted = current.communication.posted_message(actual.source_message_id)
-                if is_completed_blocking_approval_reply(current, posted):
-                    continue
-                # A Context admits one execution at a time: an input that does
-                # not join the admitted one, such as a Maintenance, follows it.
-                origin = RunCommunicationOrigin(
-                    channel_id=actual.channel_id,
-                    source_context_id=actual.source_context_id,
-                    message_id=actual.source_message_id,
-                )
-                resume_wake = (
-                    current.record.control_message_id
-                    if current.record.control_action is ContextControlAction.RESUME
-                    and not any(
-                        item.request_message_id == current.record.control_message_id
-                        for item in current.code_runs.admissions
-                    )
-                    else None
-                )
-                source = RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context-conversation"),
-                )
-                if not context_input_wakes(
-                    current, actual.message_id, self._definitions(context_id)
-                ):
-                    continue
-                endpoint_id = current.record.responsible_endpoint_id
-                if endpoint_id is None:
-                    raise ContextCommandRefused(
-                        "Conversation Context has no responsible endpoint"
-                    )
-                responsible = current.communication.endpoint(
-                    endpoint_id
-                ).endpoint.descriptor
-                if (
-                    not isinstance(responsible, ContextEndpointDescriptor)
-                    or responsible.context_id != context_id
-                ):
-                    raise ContextCommandRefused(
-                        "Conversation responsibility is not Context-owned"
-                    )
-                configuration = (
-                    await self._configurations.configuration_for_admission_held(
-                        current, input_message_id=origin.message_id
-                    )
-                )
-                # The Runs it was given to before native execution: an input a
-                # paused Run never read is answered under another identity.
-                previous_runs = tuple(
-                    str(delivery.run_id) for delivery in actual.run_deliveries
-                )
-                identity = sha256(
-                    json.dumps(
-                        (
-                            "context-conversation",
-                            context_id,
-                            actual.channel_id,
-                            actual.message_id,
-                            previous_runs,
+            )
+            if previous_runs
+            else derive_downstream_command_id(
+                lead.message_id, ADMIT_CONVERSATION_INFERENCE
+            )
+        )
+        await self._commands.submit_held(
+            context_id,
+            Command(
+                command_id=command_id,
+                name=ADMIT_CONVERSATION_INFERENCE,
+                data=AdmitConversationInference(
+                    invocation=InferenceInvocation(
+                        context_id=context_id,
+                        operation_id=OperationId(f"conversation-{identity}"),
+                        communication_origin=RunCommunicationOrigin(
+                            channel_id=lead.channel_id,
+                            source_context_id=lead.source_context_id,
+                            message_id=lead.source_message_id,
                         ),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode()
-                ).hexdigest()
-                invocation = InferenceInvocation(
-                    context_id=context_id,
-                    operation_id=OperationId(f"conversation-{identity}"),
-                    communication_origin=origin,
-                    wake_message_id=resume_wake,
-                )
-                command_id = derive_downstream_command_id(
-                    actual.message_id, ADMIT_CONVERSATION_INFERENCE
-                )
-                if previous_runs:
-                    command_id = CommandId(
-                        derive_intent_digest(
-                            "conversation-admission",
-                            str(actual.message_id),
-                            *previous_runs,
-                        )
-                    )
-                # The message's inference also reads every other input
-                # pending now, so none of them wakes another inference.
-                claimed = _claimed_beside(
-                    current, actual, self._definitions(context_id)
-                )
-                command = Command(
-                    command_id=command_id,
-                    name=ADMIT_CONVERSATION_INFERENCE,
-                    data=AdmitConversationInference(
-                        invocation=invocation,
-                        configuration=configuration,
-                        responsible=responsible,
-                        claimed_input_ids=claimed,
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=posted.occurred_at,
-                        source=source,
+                        wake_message_id=due.wake,
                     ),
-                )
-                await self._commands.submit_held(
-                    context_id, command, deadline=self._deadline()
-                )
-                return
-            if deferred:
-                state = await self._contexts.current(context_id)
-                if state.code_runs.active_inference() is None and (
-                    events := tuple(
-                        item
-                        for item in pending_context_event_origins(
-                            state, self._definitions(context_id)
-                        )
-                        if item.message_id not in _waits_for_maintenance(state)
-                    )
-                ):
-                    await self._admit_events(state, events)
+                    configuration=configuration,
+                    responsible=responsible,
+                    claimed_input_ids=due.claimed,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=due.occurred_at,
+                    source=_source("context-conversation"),
+                ),
+            ),
+            deadline=self._deadline(),
+        )
 
     async def send_from_code_operation(
         self,
@@ -615,18 +406,16 @@ class ContextConversationDispatcher:
 
         receiver_id = request.context_id
 
-        async def admit() -> tuple[ContextState, ContextId]:
-            state = await self.require_code_operation_held(
+        async def admit() -> tuple[_CodeCall, ContextId]:
+            call = await self.require_code_operation_held(
                 context_id, origin, operation_id, ContextHostOperation.SEND
             )
             if (
-                ContextSendRequest.model_validate(
-                    state.current_operations.require(operation_id).request.arguments
-                )
+                ContextSendRequest.model_validate(call.operation.request.arguments)
                 != request
             ):
                 raise ContextAccessDenied("send requires its current CodeRun operation")
-            target = await self._contexts.current(receiver_id)
+            target = await self._contexts.now(receiver_id)
             if target.record.parent_context_id != context_id:
                 raise ContextAccessDenied(
                     "send reaches only the Agents directly below you"
@@ -636,24 +425,31 @@ class ContextConversationDispatcher:
                 context_id,
                 FileAccess.READ_WRITE,
             )
-            return state, receiver_id
+            return call, receiver_id
 
-        async def deliver(
-            state: ContextState, _restored: ContextState | None
-        ) -> MessageId:
+        async def deliver(call: _CodeCall, _restored: ContextNow | None) -> MessageId:
             await self._configurations.require_context_access_held(receiver_id)
-            receiver = await self._contexts.current(receiver_id)
             channel_id = parent_context_channel_id(receiver_id, context_id)
             sender = context_endpoint_id(context_id)
-            if not receiver.communication.is_member(channel_id, sender):
+            command_id = _send_command_id(context_id, receiver_id, operation_id)
+            message_id = derive_message_id(command_id, 0)
+            receiver, member, posted = await self._contexts.read(
+                receiver_id,
+                lambda rows: (
+                    rows.context,
+                    rows.get(MEMBERSHIP, str(channel_id), str(sender)),
+                    rows.get(MESSAGE, str(message_id)),
+                ),
+            )
+            if member is None:
                 raise ContextAccessDenied(
                     "send reaches only the Agents directly below you"
                 )
-            if receiver.record.lifecycle is not ContextLifecycle.OPEN:
+            if receiver.lifecycle is not ContextLifecycle.OPEN:
                 raise ContextAccessDenied(
                     "That Agent is closed: reopen() it before sending to it"
                 )
-            policy = await self._configurations.runtime_file_policy(state)
+            policy = await self._configurations.runtime_file_policy(call.now)
             channel = PermissionRequirement(
                 object=ChannelPermissionObject(
                     instance_id=policy.instance_id,
@@ -668,11 +464,9 @@ class ContextConversationDispatcher:
                     tuple(dict.fromkeys((*decision.denied, *decision.missing))),
                     refusal=decision.refusal,
                 )
-            command_id = _send_command_id(context_id, receiver_id, operation_id)
-            message_id = derive_message_id(command_id, 0)
-            if receiver.communication.stores_message(message_id):
+            if posted is not None:
                 return message_id
-            occurred_at = state.current_operations.require(operation_id).requested_at
+            occurred_at = call.operation.requested_at
             await self._commands.submit_held(
                 receiver_id,
                 Command(
@@ -692,12 +486,9 @@ class ContextConversationDispatcher:
                         reply_to=None,
                         origin=None,
                         request_flags=flags_for_a_child(
-                            code_call_security(
-                                state, state.current_operations.require(operation_id)
-                            ),
-                            instance=instance_flags(policy),
+                            call.flags, instance=instance_flags(policy)
                         )
-                        if receiver.record.layer is AgentRole.CHILD
+                        if receiver.layer is AgentRole.CHILD
                         else None,
                     ),
                 ),
@@ -719,25 +510,21 @@ class ContextConversationDispatcher:
     ) -> WorkItemRecord:
         """Delegate the task one CodeRun operation asked for."""
 
-        async def admit() -> tuple[tuple[ContextState, CodeRunClaim], ContextId | None]:
-            state = await self.require_code_operation_held(
+        async def admit() -> tuple[_CodeCall, ContextId | None]:
+            call = await self.require_code_operation_held(
                 context_id, origin, operation_id, ContextHostOperation.DELEGATE
             )
-            operation = state.current_operations.require(operation_id)
-            if ContextDelegateRequest.model_validate(operation.request.arguments) != (
-                request
-            ) or not isinstance(origin, CodeRunOperationOrigin):
+            if ContextDelegateRequest.model_validate(
+                call.operation.request.arguments
+            ) != request or not isinstance(origin, CodeRunOperationOrigin):
                 raise ContextAccessDenied(
                     "delegate requires its current CodeRun operation"
                 )
-            claim = calling_code(state, operation)
-            if claim is None:
-                raise ContextAccessDenied("delegate requires a current CodeRun claim")
             try:
-                target = await self._contexts.current(request.context_id)
+                target = await self._contexts.now(request.context_id)
             except ContextNotFoundError:
                 # The delivery below refuses it with its own reason.
-                return (state, claim), None
+                return call, None
             below = target.record.parent_context_id == context_id
             if below:
                 require_context_control_access(
@@ -745,87 +532,32 @@ class ContextConversationDispatcher:
                     context_id,
                     FileAccess.READ_WRITE,
                 )
-            return (state, claim), request.context_id if below else None
+            return call, request.context_id if below else None
 
         async def deliver(
-            admitted: tuple[ContextState, CodeRunClaim], _restored: ContextState | None
+            call: _CodeCall, _restored: ContextNow | None
         ) -> WorkItemRecord:
-            state, claim = admitted
-            return await self._delegate_held(
-                state,
-                claim,
-                operation_id,
+            return await self._delegations.delegate_held(
+                call.now,
                 request,
-                state.current_operations.require(operation_id).requested_at,
-                attach,
+                intent=str(operation_id),
+                anchor_message_id=await self._contexts.read(
+                    context_id, partial(_delegation_anchor, call=call, request=request)
+                ),
+                occurred_at=call.operation.requested_at,
+                attach=attach,
+                code_run_id=call.claim.code_run_id,
+                request_flags=flags_for_a_child(
+                    call.flags,
+                    instance=instance_flags(
+                        await self._configurations.runtime_file_policy(call.now)
+                    ),
+                ),
             )
 
         return await deliver_to_workspace(
             self._coordinator.hold, self._reopening, admit, deliver
         )
-
-    async def _delegate_held(
-        self,
-        state: ContextState,
-        claim: CodeRunClaim,
-        operation_id: OperationId,
-        request: ContextDelegateRequest,
-        occurred_at: OccurredAt,
-        attach: Attach | None,
-    ) -> WorkItemRecord:
-        return await self._delegations.delegate_held(
-            state,
-            request,
-            intent=str(operation_id),
-            anchor_message_id=await self._delegation_anchor(state, claim, request),
-            occurred_at=occurred_at,
-            attach=attach,
-            code_run_id=claim.code_run_id,
-            request_flags=flags_for_a_child(
-                code_call_security(
-                    state, state.current_operations.require(operation_id)
-                ),
-                instance=instance_flags(
-                    await self._configurations.runtime_file_policy(state)
-                ),
-            ),
-        )
-
-    async def _delegation_anchor(
-        self,
-        state: ContextState,
-        claim: CodeRunClaim,
-        request: ContextDelegateRequest,
-    ) -> MessageId | None:
-        """The person's request a Personal delegation answers, if there is one.
-
-        A delegation made for one of the delegator's own WorkItems hangs under
-        that WorkItem, not under a message. Otherwise it answers the message
-        that woke the inference, or the message a subscription claimed.
-        """
-
-        if request.parent is not None or state.record.layer is not AgentRole.PERSONAL:
-            return None
-        submission = state.code_runs.submission(claim.code_run_id)
-        if submission is None:
-            return None
-        if submission.inference_origin is not None:
-            candidate = submission.inference_origin.input_message_id
-            received = conversation_input(state, candidate)
-            candidate = candidate if received is None else received.source_message_id
-        else:
-            candidate = submission.claimed_message_id
-        if candidate is None:
-            return None
-        posted = await self._contexts.read_message(state.record.context_id, candidate)
-        if (
-            posted is None
-            or posted.channel_id != operator_channel_id(state.record.context_id)
-            or posted.sender_endpoint_id
-            != dashboard_endpoint_id(state.record.context_id)
-        ):
-            return None
-        return posted.message_id
 
     async def require_code_operation_held(
         self,
@@ -833,20 +565,20 @@ class ContextConversationDispatcher:
         origin: OperationOrigin,
         operation_id: OperationId,
         name: ContextHostOperation,
-    ) -> ContextState:
+    ) -> _CodeCall:
         self._coordinator.require_held()
         await self._configurations.require_context_access_held(context_id)
-        state = await self._contexts.current(context_id)
-        operation = state.current_operations.get(operation_id)
+        call = await self._contexts.read(
+            context_id, partial(_code_call, operation_id=operation_id)
+        )
         if (
-            operation is None
-            or calling_code(state, operation) is None
-            or operation.origin != origin
-            or operation.phase is not OperationPhase.EXECUTING
-            or operation.request.name != name
+            call is None
+            or call.operation.origin != origin
+            or call.operation.phase is not OperationPhase.EXECUTING
+            or call.operation.request.name != name
         ):
             raise ContextAccessDenied(f"{name} requires its current CodeRun operation")
-        return state
+        return call
 
     async def request_cancel_from_code(
         self,
@@ -956,10 +688,12 @@ class ContextConversationDispatcher:
                 await self._configurations.require_context_access_held(parent_id)
             except ContextAccessDenied:
                 return ()
-            personal = await self._contexts.current(parent_id)
+            delegations = await self._contexts.read(
+                parent_id, lambda rows: rows.all(DELEGATION)
+            )
             sent = [
                 (record.anchor_message_id, record)
-                for record in personal.delegations
+                for record in delegations
                 if record.receiver_context_id == workspace_id
                 and record.anchor_message_id is not None
                 and record.anchor_message_id in request_ids
@@ -968,7 +702,14 @@ class ContextConversationDispatcher:
                 return ()
             try:
                 await self._configurations.require_context_access_held(workspace_id)
-                workspace = await self._contexts.current(workspace_id)
+                self._contexts.require_available(workspace_id)
+                items = await self._contexts.read(
+                    workspace_id,
+                    lambda rows: [
+                        rows.get(WORK_ITEM, str(record.work_item_id))
+                        for _, record in sent
+                    ],
+                )
             except ContextAccessDenied:
                 return ()
             except ContextRuntimeUnavailableError as unavailable:
@@ -978,8 +719,8 @@ class ContextConversationDispatcher:
                 )
             return tuple(
                 PersonalRequestDelegation(request_id, record, item, None)
-                for request_id, record in sent
-                if (item := workspace.work.get(record.work_item_id)) is not None
+                for (request_id, record), item in zip(sent, items, strict=True)
+                if item is not None
             )
 
     async def cancel_workspace_delegation(
@@ -995,20 +736,31 @@ class ContextConversationDispatcher:
 
         async with self._coordinator.hold():
             await self._configurations.require_context_access_held(workspace_id)
-            workspace = await self._contexts.current(workspace_id)
-            parent_id = workspace.record.parent_context_id
+            parent_id, item = await self._contexts.read(
+                workspace_id,
+                lambda rows: (
+                    rows.context.parent_context_id,
+                    rows.get(WORK_ITEM, str(work_id)),
+                ),
+            )
             if parent_id is None:
                 raise LookupError("Personal delegation is absent")
             await self._configurations.require_context_access_held(parent_id)
-            personal = await self._contexts.current(parent_id)
-            if personal.record.layer is not AgentRole.PERSONAL or not any(
+            layer, delegations = await self._contexts.read(
+                parent_id,
+                lambda rows: (
+                    rows.context.layer,
+                    rows.where(DELEGATION, "work_item", str(work_id)),
+                ),
+            )
+            if layer is not AgentRole.PERSONAL or not any(
                 record.receiver_context_id == workspace_id
-                and record.work_item_id == work_id
                 and record.anchor_message_id == request_id
-                for record in personal.delegations
+                for record in delegations
             ):
                 raise LookupError("WorkItem does not belong to the Personal request")
-            item = workspace.work.require(work_id)
+            if item is None:
+                raise LookupError("The delegated WorkItem is absent")
             if item.phase.is_terminal:
                 return
             command_id = CommandId(
@@ -1116,11 +868,7 @@ class ContextConversationDispatcher:
                         ),
                         message_id=derive_message_id(command_id, 0),
                         occurred_at=source_message.meta.at,
-                        source=RuntimeMessageSource(
-                            kind=MessageSourceKind.RUNTIME,
-                            content_authority=MessageAuthority.RUNTIME,
-                            component_id=RuntimeComponentId("context-conversation"),
-                        ),
+                        source=_source("context-conversation"),
                     ),
                 ),
                 deadline=self._deadline(),
@@ -1147,7 +895,7 @@ class ContextConversationDispatcher:
             try:
                 await self._configurations.require_context_access_held(context_id)
                 await self._admit_wake(
-                    await self._contexts.current(context_id),
+                    context_id,
                     due.wake,
                     now,
                     idle_maintenance=True,
@@ -1156,45 +904,22 @@ class ContextConversationDispatcher:
                 pass
             return None
 
-    @staticmethod
-    def _directory_occurrence(state: ContextState) -> OccurredAt:
-        endpoint_id = state.record.responsible_endpoint_id
-        if endpoint_id is None:
-            raise ContextCommandRefused("Creation requires a responsible endpoint")
-        return state.communication.endpoint(endpoint_id).registered_at
-
-    async def _admit_events(
-        self, state: ContextState, events: tuple[InboxEntry, ...]
-    ) -> None:
-        """Admit one inference that reads every one of these waking events."""
-
-        await self._admit_wake(
-            state,
-            events[0].message_id,
-            require_inbox_entry(state, events[0].message_id).at,
-            claimed=tuple(item.message_id for item in events[1:]),
-        )
-
     async def _admit_wake(
         self,
-        state: ContextState,
+        context_id: ContextId,
         message_id: MessageId,
         occurred_at: OccurredAt,
         *,
         idle_maintenance: bool = False,
         claimed: tuple[MessageId, ...] = (),
     ) -> None:
-        endpoint_id = state.record.responsible_endpoint_id
-        if endpoint_id is None:
-            raise ContextCommandRefused("Context has no responsible endpoint")
-        responsible = state.communication.endpoint(endpoint_id).endpoint.descriptor
-        if not isinstance(responsible, ContextEndpointDescriptor):
-            raise ContextCommandRefused("Context responsibility is not Context-owned")
-        lineage = await self._configurations.lineage_for_held(state)
-        configuration = await self._configurations.configuration_for_admission_held(
-            state, input_message_id=message_id
+        now, responsible = await self._contexts.read(
+            context_id, lambda rows: (context_now(rows), responsible_endpoint(rows))
         )
-        context_id = state.record.context_id
+        lineage = await self._configurations.lineage_for_held(now)
+        configuration = await self._configurations.configuration_for_admission_held(
+            now, input_message_id=message_id
+        )
         if idle_maintenance:
             inference_id = idle_maintenance_inference_id(context_id, message_id)
         else:
@@ -1209,7 +934,7 @@ class ContextConversationDispatcher:
         )
         command_id = CommandId(str(inference_id))
         await self._commands.submit_held(
-            state.record.context_id,
+            context_id,
             Command(
                 command_id=command_id,
                 name=ADMIT_INFERENCE,
@@ -1221,11 +946,7 @@ class ContextConversationDispatcher:
                     additional_input_ids=claimed,
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=occurred_at,
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("context-wake"),
-                    ),
+                    source=_source("context-wake"),
                 ),
             ),
             deadline=self._deadline(),

@@ -1,0 +1,278 @@
+"""One Inference runs at a time, and the rows say what the next one answers."""
+
+from pathlib import Path
+
+import pytest
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.conversation_rows import AGENT, CONVERSATION_ROWS, post
+from helpers.inbox_entries import inbox_entry
+from helpers.row_commands import commit
+from helpers.work_rows import queued_inference, work_item
+from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.message_commands import POST_MESSAGE
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    InferenceAdmission,
+    InferenceContextFull,
+    InferenceLifecycle,
+    InferencePhase,
+)
+from perdura.kernel.context.context_sections import (
+    ContextSectionsHead,
+    MaintenanceRequest,
+)
+from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
+from perdura.kernel.context.idle_rows import work_at_hand
+from perdura.kernel.context.rows import context_of
+from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.next_inference import (
+    NextInference,
+    forgotten_work,
+    next_inference,
+)
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.identities import (
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
+from pydantic import BaseModel
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.recovery")]
+
+_DEFINITIONS = context_message_registry()
+
+
+def _ended(
+    name: str, phase: InferencePhase = InferencePhase.SUCCEEDED, **fields: object
+) -> InferenceAdmission:
+    return queued_inference(
+        name,
+        lifecycle=InferenceLifecycle(
+            phase=phase,
+            terminal_message_id=MessageId(f"{name}-ended"),
+            settled_at=OccurredAt(5.0),
+            failure=RunFailure(
+                category=ErrorCategory.EXECUTION_FAILED,
+                developer=DeveloperDiagnostic(summary="No answer."),
+                exit_code=1,
+                agent_sentence="The model did not answer.",
+            )
+            if phase is InferencePhase.FAILED
+            else None,
+        ),
+        **fields,
+    )
+
+
+def _full(name: str, position: int, request: str) -> InboxEntry:
+    """The input that hands on the work of an Inference that ran full."""
+
+    return inbox_entry(
+        MessageId(name),
+        source_context_id=CONTEXT,
+        position=LogPosition(position),
+        name=INFERENCE_CONTEXT_FULL,
+        payload=InferenceContextFull(
+            context_id=CONTEXT,
+            inference_origin=_ended("first").origin,
+            input_message_id=MessageId("first-input"),
+            progress_chain="inference:first",
+            maintenance_request_id=MessageId(request),
+            reason="Full",
+        ).model_dump(mode="json"),
+    )
+
+
+async def _agent(path: Path, *rows: BaseModel, **context: object) -> ContextStore:
+    store = await open_context_store(path / "domain.db", *CONVERSATION_ROWS, *rows)
+    await _context(store, responsible_endpoint_id=AGENT, **context)
+    return store
+
+
+async def _context(store: ContextStore, **fields: object) -> None:
+    await store.step(lambda tx: tx.put(context_of(tx).model_copy(update=fields)))
+
+
+async def _says(store: ContextStore, name: str, at: float = 2.0) -> None:
+    await commit(
+        store, MESSAGE_COMMANDS, POST_MESSAGE, post(name, at=at), command_id=name
+    )
+
+
+async def _next(store: ContextStore) -> NextInference | None:
+    return await store.read(lambda rows: next_inference(rows, _DEFINITIONS))
+
+
+async def _led_by(store: ContextStore) -> tuple[str | None, tuple[str, ...]]:
+    due = await _next(store)
+    assert due is not None
+    lead = due.wake if due.message is None else due.message.message_id
+    return lead, due.claimed
+
+
+async def test_the_oldest_message_leads_and_reads_the_others(tmp_path: Path) -> None:
+    store = await _agent(tmp_path, _ended("first"))
+    assert await _next(store) is None
+    await _says(store, "one", at=2.0)
+    await _says(store, "two", at=3.0)
+    assert await _led_by(store) == ("one", ("two",))
+    due = await _next(store)
+    assert due is not None
+    assert due.occurred_at == 2.0
+    assert due.wake is None
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"paused": True},
+        {"lifecycle": ContextLifecycle.CLOSED},
+        {"creation_requires_activation": True},
+    ],
+)
+async def test_nothing_starts_where_an_agent_must_not_work(
+    tmp_path: Path, held: dict[str, object]
+) -> None:
+    store = await _agent(tmp_path)
+    await _says(store, "one")
+    assert await _next(store) is not None
+    await _context(store, **held)
+    assert await _next(store) is None
+    await store.log.close()
+
+
+async def test_one_inference_runs_at_a_time(tmp_path: Path) -> None:
+    store = await _agent(tmp_path, queued_inference("first"))
+    await _says(store, "one")
+    assert await _next(store) is None
+    await store.step(lambda tx: tx.put(_ended("first")))
+    assert await _led_by(store) == ("one", ())
+    await store.log.close()
+
+
+async def test_a_new_agent_opens_and_a_workspace_answers_first(tmp_path: Path) -> None:
+    store = await _agent(
+        tmp_path, layer=AgentRole.WORKSPACE, instructions="Watch the mail."
+    )
+    assert await _led_by(store) == ("opened", ())
+    await _says(store, "one")
+    assert await _led_by(store) == ("one", ())
+    await store.step(lambda tx: tx.put(_ended("first")))
+    assert await _led_by(store) == ("one", ())
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "phase"),
+    [
+        (ContextControlAction.RESUME, InferencePhase.PAUSED),
+        (ContextControlAction.RETRY, InferencePhase.FAILED),
+    ],
+)
+async def test_a_control_is_answered_once(
+    tmp_path: Path, action: ContextControlAction, phase: InferencePhase
+) -> None:
+    store = await _agent(
+        tmp_path,
+        _ended("first", phase),
+        control_action=action,
+        control_inference_id=OperationId("first"),
+        control_message_id=MessageId("go-on"),
+        control_occurred_at=OccurredAt(7.0),
+    )
+    due = await _next(store)
+    assert due == NextInference(
+        message=None, wake=MessageId("go-on"), occurred_at=OccurredAt(7.0)
+    )
+    goes_on = _ended("second", continued_from=OperationId("first"))
+    await store.step(lambda tx: tx.put(goes_on))
+    assert await _next(store) is None
+    await store.log.close()
+
+
+async def test_a_message_that_led_a_resumed_inference_answers_the_control(
+    tmp_path: Path,
+) -> None:
+    """Such an Inference continues none; the Context rests all the same."""
+
+    store = await _agent(
+        tmp_path,
+        _ended("first", InferencePhase.PAUSED),
+        control_action=ContextControlAction.RESUME,
+        control_inference_id=OperationId("first"),
+        control_message_id=MessageId("go-on"),
+        control_occurred_at=OccurredAt(7.0),
+    )
+    await _says(store, "one")
+    due = await _next(store)
+    assert due is not None
+    assert due.message is not None
+    assert due.wake == "go-on"
+    await store.step(
+        lambda tx: tx.put(_ended("second", request_message_id=MessageId("go-on")))
+    )
+    due = await _next(store)
+    assert due is not None
+    assert due.wake is None
+    assert (
+        await store.read(lambda rows: work_at_hand(rows, lambda _entry: False)) is None
+    )
+    await store.log.close()
+
+
+async def test_work_that_ran_full_goes_on_after_its_maintenance(tmp_path: Path) -> None:
+    asked = MaintenanceRequest(
+        request_id=MessageId("asked"), reason="Full", at=OccurredAt(6.0), urgent=True
+    )
+    store = await _agent(
+        tmp_path,
+        _ended("first"),
+        ContextSectionsHead(seeded=True, requests=(asked,)),
+        _full("full", 1, "asked"),
+    )
+    assert await _next(store) is None
+    await store.step(lambda tx: tx.put(ContextSectionsHead(seeded=True)))
+    assert await _led_by(store) == ("full", ())
+    # The work goes first, by itself; the message waits for the next Inference.
+    await _says(store, "one")
+    assert await _led_by(store) == ("full", ())
+    await store.log.close()
+
+
+async def test_open_work_is_named_once_when_an_agent_goes_idle(tmp_path: Path) -> None:
+    store = await _agent(tmp_path, _ended("first"), work_item("task"))
+
+    async def forgotten() -> tuple[str, ...] | None:
+        found = await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS))
+        if found is None:
+            return None
+        reminder, at = found
+        assert at == 5.0
+        return reminder.open_work_item_ids
+
+    assert await forgotten() == ("task",)
+    await _says(store, "one")
+    assert await forgotten() is None
+    await store.log.close()
+
+
+async def test_a_reminder_is_never_followed_by_another(tmp_path: Path) -> None:
+    reminded = inbox_entry(
+        MessageId("reminded"), source_context_id=CONTEXT, name=WORK_IDLE_REMINDED
+    ).model_copy(update={"ended": True})
+    store = await _agent(
+        tmp_path,
+        _ended("first", request_message_id=reminded.message_id),
+        work_item("task"),
+        reminded,
+    )
+    assert await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS)) is None
+    await store.log.close()

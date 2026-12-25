@@ -1,0 +1,296 @@
+"""Which Inference a Context starts next, decided on its rows at one position.
+
+A Context runs one Inference at a time. When none runs, the next one answers a
+control of a person, a waking event, the opening or a message, and reads every
+other input that waits beside it. The caller holds admission, so nothing else
+starts between this answer and the Command it becomes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_rows import endpoint_row, message_row
+from perdura.kernel.communication.models import (
+    ContextEndpointDescriptor,
+    InteractionRequestContent,
+    InteractionResponseContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    InferencePhase,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.idle_rows import control_waits, has_not_begun
+from perdura.kernel.context.maintenance_rows import work_waits, work_waits_for
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    INFERENCE,
+    INPUT,
+    MESSAGE,
+    WORK_ITEM,
+    active_inference,
+    context_of,
+    latest,
+)
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.wake_rows import entry_wakes
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.identities import MessageId, OccurredAt
+
+
+@dataclass(frozen=True, slots=True)
+class NextInference:
+    """What the next Inference answers, and which other inputs it reads."""
+
+    # The message that leads it; without one, `wake` does.
+    message: InboxEntry | None
+    wake: MessageId | None
+    occurred_at: OccurredAt
+    claimed: tuple[MessageId, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Waiting:
+    """The inputs nobody claimed, oldest first, by what may be done with them."""
+
+    messages: tuple[InboxEntry, ...]
+    events: tuple[InboxEntry, ...]
+    # A message of someone else waits, also one that wakes nobody.
+    said: bool
+
+
+def responsible_endpoint(rows: RowReader) -> ContextEndpointDescriptor:
+    """The Agent that answers in this Context."""
+
+    context = context_of(rows)
+    endpoint_id = context.responsible_endpoint_id
+    if endpoint_id is None:
+        raise ContextCommandRefused("Context has no responsible endpoint")
+    descriptor = endpoint_row(rows, endpoint_id).endpoint.descriptor
+    if (
+        not isinstance(descriptor, ContextEndpointDescriptor)
+        or descriptor.context_id != context.context_id
+    ):
+        raise ContextCommandRefused("Context responsibility is not Context-owned")
+    return descriptor
+
+
+def may_start_inference(rows: RowReader) -> bool:
+    """Whether a new Inference may start here if something asks for one."""
+
+    context = context_of(rows)
+    return (
+        context.lifecycle is ContextLifecycle.OPEN
+        and not context.paused
+        and not (
+            context.creation_requires_activation and context.creation_message_id is None
+        )
+        and active_inference(rows) is None
+    )
+
+
+def next_inference(
+    rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
+) -> NextInference | None:
+    """The Inference to admit now, or None while nothing asks for one."""
+
+    if not may_start_inference(rows):
+        return None
+    waiting = _waiting(rows, definitions)
+    if not waiting.said and (control := _control(rows)) is not None:
+        return control
+    if waiting.events and not (
+        # A pending message leads the events beside it. Work that goes on after
+        # an Inference ran full keeps an Inference of its own, and goes first.
+        waiting.said and not any(map(_goes_on, waiting.events))
+    ):
+        return _events(waiting)
+    if (
+        not waiting.events
+        and has_not_begun(rows)
+        and not (waiting.said and context_of(rows).layer is AgentRole.WORKSPACE)
+    ):
+        return _opening(rows)
+    if waiting.messages:
+        return _message(rows, waiting)
+    return _events(waiting) if waiting.events else None
+
+
+def forgotten_work(
+    rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
+) -> tuple[WorkIdleReminded, OccurredAt] | None:
+    """The open WorkItems an Agent went idle with, to remind it of them once.
+
+    Idle means its last Inference ended, no code runs or waits, and nothing
+    starts another one. The time is when that Inference ended. An item that waits for something is not forgotten. The
+    Inference that a reminder starts is never followed by another reminder.
+    """
+
+    last = latest(rows, INFERENCE)
+    if (
+        last is None
+        or last.lifecycle is None
+        or last.lifecycle.settled_at is None
+        or not may_start_inference(rows)
+        or rows.page(CODE_RUN, RowPage(limit=1))
+        or work_waits(rows)
+        or _waiting(rows, definitions).said
+    ):
+        return None
+    woken_by = rows.get(INPUT, str(last.request_message_id))
+    if woken_by is not None and woken_by.name == WORK_IDLE_REMINDED:
+        return None
+    forgotten = tuple(
+        item.work_item_id
+        for item in rows.where(WORK_ITEM, "live", "1")
+        if item.waiting_for is None
+    )
+    if not forgotten:
+        return None
+    reminder = WorkIdleReminded(
+        context_id=context_of(rows).context_id,
+        after_inference_id=last.origin.operation_id,
+        open_work_item_ids=forgotten,
+    )
+    return reminder, last.lifecycle.settled_at
+
+
+def _waiting(
+    rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
+) -> _Waiting:
+    own = context_endpoint_id(context_of(rows).context_id)
+    messages: list[InboxEntry] = []
+    events: list[InboxEntry] = []
+    said = False
+    for entry in rows.where(INPUT, "unclaimed", "1"):
+        if entry.channel_id is None:
+            if entry_wakes(rows, entry, definitions) and not work_waits_for(
+                rows, entry
+            ):
+                events.append(entry)
+            continue
+        posted = message_row(rows, entry.source_message_id)
+        if posted.sender_endpoint_id == own:
+            continue
+        said = True
+        if not _answers_a_finished_call(rows, posted) and entry_wakes(
+            rows, entry, definitions
+        ):
+            messages.append(entry)
+    return _Waiting(messages=tuple(messages), events=tuple(events), said=said)
+
+
+def _goes_on(entry: InboxEntry) -> bool:
+    """Whether an event hands on the work of an Inference that ran full."""
+
+    return entry.name == INFERENCE_CONTEXT_FULL
+
+
+def _control(rows: RowReader) -> NextInference | None:
+    context = context_of(rows)
+    if (
+        not control_waits(rows)
+        or context.control_message_id is None
+        or context.control_occurred_at is None
+    ):
+        return None
+    return NextInference(
+        message=None,
+        wake=context.control_message_id,
+        occurred_at=context.control_occurred_at,
+    )
+
+
+def _events(waiting: _Waiting) -> NextInference:
+    """One Inference reads every waking event that waits now.
+
+    Such are the settlements of all the code that a Host stop ended.
+    """
+
+    first, *others = waiting.events
+    return NextInference(
+        message=None,
+        wake=first.message_id,
+        occurred_at=first.at,
+        claimed=tuple(entry.message_id for entry in others),
+    )
+
+
+def _opening(rows: RowReader) -> NextInference:
+    context = context_of(rows)
+    if context.responsible_endpoint_id is None:
+        raise ContextCommandRefused("Creation requires a responsible endpoint")
+    return NextInference(
+        message=None,
+        wake=context.creation_message_id or context.opened_message_id,
+        occurred_at=endpoint_row(rows, context.responsible_endpoint_id).registered_at,
+    )
+
+
+def _message(rows: RowReader, waiting: _Waiting) -> NextInference:
+    """The oldest message leads, and claims every other input that wakes.
+
+    Then none of them wakes an Inference of its own afterwards.
+    """
+
+    lead, *others = waiting.messages
+    context = context_of(rows)
+    resumes = (
+        context.control_action is ContextControlAction.RESUME
+        and context.control_message_id is not None
+        and not rows.where(INFERENCE, "request", str(context.control_message_id))
+    )
+    beside = sorted(
+        (*others, *(entry for entry in waiting.events if not _goes_on(entry))),
+        key=lambda entry: int(entry.position),
+    )
+    return NextInference(
+        message=lead,
+        wake=context.control_message_id if resumes else None,
+        occurred_at=message_row(rows, lead.source_message_id).occurred_at,
+        claimed=tuple(entry.message_id for entry in beside),
+    )
+
+
+def _answers_a_finished_call(
+    rows: RowReader, posted: PostedCommunicationMessage
+) -> bool:
+    """Whether a reply decides only an approval that a released Run waited for."""
+
+    if (
+        not isinstance(posted.content, InteractionResponseContent)
+        or posted.reply_to is None
+    ):
+        return False
+    card = rows.get(MESSAGE, str(posted.reply_to))
+    return (
+        card is not None
+        and isinstance(card.content, InteractionRequestContent)
+        and isinstance(card.content.request, ApprovalRequest)
+        and card.content.request.waits_for_decision
+        and card.content.run_id is not None
+        and any(
+            ran.lifecycle is not None
+            and ran.lifecycle.phase is InferencePhase.SUCCEEDED
+            for ran in rows.where(INFERENCE, "legacy_run", str(card.content.run_id))
+        )
+    )
+
+
+__all__ = [
+    "NextInference",
+    "forgotten_work",
+    "may_start_inference",
+    "next_inference",
+    "responsible_endpoint",
+]
