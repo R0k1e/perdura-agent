@@ -527,7 +527,6 @@ async def _history_facet(
     inference: QueuedInferenceServer,
     dashboard: httpx.AsyncClient,
 ) -> JsonObject:
-    requests_before = inference.request_count
     outcome = await execute_agent_program(
         client,
         "exercise shell history readback",
@@ -539,7 +538,7 @@ async def _history_facet(
             _runtime_context_id(outcome.context_id),
             context="shell history readback report",
         ),
-        "provider_requests": inference.request_count - requests_before,
+        "step_count": outcome.step_count,
     }
 
 
@@ -1086,9 +1085,10 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
         assert ("shell.spawn", "succeeded") in operations
 
         # Each CodeRun awaits every Handle it left pending, so the turn count
-        # is fixed however readiness groups under load: the two setup turns,
-        # three scenario turns and the reply that ends the inference.
-        assert inference.request_count == 6
+        # is fixed however readiness groups under load: the two setup turns and
+        # three scenario turns.
+        assert lifecycle.step_count == GROUNDED_WORK_PRELUDE_STEPS + 3
+        assert inference.unserved_turns == 0
         assert unbounded == [None, None]
 
 
@@ -1161,8 +1161,8 @@ async def test_public_shell_session_and_invocation_history_read_back_as_structur
         "invocation_history_first_stream": "stdout",
     }
 
-    # The program's request and the one that reads its written report.
-    assert observed["provider_requests"] == 2
+    # One program and no correction of it.
+    assert observed["step_count"] == 1
 
 
 @local_launch_effect(
@@ -2204,7 +2204,11 @@ async def _next_controlled_approval(
                 current = await view_context(
                     state.services.runtime, _runtime_context_id(started.context_id)
                 )
-                assert run_outcome(current).status is RunOutcomeStatus.PENDING, (
+                # Code that waits for the answer may outlive its inference.
+                assert (
+                    current.open_code_runs
+                    or run_outcome(current).status is RunOutcomeStatus.PENDING
+                ), (
                     describe_context_progress(current),
                     [
                         item.traceback or item.detail

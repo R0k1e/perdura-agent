@@ -9,6 +9,10 @@ raised, was interrupted or was cancelled did not do its work, whatever the
 model answered: it reads as failed, with what the program's settlement says. A
 test whose last program fails on purpose reads
 `RunOutcome.after_failed_program`.
+
+Code that outlives its window ends after its inference, and its end wakes the
+Agent once more. That later inference runs nothing itself: it reads as the end
+of the code it was told of, so how fast the machine is changes no outcome.
 """
 
 from __future__ import annotations
@@ -20,7 +24,13 @@ from enum import StrEnum, unique
 from pathlib import Path
 
 import anyio
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
+)
+from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import ContextId, InferenceAddress
 from perdura.primitive.json import JsonValue
@@ -92,16 +102,34 @@ def _work_stopped(view: ContextView) -> bool:
     )
 
 
-def _last_code_run_value(
+def _code_runs_answered_by(
     view: ContextView, address: InferenceAddress
+) -> tuple[CodeRunRecord, ...]:
+    """The code an inference ran, or else the one whose end woke it."""
+
+    records = view.code_runs_of(address)
+    inference = view.inference_at(address)
+    if records or inference is None:
+        return records
+    input_id = inference.origin.input_message_id
+    entry = view.ask(lambda rows: find_input(rows, input_id))
+    if entry is None or entry.name != CODE_RUN_SETTLED:
+        return ()
+    settled = CodeRunSettlement.model_validate(entry.body)
+    record = view.code_run(settled.claim.code_run_id)
+    return () if record is None else (record,)
+
+
+def _last_code_run_value(
+    view: ContextView, records: tuple[CodeRunRecord, ...]
 ) -> JsonValue | None:
-    """The value the Run's last succeeded CodeRun ended with, when it had one.
+    """The value the last succeeded CodeRun ended with, when it had one.
 
     The record keeps the value's bounded `repr`; a literal reads back as the
     value, any other `repr` as its text.
     """
 
-    for record in reversed(view.code_runs_of(address)):
+    for record in reversed(records):
         settlement = view.code_run_end(record.code_run_id)
         if settlement is None or settlement.outcome is not CodeRunOutcome.SUCCEEDED:
             continue
@@ -126,8 +154,9 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
     return excerpt
 
 
-def _last_program_failure(view: ContextView, address: InferenceAddress) -> str | None:
-    records = view.code_runs_of(address)
+def _last_program_failure(
+    view: ContextView, records: tuple[CodeRunRecord, ...]
+) -> str | None:
     settlement = view.code_run_end(records[-1].code_run_id) if records else None
     if settlement is None or settlement.outcome not in _UNFINISHED_PROGRAM:
         return None
@@ -160,8 +189,9 @@ def run_outcome(view: ContextView) -> RunOutcome:
         else latest.error.developer.summary
     )
     if latest is not None and status is RunOutcomeStatus.RETURNED:
-        failure = _last_program_failure(view, latest.inference_id)
-        output = _last_code_run_value(view, latest.inference_id)
+        records = _code_runs_answered_by(view, latest.inference_id)
+        failure = _last_program_failure(view, records)
+        output = _last_code_run_value(view, records)
     outcome = RunOutcome(
         context_id=view.record.context_id,
         status=status,

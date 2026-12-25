@@ -80,7 +80,6 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
             async with open_test_http_client(store_root) as client:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS * 2):
                     for context in range(2):
-                        requests_before = inference.request_count
                         run = await execute_agent_program(
                             client,
                             f"report the environment {host}.{context}",
@@ -96,10 +95,8 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
                             for item in settlements
                         ), [item.detail if item else None for item in settlements]
                         reports.append(run.output)
-                        # Two code calls and the final tool-result completion.
-                        assert inference.request_count - requests_before == 3
-        # Each native final expression is followed by a tool-result completion.
-        assert inference.request_count == 12
+                        assert run.step_count == 2
+        assert inference.unserved_turns == 0
 
     assert len(reports) == 4
     runtime_roots = set()

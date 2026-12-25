@@ -86,7 +86,7 @@ async def _shapes_observation(
                 token=http_app_token(app),
             ) as client:
                 for shape in _SHAPES:
-                    before = inference.request_count
+                    before = inference.unserved_turns
                     created_result = await client.contexts.create(
                         ContextCreateRequest(
                             instructions=f"return the answer ({shape})",
@@ -107,7 +107,7 @@ async def _shapes_observation(
                         "outcome": run.status.value,
                         "error": None if run.error is None else repr(run.error),
                         "output": run.output,
-                        "requests": inference.request_count - before,
+                        "scripted_turns": before - inference.unserved_turns,
                     }
     return observation
 
@@ -123,9 +123,9 @@ async def _shape(
     run = observation[shape]
     assert isinstance(run, dict)
     assert run["outcome"] == RunOutcomeStatus.RETURNED.value, run["error"]
-    # One scripted turn and no retry: the code ran on its first completion, and
-    # the one request after it reads the value and ends the inference.
-    assert run["requests"] == 2
+    # One scripted turn and no retry: the code ran on its first completion. What
+    # the model is asked once the code has ended takes no turn of the script.
+    assert run["scripted_turns"] == 1
     return run
 
 
