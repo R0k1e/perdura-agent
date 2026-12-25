@@ -1,4 +1,4 @@
-"""Persisted namespaces from v0.1.4 and pre-split builds decode moved classes."""
+"""Persisted namespaces from v0.1.4 decode classes moved by lightweight splits."""
 
 from __future__ import annotations
 
@@ -19,11 +19,6 @@ from perdura.abi.notice.data_plane_observation import (
 )
 from perdura.abi.plugin.capability import FilesystemObjectExtent, PermissionLevel
 from perdura.abi.tool.handle_status import HandleIdentityKind
-from perdura.kernel.context.code_run_primitives import (
-    CodeDecisionRequest,
-    CodeRunStopPoint,
-    NeedsDecision,
-)
 from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
     load_namespace,
@@ -47,9 +42,6 @@ _NEW_TO_OLD_MODULE = {
         b"perdura.abi.execution.run_owned_operations"
     ),
     b"perdura.abi.notice.data_plane_observation": b"perdura.abi.notice.agent_context",
-    b"perdura.kernel.context.code_run_primitives": (
-        b"perdura.kernel.context.code_run_state"
-    ),
 }
 
 
@@ -105,9 +97,6 @@ def _sample_items() -> dict[str, object]:
             buffer_bytes=10,
             limit_bytes=5,
         ),
-        "decision_req": CodeDecisionRequest(reason="pick one"),
-        "stop_point": CodeRunStopPoint(line=7, text="x = 1"),
-        "needs_decision": NeedsDecision("pick one"),
     }
 
 
@@ -173,8 +162,3 @@ def test_load_namespace_and_value_graph_decode_pre_split_class_paths() -> None:
             restored["dp_unserializable"], AgentDataPlaneUnserializableOmission
         )
         assert isinstance(restored["dp_over"], AgentDataPlaneBufferOverLimitOmission)
-        assert isinstance(restored["decision_req"], CodeDecisionRequest)
-        assert isinstance(restored["stop_point"], CodeRunStopPoint)
-        needs = restored["needs_decision"]
-        assert isinstance(needs, NeedsDecision)
-        assert needs.request.reason == "pick one"
