@@ -54,13 +54,15 @@ class OperationRecoveryRuntime(ContextReads, Protocol):
     ) -> AppendReceipt: ...
 
 
+async def _no_setup_account(_context: ContextId, _platform: str, _name: str) -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class RecordedOperationRecovery:
     runtime: OperationRecoveryRuntime
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
-    setup_account_exists: SetupAccountExists = lambda _context, _platform, _name: (
-        False
-    )
+    setup_account_exists: SetupAccountExists = _no_setup_account
 
     async def catch_up(self, context_id: ContextId) -> None:
         now = self.runtime.command_time()
@@ -79,6 +81,14 @@ class RecordedOperationRecovery:
             # start. Its live owner holds the id until it ends the call.
             if self.owns_live_operation(operation.operation_id):
                 continue
+            if operation.phase is OperationPhase.EXECUTING:
+                # The setup may have reached what it was for.
+                end = (
+                    await lost_setup_end(
+                        operation, account_exists=self.setup_account_exists
+                    )
+                    or end
+                )
             command_id = derive_syscall_command_id(
                 operation.operation_id, f"recovered-{end.outcome.value}"
             )
@@ -109,9 +119,7 @@ class RecordedOperationRecovery:
         if operation.phase is OperationPhase.EXECUTING:
             if _greeting_was_posted(rows, operation):
                 return None
-            return lost_setup_end(
-                operation, account_exists=self.setup_account_exists
-            ) or OperationEnd(
+            return OperationEnd(
                 outcome=OperationOutcome.OUTCOME_UNKNOWN,
                 error=lost_outcome_error(identity),
             )

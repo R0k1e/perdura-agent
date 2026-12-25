@@ -1830,7 +1830,7 @@ class ContextCodeRuntimeFactory:
             context_store_root(runtime.instance_root, context_id)
         )
         registry = runtime.configurations.runtime_for(
-            runtime.configurations.resident_configuration(context_id)
+            await runtime.configurations.prepared_resident(context_id)
         ).registry
         downloads = await self.downloads.open_context(context_id)
         for operation in waiting:

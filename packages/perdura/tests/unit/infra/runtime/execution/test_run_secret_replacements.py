@@ -13,6 +13,7 @@ from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, SecretName
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "arguments, expected",
     [
@@ -39,11 +40,11 @@ from perdura.primitive.identities import CommandId, SecretName
         ),
     ],
 )
-def test_plaintext_redaction_uses_only_the_secret_container(
+async def test_plaintext_redaction_uses_only_the_secret_container(
     tmp_path, arguments, expected
 ):
     executor, _ports = canonical_source_executor(tmp_path, ("pass",))
-    assert executor.secret_replacements(arguments) == expected
+    assert await executor.secret_replacements(arguments) == expected
 
 
 def _commit(backend, owner_kind, owner_id, command, value):
@@ -55,7 +56,8 @@ def _commit(backend, owner_kind, owner_id, command, value):
     )
 
 
-def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
+@pytest.mark.anyio
+async def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
     tmp_path, monkeypatch
 ):
     executor, ports = canonical_source_executor(tmp_path, ("pass",))
@@ -100,13 +102,13 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         raise AssertionError("Diagnostic redaction must not read a secret value")
 
     monkeypatch.setattr(backend, "resolve", refuse_read)
-    assert executor.secret_replacements(arguments) == ()
+    assert await executor.secret_replacements(arguments) == ()
     ports.state = ports.state.model_copy(
         update={
             "record": record.model_copy(update={"declarations": ContextDeclarations()})
         }
     )
-    assert executor.secret_replacements(arguments) == ()
+    assert await executor.secret_replacements(arguments) == ()
     _commit(
         backend,
         SecretBindingOwnerKind.CONTEXT,
@@ -121,10 +123,11 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         "instance",
         "instance-plaintext",
     )
-    assert executor.secret_replacements(arguments) == ()
+    assert await executor.secret_replacements(arguments) == ()
     assert reads == []
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "owner_kind, owner_id",
     [
@@ -132,7 +135,7 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         (SecretBindingOwnerKind.INSTANCE, str(LOCAL_INSTANCE_ID)),
     ],
 )
-def test_opaque_redaction_never_falls_back_to_a_foreign_scope(
+async def test_opaque_redaction_never_falls_back_to_a_foreign_scope(
     tmp_path, owner_kind, owner_id
 ):
     executor, _ports = canonical_source_executor(tmp_path, ("pass",))
@@ -140,7 +143,7 @@ def test_opaque_redaction_never_falls_back_to_a_foreign_scope(
         executor.secret_backend, owner_kind, owner_id, "foreign", "foreign-plaintext"
     )
     assert (
-        executor.secret_replacements(
+        await executor.secret_replacements(
             {
                 "env": {
                     "MODE": OpaqueSecretRef(name="credential").model_dump(mode="json")

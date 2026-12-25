@@ -43,6 +43,13 @@ _LOCAL_OPERATIONS = frozenset(
         ContextHostOperation.SETTINGS_SCHEMA,
         ContextHostOperation.SETTINGS,
         ContextHostOperation.CONFIGURE,
+        # Resolves the package and builds the Context's Plugins from it.
+        ContextHostOperation.ENABLE_PLUGIN,
+        ContextHostOperation.CONFIGURE_PLUGIN,
+        ContextHostOperation.DISABLE_PLUGIN,
+        ContextHostOperation.INSTANCE_ENABLE_PLUGIN,
+        ContextHostOperation.INSTANCE_CONFIGURE_PLUGIN,
+        ContextHostOperation.INSTANCE_DISABLE_PLUGIN,
         ContextHostOperation.SECRETS,
         ContextHostOperation.CANCEL,
         ContextHostOperation.PAUSE,

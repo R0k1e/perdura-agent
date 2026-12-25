@@ -20,7 +20,7 @@ from perdura.kernel.syscall.commands import (
     RecordOperation,
     RecordSyscallRequest,
 )
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
 
 _REQUESTED = OperationPhase.REQUEST_COMMITTED
 
@@ -138,9 +138,12 @@ async def test_a_lost_setup_ends_by_whether_its_account_exists(
         },
     )
 
-    await RecordedOperationRecovery(
-        context, setup_account_exists=lambda *_account: account_exists
-    ).catch_up(context.store.context_id)
+    async def exists(_context: ContextId, _platform: str, _name: str) -> bool:
+        return account_exists
+
+    await RecordedOperationRecovery(context, setup_account_exists=exists).catch_up(
+        context.store.context_id
+    )
 
     assert (await context.call(call.operation_id)).outcome is outcome
 

@@ -26,24 +26,12 @@ from perdura.plugins.builtin.plugin.plugin_tools import (
 )
 
 # A catalog search and a remote install reach a service the runtime does not
-# own. Every other operation here resolves a package before it commits:
-# preparing, packing, checking out and installing read and write local package
-# trees, and listing, activating, configuring, deactivating and removing
-# resolve the package the effective registry is composed from -- measured at
-# 0.71 s for one `plugin_install` and 1.02 s for the `plugin_activate` beside
-# it, which is not the "reads or commits local state" an inline ceiling
-# describes.
+# own. Every other operation reads and writes local package trees, whose length
+# follows the machine's load and the package's size, so no wall clock ends it.
 _CEILINGS: dict[PluginOperation, SyscallCeiling] = {
     PluginOperation.SEARCH: SyscallCeiling.EXTERNAL,
     PluginOperation.PREPARE_REMOTE_INSTALL: SyscallCeiling.EXTERNAL,
     PluginOperation.INSTALL_REMOTE: SyscallCeiling.EXTERNAL,
-    PluginOperation.NEW: SyscallCeiling.SETTLE,
-    PluginOperation.LIST: SyscallCeiling.SETTLE,
-    PluginOperation.CHECKOUT: SyscallCeiling.SETTLE,
-    PluginOperation.PACK: SyscallCeiling.SETTLE,
-    PluginOperation.PREPARE_INSTALL: SyscallCeiling.SETTLE,
-    PluginOperation.INSTALL: SyscallCeiling.SETTLE,
-    PluginOperation.REMOVE: SyscallCeiling.SETTLE,
 }
 
 
@@ -59,7 +47,7 @@ class PluginExecutionProvider:
                     owner_type=cls,
                 ),
                 module=_module_for(operation),
-                ceiling=_CEILINGS.get(operation, SyscallCeiling.INLINE),
+                ceiling=_CEILINGS.get(operation, SyscallCeiling.LOCAL),
             )
             for operation in PluginOperation
         )

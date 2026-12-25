@@ -8,7 +8,7 @@ again.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
@@ -44,7 +44,7 @@ _SETUP_ROUNDS = frozenset(
 )
 _HOST_RESTARTED = "The Host restarted while this setup waited; set it up again."
 
-type SetupAccountExists = Callable[[ContextId, str, str], bool]
+type SetupAccountExists = Callable[[ContextId, str, str], Awaitable[bool]]
 """Whether a Context's configuration now holds the named account of a platform."""
 
 
@@ -99,7 +99,7 @@ def is_code_setup_call(operation: OperationRecord) -> bool:
     return _code_setup_session(operation) is not None
 
 
-def lost_setup_end(
+async def lost_setup_end(
     operation: OperationRecord, *, account_exists: SetupAccountExists
 ) -> OperationEnd | None:
     """How one lost setup call ends, or None when it is not a setup's call."""
@@ -107,7 +107,7 @@ def lost_setup_end(
     session = _code_setup_session(operation)
     if session is None:
         return None
-    if account_exists(operation.context_id, session.platform, session.name):
+    if await account_exists(operation.context_id, session.platform, session.name):
         value = (
             {}
             if str(operation.request.name) == "im.setup.lifecycle"
@@ -148,8 +148,8 @@ class ConfiguredSetupAccounts:
 
     configurations: ContextRuntimeQueries
 
-    def __call__(self, context_id: ContextId, platform: str, name: str) -> bool:
-        configuration = self.configurations.resident_configuration(context_id)
+    async def __call__(self, context_id: ContextId, platform: str, name: str) -> bool:
+        configuration = await self.configurations.prepared_resident(context_id)
         plugin = PluginName(platform)
         selected = next(
             (item for item in configuration.plugins if item.name == plugin), None

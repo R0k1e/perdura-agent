@@ -102,7 +102,7 @@ class DriverCall:
             )
         try:
             if isinstance(request.arguments, dict):
-                replacements = operations.secret_replacements(request.arguments)
+                replacements = await operations.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, self.context, entry)
         except asyncio.CancelledError as cancelled:
             task = asyncio.current_task()

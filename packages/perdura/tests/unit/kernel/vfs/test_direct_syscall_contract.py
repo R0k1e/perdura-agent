@@ -169,7 +169,7 @@ class _RecordedOperations(UnexpectedRunOwnedOperations):
     def committed_message_ids(self):
         return ()
 
-    def secret_replacements(self, arguments):
+    async def secret_replacements(self, arguments):
         return ()
 
     async def require_permissions(

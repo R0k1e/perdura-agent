@@ -148,7 +148,7 @@ class LocalContextExecutionAccess:
         arguments: JsonObject,
     ) -> ContextNow:
         state, recorded = call
-        configuration = self._configurations.resident_configuration(caller.context_id)
+        configuration = await self._configurations.prepared_resident(caller.context_id)
         registry = self._configurations.runtime_for(configuration).registry
         require_recorded_call(
             recorded.request,
@@ -299,7 +299,7 @@ class LocalContextExecutionAccess:
                 "IM setup replay has no committed lifecycle receipt"
             )
         # The replay reads the Context's configuration as it is now.
-        return self._configurations.resident_configuration(context_id)
+        return await self._configurations.prepared_resident(context_id)
 
     async def im_setup_continuation_replay_profile_name(
         self,
