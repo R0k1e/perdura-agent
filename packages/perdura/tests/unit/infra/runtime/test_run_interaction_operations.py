@@ -40,6 +40,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequiredError,
     PermissionRequirement,
+    PermissionUnavailableError,
 )
 from perdura.abi.tool.async_result import InteractionHandleError
 from perdura.infra.runtime.execution.run_interaction_operations import (
@@ -516,7 +517,7 @@ async def test_noninteractive_account_use_is_refused_without_a_card(
     requirement = PermissionRequirement(object=target, level=PermissionLevel.READ)
     call = await _call(context)
     before = await messages(context)
-    with pytest.raises(ContextCommandRefused, match="unavailable goal"):
+    with pytest.raises(PermissionUnavailableError):
         await _require(context, call, requirement, reason="Read the exact account")
     assert await messages(context) == before
     assert await _rules(context) == ()
