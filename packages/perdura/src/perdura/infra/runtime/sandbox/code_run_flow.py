@@ -38,7 +38,6 @@ import greenback
 from loguru import logger
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
-from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe, absent_tools
 from perdura.infra.runtime.sandbox.code_run_protocol import (
@@ -57,16 +56,12 @@ from perdura.infra.runtime.sandbox.deadline_stop import (
     LineTrackingInjector,
     make_track_line,
 )
-from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
-from perdura.infra.runtime.sandbox.function_provenance import (
-    ToolMaps,
-    sync_fn_registrations,
-)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
     SubmissionScope,
+    file_size_limit,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_arguments
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, write_msg
@@ -76,7 +71,7 @@ from perdura.kernel.context.code_run_state import (
     TRACEBACK_CHARS,
     NeedsDecision,
 )
-from perdura.kernel.execution.namespace_generation import load_namespace
+from perdura.kernel.execution.namespace_generation import dump_namespace, load_namespace
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
@@ -87,6 +82,7 @@ from perdura.kernel.execution.observation_render import (
     build_value_excerpt,
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
+from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId, StepSeq
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
@@ -417,15 +413,10 @@ def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
 
 
 def _decode_start(
-    ctx: SandboxProcessContext, uid: object
+    ctx: SandboxProcessContext, encoded: bytes
 ) -> tuple[dict[str, object], CodeRunContextBinding]:
     """One CodeRun's arguments and the Context binding sent with its start."""
 
-    if not isinstance(uid, str) or not uid:
-        raise TypeError("A CodeRun start requires its preparation")
-    encoded = read_shm(uid, namespace=ctx.blob_namespace)
-    if not isinstance(encoded, bytes):
-        raise TypeError("CodeRun arguments must arrive as bytes")
     decoded = load_namespace(encoded)
     if not isinstance(decoded, dict):
         raise TypeError("A CodeRun start must arrive as a namespace")
@@ -444,7 +435,6 @@ def start_code_run(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
     ns: dict[str, Any],
-    tool_maps: ToolMaps,
     loop: asyncio.AbstractEventLoop,
 ) -> None:
     """Start one CodeRun as its own task beside any already running."""
@@ -453,7 +443,8 @@ def start_code_run(
     token = str(msg["submission_token"])
     if token in host.runs:
         raise RuntimeError(f"CodeRun is already running: {token!r}")
-    args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
+    (encoded,) = msg["attachments"]
+    args, context = _decode_start(ctx, encoded)
     host.install(ns, loop, context)
     ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
@@ -483,7 +474,7 @@ def start_code_run(
     host.runs[token] = run
     _SCOPES[token] = scope
     run.main = loop.create_task(
-        greenback.with_portal_run(_run, host, run, code, ns, tool_maps),
+        greenback.with_portal_run(_run, host, run, code, ns),
         name=f"code-run:{token}",
         context=context,
     )
@@ -518,7 +509,6 @@ def _report_unstarted(host: CodeRunHost, run: CodeRunTask, task: asyncio.Task) -
             "failed_line": None,
             "decision": None,
             "value_excerpt": None,
-            "value_shm_uid": None,
             "value_projection": None,
             "file_writes": [],
             "stdout_tail": "",
@@ -531,7 +521,6 @@ def cancel_code_run(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
     _ns: dict[str, Any],
-    _tool_maps: ToolMaps,
     _loop: asyncio.AbstractEventLoop,
 ) -> None:
     """Raise CancelledError in one CodeRun's tasks only."""
@@ -653,19 +642,29 @@ def failure_detail(error: BaseException, filename: str) -> str:
     return detail
 
 
+def _encode_value(value: object) -> bytes:
+    """A value as its Host stores it, within the largest object code may make."""
+
+    encoded = (
+        value.payload if isinstance(value, PythonValueGraph) else dump_namespace(value)
+    )
+    limit = file_size_limit()
+    if limit is not None and len(encoded) > limit:
+        raise ValueError(f"{len(encoded)} bytes exceed the limit of {limit} bytes")
+    return encoded
+
+
 async def _run(
     host: CodeRunHost,
     run: CodeRunTask,
     code: str,
     ns: dict[str, Any],
-    tool_maps: ToolMaps,
 ) -> None:
     ctx = host.ctx
     report: dict[str, Any] = {
         "type": CODE_RUN_RESULT,
         "submission_token": run.token,
         "value_excerpt": None,
-        "value_shm_uid": None,
         "value_projection": None,
         "traceback": None,
         "exception_type": None,
@@ -740,9 +739,7 @@ async def _run(
                 ).model_dump(mode="json")
                 if not isinstance(value, BaseHandle):
                     try:
-                        report["value_shm_uid"] = shm_put_python_value_impl(
-                            ctx, value, purpose="finish_payload"
-                        )
+                        report["attachments"] = [_encode_value(value)]
                     except Exception as error:
                         logger.debug("CodeRun value is not durable: {}", error)
     finally:
@@ -753,10 +750,6 @@ async def _run(
         _SCOPES.pop(run.token, None)
     try:
         bind_submitted_handles(ns)
-        sync_fn_registrations(ns, ctx, tool_maps)
-        drain = getattr(ns, "drain_module_changes", None)
-        if callable(drain):
-            drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()

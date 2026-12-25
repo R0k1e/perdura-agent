@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
@@ -13,10 +19,17 @@ from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import build_syscall_request
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     OperationId,
     RunId,
     StepId,
+)
+
+_RUNNING = SandboxSubmission(
+    kind=SandboxSubmissionKind.CODE_RESOURCE,
+    token=SubmissionToken("step-1"),
+    ordinal=0,
 )
 
 
@@ -27,14 +40,13 @@ class _Process:
         self._runtime_identity = runtime_identity
         self._context_id = ContextId("context-1")
         self._run_id = RunId("run-1")
-        self._pending_operation_ids = set()
         self._abandoned_waits = {}
         self._code_run_ends = {}
-        self._code_run_submissions = {}
+        self._code_run_submissions = {"step-1": _RUNNING}
         self._on_syscall = handler
 
     async def project_syscall_reply(self, request, reply):
-        return reply
+        return reply, ()
 
 
 @pytest.mark.anyio
@@ -58,7 +70,7 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
             self,
             *,
             step_id: StepId,
-            deadline_at: OccurredAt,
+            deadline_at: OccurredAt | None,
             writes: tuple[CapturedFileWrite, ...],
         ) -> None:
             del step_id, deadline_at, writes
@@ -75,7 +87,6 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
             "type": "syscall_request",
             "operation_id": "operation-2",
             "step_id": "step-1",
-            "deadline_at": 30.0,
             "name": "tool.answer",
             "arguments": {"question": "life"},
             "trace_context": None,
@@ -86,7 +97,10 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
         SandboxSyscallRequest(
             operation_id=OperationId("operation-2"),
             step_id=StepId("step-1"),
-            deadline_at=OccurredAt(30.0),
+            code_run_origin=CodeRunOperationOrigin(
+                claim_message_id=MessageId("step-1")
+            ),
+            deadline_at=None,
             name="tool.answer",
             arguments={"question": "life"},
         )
@@ -104,7 +118,6 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
             },
         }
     ]
-    assert process._pending_operation_ids == set()
 
 
 def _step_ctx() -> SandboxProcessContext:
@@ -116,12 +129,11 @@ def _step_ctx() -> SandboxProcessContext:
         runtime_identity="runtime-1",
     )
     ctx.current_step_id = StepId("step-1")
-    ctx.current_deadline_at = 30.0
     ctx.trace_context = "trace-parent-abc"
     return ctx
 
 
-def test_build_syscall_request_carries_deadline_and_trace_context() -> None:
+def test_build_syscall_request_carries_trace_context() -> None:
     ctx = _step_ctx()
 
     message = build_syscall_request(
@@ -135,7 +147,6 @@ def test_build_syscall_request_carries_deadline_and_trace_context() -> None:
         "type": "syscall_request",
         "operation_id": "operation-9",
         "step_id": StepId("step-1"),
-        "deadline_at": 30.0,
         "name": "tool.answer",
         "tool_name": None,
         "invocation_key": None,
@@ -147,7 +158,7 @@ def test_build_syscall_request_carries_deadline_and_trace_context() -> None:
 
 
 @pytest.mark.anyio
-async def test_handle_syscall_accepts_message_with_deadline(
+async def test_handle_syscall_accepts_a_built_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     received: list[SandboxSyscallRequest] = []
@@ -164,7 +175,7 @@ async def test_handle_syscall_accepts_message_with_deadline(
             self,
             *,
             step_id: StepId,
-            deadline_at: OccurredAt,
+            deadline_at: OccurredAt | None,
             writes: tuple[CapturedFileWrite, ...],
         ) -> None:
             del step_id, deadline_at, writes
@@ -185,7 +196,7 @@ async def test_handle_syscall_accepts_message_with_deadline(
     await process_ipc.handle_syscall(process, message)
 
     assert len(received) == 1
-    assert received[0].deadline_at == OccurredAt(30.0)
+    assert received[0].deadline_at is None
     assert received[0].name == "tool.answer"
 
 
@@ -210,7 +221,7 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
     dispatched -- surviving whatever happens to the sandbox process next
     (including a kill) is exactly this call already having returned.
     """
-    carried: list[tuple[StepId, OccurredAt, tuple[CapturedFileWrite, ...]]] = []
+    carried: list[tuple[StepId, OccurredAt | None, tuple[CapturedFileWrite, ...]]] = []
 
     class Handler:
         async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
@@ -223,7 +234,7 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
             self,
             *,
             step_id: StepId,
-            deadline_at: OccurredAt,
+            deadline_at: OccurredAt | None,
             writes: tuple[CapturedFileWrite, ...],
         ) -> None:
             carried.append((step_id, deadline_at, writes))
@@ -240,7 +251,6 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
             "type": "syscall_request",
             "operation_id": "operation-2",
             "step_id": "step-1",
-            "deadline_at": 30.0,
             "name": "tool.answer",
             "arguments": {},
             "trace_context": None,
@@ -251,7 +261,7 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
     assert len(carried) == 1
     step_id, deadline_at, writes = carried[0]
     assert step_id == StepId("step-1")
-    assert deadline_at == OccurredAt(30.0)
+    assert deadline_at is None
     assert len(writes) == 1
     assert writes[0].operation_id == OperationId("write-1")
     assert writes[0].after_status is not None
@@ -278,7 +288,6 @@ async def test_handle_syscall_refuses_an_unresolved_carried_write(
                 "type": "syscall_request",
                 "operation_id": "operation-2",
                 "step_id": "step-1",
-                "deadline_at": 30.0,
                 "name": "tool.answer",
                 "arguments": {},
                 "trace_context": None,
@@ -290,27 +299,18 @@ async def test_handle_syscall_refuses_an_unresolved_carried_write(
 
 
 @pytest.mark.anyio
-async def test_handle_syscall_missing_deadline_raises_precise_error() -> None:
-    # A3: a syscall_request lacking deadline_at fails with a precise ValueError
-    # (naming the function, field, operation_id, runtime identity) — never a bare
-    # KeyError that surfaces only as "error='deadline_at'" in a warning.
+async def test_a_call_from_code_that_is_not_running_is_refused() -> None:
     process = _Process(runtime_identity="runtime-77", handler=None)
 
-    with pytest.raises(ValueError) as excinfo:
+    with pytest.raises(ValueError, match="does not match a running CodeRun"):
         await process_ipc.handle_syscall(
             process,
             {
                 "type": "syscall_request",
                 "operation_id": "operation-5",
-                "step_id": "step-1",
+                "step_id": "code-that-ended",
                 "name": "tool.answer",
                 "arguments": {},
                 "trace_context": None,
             },
         )
-
-    message = str(excinfo.value)
-    assert "handle_syscall" in message
-    assert "deadline_at" in message
-    assert "operation-5" in message
-    assert "runtime-77" in message

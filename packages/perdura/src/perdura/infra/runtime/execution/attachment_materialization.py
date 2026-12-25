@@ -37,16 +37,16 @@ def materialize_context_attachments(
 ) -> None:
     """Ensure every committed attachment for one Context is present privately.
 
-    Enumerates declared inputs and attachments on the Context's own channels,
-    reads each backing blob
+    Enumerates declared inputs, attachments on the Context's own channels and
+    the files that the tasks it delegated delivered, reads each backing blob
     from the Context content-addressed store, and writes it to
     ``<private_root>/attachments/<resource_id>/<name>``. Idempotent: an
     unchanged file is left untouched. Communication attachments without a
     registered resource are skipped while their state is incomplete. A declared
     input must already have its registered resource. ``only_missing`` writes
     the files that are not there and reads none that are. A Channel history
-    read can supply the attachments of its authorized page to materialize only
-    those files before returning their paths.
+    read and the wait for a delegated task supply the attachments they return, to
+    materialize only those files before returning their paths.
     """
 
     if state.record.context_id != context_id:
@@ -64,6 +64,12 @@ def materialize_context_attachments(
                 for message in state.communication.all_messages()
                 if message.channel_id in context_channel_ids
                 for attachment in message.attachments
+            ),
+            *(
+                attachment
+                for record in state.delegations
+                if record.outcome is not None
+                for attachment in record.outcome.attachments
             ),
         )
     else:

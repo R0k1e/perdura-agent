@@ -11,15 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import json
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
+from helpers.sandbox_channel import sent_message
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -60,8 +58,11 @@ class _RecordingChannel:
     def __init__(self) -> None:
         self.messages: list[dict[str, object]] = []
 
-    def put(self, payload: bytes) -> None:
-        self.messages.append(json.loads(payload))
+    def put(self, parts: list[bytes | memoryview]) -> None:
+        self.messages.append(sent_message(parts))
+
+    def flush(self) -> None:
+        return None
 
     def reply_of(self, message_type: str) -> dict[str, object]:
         replies = [
@@ -116,24 +117,16 @@ def _dump(
     namespace: TaskExecutionNamespace,
 ) -> NamespaceGenerationPayload:
     channel.messages.clear()
-    store = SharedBlobStore(namespace=context.blob_namespace)
-    store.prepare()
-    try:
-        dispatch_command(
-            {"type": "dump_current_task_namespace", "_seq": "dump"},
-            context,
-            namespace,
-            ToolMaps(),
-            asyncio.new_event_loop(),
-        )
-        reply = channel.reply_of("dump_current_task_namespace_ok")
-        uid = str(reply["namespace_shm_uid"])
-        store.track(uid)
-        payload = store.get(uid)
-    finally:
-        store.cleanup()
-    if not isinstance(payload, bytes):
-        raise AssertionError(f"namespace payload must be bytes; got {type(payload)!r}")
+    dispatch_command(
+        {"type": "dump_current_task_namespace", "_seq": "dump", "held_buffers": []},
+        context,
+        namespace,
+        asyncio.new_event_loop(),
+    )
+    reply = channel.reply_of("dump_current_task_namespace_ok")
+    attachments = reply["attachments"]
+    assert isinstance(attachments, list)
+    payload = attachments[0]
     return NamespaceGenerationPayload.model_validate(decode_generation(payload))
 
 
@@ -180,26 +173,21 @@ class _ReplacementSandboxPort:
         self._context = context
         self._channel = channel
         self._namespace = namespace
-        self._store = SharedBlobStore(namespace=context.blob_namespace)
 
     async def start(self) -> None:
         return None
 
     async def restore_namespace(self, payload: bytes) -> None:
-        uid = self._store.put(payload)
         dispatch_command(
             {
                 "type": "restore_current_task_namespace",
                 "_seq": "restore",
-                "namespace_shm_uid": uid,
+                "attachments": [payload],
             },
             self._context,
             self._namespace,
-            ToolMaps(),
             asyncio.new_event_loop(),
         )
-        self._store.delete(uid)
-        self._store.cleanup()
         self._channel.reply_of("restore_current_task_namespace_ok")
 
 
