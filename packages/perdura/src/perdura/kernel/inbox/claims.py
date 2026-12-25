@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcomeCertainty,
@@ -48,6 +49,7 @@ from perdura.kernel.context.delegation import (
     DelegationSettled,
 )
 from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.operation_source import only_waits
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -185,7 +187,7 @@ def release_answer(tx: ContextTransaction, wait: NativeOperationRecord) -> None:
     does not ask this.
     """
 
-    if wait.authorization is None:
+    if only_waits(wait):
         release_inputs(
             tx,
             tuple(
@@ -391,7 +393,7 @@ def _offer_to_code(tx: ContextTransaction, entry: InboxEntry) -> None:
             and awaits_now(tx, wait)
             # One call may wait for the answers to several approvals.
             and (
-                wait.authorization is not None
+                awaited_message_id(wait) is None
                 or claimed_answer(tx, wait.operation_id) is None
             )
         ):
@@ -432,17 +434,21 @@ def _ends_wait(
             and arguments.get("work_item_id") == settled.work_item_id
         )
     anchor = awaited_message_id(wait)
-    if entry.channel_id is None or (anchor is None and wait.authorization is None):
+    if entry.channel_id is None:
         return False
     reply = tx.get(MESSAGE, str(entry.source_message_id))
     if reply is None:
         raise ValueError(f"The Message of an input is absent: {entry.message_id}")
+    if _answers_card_in_flight(tx, reply, wait):
+        return True
     if wait.authorization is not None:
         return reply.reply_to in wait.authorization.request_message_ids and isinstance(
             reply.content, InteractionResponseContent
         )
-    if reply.reply_to != anchor or reply.sender_endpoint_id == context_endpoint_id(
-        tx.context.context_id
+    if (
+        anchor is None
+        or reply.reply_to != anchor
+        or reply.sender_endpoint_id == context_endpoint_id(tx.context.context_id)
     ):
         return False
     request = tx.get(MESSAGE, str(anchor))
@@ -456,6 +462,30 @@ def _ends_wait(
     if isinstance(request.content, InteractionRequestContent):
         return isinstance(reply.content, InteractionResponseContent)
     return isinstance(reply.content, TextMessageContent)
+
+
+def _answers_card_in_flight(
+    tx: ContextTransaction,
+    reply: PostedCommunicationMessage,
+    wait: NativeOperationRecord,
+) -> bool:
+    """Whether this answers a card of the call itself, or of the call it reads.
+
+    A call in flight has no authorization note: its card names it instead.
+    """
+
+    if reply.reply_to is None or not isinstance(
+        reply.content, InteractionResponseContent
+    ):
+        return False
+    card = tx.get(MESSAGE, str(reply.reply_to))
+    if card is None or not isinstance(card.content, InteractionRequestContent):
+        return False
+    called = wait.operation_id
+    if wait.request.name == OperationOperation.RESULT_READ.value:
+        arguments = wait.request.arguments
+        called = arguments.get("operation_id") if isinstance(arguments, dict) else None
+    return called is not None and card.content.in_flight_operation_id == called
 
 
 def _code_claim(wait: NativeOperationRecord) -> InputClaim:
