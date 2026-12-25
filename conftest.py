@@ -426,13 +426,13 @@ def tmp_path(
 ) -> Iterator[Path]:
     """Pytest's `tmp_path`, whose teardown does not wait for the removal.
 
-    The directory and its name are pytest's own, and so is which trees are
-    kept: a tree is reclaimed exactly when `tmp_path_retention_policy` would
+    Its name is given once in this worker, unlike pytest's own. Which trees are
+    kept is pytest's choice: a tree is reclaimed exactly when `tmp_path_retention_policy` would
     have removed it, and a failed test's tree stays where it was.
     """
 
-    name = re.sub(r"[\W]", "_", request.node.name)[:30]
-    path = tmp_path_factory.mktemp(name, numbered=True)
+    name = scratch_tree_deleter.unused_name(re.sub(r"[\W]", "_", request.node.name))
+    path = tmp_path_factory.mktemp(name, numbered=False)
     yield path
     phases = request.node.stash.get(_PHASE_PASSED, {})
     if _scratch_tree_deletion.reclaims_test_tree(

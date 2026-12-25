@@ -28,6 +28,9 @@ from pathlib import Path
 
 TreeRemover = Callable[[Path], None]
 
+# Long enough to name the test; a socket path below the tree has little room.
+_TREE_NAME_CHARACTERS = 31
+
 _REMOVE_TREE_PROGRAM = (
     "import os, shutil, sys\n"
     "for directory, _, _ in os.walk(sys.argv[1]):\n"
@@ -124,12 +127,24 @@ class BackgroundTreeDeleter:
         self._draining = False
         self._failure: BaseException | None = None
         self._names = itertools.count()
+        self._given = itertools.count()
         self._thread = threading.Thread(
             target=self._remove_waiting_trees,
             name="scratch-tree-deleter",
             daemon=True,
         )
         self._thread.start()
+
+    def unused_name(self, name: str) -> str:
+        """A name for a tree, `name` and a number this worker gives only once.
+
+        A discarded tree leaves its path free, and pytest's own numbering would
+        give it to the next test of the same name. What the process still holds
+        under that path, such as the failed close of a store, would reach it.
+        """
+
+        number = f"-{next(self._given)}"
+        return name[: _TREE_NAME_CHARACTERS - len(number)] + number
 
     def discard(self, tree: Path) -> bool:
         """Take `tree` off its path and return whether the path is now free.
