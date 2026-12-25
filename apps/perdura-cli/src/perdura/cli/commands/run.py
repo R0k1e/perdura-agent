@@ -332,20 +332,38 @@ async def _start(client: SessionClient, task: _Task) -> Result[_Started, BaseMod
     )
 
 
+class _Sender(BaseModel):
+    context_id: str | None = None
+
+
+class _MessageMeta(BaseModel):
+    sender_identity: _Sender
+
+
+class _MessageText(BaseModel):
+    text: str | None = None
+    caption: str | None = None
+
+
+class _MessageRow(BaseModel):
+    """What the result reads of a Channel message of either transport."""
+
+    message_id: str
+    meta: _MessageMeta
+    data: _MessageText
+
+
 def _last_answer(messages: Sequence[JsonView], started: _Started) -> str | None:
     """The Agent's last message in the run's conversation, newest first."""
 
     for message in messages:
-        view = message.model_dump()
-        if view["message_id"] == started.message_id:
+        view = _MessageRow.model_validate(message.model_dump())
+        if view.message_id == started.message_id:
             return None
-        meta, data = view["meta"], view["data"]
-        if not isinstance(meta, dict) or not isinstance(data, dict):
-            raise TypeError("A Channel message carries its metadata and its data")
-        if meta["sender_identity"]["context_id"] != started.context_id:
+        if view.meta.sender_identity.context_id != started.context_id:
             continue
-        text = data.get("text", data.get("caption"))
-        if isinstance(text, str):
+        text = view.data.text if view.data.text is not None else view.data.caption
+        if text is not None:
             return text
     return None
 
