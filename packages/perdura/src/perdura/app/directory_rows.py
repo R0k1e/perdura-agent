@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from perdura.abi.context import ContextLifecycle
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import require_code_run
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
@@ -207,8 +208,7 @@ def _latest_activity_at(rows: RowReader) -> OccurredAt | None:
 
 
 class HomeFacts(NamedTuple):
-    """What Home adds up of one open Context, and the work it runs or
-    that waits to go on."""
+    """What Home adds up of one Context, and any open work it runs or waits on."""
 
     period: ReceiptPeriodFacts
     updated_at: OccurredAt | None
@@ -244,7 +244,9 @@ def home_facts(rows: ContextRows) -> HomeFacts:
                 in (DashboardReceiptOutcome.RUNNING, DashboardReceiptOutcome.WAITING)
             ),
             None,
-        ),
+        )
+        if rows.context.lifecycle is ContextLifecycle.OPEN
+        else None,
     )
 
 

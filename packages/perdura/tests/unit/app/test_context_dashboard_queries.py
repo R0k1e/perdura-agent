@@ -106,6 +106,7 @@ from perdura.kernel.context.settings_commands import (
 )
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
 from perdura.kernel.context.work.records import (
+    WorkClock,
     WorkItemRecord,
     WorkPhase,
     WorkRef,
@@ -1426,3 +1427,178 @@ async def test_run_detail_counts_every_recorded_execution(tmp_path: Path) -> Non
     assert detail.code_run_count == 120
     assert detail.turn_count == 120
     await context.close()
+
+
+@pytest.mark.anyio
+async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_open_only(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db", context_id=ContextId("personal")
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        ws_inf = await workspace.answers(await workspace.hears("start"))
+        await workspace.thinks_and_runs(
+            "ws-code-0",
+            ws_inf,
+            UsageMetrics(input_tokens=40, output_tokens=10),
+            turn=0,
+        )
+        child.time = 500.0
+        child_inf = await child.answers(await child.hears("subtask"))
+        await child.thinks_and_runs(
+            "child-code-0",
+            child_inf,
+            UsageMetrics(input_tokens=120, output_tokens=30),
+            turn=0,
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        # Leave an open WorkItem, a timer, and a pending request on the closed child,
+        # and an open WorkItem on the open workspace.
+        ws_item = WorkItemRecord(
+            context_id=workspace.store.context_id,
+            work_item_id=WorkItemId("ws-item"),
+            goal="Open workspace work",
+            phase=WorkPhase.ACTIVE,
+            created_by_run_id=inference_public_id(ws_inf.origin),
+            clock=WorkClock(created_at=OccurredAt(100.0), updated_at=OccurredAt(100.0)),
+        )
+        child_item = WorkItemRecord(
+            context_id=child.store.context_id,
+            work_item_id=WorkItemId("child-item"),
+            goal="Closed child work",
+            phase=WorkPhase.ACTIVE,
+            clock=WorkClock(created_at=OccurredAt(200.0), updated_at=OccurredAt(200.0)),
+        )
+        closed_timer = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                filesystem_source=None,
+                origin=EventSubscriptionOrigin.AGENT,
+                subscription_id=SubscriptionId("closed-timer"),
+                owner_context_id=child.store.context_id,
+                source=TimerAtSource(fire_at=900.0),
+            ),
+            registered_message_id=MessageId("closed-timer-registered"),
+        )
+        closed_schedule = ScheduleRecord(
+            schedule_id=ScheduleId("closed-schedule"),
+            purpose=SchedulePurpose.EVENT_TIMER,
+            due_at=OccurredAt(900.0),
+            target=EventTimerTarget(
+                subscription_id=SubscriptionId("closed-timer"),
+                fire_ordinal=FireOrdinal(1),
+            ),
+        )
+        await workspace.store.step(lambda tx: tx.put(ws_item))
+        await child.store.step(
+            lambda tx: tx.put(child_item, closed_timer, closed_schedule)
+        )
+        closed_card = _card(
+            "closed-req",
+            child.store.context_id,
+            run_id="run-closed",
+            request=_confirmation("Confirm", "Should not suppress open work"),
+            at=510.0,
+            channel="channel-closed",
+        )
+
+        class FamilyReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def pending_requests(
+                self, call_ctx: object, context_id: ContextId
+            ) -> tuple[PostedCommunicationMessage, ...]:
+                del call_ctx
+                if context_id == child.store.context_id:
+                    return (closed_card,)
+                return ()
+
+        port = FamilyReads(personal.store, workspace.store, child.store)
+
+        def clock() -> OccurredAt:
+            return OccurredAt(1_000.0)
+
+        queries = dashboard_queries(
+            port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
+        )
+        directory = await queries.workspaces(call(), include_home=True)
+
+        (home,) = directory.home
+        assert home.context_id == workspace.store.context_id
+        # Totals and updated_at include the closed child (child concludes adds 3 in / 1 out).
+        assert home.totals.input_tokens == 163
+        assert home.totals.output_tokens == 41
+        assert home.updated_at is not None and home.updated_at >= OccurredAt(500.0)
+        # Timers, pending requests and work in progress come from open Contexts only.
+        assert home.triggers == ()
+        assert home.working is True
+        assert home.work is not None
+        assert home.work.context_id == workspace.store.context_id
+        assert home.work.work_item_id == WorkItemId("ws-item")
+
+        # Once the open workspace settles, a closed child's work does not mark
+        # the workspace as working.
+        await workspace.concludes(ws_inf, turn=1)
+        await workspace.store.step(
+            lambda tx: tx.put(ws_item.model_copy(update={"phase": WorkPhase.COMPLETED}))
+        )
+        idle = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert idle.working is False
+        assert idle.work is None
+        assert idle.triggers == ()
+        assert idle.totals.input_tokens == 166
+        assert idle.totals.output_tokens == 42
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()

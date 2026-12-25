@@ -517,7 +517,11 @@ class ContextDashboardQueries:
         rows = await self._rows(
             call,
             lambda context: home_facts(context)
-            if include_home and context.context.lifecycle is ContextLifecycle.OPEN
+            if include_home
+            and (
+                context.context.lifecycle is ContextLifecycle.OPEN
+                or context.context.layer is AgentRole.CHILD
+            )
             else None,
         )
         children: dict[ContextId, list[ContextId]] = {}
@@ -578,16 +582,19 @@ class ContextDashboardQueries:
         for row in sources:
             if row.facts is None or (home := row.more) is None:
                 continue
+            updated.extend(
+                (row.item.created_at, row.item.latest_activity_at, home.updated_at)
+            )
+            periods.append(home.period)
+            if row.item.lifecycle is not ContextLifecycle.OPEN:
+                # What a closed child spent and did stays; it has no work ahead.
+                continue
             work = row.facts.work
             triggers.extend(
                 rule for rule in work.triggers if rule.next_fire_at is not None
             )
             running = work.live is not None and not row.item.paused
             active |= running
-            updated.extend(
-                (row.item.created_at, row.item.latest_activity_at, home.updated_at)
-            )
-            periods.append(home.period)
             if selected is None and home.under_way is not None:
                 if running or not work.waits_only_for_reply:
                     selected = row.item.context_id, home.under_way
@@ -608,7 +615,12 @@ class ContextDashboardQueries:
             ),
             working=active or selected is not None,
             work=None
-            if selected is None or any(row.pending_requests for row in sources)
+            if selected is None
+            or any(
+                row.pending_requests
+                for row in sources
+                if row.item.lifecycle is ContextLifecycle.OPEN
+            )
             else await self._home_work(call, *selected),
             triggers=tuple(triggers),
         )
