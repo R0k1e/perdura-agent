@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-running-command-takes-its-cards-answer"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the answer to a card that a running command raised woke the Agent although code waited for the command."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "71ca0686902862a419842549a007a2dcce210814" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The answer to a card that a call in flight raised has one reader: the live code that waits for the call, or else the Agent."
+acceptance = ["While code waits for the command, the answer is that code's and starts no inference, also when the command then fails.", "When no code waits for the command, the answer is an input of the Agent.", "Each of several cards of one command has its answer taken."]
+
+[change.contract.autonomy]
+allowed = ["Choose names", "Extend shared test doubles"]
+requires_confirmation = ["Withholding an answer that no code waits for from the Agent"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Match a card in flight to the call it names where an input is claimed, and prove each order on Context state."
