@@ -58,7 +58,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
 pytestmark = [
-    pytest.mark.contract_family("permission.admission"),
+    pytest.mark.contract_family("runtime.sandbox"),
     pytest.mark.skipif(
         platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
         reason="Linux needs the installed namespace constructor: the controlled apt "
