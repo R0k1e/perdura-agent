@@ -121,6 +121,7 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -1098,15 +1099,13 @@ def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:
     ]
 
     def revision(run: _Run) -> int:
-        admitted = run.admitted_message_id or run.transition_message_id
-        found = connection.execute(
-            "SELECT seq FROM message_log WHERE message_id = ?", (admitted,)
-        ).fetchone()
-        if found is None:
+        at = _position_of(
+            connection, run.admitted_message_id or run.transition_message_id
+        )
+        if at is None:
             # The log holds no admission of it: it works under the
             # instructions in force now, as a restart of the release ran it.
             return len(replaced)
-        at = int(found[0])
         return bisect_left(replaced, at)
 
     return revision
@@ -1225,7 +1224,10 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     write_retired(
         connection,
         CONTEXT_INFERENCE_ADMISSION,
-        [(str(item.origin.operation_id), item, position) for item in work.admissions],
+        [
+            (str(item.origin.operation_id), _with_its_end(connection, item), position)
+            for item in work.admissions
+        ],
     )
     write_retired(
         connection,
@@ -1291,6 +1293,35 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     )
     # The merged legacy partition stays in the catalog, empty or not.
     _recount(connection, _LEGACY, required=True)
+
+
+def _with_its_end(
+    connection: sqlite3.Connection, admission: InferenceAdmission
+) -> InferenceAdmission:
+    """An ended Inference with the position its terminal fact has in the log.
+
+    Whoever asks whether a turn was told of an input compares the two
+    positions. An end the log does not hold states none: what arrived before
+    it stays unread until a later turn ends.
+    """
+
+    lifecycle = admission.lifecycle
+    if lifecycle is None or lifecycle.terminal_message_id is None:
+        return admission
+    position = _position_of(connection, lifecycle.terminal_message_id)
+    if position is None:
+        return admission
+    ended = lifecycle.model_copy(update={"settled_position": position})
+    return admission.model_copy(update={"lifecycle": ended})
+
+
+def _position_of(
+    connection: sqlite3.Connection, message_id: str | None
+) -> LogPosition | None:
+    found = connection.execute(
+        "SELECT seq FROM message_log WHERE message_id = ?", (message_id,)
+    ).fetchone()
+    return None if found is None else LogPosition(int(found[0]))
 
 
 def _commit_namespace_head(

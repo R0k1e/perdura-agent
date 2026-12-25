@@ -20,11 +20,11 @@ from perdura.infra.persistence.message_log.released_upgrade import (
 from perdura.infra.persistence.message_log.released_upgrade.context_rows import (
     write_context_rows,
 )
-from perdura.infra.persistence.message_log.released_upgrade.object_merge import (
-    merge_context_objects,
-)
 from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
     create_object_tables,
+)
+from perdura.infra.persistence.message_log.released_upgrade.settled_inbox import (
+    settle_inbox,
 )
 from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
     add_partition,
@@ -86,7 +86,7 @@ def released(
     copy = tmp_path / "instance" / store.relative_to(store.parents[2])
     with closing(sqlite3.connect(copy)) as connection:
         for transform in RELEASED_UPGRADE_TRANSFORMS:
-            if transform is merge_context_objects:
+            if transform is settle_inbox:
                 break
             transform(connection)
         for partition in (*_INPUTS, "context.delivery", "context.delivery_circuit"):

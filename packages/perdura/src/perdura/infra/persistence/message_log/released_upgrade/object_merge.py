@@ -45,13 +45,6 @@ def kinds_of(
     raise TypeError(f"Unknown partition declaration: {declaration!r}")
 
 
-def _is_context(connection: sqlite3.Connection) -> bool:
-    root = connection.execute(
-        "SELECT scope FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()
-    return root is not None and root[0] == "context"
-
-
 def _stage(
     connection: sqlite3.Connection,
     target: ActorStatePartition,
@@ -161,24 +154,4 @@ def merge_partitions(
         _publish(connection, target)
 
 
-def merge_context_objects(connection: sqlite3.Connection) -> None:
-    """Merge every Context partition the transforms before left to merge."""
-
-    if not _is_context(connection):
-        return
-    targets = tuple(
-        declaration.partition
-        for declaration in CONTEXT_PARTITION_CONTRACTS
-        if declaration.partition is not ActorStatePartition.CONTEXT_LEGACY_EXECUTION
-    )
-    merge_partitions(connection, targets)
-    left = sorted(
-        str(name)
-        for (name,) in connection.execute("SELECT partition FROM actor_state_partition")
-        if str(name) not in {item.value for item in ActorStatePartition}
-    )
-    if left:
-        raise ValueError(f"Partitions no object holds remain after the merge: {left}")
-
-
-__all__ = ["kinds_of", "merge_context_objects", "merge_partitions"]
+__all__ = ["kinds_of", "merge_partitions"]

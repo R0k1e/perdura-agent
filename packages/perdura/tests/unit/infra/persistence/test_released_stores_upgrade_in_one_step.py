@@ -2,7 +2,7 @@
 
 Each case copies one Instance of `released_step_work_1`, which a v0.1.4 Host
 left stopped in one Step-era state, upgrades every store of it with the
-registered chain, and reads every record of every store back into its state.
+registered chain, and reads every row of every store back through its kind.
 Every log row of each store stays at its position, and the file holds no free
 pages.
 """
@@ -12,24 +12,30 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
 from helpers.instance_actor import committed_rows, open_instance_log
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
-)
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.generation_upgrade import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
-from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
+from perdura.kernel.context.rows import (
+    CONTEXT,
+    CONTEXT_KINDS,
+    INFERENCE,
+    INPUT,
+    WORK_ITEM,
+)
+from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import LogPosition
 
 pytestmark = [
     pytest.mark.anyio,
@@ -86,16 +92,19 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
             assert connection.execute("PRAGMA freelist_count").fetchone() == (0,)
     for store in context_stores:
         assert _revision(store) == CURRENT_MESSAGE_LOG_GENERATION
-        state = assemble_context_state(
-            read_current_state_partitions(
-                store,
-                scope=MessageScope.CONTEXT,
-                partitions=CONTEXT_STATE_PARTITIONS,
-            )
-        )
-        delivered = delivered or bool(state.inbox.entries or state.inbox.settled)
+        with _rows(store) as rows:
+            # Reading a row checks it against the model of its kind.
+            held = {kind.name: rows.all(kind) for kind in CONTEXT_KINDS}
+        assert len(held[CONTEXT.name]) == 1
+        delivered = delivered or bool(held[INPUT.name])
     # Instance settings were recorded without a person speaking to a Context.
     assert delivered is (scenario != "instance_settings")
+
+
+@contextmanager
+def _rows(store: Path) -> Iterator[RowReader]:
+    with closing(sqlite3.connect(f"file:{store}?immutable=1", uri=True)) as connection:
+        yield RowReader(SQLiteRows(connection, LogPosition(0)))
 
 
 def _work_phases(store: Path) -> dict[str, str]:
@@ -124,15 +133,50 @@ async def test_a_work_item_a_released_build_left_created_opens_active(
         root, (root / "_instance/db/domain.db", *stores)
     )
 
-    items = [
-        item
-        for store in stores
-        for item in assemble_context_state(
-            read_current_state_partitions(
-                store, scope=MessageScope.CONTEXT, partitions=CONTEXT_STATE_PARTITIONS
-            )
-        ).work.items
-    ]
+    items: list[WorkItemRecord] = []
+    for store in stores:
+        with _rows(store) as rows:
+            items.extend(rows.all(WORK_ITEM))
     assert [(item.goal, item.phase) for item in items] == [
         ("Keep the log", WorkPhase.ACTIVE)
     ]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "ended_by_the_upgrade"),
+    [("two_steps", False), ("idle_maintenance", True)],
+)
+async def test_an_ended_inference_says_where_in_the_log_it_ended(
+    tmp_path: Path, scenario: str, ended_by_the_upgrade: bool
+) -> None:
+    """An input that arrived earlier was told to it; a later one was not."""
+
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
+    released = {store: len(_log(store)) for store in stores}
+
+    await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *stores)
+    )
+
+    ended: list[bool] = []
+    for store in stores:
+        with closing(
+            sqlite3.connect(f"file:{store}?immutable=1", uri=True)
+        ) as connection:
+            position_of = dict(
+                connection.execute("SELECT message_id, seq FROM message_log")
+            )
+        with _rows(store) as rows:
+            for admission in rows.all(INFERENCE):
+                lifecycle = admission.lifecycle
+                assert lifecycle is not None
+                terminal = lifecycle.terminal_message_id
+                if terminal is None:
+                    assert lifecycle.settled_position is None
+                    continue
+                position = position_of[terminal]
+                assert lifecycle.settled_position == position
+                ended.append(position > released[store])
+    assert ended_by_the_upgrade in ended
