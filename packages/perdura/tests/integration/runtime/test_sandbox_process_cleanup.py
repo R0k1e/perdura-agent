@@ -8,7 +8,6 @@ reports.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import signal
 from collections.abc import Iterator
@@ -19,7 +18,7 @@ from typing import Any
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sandbox_channel import StandInChannel
+from helpers.sandbox_channel import StandInChannel, sent_message
 from helpers.sandbox_process_launch import (
     bootstrap_peer,
     compile_sandbox_process_launch,
@@ -43,7 +42,6 @@ from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.infra.persistence.context.layout import sandbox_boot_path
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
-from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
 from perdura.infra.runtime.sandbox.patches import resolve_compute_ceilings
@@ -233,7 +231,7 @@ def _sandbox_home(
     return home, ProcessHomeRegistry(registry, namespace_factory=create)
 
 
-async def test_unconfirmed_child_exit_retains_home_and_allocation_journal(
+async def test_unconfirmed_child_exit_retains_the_process_home(
     tmp_path: Path,
     process_registry: ProcessRegistry,
     monkeypatch: pytest.MonkeyPatch,
@@ -245,7 +243,6 @@ async def test_unconfirmed_child_exit_retains_home_and_allocation_journal(
     )
     managed: ManagedProcess | None = None
     real_hard_kill = ManagedProcess.hard_kill
-    journal_store: SharedBlobStore | None = None
 
     async def unconfirmed_kill(
         self: ManagedProcess, *, wait_timeout: float = 5.0
@@ -256,16 +253,11 @@ async def test_unconfirmed_child_exit_retains_home_and_allocation_journal(
 
     try:
         await sandbox.start()
-        directory = next((workdir / "runtime" / "shared-blob-owners").iterdir())
-        journal_store = SharedBlobStore(journal_directory=directory)
-        journal_store.put_bytes(b"allocated while the child remains alive")
-        markers = tuple(directory.iterdir())
         monkeypatch.setattr(ManagedProcess, "hard_kill", unconfirmed_kill)
 
         await sandbox.aclose()
         await sandbox.aclose()
 
-        assert tuple(directory.iterdir()) == markers
         assert managed is not None and managed.is_alive
         assert sandbox.lifecycle_state is SandboxProcessState.FAILED
         assert homes.unreleased_namespaces() == (
@@ -284,8 +276,6 @@ async def test_unconfirmed_child_exit_retains_home_and_allocation_journal(
         if managed is not None:
             await real_hard_kill(managed)
         await homes.aclose()
-        if journal_store is not None:
-            journal_store.cleanup()
         await sandbox.aclose()
 
 
@@ -331,8 +321,8 @@ class _OutcomeUnknownChannel:
         self.context = context
         self.requests: list[dict[str, Any]] = []
 
-    def put(self, payload: bytes) -> None:
-        message = json.loads(payload)
+    def put(self, parts: list[bytes | memoryview]) -> None:
+        message = sent_message(parts)
         if message.get("type") != "syscall_request":
             return
         self.requests.append(message)

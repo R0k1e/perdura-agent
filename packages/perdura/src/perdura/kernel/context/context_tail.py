@@ -17,6 +17,7 @@ from perdura.abi.execution.workdir import attachment_relative_path
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
@@ -90,6 +91,13 @@ def _sender(state: ContextState, posted: PostedCommunicationMessage) -> str:
     return str(sender).removeprefix(_CONTEXT_ENDPOINT_PREFIX)
 
 
+def attachment_expression(attachment: ResourceAttachment) -> str:
+    """The path of one attached file, as the Agent's code writes it."""
+
+    path = attachment_relative_path(str(attachment.resource_id), attachment.name)
+    return f"me.agentdir / {path!r}"
+
+
 def message_entry(
     state: ContextState, posted: PostedCommunicationMessage
 ) -> ContextEntry:
@@ -108,8 +116,7 @@ def message_entry(
         head += f", replying to {posted.reply_to}"
     if posted.attachments:
         head += ", attached " + ", ".join(
-            f"me.agentdir / {attachment_relative_path(str(item.resource_id), item.name)!r}"
-            for item in posted.attachments
+            attachment_expression(item) for item in posted.attachments
         )
     return ContextEntry(
         id=fact_entry_id(MESSAGE_KIND, str(posted.message_id)),

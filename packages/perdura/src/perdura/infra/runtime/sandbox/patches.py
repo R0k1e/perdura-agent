@@ -74,7 +74,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
-from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
@@ -470,7 +469,6 @@ def _build_workdir_confinement_checker(
     *,
     profile_scoped_roots: tuple[str, ...] = (),
     profile_scoped_grants: tuple[str, ...] = (),
-    journal_directory: Path | None = None,
     profile_file_refusals: tuple[SandboxFileBoundary, ...] = (),
     profile_file_grants: tuple[SandboxFileGrant, ...] = (),
     protected_write_roots: tuple[str, ...] = (),
@@ -495,8 +493,7 @@ def _build_workdir_confinement_checker(
                     Path(media_inputs_root), is_symlink=Path.is_symlink
                 ),
             )
-        )
-        + (() if journal_directory is None else (str(journal_directory),)),
+        ),
         file_excluded_roots=tuple(profile_excluded_roots),
         file_scoped_roots=profile_scoped_roots,
         file_scoped_grants=profile_scoped_grants,
@@ -596,7 +593,6 @@ def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _Confinement
         os.path.realpath(cfg["media_inputs_root"]),
         profile_scoped_roots=tuple(roots("file_scoped_roots")),
         profile_scoped_grants=tuple(roots("file_scoped_grants")),
-        journal_directory=shared_blob_journal_directory(cfg),
         profile_file_grants=tuple(
             SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
         ),
@@ -2037,9 +2033,7 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "rt_sigprocmask",
     "rt_sigreturn",
     "sigaltstack",
-    # The sandbox arms its own interval timer to stop a block's code at its
-    # compute deadline (deadline_stop.py). setitimer takes no process argument
-    # and signals only its caller.
+    # setitimer takes no process argument and signals only its caller.
     "setitimer",
     # alarm is setitimer(ITIMER_REAL) in whole seconds. glibc's alarm() issues
     # it on x86-64 and setitimer on arm64, so only x86-64 would refuse it.
