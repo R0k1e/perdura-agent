@@ -46,11 +46,9 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.plugin.catalog import PluginAdmissionStatus
 from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
 )
 from perdura.api.http.deps import HostServerState
@@ -78,7 +76,6 @@ from perdura.sdk import (
     InteractionIntent,
     InteractionReply,
     MessageRequest,
-    NetworkNamespace,
     PermissionLevel,
     PublicContextControlRequest,
 )
@@ -118,23 +115,13 @@ async def _recorded_plugin_operations(
     )
 
 
-_AUTHORING_AND_BINDING_PERMISSION = PermissionRulesDraft(
+_AUTHORING_PERMISSION = PermissionRulesDraft(
     rules=[
         ObjectPermissionRuleDraft(
             object=PluginCatalogPermissionObject(
                 instance_id=str(LOCAL_INSTANCE_ID), catalog_identity="plugins"
             ),
             level=PermissionLevel.READ_WRITE,
-            lifetime=PermissionRuleLifetime.CONTINUING,
-        ),
-        ObjectPermissionRuleDraft(
-            object=NetworkEndpointPermissionObject(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.HOST,
-                host="plugin-ui.perdura.invalid",
-                port=80,
-            ),
-            level=PermissionLevel.READ,
             lifetime=PermissionRuleLifetime.CONTINUING,
         ),
     ]
@@ -505,27 +492,14 @@ async def _start_until_confirmation(
     )
     assert isinstance(started_result, Success), started_result
     started = started_result.unwrap()
-    if permissions is _AUTHORING_AND_BINDING_PERMISSION:
+    if permissions is _AUTHORING_PERMISSION:
         if raw is None:
             raise ValueError("Authoring setup requires its operator HTTP client")
         await patch_context_permission_rules(
             raw,
             started.context_id,
-            PermissionRulesDraft(
-                rules=[
-                    *permissions.rules,
-                    ObjectPermissionRuleDraft(
-                        object=PluginBindingPermissionObject(
-                            instance_id=str(LOCAL_INSTANCE_ID),
-                            context_id=started.context_id,
-                            package_name=_PLUGIN_NAME,
-                        ),
-                        level=PermissionLevel.READ_WRITE,
-                        lifetime=PermissionRuleLifetime.CONTINUING,
-                    ),
-                ]
-            ),
-            idempotency_key="authorize-exact-authoring-binding",
+            permissions,
+            idempotency_key="authorize-authoring",
         )
         await allow_instance_leavings(
             raw,
@@ -711,7 +685,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     state,
                     client,
                     "author and verify the confirmed calculator workbench",
-                    permissions=_AUTHORING_AND_BINDING_PERMISSION,
+                    permissions=_AUTHORING_PERMISSION,
                     raw=raw,
                 )
                 assert await _recorded_plugin_operations(state, started) == frozenset()
@@ -748,21 +722,8 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 await patch_context_permission_rules(
                     raw,
                     verification_context_id,
-                    PermissionRulesDraft(
-                        rules=[
-                            *_AUTHORING_AND_BINDING_PERMISSION.rules,
-                            ObjectPermissionRuleDraft(
-                                object=PluginBindingPermissionObject(
-                                    instance_id=str(LOCAL_INSTANCE_ID),
-                                    context_id=verification_context_id,
-                                    package_name=_PLUGIN_NAME,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            ),
-                        ]
-                    ),
-                    idempotency_key="authorize-exact-verifier-binding",
+                    _AUTHORING_PERMISSION,
+                    idempotency_key="authorize-verifier",
                 )
                 inference.verification_authorized.set()
                 assert await _recorded_plugin_operations(state, started) == frozenset(

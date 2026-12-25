@@ -69,9 +69,6 @@ from perdura.abi.execution.network import (
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.permission import (
-    FilesystemPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionRuleLifetime,
     PermissionRulesDraft,
 )
 from perdura.api.http.deps import HostServerState
@@ -110,8 +107,6 @@ from perdura.sdk._generated.models import (
     ChannelMessageView,
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
-    FilesystemNamespace,
-    FilesystemObjectExtent,
     InteractionRequestLifecycleState,
     NetworkEndpointPermissionObject,
     PermissionLevel,
@@ -462,25 +457,6 @@ async def _lifecycle_facet(
     )
     report["step_count"] = run.step_count
     return report
-
-
-def _host_file_permissions(path: Path, level: PermissionLevel) -> PermissionRulesDraft:
-    """Grant the allocated Host directory, with no Tool or wildcard authority."""
-    return PermissionRulesDraft(
-        rules=[
-            ObjectPermissionRuleDraft(
-                object=FilesystemPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=str(path.resolve()),
-                    extent=FilesystemObjectExtent.DIRECTORY,
-                ),
-                level=level,
-                lifetime=PermissionRuleLifetime.TASK,
-            )
-        ]
-    )
 
 
 async def _denial_read_facet(
