@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import pytest
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.plugin.gateway import IngressQueuesConfig
 from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
     FormField,
@@ -133,7 +132,6 @@ async def test_approval_send_returns_real_provider_message_receipt(
         egress=host_configured_egress,
         app_id="app-id",
         app_secret="app-secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     transport = ScriptedFeishuTransport(monkeypatch)
     monkeypatch.setattr(
@@ -182,7 +180,6 @@ async def test_unsupported_form_fails_closed_without_text_reference_fallback() -
         egress=host_configured_egress,
         app_id="app-id",
         app_secret="app-secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     adapter.send = AsyncMock()
     interaction = FormInteraction(
@@ -248,7 +245,6 @@ def test_a_multiple_choice_is_still_not_rendered_on_feishu() -> None:
         egress=host_configured_egress,
         app_id="app-id",
         app_secret="app-secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     interaction = FormInteraction(
         form_kind=FormKind.CHOOSE_MANY,

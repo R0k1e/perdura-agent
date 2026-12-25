@@ -6,11 +6,12 @@ import mimetypes
 import secrets
 import stat
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,7 +24,6 @@ from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
     ProviderDeliveryFailure,
-    ProviderDeliveryPartialError,
 )
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -33,10 +33,8 @@ from perdura.abi.plugin.gateway import (
     IMDirectConversation,
     IMEvent,
     IMMediaKind,
-    IMMessageRef,
     IMSendRequest,
     IMSendResult,
-    IMSendStatus,
     InboundMessageAttachment,
     RefusedInboundItem,
     ResolvedMessageAttachment,
@@ -56,8 +54,9 @@ from perdura.plugins.gateway.common.attachments import (
     classify_media_kind,
     frame_inbound_attachment,
     read_bounded_bytes,
-    refused_inbound_item,
+    receive_items,
 )
+from perdura.plugins.gateway.common.outbound import send_in_parts
 from perdura.plugins.gateway.common.polling import AcceptedPoll, PollResponseError
 from perdura.plugins.gateway.common.qr_artifact_render import write_qr_artifact
 from perdura.plugins.gateway.common.text_transform import (
@@ -620,46 +619,32 @@ class WeixinAdapter:
         """
 
         item_list = payload.get("item_list")
-        if not isinstance(item_list, list):
-            return (), ()
-        attachments: list[InboundMessageAttachment] = []
-        refused: list[RefusedInboundItem] = []
         budget = IngressMediaBudget()
-        for raw_item in item_list:
+        items: list[tuple[str, Callable[[], Awaitable[InboundMessageAttachment]]]] = []
+        for raw_item in item_list if isinstance(item_list, list) else ():
             if not isinstance(raw_item, dict):
                 continue
-            item_map: dict[str, object] = {
-                str(key): value for key, value in raw_item.items()
-            }
-            item_type = item_map.get("type")
-            if item_type == ITEM_IMAGE:
-                sub_key, default_name, default_type = (
-                    "image_item",
-                    "image.jpg",
-                    "image/jpeg",
-                )
-            elif item_type == ITEM_FILE:
-                sub_key, default_name, default_type = "file_item", "file", ""
+            item = {str(key): value for key, value in raw_item.items()}
+            if item.get("type") == ITEM_IMAGE:
+                sub_key, name, content_type = "image_item", "image.jpg", "image/jpeg"
+            elif item.get("type") == ITEM_FILE:
+                sub_key, name, content_type = "file_item", "file", ""
             else:
                 continue
-            try:
-                attachment = await self._download_media_item(
-                    item_map,
-                    sub_key,
-                    default_name=default_name,
-                    default_type=default_type,
-                    budget=budget,
+            items.append(
+                (
+                    _media_item_name(item, sub_key, name),
+                    partial(
+                        self._download_media_item,
+                        item,
+                        sub_key,
+                        default_name=name,
+                        default_type=content_type,
+                        budget=budget,
+                    ),
                 )
-            except Exception as error:
-                refusal = refused_inbound_item(
-                    _media_item_name(item_map, sub_key, default_name), error
-                )
-                if refusal is None:
-                    raise
-                refused.append(refusal)
-                continue
-            attachments.append(attachment)
-        return tuple(attachments), tuple(refused)
+            )
+        return await receive_items(items)
 
     async def _download_media_item(
         self,
@@ -720,6 +705,9 @@ class WeixinAdapter:
         self,
         request: IMSendRequest,
     ) -> IMSendResult:
+        return await send_in_parts("weixin", request.chat_id, self._sent_parts(request))
+
+    async def _sent_parts(self, request: IMSendRequest) -> AsyncGenerator[str]:
         client = self._require_client()
         # Every attachment is on the CDN before any part is posted, so a
         # failed upload leaves nothing half-delivered.
@@ -727,34 +715,17 @@ class WeixinAdapter:
             await self._upload_attachment(client, request.chat_id, attachment)
             for attachment in request.attachments
         ]
-        message_id = ""
-        try:
-            for index, chunk in enumerate(self._split_text(request.text)):
-                message_id = await self._post_message(
-                    client,
-                    request.chat_id,
-                    [_text_item(chunk)],
-                    idempotency_key=f"{request.idempotency_key}:text:{index}"
-                    if request.idempotency_key
-                    else "",
-                )
-            for media_item in media_items:
-                message_id = await self._post_message(
-                    client, request.chat_id, [media_item]
-                )
-        except Exception as error:
-            if message_id:
-                raise ProviderDeliveryPartialError(error) from error
-            raise
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="weixin",
-                chat_id=request.chat_id,
-                message_id=message_id,
-            ),
-            raw={},
-        )
+        for index, chunk in enumerate(self._split_text(request.text)):
+            yield await self._post_message(
+                client,
+                request.chat_id,
+                [_text_item(chunk)],
+                idempotency_key=f"{request.idempotency_key}:text:{index}"
+                if request.idempotency_key
+                else "",
+            )
+        for media_item in media_items:
+            yield await self._post_message(client, request.chat_id, [media_item])
 
     async def greet_setup_person(
         self, person: str, text: str, *, idempotency_key: str = ""

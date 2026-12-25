@@ -13,8 +13,6 @@ Current transport contract:
   - Webhook vs long-poll is selected by transport availability, not a subclass,
     so a single adapter serves both deployments behind the same events() API.
   - Offset tracking advances only after canonical ingress acknowledges each update.
-  - backoff on network errors: uses SOURCE_RETRY_BACKOFF, waiting longer only
-    when Telegram's rate limit states retry_after.
   - chat_id is stored as a str in IMEvent.chat_id (Telegram uses int64 IDs;
     str avoids overflow in JSON serialization and is consistent with IMAdapter).
   - sender_id / sender_name are taken from message.from (the sending user).
@@ -34,6 +32,7 @@ from __future__ import annotations
 import base64
 import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 import httpx
@@ -43,7 +42,6 @@ from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
     ProviderDeliveryFailure,
-    ProviderDeliveryPartialError,
 )
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -52,12 +50,9 @@ from perdura.abi.plugin.gateway import (
     IMConnectivityProof,
     IMEvent,
     IMMediaKind,
-    IMMessageRef,
     IMSendRequest,
     IMSendResult,
-    IMSendStatus,
     InboundMessageAttachment,
-    RefusedInboundItem,
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
@@ -65,7 +60,6 @@ from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
     ApprovalKind,
     FormInteraction,
-    FormKind,
     Interaction,
 )
 from perdura.plugins.builtin.telegram.permission_identity import (
@@ -77,7 +71,12 @@ from perdura.plugins.gateway.common.attachments import (
     classify_media_kind,
     frame_inbound_attachment,
     read_bounded_media,
-    refused_inbound_item,
+    receive_items,
+)
+from perdura.plugins.gateway.common.outbound import (
+    require_button_interaction,
+    send_in_parts,
+    sent,
 )
 from perdura.plugins.gateway.common.polling import AcceptedPoll
 from perdura.plugins.gateway.common.text_transform import chunk_text
@@ -193,21 +192,6 @@ def _sent_message_id(value: object, *, context: str) -> str:
     return str(_dict_object(value, context=context).get("message_id") or "")
 
 
-def _interaction_send_result(
-    chat_id: str,
-    result: dict[str, Any],
-) -> IMSendResult:
-    return IMSendResult(
-        status=IMSendStatus.SENT,
-        message_ref=IMMessageRef(
-            platform="telegram",
-            chat_id=chat_id,
-            message_id=str(result.get("message_id") or ""),
-        ),
-        raw=result,
-    )
-
-
 def _str_dict(value: object) -> dict[str, Any]:
     """Coerce *value* to a str-keyed dict, or {} when it is not a mapping."""
     if not isinstance(value, dict):
@@ -221,15 +205,6 @@ def _dict_list_object(value: object, *, context: str) -> list[dict[str, Any]]:
             f"TelegramAdapter.{context}: expected list result, got {type(value).__name__}"
         )
     return [_dict_object(item, context=context) for item in value]
-
-
-def _supports_inline_choice(interaction: FormInteraction) -> bool:
-    if interaction.form_kind is not FormKind.CHOOSE_ONE:
-        return False
-    if len(interaction.fields) != 1:
-        return False
-    first_field = interaction.fields[0]
-    return len(first_field.options) > 0
 
 
 def _authenticated_account_identity(
@@ -411,65 +386,8 @@ class TelegramAdapter:
             )
         return client
 
-    async def _send_attachments(
-        self,
-        chat_id: str,
-        text: str,
-        attachments: list[ResolvedMessageAttachment],
-    ) -> IMSendResult:
-        """Send supported local attachments, binding caption text to the first item."""
-        chunks = _split_telegram_text(text)
-        pending_caption = ""
-        if len(text) <= _MAX_CAPTION_CHARS:
-            pending_caption = text
-            chunks = []
-        message_id = ""
-        try:
-            for chunk in chunks:
-                message_id = _sent_message_id(
-                    await self._call(
-                        "sendMessage", json={"chat_id": chat_id, "text": chunk}
-                    ),
-                    context="sendMessage",
-                )
-            for index, attachment in enumerate(attachments):
-                message_id = await self._send_attachment(
-                    chat_id,
-                    attachment,
-                    caption=pending_caption if index == 0 else "",
-                )
-        except Exception as error:
-            if message_id:
-                raise ProviderDeliveryPartialError(error) from error
-            raise
-        logger.debug(
-            f"[telegram] sent attachments chat_id={chat_id!r} text_len={len(text)} "
-            f"attachment_count={len(attachments)}"
-        )
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="telegram", chat_id=chat_id, message_id=message_id
-            ),
-            raw={},
-        )
-
     def require_interaction_supported(self, interaction: Interaction) -> None:
-        if isinstance(interaction, ApprovalInteraction):
-            return
-        if isinstance(interaction, FormInteraction) and _supports_inline_choice(
-            interaction
-        ):
-            return
-        form_kind = (
-            interaction.form_kind.value
-            if isinstance(interaction, FormInteraction)
-            else type(interaction).__name__
-        )
-        raise ValueError(
-            "TelegramAdapter.require_interaction_supported: interaction has no "
-            f"semantics-preserving native renderer; form_kind={form_kind!r}"
-        )
+        require_button_interaction(interaction)
 
     async def send_interaction(
         self,
@@ -479,10 +397,9 @@ class TelegramAdapter:
     ) -> IMSendResult:
         """Render a neutral Interaction as a Telegram message with an inline keyboard.
 
-        FORM(choice)  → question text + one button per option (callback_data encodes index).
-        APPROVAL      → access-request text + Allow / Deny buttons.
-        Unsupported forms fail closed because quoted text has no canonical
-        request Message identity.
+        A choice is its question and one button per option; an approval is its
+        request and the decisions it admits. Any other form is refused, because
+        quoted text has no canonical request Message identity.
 
         callback_data carries the action and the value a button answers with.
         The request is named by the sent message itself: its id is the
@@ -493,97 +410,32 @@ class TelegramAdapter:
         del request_message_id
         self.require_interaction_supported(interaction)
         if isinstance(interaction, FormInteraction):
-            if _supports_inline_choice(interaction):
-                first_field = interaction.fields[0] if interaction.fields else None
-                question_text = (
-                    first_field.description
-                    if first_field is not None and first_field.description
-                    else first_field.label
-                    if first_field is not None
-                    else interaction.title
-                )
-                text = f"[Form] {question_text}"
-                row: list[dict[str, str]] = [
-                    {
-                        "text": option.label,
-                        "callback_data": _telegram_interaction_callback(
-                            _CHOICE_CALLBACK,
-                            value=option.value,
-                        ),
-                    }
-                    for option in (
-                        first_field.options if first_field is not None else ()
-                    )
-                ]
-                payload: dict[str, object] = {"chat_id": chat_id, "text": text}
-                if row:
-                    payload["reply_markup"] = {"inline_keyboard": [row]}
-                result = _dict_object(
-                    await self._call("sendMessage", json=payload),
-                    context="sendMessage",
-                )
-                return _interaction_send_result(chat_id, result)
-
-        if isinstance(interaction, ApprovalInteraction):
-            request_kind = interaction.permission_kind_label
-            lines = [
-                f"[Permission request] {request_kind}",
-                interaction.body,
-            ]
-            text = "\n".join(lines)
-            callback_action, _ = _FIXED_CALLBACK_RESPONSES[interaction.approval_kind]
-            if interaction.blocks:
-                callback_action = _RULE_REVIEW_CALLBACK
-                choices = (
-                    (
-                        "Change shown rules and their wider scope"
-                        if any(block.broader for block in interaction.blocks)
-                        else "Change shown rules",
-                        "change",
-                    ),
-                    ("Keep blocked", "keep"),
-                )
-            elif interaction.approval_kind is ApprovalKind.CONFIRMATION:
-                choices = (
-                    (interaction.approve_label, "confirm"),
-                    (interaction.deny_label, "cancel"),
-                )
-            else:
-                choices = ((interaction.approve_label, "approve"),)
-                if interaction.allow_always:
-                    choices += ((interaction.always_label, "always"),)
-                choices += ((interaction.deny_label, "deny"),)
-            rows: list[list[dict[str, str]]] = (
-                [
-                    [
-                        {
-                            "text": label,
-                            "callback_data": _telegram_interaction_callback(
-                                callback_action, value=value
-                            ),
-                        }
-                        for label, value in choices
-                    ]
-                ]
-                if interaction.waits_for_decision
-                else []
+            text = f"[Form] {interaction.question}"
+            action = _CHOICE_CALLBACK
+            choices = tuple(
+                (option.label, option.value) for option in interaction.options
             )
-            result = _dict_object(
-                await self._call(
-                    "sendMessage",
-                    json={
-                        "chat_id": chat_id,
-                        "text": text,
-                        "reply_markup": {"inline_keyboard": rows},
-                    },
-                ),
-                context="sendMessage",
+        else:
+            text = (
+                f"[Permission request] {interaction.permission_kind_label}\n"
+                f"{interaction.body}"
             )
-            return _interaction_send_result(chat_id, result)
-
-        raise TypeError(
-            f"TelegramAdapter.send_interaction: unsupported interaction type={type(interaction).__name__}"
+            action, choices = _approval_choices(interaction)
+        buttons = [
+            {
+                "text": label,
+                "callback_data": _telegram_interaction_callback(action, value=value),
+            }
+            for label, value in choices
+        ]
+        message_id = await self._send_message(
+            {
+                "chat_id": chat_id,
+                "text": text,
+                "reply_markup": {"inline_keyboard": [buttons] if buttons else []},
+            }
         )
+        return sent("telegram", chat_id, message_id)
 
     async def _handle_callback_query(
         self, callback_query: dict[str, Any]
@@ -605,41 +457,30 @@ class TelegramAdapter:
     async def send(self, request: IMSendRequest) -> IMSendResult:
         """Send through Telegram while preserving reply/topic metadata."""
         await self._typing.stop(request.chat_id)
-        if request.attachments:
-            return await self._send_attachments(
-                request.chat_id,
-                request.text,
-                list(request.attachments),
+        return await send_in_parts(
+            "telegram", request.chat_id, self._sent_parts(request)
+        )
+
+    async def _sent_parts(self, request: IMSendRequest) -> AsyncGenerator[str]:
+        """Send the text and each file; a short text is the first file's caption."""
+        caption = (
+            request.text
+            if request.attachments and len(request.text) <= _MAX_CAPTION_CHARS
+            else ""
+        )
+        for chunk in () if caption else chunk_text(request.text, _MAX_TEXT_CHARS):
+            payload: dict[str, object] = {"chat_id": request.chat_id, "text": chunk}
+            if request.reply_to is not None and request.reply_to.message_id:
+                payload["reply_to_message_id"] = int(request.reply_to.message_id)
+            yield await self._send_message(payload)
+        for index, attachment in enumerate(request.attachments):
+            yield await self._send_attachment(
+                request.chat_id, attachment, caption=caption if index == 0 else ""
             )
-        raw_results: list[dict[str, Any]] = []
-        try:
-            for chunk in _split_telegram_text(request.text):
-                payload: dict[str, object] = {
-                    "chat_id": request.chat_id,
-                    "text": chunk,
-                }
-                if request.reply_to is not None and request.reply_to.message_id:
-                    payload["reply_to_message_id"] = int(request.reply_to.message_id)
-                raw_results.append(
-                    _dict_object(
-                        await self._call("sendMessage", json=payload),
-                        context="sendMessage",
-                    )
-                )
-        except Exception as error:
-            if raw_results:
-                raise ProviderDeliveryPartialError(error) from error
-            raise
-        result = raw_results[-1] if raw_results else {}
-        message_id = str(result.get("message_id") or "")
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="telegram",
-                chat_id=request.chat_id,
-                message_id=message_id,
-            ),
-            raw={"messages": raw_results},
+
+    async def _send_message(self, payload: dict[str, object]) -> str:
+        return _sent_message_id(
+            await self._call("sendMessage", json=payload), context="sendMessage"
         )
 
     def events(self) -> AsyncIterator[IMEvent]:
@@ -819,22 +660,20 @@ async def enrich_telegram_event(
     """
     raw = _str_dict(event.raw)
     message = _str_dict(raw.get("message"))
-    references = _message_media_refs(message)
     budget = IngressMediaBudget()
-    attachments: list[InboundMessageAttachment] = []
-    refused: list[RefusedInboundItem] = []
-    for reference in references:
-        try:
-            attachments.append(
-                await _download_telegram_reference(
-                    reference, client=client, token=token, budget=budget
-                )
-            )
-        except Exception as error:
-            refusal = refused_inbound_item(reference.name or "attachment", error)
-            if refusal is None:
-                raise
-            refused.append(refusal)
+    attachments, refused = await receive_items(
+        (
+            reference.name or "attachment",
+            partial(
+                _download_telegram_reference,
+                reference,
+                client=client,
+                token=token,
+                budget=budget,
+            ),
+        )
+        for reference in _message_media_refs(message)
+    )
     return event.model_copy(
         update={
             "attachments": (*event.attachments, *attachments),
@@ -900,8 +739,32 @@ def _build_upload(attachment: ResolvedMessageAttachment) -> _TelegramUpload:
     return _TelegramUpload(media_kind=media_kind)
 
 
-def _split_telegram_text(text: str) -> list[str]:
-    return chunk_text(text, _MAX_TEXT_CHARS)
+def _approval_choices(
+    interaction: ApprovalInteraction,
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The callback action of an approval card and its (label, value) buttons."""
+
+    action, _ = _FIXED_CALLBACK_RESPONSES[interaction.approval_kind]
+    if not interaction.waits_for_decision:
+        return action, ()
+    if interaction.blocks:
+        change = (
+            "Change shown rules and their wider scope"
+            if any(block.broader for block in interaction.blocks)
+            else "Change shown rules"
+        )
+        return _RULE_REVIEW_CALLBACK, ((change, "change"), ("Keep blocked", "keep"))
+    if interaction.approval_kind is ApprovalKind.CONFIRMATION:
+        return action, (
+            (interaction.approve_label, "confirm"),
+            (interaction.deny_label, "cancel"),
+        )
+    always = ((interaction.always_label, "always"),) if interaction.allow_always else ()
+    return action, (
+        (interaction.approve_label, "approve"),
+        *always,
+        (interaction.deny_label, "deny"),
+    )
 
 
 def parse_telegram_callback_query(

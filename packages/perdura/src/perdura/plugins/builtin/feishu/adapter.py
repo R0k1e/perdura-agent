@@ -32,10 +32,11 @@ import importlib.util
 import io
 import json
 import threading
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextvars import Context
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from hashlib import sha256
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING, Any
@@ -49,7 +50,6 @@ from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
     ProviderDeliveryFailure,
-    ProviderDeliveryPartialError,
 )
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -59,14 +59,10 @@ from perdura.abi.plugin.gateway import (
     IMDirectConversation,
     IMEvent,
     IMMediaKind,
-    IMMessageRef,
     IMRole,
     IMSendRequest,
     IMSendResult,
-    IMSendStatus,
     InboundMessageAttachment,
-    IngressQueueConfigPort,
-    RefusedInboundItem,
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
@@ -75,7 +71,6 @@ from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
     ApprovalKind,
     FormInteraction,
-    FormKind,
     Interaction,
 )
 from perdura.plugins.builtin.feishu.permission_identity import (
@@ -89,10 +84,14 @@ from perdura.plugins.gateway.common.attachments import (
     classify_media_kind,
     frame_inbound_attachment,
     read_bounded_response,
-    refused_inbound_item,
+    receive_items,
 )
 from perdura.plugins.gateway.common.ingress_acceptance import IngressAcceptance
-from perdura.plugins.gateway.common.ingress_queue import enqueue_with_policy
+from perdura.plugins.gateway.common.outbound import (
+    require_button_interaction,
+    send_in_parts,
+    sent,
+)
 from perdura.plugins.network_httpx import host_configured_client
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure, Result, Success
@@ -466,7 +465,6 @@ class FeiShuAdapter:
             egress=egress,
             app_id="app_id_value",
             app_secret="app_secret_value",  # pragma: allowlist secret
-            queue_config=runtime_config.ingress_queues.feishu,
         )
         async with adapter:
             async for event in adapter.events():
@@ -483,7 +481,6 @@ class FeiShuAdapter:
         verification_token: str = "",
         platform: str = "feishu",
         connection_name: str = "",
-        queue_config: IngressQueueConfigPort,
         brand: str = "feishu",
     ) -> None:
         resolved_app_id = (app_id or "").strip()
@@ -502,11 +499,7 @@ class FeiShuAdapter:
         self._verification_token = verification_token
         self._platform = platform
         self._connection_name = connection_name
-        self._queue_config = queue_config
-
-        self._queue: asyncio.Queue[IMEvent] = asyncio.Queue(
-            maxsize=queue_config.maxsize
-        )
+        self._queue: asyncio.Queue[IMEvent] = asyncio.Queue()
         self._acceptance = IngressAcceptance[IMEvent]()
         self._bridge_lock = threading.Lock()
         self._bridge_future: concurrent.futures.Future[None] | None = None
@@ -520,6 +513,7 @@ class FeiShuAdapter:
         self._media_client: httpx.AsyncClient | None = None
         self._send_lock = asyncio.Lock()
         self._stopped = False
+        self._stop_event = asyncio.Event()
         self._agent_identity = ""
         self._bot_name = ""
         self._brand = "lark" if brand.strip().lower() == "lark" else "feishu"
@@ -548,7 +542,8 @@ class FeiShuAdapter:
     async def _connect(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._stopped = False
-        self._queue = asyncio.Queue(maxsize=self._queue_config.maxsize)
+        self._stop_event.clear()
+        self._queue = asyncio.Queue()
         connection = _WebSocketConnection(
             self._loop, self._loop.create_future(), self._loop.create_future()
         )
@@ -667,6 +662,7 @@ class FeiShuAdapter:
     async def disconnect(self) -> None:
         """Stop admission, release admitted work and join the owned SDK thread."""
         self._stopped = True
+        self._stop_event.set()
         connection = self._connection
         if connection is not None:
             startup_task = connection.startup_task
@@ -674,8 +670,9 @@ class FeiShuAdapter:
             if startup_task is not None and startup_task is not asyncio.current_task():
                 startup_task.cancel()
             connection.stop()
-            if not connection.readiness.done():
-                connection.readiness.cancel()
+            # The cancelled failure ends `events`; both are inert once settled.
+            connection.readiness.cancel()
+            connection.failure.cancel()
         with anyio.CancelScope(shield=True):
             async with self._lifecycle_lock:
                 await self._release_connection()
@@ -683,6 +680,7 @@ class FeiShuAdapter:
 
     async def _release_connection(self) -> None:
         self._stopped = True
+        self._stop_event.set()
         with self._bridge_lock:
             bridge_future = self._bridge_future
             if bridge_future is not None:
@@ -716,33 +714,35 @@ class FeiShuAdapter:
         request: IMSendRequest,
     ) -> IMSendResult:
         """Send *request.text* and any attachments to *request.chat_id*."""
+        return await send_in_parts("feishu", request.chat_id, self._sent_parts(request))
+
+    async def _sent_parts(self, request: IMSendRequest) -> AsyncGenerator[str]:
+        """Send the text, then each file: a Feishu file message has no caption.
+
+        A file that cannot be uploaded is named in the text, the rest arrives,
+        and the delivery then fails with the reason.
+        """
         client = self._require_connected_client()
-        if request.attachments:
-            return await self._send_with_attachments(client, request)
-        response = await self._create_message(
-            client, request.chat_id, "text", {"text": request.text}
-        )
-        logger.debug(
-            f"[feishu] sent chat_id={request.chat_id!r} text_len={len(request.text)}"
-        )
-        return self._text_send_result(request, response)
+        parts: list[tuple[str, dict[str, object]]] = []
+        text = [request.text] if request.text or not request.attachments else []
+        refused: Exception | None = None
+        for attachment in request.attachments:
+            try:
+                parts.append(await self._upload_attachment(client, attachment))
+            except Exception as error:
+                refused = refused or error
+                text.append(f"[This file could not be sent: {attachment.name}]")
+        if text:
+            parts.insert(0, ("text", {"text": "\n\n".join(text)}))
+        for msg_type, content in parts:
+            yield _message_id(
+                await self._create_message(client, request.chat_id, msg_type, content)
+            )
+        if refused is not None:
+            raise refused
 
     def require_interaction_supported(self, interaction: Interaction) -> None:
-        if isinstance(interaction, ApprovalInteraction):
-            return
-        if isinstance(interaction, FormInteraction) and _supports_inline_choice(
-            interaction
-        ):
-            return
-        form_kind = (
-            interaction.form_kind.value
-            if isinstance(interaction, FormInteraction)
-            else type(interaction).__name__
-        )
-        raise ValueError(
-            "FeiShuAdapter.require_interaction_supported: interaction has no "
-            f"semantics-preserving native renderer; form_kind={form_kind!r}"
-        )
+        require_button_interaction(interaction)
 
     async def send_interaction(
         self,
@@ -764,25 +764,14 @@ class FeiShuAdapter:
         """
         self.require_interaction_supported(interaction)
         if isinstance(interaction, FormInteraction):
-            if _supports_inline_choice(interaction):
-                card = build_choice_card(
-                    interaction,
-                    request_message_id=request_message_id,
-                    chat_id=chat_id,
-                    platform=self._platform,
-                    connection_name=self._connection_name,
-                )
-                response = await self._create_message(
-                    self._require_connected_client(),
-                    chat_id,
-                    "interactive",
-                    card,
-                )
-                return self._text_send_result(
-                    IMSendRequest(chat_id=chat_id, text=interaction.title),
-                    response,
-                )
-        if isinstance(interaction, ApprovalInteraction):
+            card = build_choice_card(
+                interaction,
+                request_message_id=request_message_id,
+                chat_id=chat_id,
+                platform=self._platform,
+                connection_name=self._connection_name,
+            )
+        else:
             card = build_approval_card(
                 interaction,
                 request_message_id=request_message_id,
@@ -790,69 +779,10 @@ class FeiShuAdapter:
                 platform=self._platform,
                 connection_name=self._connection_name,
             )
-            response = await self._create_message(
-                self._require_connected_client(),
-                chat_id,
-                "interactive",
-                card,
-            )
-            return self._text_send_result(
-                IMSendRequest(chat_id=chat_id, text=interaction.title),
-                response,
-            )
-        raise TypeError(
-            f"FeiShuAdapter.send_interaction: unsupported interaction type={type(interaction).__name__}"
+        response = await self._create_message(
+            self._require_connected_client(), chat_id, "interactive", card
         )
-
-    async def _send_with_attachments(
-        self,
-        client: _LarkClient,
-        request: IMSendRequest,
-    ) -> IMSendResult:
-        """Send leading text (if any) then one message per attachment.
-
-        Feishu image/file messages carry no caption, so text is delivered as its
-        own preceding text message — mirroring the platform's native behaviour.
-        A file that cannot be uploaded is named in the text, the rest arrives,
-        and the delivery then fails with the reason.
-        """
-        parts: list[tuple[str, dict[str, object]]] = []
-        text = [request.text] if request.text or not request.attachments else []
-        refused: Exception | None = None
-        for attachment in request.attachments:
-            try:
-                parts.append(await self._upload_attachment(client, attachment))
-            except Exception as error:
-                refused = refused or error
-                text.append(f"[This file could not be sent: {attachment.name}]")
-        if text:
-            parts.insert(0, ("text", {"text": "\n\n".join(text)}))
-        last_response = None
-        sent_any = False
-        for msg_type, content in parts:
-            try:
-                last_response = await self._create_message(
-                    client, request.chat_id, msg_type, content
-                )
-                sent_any = True
-            except Exception as error:
-                if sent_any:
-                    raise ProviderDeliveryPartialError(error) from error
-                raise
-        if refused is not None:
-            if sent_any:
-                raise ProviderDeliveryPartialError(refused) from refused
-            raise refused
-        logger.debug(
-            f"[feishu] sent attachments chat_id={request.chat_id!r} "
-            f"text_len={len(request.text)} attachment_count={len(request.attachments)}"
-        )
-        if last_response is None:
-            raise RuntimeError(
-                "[feishu] _send_with_attachments produced no message "
-                f"chat_id={request.chat_id!r} attachment_count={len(request.attachments)}"
-            )
-        return self._text_send_result(request, last_response)
+        return sent("feishu", chat_id, _message_id(response))
 
     async def _upload_attachment(
         self,
@@ -969,52 +899,37 @@ class FeiShuAdapter:
             raise RuntimeError("[feishu] FeiShuAdapter.send() called before connect()")
         return client
 
-    def _text_send_result(
-        self,
-        request: IMSendRequest,
-        response: CreateMessageResponse,
-    ) -> IMSendResult:
-        message_id = str(
-            getattr(getattr(response, "data", None), "message_id", "") or ""
-        )
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="feishu",
-                chat_id=request.chat_id,
-                message_id=message_id,
-            ),
-            raw=response,
-        )
-
     async def events(self) -> AsyncIterator[IMEvent]:
-        """Yield inbound IMEvents until disconnect() is called."""
+        """Yield inbound events until this connection stops; raise its failure."""
         connection = self._connection
         queue = self._queue
-        while not self._stopped and self._connection is connection:
-            self._raise_runtime_failure_if_present()
+        while not self._stopped:
+            offered: asyncio.Future[IMEvent] = asyncio.ensure_future(queue.get())
+            stop_wait: asyncio.Future[bool] = asyncio.ensure_future(
+                self._stop_event.wait()
+            )
+            waiters: set[asyncio.Future[object]] = {offered, stop_wait}
+            if connection is not None:
+                waiters.add(connection.failure)
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=1.0)
-                if not self._stopped and self._connection is connection:
-                    yield event
-            except TimeoutError:
-                continue
+                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+                if connection is not None and connection.failure.done():
+                    if connection.failure.cancelled():
+                        return
+                    connection.failure.result()
+                if self._stopped or stop_wait.done():
+                    return
+                event = offered.result()
+            finally:
+                offered.cancel()
+                stop_wait.cancel()
+            yield event
 
     async def _enqueue_event(self, event: IMEvent) -> None:
-        await self._acceptance.submit(event, self._put_event)
+        await self._acceptance.submit(event, self._queue.put)
 
     async def acknowledge(self, event: IMEvent) -> None:
         await self._acceptance.acknowledge(event)
-
-    async def _put_event(self, event: IMEvent) -> None:
-        if self._stopped:
-            raise asyncio.CancelledError
-        await enqueue_with_policy(
-            self._queue,
-            event,
-            policy=self._queue_config.backpressure_policy,
-            adapter="feishu",
-        )
 
     # ── Context manager ────────────────────────────────────────────────────────
 
@@ -1176,12 +1091,6 @@ class FeiShuAdapter:
                 connection.failure.set_exception(exc)
 
         connection.host_loop.call_soon_threadsafe(publish)
-
-    def _raise_runtime_failure_if_present(self) -> None:
-        connection = self._connection
-        if connection is None or not connection.failure.done():
-            return
-        connection.failure.result()
 
     def _startup_failure(self, exc: Exception) -> FeiShuWebSocketStartupFailure:
         message = f"[feishu] websocket startup failed: {type(exc).__name__}: {exc}"
@@ -1468,24 +1377,9 @@ class FeiShuAdapter:
         client = self._ingress_client
         if client is None:
             raise RuntimeError("[feishu] media ingress requires a connected client")
-        attachments: tuple[InboundMessageAttachment, ...] = ()
-        refused_items: tuple[RefusedInboundItem, ...] = ()
-        try:
-            payload, content_type = await self._download_resource(client, spec)
-        except Exception as error:
-            # One resource over the limit, or one Feishu will not serve, is
-            # refused alone; anything else fails this callback and Feishu
-            # delivers the message again.
-            refusal = refused_inbound_item(spec.name, error)
-            if refusal is None:
-                raise
-            refused_items = (refusal,)
-        else:
-            attachments = (
-                frame_inbound_attachment(
-                    payload, name=spec.name, content_type=content_type
-                ),
-            )
+        attachments, refused_items = await receive_items(
+            [(spec.name, partial(self._download_resource, client, spec))]
+        )
         event = IMEvent(
             chat_id=spec.chat_id,
             sender_id=spec.sender_id,
@@ -1509,7 +1403,7 @@ class FeiShuAdapter:
 
     async def _download_resource(
         self, client: _LarkClient, spec: "_FeishuMediaSpec"
-    ) -> tuple[bytes, str]:
+    ) -> InboundMessageAttachment:
         media_client = self._media_client
         if media_client is None:
             raise RuntimeError("[feishu] media client is unavailable")
@@ -1526,7 +1420,9 @@ class FeiShuAdapter:
             content_type = (
                 response.headers.get("content-type", "").split(";", 1)[0].strip()
             )
-        return payload, content_type
+        return frame_inbound_attachment(
+            payload, name=spec.name, content_type=content_type
+        )
 
     @staticmethod
     def _resource_token(client: _LarkClient, spec: "_FeishuMediaSpec") -> str:
@@ -1714,13 +1610,8 @@ def _fs_routing_value(
     }
 
 
-def _supports_inline_choice(interaction: FormInteraction) -> bool:
-    if interaction.form_kind is not FormKind.CHOOSE_ONE:
-        return False
-    if len(interaction.fields) != 1:
-        return False
-    first_field = interaction.fields[0]
-    return len(first_field.options) > 0
+def _message_id(response: CreateMessageResponse) -> str:
+    return str(getattr(getattr(response, "data", None), "message_id", "") or "")
 
 
 _CHOICE_FREE_TEXT_LABEL = "Other"

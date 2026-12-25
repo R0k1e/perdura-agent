@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 from perdura.abi.execution.process_environment import CORE_ENVIRONMENT_NAMES
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
-from perdura.abi.plugin.gateway import IngressQueueConfig, QueueBackpressurePolicy
 from perdura.abi.plugin.manifest import (
     PluginConfigField,
     PluginConfigSpec,
@@ -27,12 +26,6 @@ from perdura.infra.plugin.package_archive import build_canonical_source_package
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
 from perdura.plugins.builtin.telegram.adapter import TelegramAdapter
-
-
-def _queue_config() -> IngressQueueConfig:
-    return IngressQueueConfig(
-        maxsize=8, backpressure_policy=QueueBackpressurePolicy.BLOCK
-    )
 
 
 def test_telegram_token_never_comes_from_the_environment(
@@ -58,7 +51,6 @@ def test_feishu_credentials_never_come_from_the_environment(
         FeiShuAdapter(
             egress=host_configured_egress,
             connection_name="main",
-            queue_config=_queue_config(),
         )
 
     message = str(failure.value)

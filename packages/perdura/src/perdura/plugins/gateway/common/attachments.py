@@ -1,6 +1,6 @@
 """Single-authority media classification and volatile inbound byte framing."""
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from io import BytesIO
 
@@ -139,13 +139,34 @@ class InboundItemUndecodable(ValueError):
     """
 
 
-def refused_inbound_item(name: str, error: Exception) -> RefusedInboundItem | None:
+async def receive_items(
+    items: Iterable[tuple[str, Callable[[], Awaitable[InboundMessageAttachment]]]],
+) -> tuple[tuple[InboundMessageAttachment, ...], tuple[RefusedInboundItem, ...]]:
+    """Fetch the named items of one event; one refused alone is returned refused.
+
+    Any other failure propagates, and the provider delivers the event again.
+    """
+
+    received: list[InboundMessageAttachment] = []
+    refused: list[RefusedInboundItem] = []
+    for name, fetch in items:
+        try:
+            received.append(await fetch())
+        except Exception as error:
+            refusal = _refusal_of_the_item(name, error)
+            if refusal is None:
+                raise
+            refused.append(refusal)
+    return tuple(received), tuple(refused)
+
+
+def _refusal_of_the_item(name: str, error: Exception) -> RefusedInboundItem | None:
     """The refusal of one attachment alone, or `None` when the failure is not its own.
 
     The supervision contract's first handling: an attachment over the ingress
-    limit, one the provider answers a client error for, or one that names no
-    content, or one whose content cannot be decrypted, is refused by itself and its event still delivers everything
-    else. Any other failure -- the network, a rate limit, a server error -- is
+    limit, one the provider answers a client error for, one that names no
+    content, or one whose content cannot be decrypted, is refused by itself and
+    its event still delivers everything else. Any other failure -- the network, a rate limit, a server error -- is
     transient and the caller retries the whole event. The reason is composed
     here, never taken from an HTTP error, whose text carries the request URL.
     """
@@ -190,5 +211,5 @@ __all__ = [
     "read_bounded_bytes",
     "read_bounded_media",
     "read_bounded_response",
-    "refused_inbound_item",
+    "receive_items",
 ]

@@ -63,7 +63,7 @@ follow the [source supervision contract](event-system.md#source-supervision):
 an attachment over the budget, one the provider refuses to serve (a client
 error, or Telegram's `getFile` rejecting a file over its download bound), one
 that names no download location, or one whose content does not decrypt with the
-key the provider gave (Weixin) is refused alone (`refused_inbound_item` in
+key the provider gave (Weixin) is refused alone (`receive_items` in
 `plugins/gateway/common/attachments.py`). The event still arrives with every
 other attachment and carries the refusal in `IMEvent.refused_items`; ingress
 commits `event.source_item_refused` to the routed Context before the Message,

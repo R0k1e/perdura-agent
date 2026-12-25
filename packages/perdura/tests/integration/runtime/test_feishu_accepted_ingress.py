@@ -12,7 +12,6 @@ import anyio
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.gateway import IngressQueuesConfig
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu import adapter as feishu_module
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
@@ -97,7 +96,6 @@ async def test_sdk_reply_waits_for_canonical_acceptance(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     stream = adapter.events()
@@ -131,7 +129,6 @@ async def test_provider_redelivery_is_not_suppressed_by_parsing(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     stream = adapter.events()
@@ -191,7 +188,6 @@ async def test_slow_media_and_later_text_keep_provider_order(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     stream = adapter.events()
@@ -246,7 +242,6 @@ async def test_disconnect_joins_an_inflight_identity_lookup(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     provider.deliveries.put(_payload("blocked-lookup", sender_id="user"))
@@ -284,7 +279,6 @@ async def test_disconnect_releases_an_unaccepted_sdk_callback(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     stream = adapter.events()
@@ -308,7 +302,6 @@ async def test_disconnect_releases_an_unaccepted_sdk_callback(
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
         connection_name=replacement_profile,
-        queue_config=IngressQueuesConfig().feishu,
     )
     await replacement.connect()
     replay = replacement.events()
@@ -355,7 +348,6 @@ async def test_oversized_media_is_refused_alone_and_the_connection_stays_up(
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     stream = adapter.events()

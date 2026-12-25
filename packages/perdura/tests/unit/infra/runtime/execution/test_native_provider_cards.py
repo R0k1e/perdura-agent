@@ -50,7 +50,6 @@ from perdura.abi.plugin.gateway import (
     IMSendRequest,
     IMSendResult,
     InboundEventRefusalKind,
-    IngressQueuesConfig,
     ResolvedMessageAttachment,
     gateway_profile_id,
 )
@@ -421,7 +420,6 @@ def _feishu_adapter_without_a_socket() -> FeiShuAdapter:
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
         egress=host_configured_egress,
-        queue_config=IngressQueuesConfig().feishu,
     )
 
 

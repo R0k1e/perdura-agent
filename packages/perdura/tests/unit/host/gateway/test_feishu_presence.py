@@ -17,7 +17,7 @@ import pytest
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from loguru import logger
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
-from perdura.abi.plugin.gateway import IMDirectConversation, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMDirectConversation
 from perdura.abi.plugin.im_presence import IMInboundActivityRecorder
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter, FeishuDiscard
@@ -61,7 +61,6 @@ def _adapter(*, ok: bool = True) -> tuple[FeiShuAdapter, _MessageResource]:
         app_id="cli_app",
         app_secret="secret",  # pragma: allowlist secret
         connection_name="work",
-        queue_config=IngressQueuesConfig().feishu,
     )
     messages = _MessageResource(ok=ok)
     return adapter, messages

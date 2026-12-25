@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from perdura.abi.plugin.gateway import IMEvent, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMEvent
 from perdura.abi.plugin.interaction_protocol import ChooseOneResponse
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
@@ -54,7 +54,6 @@ async def connected_adapter(monkeypatch: pytest.MonkeyPatch):
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret - isolated transport fixture
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     try:

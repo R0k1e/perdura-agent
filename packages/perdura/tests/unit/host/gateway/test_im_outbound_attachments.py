@@ -15,14 +15,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import anyio
 import httpx
 import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.abi.plugin.delivery import ProviderDeliveryPartialError
 from perdura.abi.plugin.gateway import (
     IMSendRequest,
     IMSendStatus,
-    IngressQueuesConfig,
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.resource import MediaType
@@ -75,7 +76,6 @@ async def _make_feishu():
         egress=host_configured_egress,
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
-        queue_config=IngressQueuesConfig().feishu,
     )
     client = MagicMock()
     client.im.v1.message.create = MagicMock(
@@ -178,6 +178,40 @@ async def test_a_failed_feishu_upload_is_named_beside_what_arrives(
         assert "caption" in text.content
         assert "pic.png" in text.content
         assert file.msg_type == "file"
+
+
+@pytest.mark.asyncio
+async def test_a_feishu_file_that_fails_after_its_text_states_a_partial_send(
+    tmp_path: Path,
+) -> None:
+    async with _make_feishu() as (adapter, client):
+        client.im.v1.message.create.side_effect = [
+            _LarkResponse(message_id="m-1"),
+            OSError("connection lost"),
+        ]
+
+        with pytest.raises(ProviderDeliveryPartialError) as raised:
+            await adapter.send(
+                IMSendRequest(
+                    chat_id="c-1",
+                    text="caption",
+                    attachments=(_attachment(tmp_path, "pic.png", "image/png"),),
+                )
+            )
+
+        assert isinstance(raised.value.cause, OSError)
+
+
+@pytest.mark.asyncio
+async def test_feishu_events_end_when_the_connection_stops() -> None:
+    async with _make_feishu() as (adapter, _client):
+        waiting = asyncio.create_task(anext(adapter.events(), None))
+        await asyncio.sleep(0)
+        # The SDK thread of this transport ends when the block does.
+        stopping = asyncio.create_task(adapter.disconnect())
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            assert await waiting is None
+        assert not stopping.done()
 
 
 # ── Weixin ───────────────────────────────────────────────────────────────────

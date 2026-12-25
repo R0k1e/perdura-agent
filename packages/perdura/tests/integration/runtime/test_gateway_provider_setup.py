@@ -69,8 +69,6 @@ from perdura.abi.plugin.gateway import (
     IMSetupSessionStartRequest,
     IMSetupSessionState,
     IMSetupSessionStatus,
-    IngressQueueConfig,
-    QueueBackpressurePolicy,
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
@@ -215,12 +213,6 @@ async def _instance_profile_snapshot(
         platform,
         name,
         owner=IMProfileOwner.instance(),
-    )
-
-
-def _queue_config() -> IngressQueueConfig:
-    return IngressQueueConfig(
-        maxsize=8, backpressure_policy=QueueBackpressurePolicy.BLOCK
     )
 
 
@@ -897,7 +889,6 @@ async def test_feishu_startup_failure_is_actionable_and_cleans_resources() -> No
         app_id="app-1",
         app_secret="secret-1",  # pragma: allowlist secret
         connection_name=_CONNECTION,
-        queue_config=_queue_config(),
     )
 
     assert isinstance(failure, RuntimeError)
@@ -983,14 +974,12 @@ async def test_connection_local_provider_state_never_mutates_another_connection(
         app_id="app-1",
         app_secret="secret-1",  # pragma: allowlist secret
         connection_name="first",
-        queue_config=_queue_config(),
     )
     FeiShuAdapter(
         egress=host_configured_egress,
         app_id="app-2",
         app_secret="secret-2",  # pragma: allowlist secret
         connection_name="second",
-        queue_config=_queue_config(),
     )
     assert sys.modules.get(module_name) is before
 

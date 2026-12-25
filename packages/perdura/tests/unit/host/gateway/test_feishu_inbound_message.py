@@ -19,7 +19,7 @@ import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from perdura.abi.plugin.gateway import IMChatType, IMEvent, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMChatType, IMEvent
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
@@ -203,7 +203,6 @@ async def receive_feishu_event(
             egress=host_configured_egress,
             app_id="app",
             app_secret="secret",  # pragma: allowlist secret - isolated transport fixture
-            queue_config=IngressQueuesConfig().feishu,
         )
         await adapter.connect()
         stream = adapter.events()
@@ -222,7 +221,11 @@ async def receive_feishu_event(
                 timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
             )
             if transport.errors:
-                assert not observation.done()
+                # The stream hands over the failure and no event.
+                with pytest.raises(httpx.HTTPStatusError):
+                    await asyncio.wait_for(
+                        observation, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
                 raise _SDKDispatchFailed(statuses[-1])
             return await asyncio.wait_for(
                 observation, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS

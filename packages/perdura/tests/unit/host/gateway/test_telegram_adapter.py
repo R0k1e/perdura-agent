@@ -676,7 +676,6 @@ class TestSend:
             len(_json_body(endpoint.api_requests[2])["text"]),
         ] == [4096, 4]
         assert result.message_ref.message_id == "46"
-        assert result.raw["messages"] == [{"message_id": 45}, {"message_id": 46}]
 
 
 @pytest.mark.asyncio

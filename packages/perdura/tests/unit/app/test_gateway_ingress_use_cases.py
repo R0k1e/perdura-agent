@@ -27,7 +27,6 @@ from perdura.abi.plugin.gateway import (
     InboundEventRefusalKind,
     InboundEventRefused,
     InboundMessageAttachment,
-    IngressQueuesConfig,
     RefusedInboundItem,
 )
 from perdura.abi.plugin.interaction import FormInteraction
@@ -614,7 +613,6 @@ async def test_text_typed_on_a_feishu_choice_card_reaches_the_run_as_its_answer(
         app_id="app",
         app_secret="secret",  # pragma: allowlist secret
         connection_name="main",
-        queue_config=IngressQueuesConfig().feishu,
     )
     await adapter.connect()
     try:

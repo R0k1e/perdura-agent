@@ -35,7 +35,6 @@ def build_startup_adapter(
         encrypt_key=optional_str(args, "encrypt_key"),
         verification_token=optional_str(args, "verification_token"),
         connection_name=optional_str(args, "name") or "main",
-        queue_config=context.ingress_queues.feishu,
         brand=optional_str(args, "brand"),
     )
 
@@ -65,7 +64,6 @@ def build_restored_adapter(
         if config.get("verification_token") is not None
         else "",
         connection_name=context.connection_name,
-        queue_config=context.ingress_queues.feishu,
         brand=optional_str(config, "brand"),
     )
 

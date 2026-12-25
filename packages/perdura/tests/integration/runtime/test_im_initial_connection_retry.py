@@ -10,7 +10,6 @@ from perdura.abi.plugin.gateway import (
     GatewayProfile,
     GatewayProfileId,
     IMAdapter,
-    IngressQueuesConfig,
 )
 from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -50,7 +49,6 @@ async def test_feishu_sdk_initial_provider_failure_is_bounded(
                 app_id="test-app",
                 app_secret="test-secret",  # pragma: allowlist secret
                 connection_name="initial-retry",
-                queue_config=IngressQueuesConfig().feishu,
             )
 
     class Ingress:

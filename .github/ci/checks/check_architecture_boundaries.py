@@ -506,7 +506,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/telegram/adapter.py": (
-        21,
+        19,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/web/arg_types.py": (
