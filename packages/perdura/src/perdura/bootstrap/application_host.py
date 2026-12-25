@@ -1250,7 +1250,10 @@ async def _open_live_host(
     host: HostServices, runtime: InstanceLifecycle
 ) -> AsyncIterator[_LiveHost]:
     instance = await compose_instance_plugin_services(
-        host, runtime, context_configurations=lambda: context.configurations
+        host,
+        runtime,
+        context_configurations=lambda: context.configurations,
+        contexts=lambda: context.actors,
     )
     async with _open_context_services(host, runtime, instance) as context:
         plugin_agent = PluginAgentUseCases(
@@ -1360,7 +1363,10 @@ async def _open_live_host(
                         always_allow=AlwaysAllowSettings(runtime),
                         refused_inputs=context.refused_inputs,
                     ),
-                    owns_live_operation=app_shell.owns_operation,
+                    owns_live_operation=lambda operation_id: (
+                        app_shell.owns_operation(operation_id)
+                        or instance.dependency_installation.owns_operation(operation_id)
+                    ),
                 )
                 (
                     run_closing,

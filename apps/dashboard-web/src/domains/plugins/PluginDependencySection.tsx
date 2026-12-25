@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { installPluginDependenciesUiApiV1PluginsNameVersionDependenciesInstallPost } from "@/generated/ui/client";
+import {
+  cancelPluginDependenciesUiApiV1PluginsNameVersionDependenciesCancelPost,
+  installPluginDependenciesUiApiV1PluginsNameVersionDependenciesInstallPost,
+} from "@/generated/ui/client";
 import type { DashboardPluginDependencyViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n";
 import type { ApiClient } from "@/infra/platform/apiClient";
@@ -13,7 +16,8 @@ import { PluginDetailSection } from "./PluginDetailSection";
 import { pluginDependencyQueryKey, usePluginDependencyQuery } from "./pluginRouteQueries";
 
 /**
- * What one plugin still needs on the Host, and the one action that installs it.
+ * What one plugin still needs on the Host, the action that installs it and the
+ * one that stops a running installation.
  * A plugin that needs nothing shows nothing, except right after the install
  * this reader watched.
  */
@@ -26,6 +30,10 @@ export function PluginDependencySection({ connectionId, name, routeApi, version 
   const queryClient = useQueryClient();
   const [watched, setWatched] = useState(false);
   const dependency = usePluginDependencyQuery(connectionId, name, version, routeApi);
+  const show = (stated: DashboardPluginDependencyViewOutput) => queryClient.setQueryData(
+    pluginDependencyQueryKey(connectionId, name, version),
+    stated,
+  );
   const install = useMutation({
     mutationFn: () => installPluginDependenciesUiApiV1PluginsNameVersionDependenciesInstallPost(
       name,
@@ -33,10 +41,16 @@ export function PluginDependencySection({ connectionId, name, routeApi, version 
       mutationRequestOptions(createMutationIntent({ name, version })),
       routeApi.fetch,
     ),
-    onSuccess: (started) => queryClient.setQueryData(
-      pluginDependencyQueryKey(connectionId, name, version),
-      started,
+    onSuccess: show,
+  });
+  const cancel = useMutation({
+    mutationFn: () => cancelPluginDependenciesUiApiV1PluginsNameVersionDependenciesCancelPost(
+      name,
+      version,
+      mutationRequestOptions(createMutationIntent({ name, version })),
+      routeApi.fetch,
     ),
+    onSuccess: show,
   });
   const state = dependency.data?.state;
   const underway = state === "installing" || state === "restarting";
@@ -69,7 +83,14 @@ export function PluginDependencySection({ connectionId, name, routeApi, version 
           </Button>
         </Cluster>
       </> : null}
-      <FailureNote failure={install.error} />
+      {state === "installing" ? (
+        <Cluster>
+          <Button disabled={cancel.isPending} onClick={() => cancel.mutate()} size="sm">
+            {t("plugins.dependencies.cancel")}
+          </Button>
+        </Cluster>
+      ) : null}
+      <FailureNote failure={install.error ?? cancel.error} />
     </PluginDetailSection>
   );
 }

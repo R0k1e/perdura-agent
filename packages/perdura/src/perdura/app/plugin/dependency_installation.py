@@ -12,22 +12,31 @@ from perdura.contracts.dashboard.plugins import (
 
 
 class PluginDependencyInstallation(Protocol):
-    """Reads and starts the one installation the Host runs at a time."""
+    """Reads, starts and stops the one installation the Host runs at a time."""
 
-    def view(self, manifest: PluginManifest) -> DashboardPluginDependencyView: ...
+    async def view(self, manifest: PluginManifest) -> DashboardPluginDependencyView: ...
 
-    def start(self, manifest: PluginManifest) -> DashboardPluginDependencyView: ...
+    async def start(
+        self, manifest: PluginManifest
+    ) -> DashboardPluginDependencyView: ...
+
+    async def cancel(
+        self, manifest: PluginManifest
+    ) -> DashboardPluginDependencyView: ...
 
 
 class UnavailablePluginDependencyInstallation:
     """Explicit unavailable capability for application-only compositions."""
 
-    def view(self, manifest: PluginManifest) -> DashboardPluginDependencyView:
+    async def view(self, manifest: PluginManifest) -> DashboardPluginDependencyView:
         if not manifest.python_dependencies:
             return DashboardPluginDependencyView(state=PluginDependencyState.READY)
-        return self.start(manifest)
+        return await self.start(manifest)
 
-    def start(self, manifest: PluginManifest) -> DashboardPluginDependencyView:
+    async def cancel(self, manifest: PluginManifest) -> DashboardPluginDependencyView:
+        return await self.start(manifest)
+
+    async def start(self, manifest: PluginManifest) -> DashboardPluginDependencyView:
         raise ValueError(
             "Plugin dependencies install only in a running Host; "
             f"plugin={manifest.name!r}"

@@ -176,7 +176,7 @@ class PluginUseCases:
         del context
 
         async def operation() -> DashboardPluginDependencyView:
-            return self._dependency_installation.view(
+            return await self._dependency_installation.view(
                 dashboard.exact_package(self, name, version, runtime=runtime).manifest
             )
 
@@ -192,7 +192,23 @@ class PluginUseCases:
         del context
 
         async def operation() -> DashboardPluginDependencyView:
-            return self._dependency_installation.start(
+            return await self._dependency_installation.start(
+                dashboard.exact_package(self, name, version, runtime=runtime).manifest
+            )
+
+        return await boundary_result(operation)
+
+    async def dashboard_cancel_dependencies(
+        self,
+        context: MutationCallContext,
+        runtime: PluginCatalogRuntime,
+        name: str,
+        version: str,
+    ) -> Result[DashboardPluginDependencyView, BoundaryError]:
+        del context
+
+        async def operation() -> DashboardPluginDependencyView:
+            return await self._dependency_installation.cancel(
                 dashboard.exact_package(self, name, version, runtime=runtime).manifest
             )
 

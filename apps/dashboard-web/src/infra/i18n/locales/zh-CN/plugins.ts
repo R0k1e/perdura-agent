@@ -209,6 +209,7 @@ export const zhCNPlugins = {
     installed: "{requirements} 已安装，插件可以使用了。",
     failed: "{requirements} 安装失败。",
     retry: "重试",
+    cancel: "取消",
   },
   "detail": {
     useConnection: "启用这个连接",

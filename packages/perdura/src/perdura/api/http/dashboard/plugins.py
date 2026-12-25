@@ -394,6 +394,25 @@ async def install_plugin_dependencies(
     )
 
 
+@router.post(
+    "/{name}/{version}/dependencies/cancel",
+    response_model=DashboardPluginDependencyView,
+)
+async def cancel_plugin_dependencies(
+    name: str,
+    version: str,
+    request: Request,
+    services: ApplicationServicesDep,
+    context: DashboardMutationContextDep,
+) -> DashboardPluginDependencyView:
+    return await invoke_application(
+        request,
+        services.plugins.dashboard_cancel_dependencies(
+            context, services.runtime, name, version
+        ),
+    )
+
+
 @router.get("/{name}/{version}/detail", response_model=DashboardPluginDetailView)
 async def get_plugin_detail(
     name: str,

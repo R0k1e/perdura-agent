@@ -239,6 +239,7 @@ export const plugins = {
     installed: "{requirements} is installed. The plugin is ready to use.",
     failed: "{requirements} could not be installed.",
     retry: "Try again",
+    cancel: "Cancel",
   },
   detail: {
     useConnection: "Use this connection",

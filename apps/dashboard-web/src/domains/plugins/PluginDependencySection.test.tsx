@@ -27,6 +27,7 @@ beforeEach(async () => {
       installs += 1;
       host = { state: "installing", stage: "packages" };
     }
+    if (String(input).endsWith("/dependencies/cancel") && init?.method === "POST") host = { state: "missing" };
     return Response.json({ requirements, ...host });
   })));
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -64,6 +65,15 @@ it("installs with one action and reports the plugin ready after the Host restart
   await shows(t("plugins.dependencies.installed", { requirements: "lark-oapi>=1.3.0" }));
   expect(installs).toBe(1);
   expect(container.querySelector("button")).toBeNull();
+});
+
+it("stops a running installation and offers it again", async () => {
+  await shows(t("plugins.dependencies.missing", { requirements: "lark-oapi>=1.3.0" }));
+  await press(t("plugins.dependencies.install"));
+  await shows(t("plugins.dependencies.installing"));
+  await press(t("plugins.dependencies.cancel"));
+  await shows(t("plugins.dependencies.missing", { requirements: "lark-oapi>=1.3.0" }));
+  expect(installs).toBe(1);
 });
 
 it("names why an installation failed and lets the person try again", async () => {

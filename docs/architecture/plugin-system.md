@@ -1011,8 +1011,15 @@ underway and refuses another Plugin's, naming the one it waits for. After the
 packages are in place it checks that the Plugin can use them, the browser by
 launching it, and then restarts itself with the reason
 `plugin_dependencies_installed`. An installation that changes nothing usable
-fails instead. The state of an attempt is kept in memory; after the restart the
-installed packages are the state. Registration import closures of these Plugins
+fails instead. Each installation is one Operation of the Personal Context, asked
+of the Host itself. It alone states whether an installation runs and why the
+last one failed, and a person can cancel it; only the stage is kept in memory.
+The installer, also the one of `perdura plugin-deps install`, works on a copy of
+the installed packages under the Instance cache that replaces them once it is
+whole, and one lock of the operating system admits one installer in an Instance.
+So a Host that dies midway leaves the packages as they were and an Operation
+whose outcome is unknown, removes any replaced directory on the next start, and
+nothing installs again by itself. Registration import closures of these Plugins
 never import the SDK at module level.
 
 ## Authority a package contributes, and configuration that carries it
