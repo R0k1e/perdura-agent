@@ -36,6 +36,8 @@ live_lock = threading.Lock()
 open_work = await work.create("Audit Q4 numbers")""",
         ),
         "Done.",
+        # The new base reminds an idle Agent that still has an open WorkItem.
+        "Keeping the work item open for review.",
     )
 
     async with priced_inference(root, turns):
@@ -49,7 +51,10 @@ open_work = await work.create("Audit Q4 numbers")""",
                 f"/ui-api/v1/contexts/{context_id}/inferences"
             )
             assert inferences_resp.status_code == 200, inferences_resp.text
-            (execution,) = inferences_resp.json()["items"]
+            items = inferences_resp.json()["items"]
+            assert len(items) >= 1
+            # The first execution (oldest) ran the Python code and finished.
+            execution = items[-1]
             inference_id = execution["inference_id"]
 
             obs_resp = await host.http.get(
@@ -92,38 +97,29 @@ open_work = await work.create("Audit Q4 numbers")""",
 
     # Server totals equal UsageView and perdura observe identically.
     summary = obs["summary"]
+    assert summary["usage"]["input_tokens"] == usage["total_input_tokens"]
+    assert summary["usage"]["cached_input_tokens"] == usage["total_cached_input_tokens"]
+    assert summary["usage"]["output_tokens"] == usage["total_output_tokens"]
+    assert summary["usage"]["cost_basis"] == usage["cost_basis"] == "estimated"
+    assert summary["usage"]["total_cost"] > 0
+    assert summary["usage"]["total_cost"] == pytest.approx(usage["total_cost"])
+    assert summary["model_ms"] is not None and summary["model_ms"] >= 0
+    assert summary["code_ms"] is not None and summary["code_ms"] >= 0
+    assert ctx_obs["usage"]["input_tokens"] == cli_context_summary["total_input_tokens"]
     assert (
-        summary["usage"]["input_tokens"]
-        == usage["total_input_tokens"]
-        == cli_context_summary["total_input_tokens"]
-    )
-    assert (
-        summary["usage"]["cached_input_tokens"]
-        == usage["total_cached_input_tokens"]
+        ctx_obs["usage"]["cached_input_tokens"]
         == cli_context_summary["total_cached_input_tokens"]
     )
     assert (
-        summary["usage"]["output_tokens"]
-        == usage["total_output_tokens"]
-        == cli_context_summary["total_output_tokens"]
+        ctx_obs["usage"]["output_tokens"] == cli_context_summary["total_output_tokens"]
     )
-    assert (
-        summary["usage"]["cost_basis"]
-        == usage["cost_basis"]
-        == cli_context_summary["cost_basis"]
-        == "estimated"
-    )
-    assert summary["usage"]["total_cost"] > 0
-    assert summary["usage"]["total_cost"] == pytest.approx(usage["total_cost"])
-    assert summary["usage"]["total_cost"] == pytest.approx(
+    assert ctx_obs["usage"]["cost_basis"] == cli_context_summary["cost_basis"]
+    assert ctx_obs["usage"]["total_cost"] == pytest.approx(
         cli_context_summary["total_cost"]
     )
-    assert summary["model_ms"] is not None and summary["model_ms"] >= 0
-    assert summary["code_ms"] is not None and summary["code_ms"] >= 0
-    assert ctx_obs["usage"]["total_cost"] == pytest.approx(
-        summary["usage"]["total_cost"]
+    assert (
+        ctx_obs["model_ms"] is not None and ctx_obs["model_ms"] >= summary["model_ms"]
     )
-    assert ctx_obs["model_ms"] == summary["model_ms"]
     assert ctx_obs["code_ms"] == summary["code_ms"]
 
     # Namespace reports saved variable, unsaved lock, and live open WorkItem Handle with since timestamp.
@@ -165,6 +161,15 @@ async def test_released_store_after_upgrade_exposes_execution_turns_and_namespac
             assert obs_resp.status_code == 200, obs_resp.text
             obs = obs_resp.json()
 
+            code_runs_resp = await host.http.get(
+                f"/ui-api/v1/contexts/{context_id}/code-runs",
+                params={"inference_id": inf_id},
+            )
+            assert code_runs_resp.status_code == 200, code_runs_resp.text
+            code_runs = {
+                item["code_run_id"]: item for item in code_runs_resp.json()["items"]
+            }
+
             usage_resp = await host.http.get(
                 "/ui-api/v1/diagnostics/usage",
                 params={"context_id": context_id, "inference_id": inf_id},
@@ -179,6 +184,13 @@ async def test_released_store_after_upgrade_exposes_execution_turns_and_namespac
         "failed",
         "succeeded",
     ]
+    for turn in obs["turns"]:
+        expected_code_ms = (
+            None
+            if turn["code_run_id"] is None
+            else code_runs[turn["code_run_id"]]["execution_ms"]
+        )
+        assert turn["code_ms"] == expected_code_ms
     assert obs["summary"]["usage"]["input_tokens"] == usage["total_input_tokens"]
     assert (
         obs["summary"]["usage"]["cached_input_tokens"]

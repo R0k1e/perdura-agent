@@ -90,6 +90,10 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunStatus,
+)
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     END_INFERENCE,
@@ -1249,3 +1253,84 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
     assert dash_by_name["card_wrong_intent"].reference is ReferenceState.GONE
     assert dash_by_name["msg_as_card"].result is None
     assert dash_by_name["watch"].since == OccurredAt(150.0)
+
+
+async def test_released_archived_code_run_without_execution_ms_shows_unknown_code_time(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "domain.db"
+    context = await open_lived_context(path)
+    try:
+        admission = await context.answers(
+            await context.hears("released-unmeasured"), inference_id="inf-released"
+        )
+        claim = await _submit_turn(
+            context,
+            admission,
+            name="r_rel000000001",
+            turn=0,
+            usage=UsageMetrics(
+                input_tokens=500,
+                cached_input_tokens=100,
+                output_tokens=50,
+                total_cost=0.01,
+                cost_basis=CostBasis.PRICE_TABLE,
+            ),
+            requested_at=10.0,
+            submitted_at=10.4,
+            started_at=10.5,
+            settled_at=11.0,
+            title="Released step",
+        )
+        await context.store.step(
+            lambda tx: tx.put(
+                ArchivedCodeRun(
+                    code_run_id=str(claim.code_run_id),
+                    status=ArchivedCodeRunStatus.SUCCEEDED,
+                    execution_ms=None,
+                )
+            )
+        )
+        await context.happens(
+            END_INFERENCE,
+            EndInference(
+                ended=InferenceEnded(
+                    context_id=CONTEXT,
+                    inference_id=admission.origin.operation_id,
+                    goal_revision=await context.store.read(goal_revision),
+                    inference_origin=admission.origin,
+                    provider_completion=ModelCompletion(
+                        content="Done.",
+                        usage=UsageMetrics(
+                            input_tokens=600,
+                            cached_input_tokens=200,
+                            output_tokens=20,
+                            total_cost=0.01,
+                            cost_basis=CostBasis.PRICE_TABLE,
+                        ),
+                        finish_reason="stop",
+                    ).model_dump(mode="json"),
+                    inference_turn=1,
+                    requested_at=OccurredAt(12.0),
+                ),
+                message_id=MessageId("inf-released:ended"),
+                occurred_at=OccurredAt(12.3),
+                source=SOURCE,
+            ),
+        )
+    finally:
+        await context.close()
+
+    provider = ObservabilityQueryProvider(_StoreReads(path))
+    inf_id = inference_public_id(admission.origin)
+    run_view = await provider.inference_series(CONTEXT, inf_id)
+    ctx_view = await provider.context_summary(CONTEXT)
+
+    # Even though started_at and settled_at are present, the released archive recorded
+    # no execution_ms so code_ms stays unknown (None), matching app/code_run_facts.code_ms.
+    assert run_view.turns[0].code_ms is None
+    assert run_view.summary is not None
+    assert run_view.summary.code_ms is None
+    assert run_view.summary.model_ms == 700
+    assert ctx_view.code_ms is None
+    assert ctx_view.inferences[0].code_ms is None
