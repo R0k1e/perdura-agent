@@ -92,6 +92,8 @@ QR_POLL_INTERVAL_SECONDS = 1.0
 # The attempts iLink's own client makes at one CDN upload before giving up.
 CDN_UPLOAD_ATTEMPTS = 3
 ITEM_TEXT = 1
+_CURSOR_FILE = "getupdates_buf.txt"
+_CONTEXT_TOKENS_FILE = "context_tokens.json"
 MSG_TYPE_BOT = 2
 MSG_STATE_FINISH = 2
 
@@ -129,6 +131,28 @@ def _decode_ilink_result(response: httpx.Response) -> dict[str, object]:
     return result
 
 
+async def _call_ilink(
+    client: httpx.AsyncClient,
+    base_url: str,
+    token: str,
+    endpoint: str,
+    body: dict[str, object],
+) -> dict[str, object]:
+    """Make one authenticated iLink call and return what it answered."""
+    return _decode_ilink_result(
+        await client.post(
+            f"{base_url}/{endpoint}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "AuthorizationType": "ilink_bot_token",
+                "iLink-App-Id": ILINK_APP_ID,
+                "iLink-App-ClientVersion": str(ILINK_APP_CLIENT_VERSION),
+            },
+            json={"base_info": {"channel_version": CHANNEL_VERSION}, **body},
+        )
+    )
+
+
 async def verify_weixin_connectivity(
     *,
     egress: HostConfiguredEgressFactory,
@@ -152,20 +176,9 @@ async def verify_weixin_connectivity(
     base = normalize_https_base_url(base_url or DEFAULT_WEIXIN_BASE_URL)
     try:
         async with host_configured_client(egress, base) as client:
-            response = await client.post(
-                f"{base}/{EP_GET_UPDATES}",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "AuthorizationType": "ilink_bot_token",
-                    "iLink-App-Id": ILINK_APP_ID,
-                    "iLink-App-ClientVersion": str(ILINK_APP_CLIENT_VERSION),
-                },
-                json={
-                    "base_info": {"channel_version": CHANNEL_VERSION},
-                    "get_updates_buf": "",
-                },
+            await _call_ilink(
+                client, base, token, EP_GET_UPDATES, {"get_updates_buf": ""}
             )
-        _decode_ilink_result(response)
     except (httpx.HTTPError, ProviderDeliveryError, ValueError) as exc:
         return Failure(
             "[weixin.verify_connectivity] getupdates rejected the token: "
@@ -418,7 +431,7 @@ class WeixinAdapter:
             raise ValueError(
                 "WeixinAdapter.connect: token is required; start QR login first"
             )
-        self._sync_buf = self._load_sync_buf()
+        self._sync_buf = self._read_state(_CURSOR_FILE).strip()
         self._context_tokens = self._load_context_tokens()
         # iLink accepts a credential only at its first poll, so a refused one is
         # polled again here: a reconnect would report it restored each time.
@@ -478,48 +491,34 @@ class WeixinAdapter:
         async with host_configured_client(self._egress, url) as client:
             yield client
 
-    def _resume_buf_path(self) -> Path | None:
-        """Durable location for the getupdates cursor, or None when not persistable.
+    def _state_path(self, name: str) -> Path | None:
+        """Where *name* is kept beside the QR login state, or None without a place.
 
-        Reuses the connection's auth_dir (already used for QR login state). Without
-        an auth_dir the cursor stays in-memory only — a restart then loses the
-        window (iLink has no server-side backfill; this is weixin's residual limit).
+        Without an auth_dir the cursor and the reply contexts live in memory
+        only, and a restart loses them: iLink has no server-side backfill.
         """
-        if not self._auth_dir:
-            return None
-        return Path(self._auth_dir).expanduser() / "getupdates_buf.txt"
+        return Path(self._auth_dir).expanduser() / name if self._auth_dir else None
 
-    def _load_sync_buf(self) -> str:
-        path = self._resume_buf_path()
-        if path is None or not path.is_file():
-            return ""
-        return path.read_text(encoding="utf-8").strip()
+    def _read_state(self, name: str) -> str:
+        path = self._state_path(name)
+        return "" if path is None or not path.is_file() else path.read_text("utf-8")
 
-    def _save_sync_buf(self, sync_buf: str) -> None:
-        path = self._resume_buf_path()
+    def _write_state(self, name: str, text: str) -> None:
+        path = self._state_path(name)
         if path is None:
             return
         ensure_directory(path.parent)
         permissions = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
         write_bytes(
             path,
-            sync_buf.encode("utf-8"),
+            text.encode("utf-8"),
             permissions=permissions,
             mode=PublicationMode.REPLACE,
         )
 
-    def _context_tokens_path(self) -> Path | None:
-        """Durable location of the per-chat reply context, beside the cursor."""
-        if not self._auth_dir:
-            return None
-        return Path(self._auth_dir).expanduser() / "context_tokens.json"
-
     def _load_context_tokens(self) -> dict[str, str]:
-        path = self._context_tokens_path()
-        if path is None or not path.is_file():
-            return {}
         try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(self._read_state(_CONTEXT_TOKENS_FILE))
         except (OSError, ValueError):
             return {}
         if not isinstance(loaded, dict):
@@ -527,29 +526,21 @@ class WeixinAdapter:
         return {
             key: value
             for key, value in loaded.items()
-            if isinstance(key, str) and isinstance(value, str) and value
+            if isinstance(value, str) and value
         }
 
     def _remember_context_token(self, chat_id: str, token: str) -> None:
         if self._context_tokens.get(chat_id) == token:
             return
         self._context_tokens[chat_id] = token
-        path = self._context_tokens_path()
-        if path is None:
-            return
-        ensure_directory(path.parent)
-        permissions = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-        write_bytes(
-            path,
-            json.dumps(self._context_tokens, sort_keys=True).encode("utf-8"),
-            permissions=permissions,
-            mode=PublicationMode.REPLACE,
+        self._write_state(
+            _CONTEXT_TOKENS_FILE, json.dumps(self._context_tokens, sort_keys=True)
         )
 
     async def _poll_batch(self) -> AsyncGenerator[IMEvent]:
         """Yield one poll's messages; keep its cursor once all were accepted."""
 
-        payload = await self._get_updates(self._sync_buf)
+        payload = await self._call(EP_GET_UPDATES, {"get_updates_buf": self._sync_buf})
         messages = payload.get("msgs")
         for message in messages if isinstance(messages, list) else ():
             if isinstance(message, dict):
@@ -560,25 +551,13 @@ class WeixinAdapter:
                     yield event
         next_sync_buf = str(payload.get("get_updates_buf") or "")
         if next_sync_buf and next_sync_buf != self._sync_buf:
-            self._save_sync_buf(next_sync_buf)
+            self._write_state(_CURSOR_FILE, next_sync_buf)
             self._sync_buf = next_sync_buf
 
-    async def _get_updates(self, sync_buf: str) -> dict[str, object]:
-        client = self._require_client()
-        response = await client.post(
-            f"{self._base_url}/{EP_GET_UPDATES}",
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "AuthorizationType": "ilink_bot_token",
-                "iLink-App-Id": ILINK_APP_ID,
-                "iLink-App-ClientVersion": str(ILINK_APP_CLIENT_VERSION),
-            },
-            json={
-                "base_info": {"channel_version": CHANNEL_VERSION},
-                "get_updates_buf": sync_buf,
-            },
+    async def _call(self, endpoint: str, body: dict[str, object]) -> dict[str, object]:
+        return await _call_ilink(
+            self._require_client(), self._base_url, self._token, endpoint, body
         )
-        return _decode_ilink_result(response)
 
     async def _event_from_message(self, payload: dict[str, object]) -> IMEvent | None:
         sender_id = str(payload.get("from_user_id") or "").strip()
@@ -603,7 +582,7 @@ class WeixinAdapter:
             text=text,
             attachments=attachments,
             refused_items=refused_items,
-            message_id=_weixin_source_message_id(payload),
+            message_id=_weixin_source_id(payload)[1],
             dedup_key=_weixin_dedup_key(payload),
             raw=json.loads(json.dumps(payload)),
         )
@@ -708,16 +687,14 @@ class WeixinAdapter:
         return await send_in_parts("weixin", request.chat_id, self._sent_parts(request))
 
     async def _sent_parts(self, request: IMSendRequest) -> AsyncGenerator[str]:
-        client = self._require_client()
         # Every attachment is on the CDN before any part is posted, so a
         # failed upload leaves nothing half-delivered.
         media_items = [
-            await self._upload_attachment(client, request.chat_id, attachment)
+            await self._upload_attachment(request.chat_id, attachment)
             for attachment in request.attachments
         ]
         for index, chunk in enumerate(self._split_text(request.text)):
             yield await self._post_message(
-                client,
                 request.chat_id,
                 [_text_item(chunk)],
                 idempotency_key=f"{request.idempotency_key}:text:{index}"
@@ -725,7 +702,7 @@ class WeixinAdapter:
                 else "",
             )
         for media_item in media_items:
-            yield await self._post_message(client, request.chat_id, [media_item])
+            yield await self._post_message(request.chat_id, [media_item])
 
     async def greet_setup_person(
         self, person: str, text: str, *, idempotency_key: str = ""
@@ -750,7 +727,6 @@ class WeixinAdapter:
 
     async def _post_message(
         self,
-        client: httpx.AsyncClient,
         chat_id: str,
         item_list: list[dict[str, object]],
         *,
@@ -774,17 +750,11 @@ class WeixinAdapter:
         context_token = self._context_tokens.get(chat_id)
         if context_token:
             msg["context_token"] = context_token
-        response = await client.post(
-            f"{self._base_url}/{EP_SEND_MESSAGE}",
-            headers=_weixin_headers(self._token),
-            json={"base_info": {"channel_version": CHANNEL_VERSION}, "msg": msg},
-        )
-        _decode_ilink_result(response)
+        await self._call(EP_SEND_MESSAGE, {"msg": msg})
         return client_id
 
     async def _upload_attachment(
         self,
-        client: httpx.AsyncClient,
         chat_id: str,
         attachment: ResolvedMessageAttachment,
     ) -> dict[str, object]:
@@ -801,15 +771,18 @@ class WeixinAdapter:
         )
         filekey = secrets.token_hex(16)
         aes_key = secrets.token_bytes(16)
-        upload_response = await self._get_upload_url(
-            client,
-            chat_id=chat_id,
-            media_type=media_type,
-            filekey=filekey,
-            rawsize=len(plaintext),
-            rawfilemd5=hashlib.md5(plaintext, usedforsecurity=False).hexdigest(),
-            filesize=_aes_padded_size(len(plaintext)),
-            aeskey_hex=aes_key.hex(),
+        upload_response = await self._call(
+            EP_GET_UPLOAD_URL,
+            {
+                "filekey": filekey,
+                "media_type": media_type,
+                "to_user_id": chat_id,
+                "rawsize": len(plaintext),
+                "rawfilemd5": hashlib.md5(plaintext, usedforsecurity=False).hexdigest(),
+                "filesize": _aes_padded_size(len(plaintext)),
+                "no_need_thumb": True,
+                "aeskey": aes_key.hex(),
+            },
         )
         ciphertext = _aes128_ecb_encrypt(plaintext, aes_key)
         upload_full_url = str(upload_response.get("upload_full_url") or "")
@@ -848,35 +821,6 @@ class WeixinAdapter:
                 "len": str(len(plaintext)),
             },
         }
-
-    async def _get_upload_url(
-        self,
-        client: httpx.AsyncClient,
-        *,
-        chat_id: str,
-        media_type: int,
-        filekey: str,
-        rawsize: int,
-        rawfilemd5: str,
-        filesize: int,
-        aeskey_hex: str,
-    ) -> dict[str, object]:
-        response = await client.post(
-            f"{self._base_url}/{EP_GET_UPLOAD_URL}",
-            headers=_weixin_headers(self._token),
-            json={
-                "base_info": {"channel_version": CHANNEL_VERSION},
-                "filekey": filekey,
-                "media_type": media_type,
-                "to_user_id": chat_id,
-                "rawsize": rawsize,
-                "rawfilemd5": rawfilemd5,
-                "filesize": filesize,
-                "no_need_thumb": True,
-                "aeskey": aeskey_hex,
-            },
-        )
-        return _decode_ilink_result(response)
 
     async def _upload_ciphertext(
         self,
@@ -922,11 +866,8 @@ class WeixinAdapter:
             return encrypted_param
         raise RuntimeError(stated)
 
-    def format_message(self, content: str) -> str:
-        return reflow_markdown(content, WEIXIN_COPY_LINE_WIDTH)
-
     def _split_text(self, content: str) -> list[str]:
-        formatted_content = self.format_message(content)
+        formatted_content = reflow_markdown(content, WEIXIN_COPY_LINE_WIDTH)
         if not formatted_content:
             return []
         if self._split_multiline_messages:
@@ -946,19 +887,17 @@ _WEIXIN_SOURCE_ID_FIELDS = (
 )
 
 
-def _weixin_source_message_id(payload: dict[str, object]) -> str:
-    """Provider source message id projected onto IMEvent.message_id.
+def _weixin_source_id(payload: dict[str, object]) -> tuple[str, str]:
+    """The first present id field and its value, or two empty strings.
 
-    Returns the raw id value from the first present field in the source-id family,
-    or "" when the payload carries none. This is the authority for
-    IMEvent.message_id; the dedup key (built from the same family) stays a dedup
-    token only and must not be mistaken for the source message id.
+    The value is the authority for IMEvent.message_id; the dedup key names the
+    field as well and is a dedup token only.
     """
     for key in _WEIXIN_SOURCE_ID_FIELDS:
         value = str(payload.get(key) or "").strip()
         if value:
-            return value
-    return ""
+            return key, value
+    return "", ""
 
 
 def _weixin_dedup_key(payload: dict[str, object]) -> str:
@@ -970,10 +909,9 @@ def _weixin_dedup_key(payload: dict[str, object]) -> str:
     sync_buf-resume case) hashes to the same key; two distinct messages differ in
     content/context_token — making delivery idempotent under Layer-0 dedup.
     """
-    for key in _WEIXIN_SOURCE_ID_FIELDS:
-        value = str(payload.get(key) or "").strip()
-        if value:
-            return f"weixin:{key}:{value}"
+    key, value = _weixin_source_id(payload)
+    if value:
+        return f"weixin:{key}:{value}"
     basis = json.dumps(
         {
             field: payload.get(field)
@@ -1033,16 +971,6 @@ def _extract_weixin_text(payload: dict[str, object]) -> str:
         if text:
             return text
     return ""
-
-
-def _weixin_headers(token: str) -> dict[str, str]:
-    return {
-        "Authorization": f"Bearer {token}",
-        "AuthorizationType": "ilink_bot_token",
-        "Content-Type": "application/json",
-        "iLink-App-Id": ILINK_APP_ID,
-        "iLink-App-ClientVersion": str(ILINK_APP_CLIENT_VERSION),
-    }
 
 
 def _text_item(text: str) -> dict[str, object]:
