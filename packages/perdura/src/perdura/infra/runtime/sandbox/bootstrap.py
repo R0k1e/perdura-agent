@@ -772,6 +772,14 @@ class TaskExecutionNamespace(dict):
         except KeyError:
             return default
 
+    def hidden_runtime_names(self) -> dict[str, object]:
+        """The Agent variables that hide a runtime name, by name."""
+        return {
+            name: dict.__getitem__(self, name)
+            for name in self._kernel_ns
+            if not name.startswith("_") and dict.__contains__(self, name)
+        }
+
     def update_kernel(self, key: str, value: object) -> None:
         """Update a mutable kernel-layer entry."""
         self._kernel_ns[key] = value
