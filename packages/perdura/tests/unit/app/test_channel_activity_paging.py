@@ -11,6 +11,7 @@ import pytest
 from helpers.channel_runtime import ChannelRuntime
 from helpers.context_store import CONTEXT
 from helpers.conversation_rows import AGENT, PERSON, channel_rows
+from helpers.inbox_entries import inbox_entry
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.long_context_reads import call_context
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -44,6 +45,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     CodeRunClaim,
     CodeRunId,
     CodeRunOrigin,
@@ -58,12 +60,13 @@ from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.context.rows import INFERENCE, OPERATION
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
     EndpointId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -599,6 +602,99 @@ async def test_activity_checks_operations_only_when_inference_or_subscription_di
         assert titles == ["Opening reply to channel A", "Work for channel A"]
         excluded_claims = {f"claim-{seq}" for seq in range(1, 7)}
         assert not (excluded_claims & set(operation_claim_reads))
+
+
+async def test_activity_reuses_cached_ancestor_channels_across_inference_chain(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, _channels):
+        rows: list[object] = [
+            _message(PERSON, "Start chain", at=1.0, message_id="m-0"),
+            _channel_inference("inf-0", channel_id=_CHANNEL, input_message_id="m-0"),
+            *_code_run_rows(
+                seq=0,
+                submitted_at=10.0,
+                inference_id="inf-0",
+                title="Chain step 0",
+            ),
+        ]
+        for k in range(1, 60):
+            prev_code_run_id = CodeRunId(f"r{k - 1:012d}")
+            prev_settled_id = MessageId(f"settled-{k - 1}")
+            settlement_body = CodeRunSettlement(
+                claim=CodeRunClaim(
+                    code_run_id=prev_code_run_id,
+                    context_id=CONTEXT,
+                    claim_id=MessageId(f"claim-{k - 1}"),
+                ),
+                outcome=CodeRunOutcome.SUCCEEDED,
+            ).model_dump(mode="json")
+            rows.append(
+                inbox_entry(
+                    prev_settled_id,
+                    source_context_id=CONTEXT,
+                    position=LogPosition(k),
+                    name=str(CODE_RUN_SETTLED),
+                    payload=settlement_body,
+                )
+            )
+            rows.append(
+                InferenceAdmission(
+                    context_id=CONTEXT,
+                    origin=ContextInferenceOrigin(
+                        operation_id=OperationId(f"inf-{k}"),
+                        input_message_id=prev_settled_id,
+                    ),
+                    admission_message_id=MessageId(f"adm-inf-{k}"),
+                    admitted_at=OccurredAt(10.0 + k - 0.1),
+                    request_message_id=prev_settled_id,
+                    communication_origin=None,
+                    configuration_ref=RunConfigurationRef(sha256="0" * 64, size=1),
+                    request_flags=RequestFlags(),
+                    permission_goal_epoch=0,
+                    goal_revision=0,
+                    responsible_endpoint_id=context_endpoint_id(CONTEXT),
+                    lifecycle=InferenceLifecycle(),
+                )
+            )
+            rows.extend(
+                _code_run_rows(
+                    seq=k,
+                    submitted_at=10.0 + k,
+                    inference_id=f"inf-{k}",
+                    title=f"Chain step {k}",
+                )
+            )
+        await context.store.step(lambda tx: tx.put(*rows))
+
+        inference_reads: list[str] = []
+
+        class CountingRows:
+            def __init__(self, inner: ContextRows) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def get(self, kind, *key):
+                if kind is INFERENCE:
+                    inference_reads.append(str(key))
+                return self._inner.get(kind, *key)
+
+        page = await context.read(
+            lambda r: channel_activity_page(
+                CountingRows(r),  # type: ignore[arg-type]
+                CONTEXT,
+                _CHANNEL,
+                limit=20,
+                cursor=None,
+            )
+        )
+        assert len(page.items) == 20
+        assert page.has_more is True
+        # Each of the 60 Inferences in the chain is read once during channel resolution
+        # plus at most once per projected page item (20); never O(limit * depth) (~1,000+).
+        assert len(inference_reads) <= 100
 
 
 async def test_activity_rejects_malformed_cursor(tmp_path: Path) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 
 from perdura.abi.plugin.events import MessageEventSource
@@ -20,21 +19,20 @@ from perdura.contracts.dashboard.code_runs import (
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
     CodeRunOrigin,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunStillRunning,
     InferenceAdmission,
+    InferenceContextFull,
 )
-from perdura.kernel.context.inference_commands import continued_inference
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    INFERENCE,
     INPUT,
     MESSAGE,
     OPERATION,
@@ -46,8 +44,6 @@ from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     InferenceAddress,
-    MessageId,
-    OperationId,
     SubscriptionId,
 )
 
@@ -108,19 +104,66 @@ def decode_activity_cursor(cursor: str | None) -> tuple[int | None, int | None]:
     return parsed[0], parsed[1]
 
 
-def _carried_on_inference(
-    rows: RowReader, input_name: str, input_body: object, message_id: MessageId
-) -> InferenceAdmission | None:
+def _carried_on_inference_id(
+    rows: RowReader, input_name: str, input_body: object
+) -> tuple[ChannelId | None, InferenceAddress | None]:
     if input_name == CODE_RUN_SETTLED:
         settled = CodeRunSettlement.model_validate(input_body)
-        return inference_of_code(rows, settled.claim.code_run_id)
+        reply_channel: ChannelId | None = None
+        if settled.conversation_reply_to is not None:
+            reply_msg = rows.get(MESSAGE, str(settled.conversation_reply_to))
+            if reply_msg is not None:
+                reply_channel = reply_msg.channel_id
+        record = rows.get(CODE_RUN_RECORD, str(settled.claim.code_run_id))
+        return reply_channel, None if record is None else record.inference_id
     if input_name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(input_body)
-        return inference_of_code(rows, reminder.code_run_id)
-    full = continued_inference(rows, message_id)
-    if full is None:
-        return None
-    return rows.get(INFERENCE, str(full.inference_origin.operation_id))
+        record = rows.get(CODE_RUN_RECORD, str(reminder.code_run_id))
+        return None, None if record is None else record.inference_id
+    if input_name == INFERENCE_CONTEXT_FULL:
+        full = InferenceContextFull.model_validate(input_body)
+        reply_channel = None
+        if full.conversation_reply_to is not None:
+            reply_msg = rows.get(MESSAGE, str(full.conversation_reply_to))
+            if reply_msg is not None:
+                reply_channel = reply_msg.channel_id
+        return reply_channel, full.inference_origin.operation_id
+    return None, None
+
+
+def _inference_direct_channels_and_parents(
+    rows: RowReader, admission: InferenceAdmission
+) -> tuple[set[ChannelId], list[InferenceAddress]]:
+    direct: set[ChannelId] = set()
+    parents: list[InferenceAddress] = []
+    if admission.communication_origin is not None:
+        direct.add(admission.communication_origin.channel_id)
+    if admission.continued_from is not None:
+        parents.append(admission.continued_from)
+    input_ids = (admission.origin.input_message_id, *admission.additional_input_ids)
+    for input_id in input_ids:
+        entry = rows.get(INPUT, str(input_id))
+        if entry is not None:
+            if entry.channel_id is not None:
+                direct.add(entry.channel_id)
+                continue
+            if entry.name in {
+                CODE_RUN_SETTLED,
+                CODE_RUN_STILL_RUNNING,
+                INFERENCE_CONTEXT_FULL,
+            }:
+                reply_channel, earlier = _carried_on_inference_id(
+                    rows, entry.name, entry.body
+                )
+                if reply_channel is not None:
+                    direct.add(reply_channel)
+                if earlier is not None:
+                    parents.append(earlier)
+                continue
+        message = rows.get(MESSAGE, str(input_id))
+        if message is not None:
+            direct.add(message.channel_id)
+    return direct, parents
 
 
 def _inference_channels(
@@ -128,41 +171,48 @@ def _inference_channels(
     inference_id: InferenceAddress,
     cache: dict[InferenceAddress, frozenset[ChannelId]],
 ) -> frozenset[ChannelId]:
+    """Channels an Inference belongs to, reusing and filling `cache` for its chain.
+
+    Nothing in the kernel bounds a productive carry-on chain (no_progress stops
+    only unproductive streaks). We store the channel set nowhere new and stop
+    at roots or cached ancestors, matching where v0.1.4 stopped in
+    `packages/perdura/src/perdura/app/context_activity_queries.py:1054-1063`
+    (`_original_invocation`).
+    """
+
     cached = cache.get(inference_id)
     if cached is not None:
         return cached
-    admission = addressed_inference(rows, inference_id)
-    if admission is None or admission.maintenance:
-        cache[inference_id] = frozenset()
-        return frozenset()
-    found: set[ChannelId] = set()
-    seen: set[OperationId] = set()
-    pending: deque[InferenceAdmission] = deque((admission,))
-    while pending:
-        current = pending.popleft()
-        if current.origin.operation_id in seen:
+    active: set[InferenceAddress] = set()
+    direct_by_id: dict[InferenceAddress, set[ChannelId]] = {}
+    parents_by_id: dict[InferenceAddress, list[InferenceAddress]] = {}
+    stack: list[tuple[InferenceAddress, bool]] = [(inference_id, False)]
+    while stack:
+        current_id, expanded = stack.pop()
+        if current_id in cache:
             continue
-        seen.add(current.origin.operation_id)
-        if current.communication_origin is not None:
-            found.add(current.communication_origin.channel_id)
-        input_ids = (current.origin.input_message_id, *current.additional_input_ids)
-        for input_id in input_ids:
-            message = rows.get(MESSAGE, str(input_id))
-            if message is not None:
-                found.add(message.channel_id)
-            entry = rows.get(INPUT, str(input_id))
-            if entry is None:
-                continue
-            if entry.channel_id is not None:
-                found.add(entry.channel_id)
-            earlier = _carried_on_inference(
-                rows, entry.name, entry.body, entry.message_id
-            )
-            if earlier is not None:
-                pending.append(earlier)
-    result = frozenset(found)
-    cache[inference_id] = result
-    return result
+        if expanded:
+            channels = set(direct_by_id.pop(current_id, ()))
+            for parent_id in parents_by_id.pop(current_id, ()):
+                channels.update(cache.get(parent_id, ()))
+            cache[current_id] = frozenset(channels)
+            active.discard(current_id)
+            continue
+        if current_id in active:
+            continue
+        admission = addressed_inference(rows, current_id)
+        if admission is None or admission.maintenance:
+            cache[current_id] = frozenset()
+            continue
+        active.add(current_id)
+        direct, parents = _inference_direct_channels_and_parents(rows, admission)
+        direct_by_id[current_id] = direct
+        parents_by_id[current_id] = parents
+        stack.append((current_id, True))
+        for parent_id in parents:
+            if parent_id not in cache and parent_id not in active:
+                stack.append((parent_id, False))
+    return cache.get(inference_id, frozenset())
 
 
 def _code_run_posted_to_channel(
