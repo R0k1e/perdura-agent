@@ -53,6 +53,7 @@ from perdura.kernel.context.rows import CODE_RUN_RECORD, TURN, ContextTransactio
 from perdura.kernel.context.work.records import WorkClock, WorkItemRecord, WorkPhase
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.inbox.claims import goal_revision
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -330,6 +331,9 @@ class DiagnosticReads(Instance):
     ) -> tuple[StoreBytesView, StoreBytesView, int]:
         measured = StoreBytesView(bytes=0, sampled_at="2026-10-23T00:00:00Z")
         return measured, measured, 1
+
+    async def model_prices(self) -> ModelPrices:
+        return ModelPrices()
 
     async def inference_diagnostics(
         self, **_asked: object

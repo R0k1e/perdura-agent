@@ -24,6 +24,7 @@ from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -81,6 +82,9 @@ class _Reads:
     ) -> tuple[StoreBytesView, StoreBytesView, int]:
         measured = StoreBytesView(bytes=0, sampled_at="2026-10-23T00:00:00Z")
         return measured, measured, 1
+
+    async def model_prices(self) -> ModelPrices:
+        return ModelPrices()
 
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None

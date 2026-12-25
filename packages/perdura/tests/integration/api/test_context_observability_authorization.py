@@ -27,6 +27,7 @@ from perdura.app.plugin_port_use_cases import PluginPortUseCases
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.persistence.fs.path_guard import resolve_confined_dashboard_asset
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.primitive.identities import (
     PrincipalId,
 )
@@ -55,6 +56,9 @@ class _Reads:
 
     async def system_stats(self):
         raise AssertionError("A Context grant does not expose system statistics")
+
+    async def model_prices(self):
+        return ModelPrices()
 
     async def attention(self, *, context_id, inference_id, limit):
         raise AssertionError("This query does not read attention")

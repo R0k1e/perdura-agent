@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from typing import NamedTuple, Protocol, runtime_checkable
+from typing import NamedTuple, Protocol
 
 from anyio import to_thread
 from perdura.abi.execution.syscall import OperationOutcome
@@ -109,6 +109,8 @@ class ObservabilityReadPort(Protocol):
         ...
 
     async def system_stats(self) -> RuntimeStatsView: ...
+
+    async def model_prices(self) -> ModelPrices: ...
 
     async def usage(
         self,
@@ -404,11 +406,6 @@ def _sum_totals(
     )
 
 
-@runtime_checkable
-class _ModelPricesPort(Protocol):
-    async def model_prices(self) -> ModelPrices: ...
-
-
 def _require_page_limit(limit: int) -> None:
     if not 1 <= limit <= 500:
         raise ValueError("A page limit must be between 1 and 500")
@@ -419,11 +416,6 @@ class ObservabilityQueryProvider:
 
     def __init__(self, reads: ObservabilityReadPort) -> None:
         self._reads = reads
-
-    async def _prices(self) -> ModelPrices:
-        if isinstance(self._reads, _ModelPricesPort):
-            return await self._reads.model_prices()
-        return ModelPrices()
 
     async def system_stats(self) -> RuntimeStatsView:
         return await self._reads.system_stats()
@@ -473,7 +465,7 @@ class ObservabilityQueryProvider:
                 _inference_work, inference_id=inference_id, after=after, limit=limit
             ),
         )
-        prices = await self._prices()
+        prices = await self._reads.model_prices()
         shown = work.inference_id
         diagnostics = (
             await self._reads.inference_diagnostics(
@@ -514,7 +506,7 @@ class ObservabilityQueryProvider:
         if limit is not None:
             _require_page_limit(limit)
         works, others = await self._reads.read(context_id, _context_work)
-        prices = await self._prices()
+        prices = await self._reads.model_prices()
         storage = await self._reads.context_storage(context_id)
         diagnostics = (
             await self._reads.inference_diagnostics(

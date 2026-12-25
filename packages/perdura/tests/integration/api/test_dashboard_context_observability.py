@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId, InferenceAddress
 
@@ -77,6 +78,9 @@ class _Reads:
         del context_id
         empty = StoreBytesView(bytes=0, sampled_at="2026-01-01T00:00:00Z")
         return empty, empty, 1
+
+    async def model_prices(self) -> ModelPrices:
+        return ModelPrices()
 
     async def inference_diagnostics(
         self,
