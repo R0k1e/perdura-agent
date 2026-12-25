@@ -69,7 +69,6 @@ from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.im_presence import IMBotIdentity, IMInboundActivityRecorder
 from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
-    ApprovalKind,
     FormInteraction,
     Interaction,
 )
@@ -88,6 +87,8 @@ from perdura.plugins.gateway.common.attachments import (
 )
 from perdura.plugins.gateway.common.ingress_acceptance import IngressAcceptance
 from perdura.plugins.gateway.common.outbound import (
+    APPROVAL_ANSWERS,
+    approval_choices,
     require_button_interaction,
     send_in_parts,
     sent,
@@ -366,17 +367,23 @@ _GROUP_SCOPE_NOTE = (
 )
 
 
-def _verify_feishu_blocking(
-    app_id: str,
-    app_secret: str,
-) -> Result[IMConnectivityProof, str]:
-    client = (
+def _lark_client(
+    app_id: str, app_secret: str, *, timeout: float | None = None
+) -> _LarkClient:
+    builder = (
         lark.Client.builder()
         .app_id(app_id)
         .app_secret(app_secret)
         .log_level(lark.LogLevel.WARNING)
-        .build()
     )
+    return (builder if timeout is None else builder.timeout(timeout)).build()
+
+
+def _verify_feishu_blocking(
+    app_id: str,
+    app_secret: str,
+) -> Result[IMConnectivityProof, str]:
+    client = _lark_client(app_id, app_secret)
     token_request = (
         InternalTenantAccessTokenRequest.builder()
         .request_body(
@@ -550,20 +557,11 @@ class FeiShuAdapter:
         connection.startup_task = asyncio.current_task()
         self._connection = connection
 
-        self._client = (
-            lark.Client.builder()
-            .app_id(self._app_id)
-            .app_secret(self._app_secret)
-            .log_level(lark.LogLevel.WARNING)
-            .build()
-        )
-        self._ingress_client = (
-            lark.Client.builder()
-            .app_id(self._app_id)
-            .app_secret(self._app_secret)
-            .timeout(_CONVERSATION_IDENTITY_LOOKUP_TIMEOUT_SECONDS)
-            .log_level(lark.LogLevel.WARNING)
-            .build()
+        self._client = _lark_client(self._app_id, self._app_secret)
+        self._ingress_client = _lark_client(
+            self._app_id,
+            self._app_secret,
+            timeout=_CONVERSATION_IDENTITY_LOOKUP_TIMEOUT_SECONDS,
         )
         self._media_client = host_configured_client(
             self._egress, self._client.config.domain
@@ -763,22 +761,17 @@ class FeiShuAdapter:
         ``on_card_action`` can route the postback correctly.
         """
         self.require_interaction_supported(interaction)
-        if isinstance(interaction, FormInteraction):
-            card = build_choice_card(
-                interaction,
-                request_message_id=request_message_id,
-                chat_id=chat_id,
-                platform=self._platform,
-                connection_name=self._connection_name,
-            )
-        else:
-            card = build_approval_card(
-                interaction,
-                request_message_id=request_message_id,
-                chat_id=chat_id,
-                platform=self._platform,
-                connection_name=self._connection_name,
-            )
+        routing = {
+            "request_message_id": request_message_id,
+            "chat_id": chat_id,
+            "platform": self._platform,
+            "connection_name": self._connection_name,
+        }
+        card = (
+            build_choice_card(interaction, **routing)
+            if isinstance(interaction, FormInteraction)
+            else build_approval_card(interaction, **routing)
+        )
         response = await self._create_message(
             self._require_connected_client(), chat_id, "interactive", card
         )
@@ -790,64 +783,45 @@ class FeiShuAdapter:
         attachment: ResolvedMessageAttachment,
     ) -> tuple[str, dict[str, object]]:
         """Upload one attachment and return its (msg_type, content) for a message."""
-        media_kind = classify_media_kind(str(attachment.content_type))
-        payload = attachment.content
-        if media_kind is IMMediaKind.IMAGE:
-            image_key = await anyio.to_thread.run_sync(
-                self._upload_image_sync, client, payload
-            )
-            return "image", {"image_key": image_key}
-        file_name = attachment.name
-        file_key = await anyio.to_thread.run_sync(
-            self._upload_file_sync, client, payload, file_name
-        )
-        return "file", {"file_key": file_key}
-
-    @staticmethod
-    def _upload_image_sync(client: _LarkClient, payload: bytes) -> str:
-        request = (
-            CreateImageRequest.builder()
-            .request_body(
-                CreateImageRequestBody.builder()
-                .image_type("message")
-                .image(io.BytesIO(payload))
+        payload = io.BytesIO(attachment.content)
+        payload.name = attachment.name  # lark reads the multipart filename here
+        response: Any  # Type-boundary rationale: lark SDK; category 3
+        if classify_media_kind(str(attachment.content_type)) is IMMediaKind.IMAGE:
+            msg_type = "image"
+            request = (
+                CreateImageRequest.builder()
+                .request_body(
+                    CreateImageRequestBody.builder()
+                    .image_type("message")
+                    .image(payload)
+                    .build()
+                )
                 .build()
             )
-            .build()
-        )
-        response: Any = client.im.v1.image.create(
-            request
-        )  # Type-boundary rationale: lark SDK sync; category 3
-        if not response.success():
-            raise RuntimeError(
-                f"[feishu] image upload failed code={response.code} msg={response.msg}"
+            response = await anyio.to_thread.run_sync(
+                client.im.v1.image.create, request
             )
-        return str(getattr(getattr(response, "data", None), "image_key", "") or "")
-
-    @staticmethod
-    def _upload_file_sync(client: _LarkClient, payload: bytes, file_name: str) -> str:
-        file_buffer = io.BytesIO(payload)
-        file_buffer.name = file_name  # lark infers the multipart filename from .name
-        request = (
-            CreateFileRequest.builder()
-            .request_body(
-                CreateFileRequestBody.builder()
-                .file_type("stream")
-                .file_name(file_name)
-                .file(file_buffer)
+        else:
+            msg_type = "file"
+            request = (
+                CreateFileRequest.builder()
+                .request_body(
+                    CreateFileRequestBody.builder()
+                    .file_type("stream")
+                    .file_name(attachment.name)
+                    .file(payload)
+                    .build()
+                )
                 .build()
             )
-            .build()
-        )
-        response: Any = client.im.v1.file.create(
-            request
-        )  # Type-boundary rationale: lark SDK sync; category 3
+            response = await anyio.to_thread.run_sync(client.im.v1.file.create, request)
         if not response.success():
             raise RuntimeError(
-                f"[feishu] file upload failed file_name={file_name!r} "
+                f"[feishu] {msg_type} upload failed file_name={attachment.name!r} "
                 f"code={response.code} msg={response.msg}"
             )
-        return str(getattr(getattr(response, "data", None), "file_key", "") or "")
+        key = f"{msg_type}_key"
+        return msg_type, {key: str(getattr(response.data, key, "") or "")}
 
     async def _create_message(
         self,
@@ -924,9 +898,6 @@ class FeiShuAdapter:
                 offered.cancel()
                 stop_wait.cancel()
             yield event
-
-    async def _enqueue_event(self, event: IMEvent) -> None:
-        await self._acceptance.submit(event, self._queue.put)
 
     async def acknowledge(self, event: IMEvent) -> None:
         await self._acceptance.acknowledge(event)
@@ -1127,16 +1098,11 @@ class FeiShuAdapter:
         """Keep the SDK callback pending until canonical ingress settles."""
         if self._loop is None or self._stopped:
             raise RuntimeError("[feishu] ingress connection is unavailable")
-        message_type = _feishu_message_type(data)
-        if message_type == "text":
-            self._run_ingress(
-                lambda: self._enqueue_text_event(data), connection=connection
-            )
+        message = getattr(getattr(data, "event", None), "message", None)
+        if getattr(message, "message_type", None) not in {"text", "image", "file"}:
+            self._discard(FeishuDiscard.UNSUPPORTED_MESSAGE_TYPE)
             return
-        if message_type in {"image", "file"}:
-            self._run_ingress(lambda: self._enrich_media(data), connection=connection)
-            return
-        self._discard(FeishuDiscard.UNSUPPORTED_MESSAGE_TYPE)
+        self._run_ingress(lambda: self._receive_message(data), connection=connection)
 
     def _run_ingress(
         self,
@@ -1194,215 +1160,84 @@ class FeiShuAdapter:
             await worker
             raise
 
-    async def _enqueue_text_event(self, data: P2ImMessageReceiveV1) -> None:
-        event = _parse_im_message_receive(data, agent_identity=self._agent_identity)
-        if isinstance(event, FeishuDiscard):
-            self._discard(event)
-            return
-        event = await self._enrich_conversation_identity(event)
-        parent_text = await self._fetch_parent_message_text(data)
-        if parent_text != "":
-            event = event.model_copy(
-                update={
-                    "raw": {
-                        **(event.raw if isinstance(event.raw, dict) else {}),
-                        "quoted_text": parent_text,
-                    }
-                }
-            )
-        await self._enqueue_event(event)
+    async def _receive_message(self, data: P2ImMessageReceiveV1) -> None:
+        """Hand over one text, image or file message.
 
-    async def _enrich_conversation_identity(self, event: IMEvent) -> IMEvent:
-        """Resolve the provider identity Feishu's event payload never carries.
-
-        Feishu's `im.message.receive_v1` payload (`EventSender`/`EventMessage`)
-        exposes only opaque ids — chat_id, sender open_id/user_id — never a
-        human-readable chat title or sender name, so both require a follow-up
-        read call. Group messages resolve the chat title (`chat.get`) for the
-        channel name *and* the sender's own name (`contact.user.get`) so
-        per-message attribution is never a raw id. Direct messages resolve
-        only the sender's name, which doubles as the channel's display_name
-        since a 1:1 chat has no separate provider-side title.
+        A resource refused alone still enqueues the event, carrying the refusal.
         """
+        message = _read_feishu_message(data)
+        if isinstance(message, FeishuDiscard):
+            self._discard(message)
+            return
         client = self._ingress_client
         if client is None:
-            return event
-        try:
-            sender_name = await self._lookup_sender_name(client, event)
-            if event.chat_type is IMChatType.GROUP:
-                title = await self._lookup_chat_title(client, event.chat_id)
-                updates: dict[str, str] = {}
-                if title:
-                    updates["title"] = title
-                if sender_name:
-                    updates["sender_name"] = sender_name
-                if not updates:
-                    return event
-                return event.model_copy(update=updates)
-            if not sender_name:
-                return event
-            return event.model_copy(
-                update={
-                    "display_name": sender_name,
-                    "sender_name": sender_name,
-                }
+            raise RuntimeError("[feishu] message ingress requires a connected client")
+        event = message.event(self._agent_identity)
+        if message.file_key:
+            attachments, refused_items = await receive_items(
+                [(message.file_name, partial(self._download_resource, client, message))]
             )
+            event = event.model_copy(
+                update={"attachments": attachments, "refused_items": refused_items}
+            )
+        event = await self._enrich_conversation_identity(client, message, event)
+        await self._acceptance.submit(event, self._queue.put)
+
+    async def _enrich_conversation_identity(
+        self, client: _LarkClient, message: "_FeishuMessage", event: IMEvent
+    ) -> IMEvent:
+        """Resolve the provider identity Feishu's event payload never carries.
+
+        The payload exposes only opaque ids, so the chat's title and the
+        sender's name each need a read call. A direct chat has no title of its
+        own: the sender's name is also the channel's display name.
+        """
+        updates: dict[str, str] = {}
+        try:
+            sender_id = message.sender_user_id or message.sender_open_id
+            if sender_id:
+                data = await self._read(
+                    client.contact.v3.user.get,
+                    GetUserRequest.builder()
+                    .user_id_type("user_id" if message.sender_user_id else "open_id")
+                    .user_id(sender_id)
+                    .build(),
+                )
+                name = str(getattr(getattr(data, "user", None), "name", "") or "")
+                updates["sender_name"] = name.strip()
+            if event.chat_type is IMChatType.GROUP:
+                data = await self._read(
+                    client.im.v1.chat.get,
+                    GetChatRequest.builder().chat_id(message.chat_id).build(),
+                )
+                updates["title"] = str(getattr(data, "name", "") or "").strip()
+            else:
+                updates["display_name"] = updates.get("sender_name", "")
         except Exception as error:
             logger.warning(
                 "[feishu] conversation identity lookup failed; "
                 f"chat_id={event.chat_id!r} chat_type={event.chat_type.value!r} "
                 f"error_type={type(error).__name__!r} error={error!r}"
             )
-            return event
-
-    async def _lookup_chat_title(self, client: _LarkClient, chat_id: str) -> str:
-        return await self._bounded_identity_lookup(
-            self._lookup_chat_title_sync,
-            client,
-            chat_id,
+        return event.model_copy(
+            update={name: value for name, value in updates.items() if value}
         )
 
-    async def _lookup_sender_name(self, client: _LarkClient, event: IMEvent) -> str:
-        raw = event.raw if isinstance(event.raw, dict) else {}
-        user_id = str(raw.get("sender_user_id") or "").strip()
-        user_id_type = "user_id"
-        if not user_id:
-            user_id = str(raw.get("sender_open_id") or "").strip()
-            user_id_type = "open_id"
-        if not user_id:
-            return ""
-        return await self._bounded_identity_lookup(
-            self._lookup_sender_name_sync,
-            client,
-            user_id,
-            user_id_type,
+    async def _read(
+        self, call: Callable[[Any], Any], request: object
+    ) -> object:  # Type-boundary rationale: lark SDK sync; category 3
+        """What one SDK read returned, or None when Feishu refused it."""
+        response = await self._run_ingress_sdk_call(call, request)
+        if response.success():
+            return response.data
+        logger.debug(
+            f"[feishu] {type(request).__name__} refused "
+            f"code={getattr(response, 'code', None)} msg={getattr(response, 'msg', None)}"
         )
-
-    async def _bounded_identity_lookup(
-        self,
-        lookup: Callable[..., str],
-        *arguments: object,
-    ) -> str:
-        return await self._run_ingress_sdk_call(lookup, *arguments)
-
-    @staticmethod
-    def _lookup_chat_title_sync(client: _LarkClient, chat_id: object) -> str:
-        request = GetChatRequest.builder().chat_id(str(chat_id)).build()
-        response: object = client.im.v1.chat.get(request)
-        success = getattr(response, "success", None)
-        if not callable(success) or not bool(success()):
-            return ""
-        data = getattr(response, "data", None)
-        return str(getattr(data, "name", "") or "").strip()
-
-    @staticmethod
-    def _lookup_sender_name_sync(
-        client: _LarkClient,
-        user_id: object,
-        user_id_type: object,
-    ) -> str:
-        request = (
-            GetUserRequest.builder()
-            .user_id_type(str(user_id_type))
-            .user_id(str(user_id))
-            .build()
-        )
-        response: object = client.contact.v3.user.get(request)
-        success = getattr(response, "success", None)
-        if not callable(success) or not bool(success()):
-            return ""
-        data = getattr(response, "data", None)
-        user = getattr(data, "user", None)
-        return str(getattr(user, "name", "") or "").strip()
-
-    async def _fetch_parent_message_text(self, data: P2ImMessageReceiveV1) -> str:
-        event_data = getattr(data, "event", None)
-        message = getattr(event_data, "message", None)
-        parent_id = str(getattr(message, "parent_id", "") or "")
-        if parent_id == "":
-            return ""
-        client = self._ingress_client
-        if client is None:
-            logger.warning("[feishu] parent message lookup called before connect()")
-            return ""
-        try:
-            return await self._run_ingress_sdk_call(
-                self._fetch_message_text_sync,
-                client,
-                parent_id,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"[feishu] parent message lookup failed parent_id={parent_id!r}: "
-                f"{type(exc).__name__}: {exc}"
-            )
-            return ""
-
-    @staticmethod
-    def _fetch_message_text_sync(client: _LarkClient, message_id: str) -> str:
-        request = GetMessageRequest.builder().message_id(message_id).build()
-        response: Any = client.im.v1.message.get(
-            request
-        )  # Type-boundary rationale: lark SDK sync; category 3
-        if not response.success():
-            raise RuntimeError(
-                f"[feishu] message.get failed message_id={message_id!r} "
-                f"code={response.code} msg={response.msg}"
-            )
-        items = getattr(getattr(response, "data", None), "items", None) or []
-        if not items:
-            return ""
-        body = getattr(items[0], "body", None)
-        raw_content = str(getattr(body, "content", "") or "").strip()
-        if raw_content == "":
-            return ""
-        try:
-            parsed = json.loads(raw_content)
-        except json.JSONDecodeError:
-            return raw_content
-        text = parsed.get("text")
-        if isinstance(text, str):
-            return text.strip()
-        return raw_content
-
-    async def _enrich_media(self, data: P2ImMessageReceiveV1) -> None:
-        """Download an inbound image/file resource and enqueue a media IMEvent.
-
-        A resource refused alone still enqueues the event, carrying the refusal.
-        """
-        spec = _parse_feishu_media(data)
-        if isinstance(spec, FeishuDiscard):
-            self._discard(spec)
-            return
-        client = self._ingress_client
-        if client is None:
-            raise RuntimeError("[feishu] media ingress requires a connected client")
-        attachments, refused_items = await receive_items(
-            [(spec.name, partial(self._download_resource, client, spec))]
-        )
-        event = IMEvent(
-            chat_id=spec.chat_id,
-            sender_id=spec.sender_id,
-            sender_name=spec.sender_id,
-            text="",
-            attachments=attachments,
-            refused_items=refused_items,
-            role=IMRole.USER,
-            message_id=spec.message_id,
-            chat_type=_FEISHU_CHAT_TYPES.get(spec.chat_type, IMChatType.UNKNOWN),
-            raw={  # Type-boundary rationale: cross-network boundary; preserves raw Feishu envelope for callers that need message_id, chat_type, etc.
-                "message_id": spec.message_id,
-                "message_type": spec.resource_type,
-                "chat_id": spec.chat_id,
-                "sender_open_id": spec.sender_open_id,
-                "sender_user_id": spec.sender_user_id,
-            },
-        )
-        event = await self._enrich_conversation_identity(event)
-        await self._enqueue_event(event)
+        return None
 
     async def _download_resource(
-        self, client: _LarkClient, spec: "_FeishuMediaSpec"
+        self, client: _LarkClient, spec: "_FeishuMessage"
     ) -> InboundMessageAttachment:
         media_client = self._media_client
         if media_client is None:
@@ -1410,7 +1245,7 @@ class FeiShuAdapter:
         token = await self._run_ingress_sdk_call(self._resource_token, client, spec)
         path = (
             f"/open-apis/im/v1/messages/{quote(spec.message_id, safe='')}/resources/"
-            f"{quote(spec.file_key, safe='')}?type={quote(spec.resource_type, safe='')}"
+            f"{quote(spec.file_key, safe='')}?type={quote(spec.message_type, safe='')}"
         )
         url = client.config.domain.rstrip("/") + path
         async with media_client.stream(
@@ -1421,11 +1256,11 @@ class FeiShuAdapter:
                 response.headers.get("content-type", "").split(";", 1)[0].strip()
             )
         return frame_inbound_attachment(
-            payload, name=spec.name, content_type=content_type
+            payload, name=spec.file_name, content_type=content_type
         )
 
     @staticmethod
-    def _resource_token(client: _LarkClient, spec: "_FeishuMediaSpec") -> str:
+    def _resource_token(client: _LarkClient, spec: "_FeishuMessage") -> str:
         config = client.config
         if config is None:
             raise RuntimeError(
@@ -1435,7 +1270,7 @@ class FeiShuAdapter:
             GetMessageResourceRequest.builder()
             .message_id(spec.message_id)
             .file_key(spec.file_key)
-            .type(spec.resource_type)
+            .type(spec.message_type)
             .build()
         )
         option = RequestOption()
@@ -1494,37 +1329,25 @@ class FeiShuAdapter:
                 elif not response.get("selected_value"):
                     self._discard(FeishuDiscard.CARD_FORM_EMPTY)
                     return P2CardActionTriggerResponse()
-            self._run_ingress(
-                lambda: self._emit_interaction_postback(
-                    chat_id,
-                    {
-                        "interaction_kind": "interaction_response",
-                        "request_message_id": str(value.get("request_message_id", "")),
-                        "response": response,
-                    },
-                    event_id=event_id,
-                ),
-                connection=connection,
-            )
         elif action_type == "approval_response":
-            approval_postback: dict[str, object] = {
-                "interaction_kind": "interaction_response",
-                "request_message_id": str(value.get("request_message_id", "")),
-                "response": value.get("response"),
-                **(
-                    {"review_shown_rules": True}
-                    if value.get("review_shown_rules") is True
-                    else {}
-                ),
-            }
-            self._run_ingress(
-                lambda: self._emit_interaction_postback(
-                    chat_id, approval_postback, event_id=event_id
-                ),
-                connection=connection,
-            )
+            response = value.get("response")
         else:
             self._discard(FeishuDiscard.CARD_ACTION_UNKNOWN)
+            return P2CardActionTriggerResponse()
+        raw: dict[str, object] = {
+            "interaction_kind": "interaction_response",
+            "request_message_id": str(value.get("request_message_id", "")),
+            "response": response,
+            **(
+                {"review_shown_rules": True}
+                if value.get("review_shown_rules") is True
+                else {}
+            ),
+        }
+        self._run_ingress(
+            lambda: self._emit_interaction_postback(chat_id, raw, event_id=event_id),
+            connection=connection,
+        )
         return P2CardActionTriggerResponse()
 
     async def _emit_interaction_postback(
@@ -1545,7 +1368,7 @@ class FeiShuAdapter:
             raw=raw,
             event_id=event_id,
         )
-        await self._enqueue_event(event)
+        await self._acceptance.submit(event, self._queue.put)
 
 
 # ── Feishu card builders (send_interaction) ───────────────────────────────────
@@ -1593,23 +1416,6 @@ def _fs_card(*, title: str, elements: list[dict[str, object]]) -> dict[str, obje
     }
 
 
-def _fs_routing_value(
-    *,
-    action: str,
-    chat_id: str,
-    platform: str,
-    connection_name: str,
-    extra: dict[str, object],
-) -> dict[str, object]:
-    return {
-        "action": action,
-        "chat_id": chat_id,
-        "platform": platform,
-        "connection_name": connection_name,
-        **extra,
-    }
-
-
 def _message_id(response: CreateMessageResponse) -> str:
     return str(getattr(getattr(response, "data", None), "message_id", "") or "")
 
@@ -1626,41 +1432,34 @@ def build_choice_card(
     connection_name: str,
 ) -> dict[str, object]:
     """Render a choice interaction with its canonical postback routing values."""
+    route = {
+        "action": "form_response",
+        "chat_id": chat_id,
+        "platform": platform,
+        "connection_name": connection_name,
+        "request_message_id": request_message_id,
+    }
     first_field = interaction.fields[0] if interaction.fields else None
-    buttons: list[dict[str, object]] = [
+    if first_field is None:
+        return _fs_card(title="Form", elements=[_fs_text_element("(no question)")])
+    label = {"tag": "plain_text", "content": _CHOICE_FREE_TEXT_LABEL}
+    buttons = [
         _fs_button(
             label=option.label or option.value,
             button_type="primary",
-            value=_fs_routing_value(
-                action="form_response",
-                chat_id=chat_id,
-                platform=platform,
-                connection_name=connection_name,
-                extra={
-                    "request_message_id": request_message_id,
-                    "response": {
-                        "intent": "choose_one",
-                        "selected_value": option.value,
-                    },
-                },
-            ),
+            value={
+                **route,
+                "response": {"intent": "choose_one", "selected_value": option.value},
+            },
         )
-        for option in (first_field.options if first_field is not None else ())
+        for option in first_field.options
         if option.value
     ]
-    elements: list[dict[str, object]] = [
-        _fs_text_element(
-            first_field.description
-            if first_field is not None and first_field.description
-            else first_field.label
-            if first_field is not None
-            else "(no question)"
-        )
-    ]
-    if buttons:
-        elements.append(_fs_action_block(buttons))
-    if first_field is not None:
-        elements.append(
+    return _fs_card(
+        title="Form",
+        elements=[
+            _fs_text_element(first_field.description or first_field.label),
+            *([_fs_action_block(buttons)] if buttons else []),
             {
                 "tag": "form",
                 "name": "custom_choice",
@@ -1668,32 +1467,17 @@ def build_choice_card(
                     {
                         "tag": "input",
                         "name": "custom_text",
-                        "label": {
-                            "tag": "plain_text",
-                            "content": _CHOICE_FREE_TEXT_LABEL,
-                        },
-                        "placeholder": {
-                            "tag": "plain_text",
-                            "content": _CHOICE_FREE_TEXT_LABEL,
-                        },
+                        "label": label,
+                        "placeholder": label,
                     },
                     _fs_form_submit_button(
                         label=_CHOICE_FREE_TEXT_LABEL,
-                        value=_fs_routing_value(
-                            action="form_response",
-                            chat_id=chat_id,
-                            platform=platform,
-                            connection_name=connection_name,
-                            extra={
-                                "request_message_id": request_message_id,
-                                "response": {"intent": "choose_one"},
-                            },
-                        ),
+                        value={**route, "response": {"intent": "choose_one"}},
                     ),
                 ],
-            }
-        )
-    return _fs_card(title="Form", elements=elements)
+            },
+        ],
+    )
 
 
 def build_approval_card(
@@ -1705,100 +1489,38 @@ def build_approval_card(
     connection_name: str,
 ) -> dict[str, object]:
     """Render approval choices carrying the original request and response intent."""
-    request_kind = interaction.permission_kind_label
-    # One card renders both kinds; each button answers in the intent of the
-    # request it was rendered from, which is the intent the response is
-    # validated against.
-    approval_response: dict[str, object]
-    denial_response: dict[str, object]
-    if interaction.approval_kind is ApprovalKind.CONFIRMATION:
-        approval_response = {"intent": "confirmation", "confirmed": True}
-        denial_response = {"intent": "confirmation", "confirmed": False}
-    else:
-        approval_response = {
-            "intent": "approval",
-            "decision": "always" if interaction.blocks else "approve",
-        }
-        always_response = {"intent": "approval", "decision": "always"}
-        denial_response = {
-            "intent": "approval",
-            "decision": "deny",
-            **({"termination": "keep_blocked"} if interaction.blocks else {}),
-        }
-    elements: list[dict[str, object]] = [
-        _fs_text_element(f"**Permission request**\n{request_kind}\n{interaction.body}")
-    ]
-    if interaction.waits_for_decision:
-        elements.append(
-            _fs_action_block(
-                [
-                    _fs_button(
-                        label=(
-                            "Change shown rules and their wider scope"
-                            if any(block.broader for block in interaction.blocks)
-                            else "Change shown rules"
-                        )
-                        if interaction.blocks
-                        else interaction.approve_label,
-                        button_type="primary",
-                        value=_fs_routing_value(
-                            action="approval_response",
-                            chat_id=chat_id,
-                            platform=platform,
-                            connection_name=connection_name,
-                            extra={
-                                "request_message_id": request_message_id,
-                                "response": approval_response,
-                                **(
-                                    {"review_shown_rules": True}
-                                    if interaction.blocks
-                                    else {}
-                                ),
-                            },
-                        ),
-                    ),
-                    *(
-                        ()
-                        if interaction.approval_kind is ApprovalKind.CONFIRMATION
-                        or interaction.blocks
-                        or not interaction.allow_always
-                        else (
-                            _fs_button(
-                                label=interaction.always_label,
-                                button_type="default",
-                                value=_fs_routing_value(
-                                    action="approval_response",
-                                    chat_id=chat_id,
-                                    platform=platform,
-                                    connection_name=connection_name,
-                                    extra={
-                                        "request_message_id": request_message_id,
-                                        "response": always_response,
-                                    },
-                                ),
-                            ),
-                        )
-                    ),
-                    _fs_button(
-                        label="Keep blocked"
-                        if interaction.blocks
-                        else interaction.deny_label,
-                        button_type="danger",
-                        value=_fs_routing_value(
-                            action="approval_response",
-                            chat_id=chat_id,
-                            platform=platform,
-                            connection_name=connection_name,
-                            extra={
-                                "request_message_id": request_message_id,
-                                "response": denial_response,
-                            },
-                        ),
-                    ),
-                ]
-            )
+    kind, choices = approval_choices(interaction)
+    buttons = [
+        _fs_button(
+            label=label,
+            button_type="primary"
+            if index == 0
+            else "danger"
+            if index == len(choices) - 1
+            else "default",
+            value={
+                "action": "approval_response",
+                "chat_id": chat_id,
+                "platform": platform,
+                "connection_name": connection_name,
+                "request_message_id": request_message_id,
+                "response": APPROVAL_ANSWERS[kind][key],
+                **({"review_shown_rules": True} if key == "change" else {}),
+            },
         )
-    return _fs_card(title="Permission request", elements=elements)
+        for index, (key, label) in enumerate(choices)
+    ]
+    text = (
+        f"**Permission request**\n{interaction.permission_kind_label}\n"
+        f"{interaction.body}"
+    )
+    return _fs_card(
+        title="Permission request",
+        elements=[
+            _fs_text_element(text),
+            *([_fs_action_block(buttons)] if buttons else []),
+        ],
+    )
 
 
 # ── Parsing helpers ────────────────────────────────────────────────────────────
@@ -1866,164 +1588,85 @@ def _feishu_readable_text(
     return readable
 
 
-def _parse_im_message_receive(
-    data: P2ImMessageReceiveV1,
-    *,
-    agent_identity: str = "",
-) -> IMEvent | FeishuDiscard:
-    """Convert a P2ImMessageReceiveV1 payload to an IMEvent, or why it is discarded.
+class _FeishuMessage(BaseModel):
+    """One inbound text, image or file message, as far as Perdura reads it."""
 
-    ``agent_identity`` is this connection's own bot open_id, supplied by the
-    caller so that deciding "this mention names me" performs no lookup.
-
-    Non-text message types are discarded here: image and file are read by
-    _parse_feishu_media, and other types (sticker, post, etc.) are not surfaced.
-    """
-    try:
-        event_data = data.event
-        if event_data is None:
-            return FeishuDiscard.MISSING_EVENT
-        msg = event_data.message
-        sender = event_data.sender
-    except AttributeError:
-        return FeishuDiscard.MISSING_EVENT
-
-    message_id: str = getattr(msg, "message_id", "") or ""
-    if not message_id:
-        return FeishuDiscard.MISSING_MESSAGE_ID
-
-    message_type: str = getattr(msg, "message_type", "") or ""
-    if message_type != "text":
-        return FeishuDiscard.UNSUPPORTED_MESSAGE_TYPE
-
-    raw_content: str = getattr(msg, "content", "") or ""
-    try:
-        text = json.loads(raw_content).get("text", "").strip()
-    except (json.JSONDecodeError, AttributeError):
-        return FeishuDiscard.UNREADABLE_CONTENT
-    if not text:
-        return FeishuDiscard.EMPTY_CONTENT
-
-    mentions = _feishu_mentions(msg)
-    text = _feishu_readable_text(text, mentions)
-
-    chat_id: str = getattr(msg, "chat_id", "") or ""
-    sender_id_obj = getattr(getattr(sender, "sender_id", None), "__dict__", {})
-    sender_open_id, sender_user_id = _feishu_sender_open_and_user_id(sender)
-    sender_id = sender_user_id or sender_open_id or ""
-    create_time_ms = _feishu_create_time_ms(msg)
-    parent_id = str(getattr(msg, "parent_id", "") or "")
-
-    return IMEvent(
-        chat_id=chat_id,
-        sender_id=sender_id,
-        sender_name=sender_id,
-        display_name="",
-        text=text,
-        role=IMRole.USER,
-        message_id=message_id,
-        timestamp_ms=create_time_ms,
-        reply_to_message_id=parent_id,
-        chat_type=_FEISHU_CHAT_TYPES.get(
-            str(getattr(msg, "chat_type", "") or ""), IMChatType.UNKNOWN
-        ),
-        mentions_agent=_feishu_mentions_agent(mentions, agent_identity),
-        raw={  # Type-boundary rationale: cross-network boundary; preserves raw Feishu envelope for callers that need message_id, chat_type, etc.
-            "message_id": message_id,
-            "message_type": message_type,
-            "chat_id": chat_id,
-            "create_time": str(getattr(msg, "create_time", "") or ""),
-            "parent_id": parent_id,
-            "root_id": str(getattr(msg, "root_id", "") or ""),
-            "sender_open_id": sender_open_id,
-            "sender_user_id": sender_user_id,
-            "sender_id_obj": sender_id_obj,
-        },
-    )
-
-
-def _feishu_create_time_ms(msg: object) -> int:
-    """Parse Feishu message create_time (epoch-ms string) to int; 0 when absent."""
-    raw_value = getattr(msg, "create_time", "") or ""
-    try:
-        return int(raw_value)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _feishu_message_type(data: P2ImMessageReceiveV1) -> str:
-    """Safely extract the message_type discriminant from an inbound event."""
-    event_data = getattr(data, "event", None)
-    message = getattr(event_data, "message", None)
-    return str(getattr(message, "message_type", "") or "")
-
-
-def _feishu_sender_open_and_user_id(sender: object) -> tuple[str, str]:
-    """Return (open_id, user_id) from a Feishu `EventSender`; "" when absent.
-
-    Single authority for pulling both id shapes off `EventSender.sender_id` —
-    reused by the text and media parse paths, and by identity enrichment's
-    `_lookup_sender_name`, which reads the same pair back out of `IMEvent.raw`.
-    """
-    sender_id = getattr(sender, "sender_id", None)
-    open_id = str(getattr(sender_id, "open_id", None) or "")
-    user_id = str(getattr(sender_id, "user_id", None) or "")
-    return open_id, user_id
-
-
-class _FeishuMediaSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     message_id: str
+    message_type: str
     chat_id: str
     chat_type: str
-    sender_id: str
     sender_open_id: str
     sender_user_id: str
-    file_key: str
-    resource_type: str
-    name: str
+    create_time: str
+    mentions: tuple[tuple[str, str, str], ...]
+    parent_id: str = ""
+    text: str = ""
+    file_key: str = ""
+    file_name: str = ""
+
+    def event(self, agent_identity: str) -> IMEvent:
+        """This message as an event; ``agent_identity`` is this bot's own open_id."""
+        sender_id = self.sender_user_id or self.sender_open_id
+        return IMEvent(
+            chat_id=self.chat_id,
+            sender_id=sender_id,
+            sender_name=sender_id,
+            text=_feishu_readable_text(self.text, self.mentions),
+            role=IMRole.USER,
+            message_id=self.message_id,
+            timestamp_ms=int(self.create_time) if self.create_time.isdecimal() else 0,
+            reply_to_message_id=self.parent_id,
+            chat_type=_FEISHU_CHAT_TYPES.get(self.chat_type, IMChatType.UNKNOWN),
+            # An image or a file cannot mention anybody, so it says nothing
+            # about whom it addresses.
+            mentions_agent=_feishu_mentions_agent(self.mentions, agent_identity)
+            if self.message_type == "text"
+            else None,
+            raw={},
+        )
 
 
-def _parse_feishu_media(
+def _read_feishu_message(
     data: P2ImMessageReceiveV1,
-) -> _FeishuMediaSpec | FeishuDiscard:
-    """Extract an image/file resource spec, or why the message is discarded."""
-    event_data = getattr(data, "event", None)
-    if event_data is None:
+) -> _FeishuMessage | FeishuDiscard:
+    """Read one message event, or say why it is discarded."""
+
+    def text_of(owner: object, name: str) -> str:
+        return str(getattr(owner, name, "") or "")
+
+    event = getattr(data, "event", None)
+    if event is None:
         return FeishuDiscard.MISSING_EVENT
-    msg = getattr(event_data, "message", None)
-    sender = getattr(event_data, "sender", None)
-    message_id = str(getattr(msg, "message_id", "") or "")
-    if not message_id:
+    message = getattr(event, "message", None)
+    if not text_of(message, "message_id"):
         return FeishuDiscard.MISSING_MESSAGE_ID
-    message_type = str(getattr(msg, "message_type", "") or "")
-    if message_type not in {"image", "file"}:
-        return FeishuDiscard.UNSUPPORTED_MESSAGE_TYPE
-    raw_content = str(getattr(msg, "content", "") or "")
+    message_type = text_of(message, "message_type")
     try:
-        content = json.loads(raw_content)
-    except (json.JSONDecodeError, TypeError):
+        content = json.loads(text_of(message, "content"))
+    except json.JSONDecodeError:
         return FeishuDiscard.UNREADABLE_CONTENT
     if not isinstance(content, dict):
         return FeishuDiscard.UNREADABLE_CONTENT
-    if message_type == "image":
-        file_key = str(content.get("image_key") or "")
-        name = ""
-    else:
-        file_key = str(content.get("file_key") or "")
-        name = str(content.get("file_name") or "")
-    if not file_key:
+    text = str(content.get("text") or "").strip() if message_type == "text" else ""
+    file_key = "" if message_type == "text" else content.get(f"{message_type}_key")
+    if message_type == "text" and not text:
+        return FeishuDiscard.EMPTY_CONTENT
+    if message_type != "text" and not file_key:
         return FeishuDiscard.UNREADABLE_CONTENT
-    sender_open_id, sender_user_id = _feishu_sender_open_and_user_id(sender)
-    return _FeishuMediaSpec(
-        message_id=message_id,
-        chat_id=str(getattr(msg, "chat_id", "") or ""),
-        chat_type=str(getattr(msg, "chat_type", "") or ""),
-        sender_id=sender_user_id or sender_open_id or "",
-        sender_open_id=sender_open_id,
-        sender_user_id=sender_user_id,
-        file_key=file_key,
-        resource_type=message_type,
-        name=name,
+    sender_id = getattr(getattr(event, "sender", None), "sender_id", None)
+    return _FeishuMessage(
+        message_id=text_of(message, "message_id"),
+        message_type=message_type,
+        chat_id=text_of(message, "chat_id"),
+        chat_type=text_of(message, "chat_type"),
+        sender_open_id=text_of(sender_id, "open_id"),
+        sender_user_id=text_of(sender_id, "user_id"),
+        create_time=text_of(message, "create_time"),
+        mentions=_feishu_mentions(message),
+        parent_id=text_of(message, "parent_id"),
+        text=text,
+        file_key=str(file_key or ""),
+        file_name=str(content.get("file_name") or "") if message_type == "file" else "",
     )

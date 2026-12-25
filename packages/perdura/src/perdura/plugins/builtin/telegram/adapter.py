@@ -18,13 +18,10 @@ Current transport contract:
   - sender_id / sender_name are taken from message.from (the sending user).
     In group chats, sender_id is the user, chat_id is the group.
   - raw: the full update dict is preserved for callers that need message_id,
-    entities, reply_to, etc., plus a normalized ``quoted_text`` key when the
-    message is a reply, so the transport layer recovers request refs without
-    per-platform parsing.
+    entities, reply_to, etc.
 
 Type-boundary rationale: Any in raw — Telegram update schema is defined by the external Telegram
-Bot API protocol; the full dict is preserved, augmented only with the
-normalized ``quoted_text`` reply projection.
+Bot API protocol; the full dict is preserved.
 """
 
 from __future__ import annotations
@@ -57,8 +54,6 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.interaction import (
-    ApprovalInteraction,
-    ApprovalKind,
     FormInteraction,
     Interaction,
 )
@@ -74,6 +69,9 @@ from perdura.plugins.gateway.common.attachments import (
     receive_items,
 )
 from perdura.plugins.gateway.common.outbound import (
+    APPROVAL_ANSWERS,
+    RULE_REVIEW,
+    approval_choices,
     require_button_interaction,
     send_in_parts,
     sent,
@@ -104,35 +102,6 @@ _MAX_CALLBACK_DATA_BYTES = 64
 
 
 _CHOICE_CALLBACK = "choice"
-
-# The answer each fixed button states, by callback action and value. The card
-# builder and the callback parser both read this table, so a card cannot carry
-# a button whose press parses to another answer, or to another intent than the
-# request it renders.
-_FIXED_CALLBACK_RESPONSES: dict[ApprovalKind, tuple[str, dict[str, JsonObject]]] = {
-    ApprovalKind.APPROVAL: (
-        "approval",
-        {
-            "approve": {"intent": "approval", "decision": "approve"},
-            "always": {"intent": "approval", "decision": "always"},
-            "deny": {"intent": "approval", "decision": "deny"},
-        },
-    ),
-    ApprovalKind.CONFIRMATION: (
-        "confirmation",
-        {
-            "confirm": {"intent": "confirmation", "confirmed": True},
-            "cancel": {"intent": "confirmation", "confirmed": False},
-        },
-    ),
-}
-
-
-_RULE_REVIEW_CALLBACK = "rule_review"
-_RULE_REVIEW_RESPONSES: dict[str, JsonObject] = {
-    "change": {"intent": "approval", "decision": "always"},
-    "keep": {"intent": "approval", "decision": "deny", "termination": "keep_blocked"},
-}
 
 
 def _telegram_interaction_callback(action: str, *, value: str) -> str:
@@ -413,20 +382,20 @@ class TelegramAdapter:
             text = f"[Form] {interaction.question}"
             action = _CHOICE_CALLBACK
             choices = tuple(
-                (option.label, option.value) for option in interaction.options
+                (option.value, option.label) for option in interaction.options
             )
         else:
             text = (
                 f"[Permission request] {interaction.permission_kind_label}\n"
                 f"{interaction.body}"
             )
-            action, choices = _approval_choices(interaction)
+            action, choices = approval_choices(interaction)
         buttons = [
             {
                 "text": label,
                 "callback_data": _telegram_interaction_callback(action, value=value),
             }
-            for label, value in choices
+            for value, label in choices
         ]
         message_id = await self._send_message(
             {
@@ -739,34 +708,6 @@ def _build_upload(attachment: ResolvedMessageAttachment) -> _TelegramUpload:
     return _TelegramUpload(media_kind=media_kind)
 
 
-def _approval_choices(
-    interaction: ApprovalInteraction,
-) -> tuple[str, tuple[tuple[str, str], ...]]:
-    """The callback action of an approval card and its (label, value) buttons."""
-
-    action, _ = _FIXED_CALLBACK_RESPONSES[interaction.approval_kind]
-    if not interaction.waits_for_decision:
-        return action, ()
-    if interaction.blocks:
-        change = (
-            "Change shown rules and their wider scope"
-            if any(block.broader for block in interaction.blocks)
-            else "Change shown rules"
-        )
-        return _RULE_REVIEW_CALLBACK, ((change, "change"), ("Keep blocked", "keep"))
-    if interaction.approval_kind is ApprovalKind.CONFIRMATION:
-        return action, (
-            (interaction.approve_label, "confirm"),
-            (interaction.deny_label, "cancel"),
-        )
-    always = ((interaction.always_label, "always"),) if interaction.allow_always else ()
-    return action, (
-        (interaction.approve_label, "approve"),
-        *always,
-        (interaction.deny_label, "deny"),
-    )
-
-
 def parse_telegram_callback_query(
     callback_query: dict[str, Any],
 ) -> IMEvent | None:
@@ -792,23 +733,11 @@ def parse_telegram_callback_query(
         except ValueError:
             return None
         response = {"intent": "choose_one", "selected_value": selected_value}
-    elif action == _RULE_REVIEW_CALLBACK:
-        selected_response = _RULE_REVIEW_RESPONSES.get(value)
-        if selected_response is None:
-            return None
-        response = selected_response
     else:
-        fixed_response = next(
-            (
-                answers.get(value)
-                for fixed_action, answers in _FIXED_CALLBACK_RESPONSES.values()
-                if fixed_action == action
-            ),
-            None,
-        )
-        if fixed_response is None:
+        answer = APPROVAL_ANSWERS.get(action, {}).get(value)
+        if answer is None:
             return None
-        response = fixed_response
+        response = answer
     return IMEvent(
         chat_id=chat_id,
         sender_id=sender_id,
@@ -821,7 +750,7 @@ def parse_telegram_callback_query(
             "response": response,
             **(
                 {"review_shown_rules": True}
-                if action == _RULE_REVIEW_CALLBACK and value == "change"
+                if action == RULE_REVIEW and value == "change"
                 else {}
             ),
         },
@@ -917,18 +846,8 @@ def parse_telegram_update(
     chat_id, sender_id, sender_name = _extract_chat_sender(message)
 
     reply_to = message.get("reply_to_message")
-    reply_to_message_id = ""
-    quoted_text = ""
-    if isinstance(reply_to, dict):
-        reply_to_message_id = str(reply_to.get("message_id") or "")
-        reply_body = reply_to.get("text") or reply_to.get("caption")
-        if isinstance(reply_body, str):
-            quoted_text = reply_body.strip()
-
-    # Normalize the quoted reply text into the raw envelope so the transport
-    # layer can recover a request ref without platform-specific parsing.
-    raw: dict[str, Any] = (
-        {**update, "quoted_text": quoted_text} if quoted_text else update
+    reply_to_message_id = (
+        str(reply_to.get("message_id") or "") if isinstance(reply_to, dict) else ""
     )
 
     return IMEvent(
@@ -938,7 +857,7 @@ def parse_telegram_update(
         title=str(chat.get("title") or "").strip(),
         display_name=sender_name,
         text=text,
-        raw=raw,
+        raw=update,
         topic_id=str(message.get("message_thread_id") or ""),
         message_id=str(message.get("message_id") or ""),
         event_id=str(update.get("update_id", "")),

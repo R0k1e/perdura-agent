@@ -898,7 +898,7 @@ async def test_feishu_startup_failure_is_actionable_and_cleans_resources() -> No
     await adapter.disconnect()
 
 
-def test_quoted_parent_text_and_provider_metadata_enter_typed_ingress() -> None:
+def test_reply_and_topic_metadata_enter_typed_ingress() -> None:
     event = parse_telegram_update(
         {
             "update_id": 11,
@@ -919,8 +919,6 @@ def test_quoted_parent_text_and_provider_metadata_enter_typed_ingress() -> None:
     assert event.message_id == "42"
     assert event.reply_to_message_id == "41"
     assert event.topic_id == "7"
-    assert isinstance(event.raw, dict)
-    assert event.raw["quoted_text"] == "original question"
 
 
 def test_committed_webhook_ingress_preserves_provider_queue_order() -> None:
