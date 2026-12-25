@@ -195,7 +195,7 @@ class Ports:
         self.events.append(("lifecycle", owner))
         return self.states[owner].record.lifecycle
 
-    async def configuration_for(self, state: ContextState) -> ResolvedContext:
+    async def read_configuration(self, state: ContextState) -> ResolvedContext:
         if state.record.context_id == self.stale_configuration:
             self.stale_configuration = None
             self.states[state.record.context_id] = self.states[
