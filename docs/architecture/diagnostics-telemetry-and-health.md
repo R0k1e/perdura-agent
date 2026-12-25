@@ -387,11 +387,22 @@ The Dashboard keeps the three scopes distinct. Instance scope renders the
 attention groups first, then the runtime state — health items and process
 gauges, each stating the instant it was sampled, because neither carries a
 change event — with instance usage buckets and retained traces as secondary
-disclosures. Workspace scope renders workspace-wide totals, workspace-scoped
-attention, and an Agent comparison ordered by open attention. Agent scope
-renders one Inference: its usage, Operation statistics, attention groups,
-recorded diagnostics and traces. The exact messages a model call read are the
-CodeRun detail's, where the person asks for them.
+disclosures. Workspace scope renders workspace-wide totals, a paged
+chronological execution chart (`ExecutionAxis`), workspace-scoped held
+variables and open Handles, workspace-scoped attention, and an execution
+comparison ordered by open attention. Execution scope (`RunDetailPanel`)
+renders one Inference: its paged chronological turn chart across context-and-output
+tokens (showing the cached share), output tokens, and model-call plus code
+duration, server-computed totals (`input`, `cached`, `output`, priced cost with
+currency and basis, `model_ms`, and `code_ms`) matching Usage and `perdura
+observe`, Operation statistics, attention groups, recorded diagnostics, and
+traces. Both Context and Inference observability endpoints accept `after` and
+`limit` cursors (default 200, max 500) so multi-thousand-turn executions stay
+responsive while returning full server totals without browser summation.
+Unrecorded token counts or durations remain `null` on the wire and render as
+unknown (`—`), never zero, and failed, cancelled, and running states are
+distinguished by pattern and glyph form as well as colour. The exact messages a
+model call read are the CodeRun detail's, where the person asks for them.
 Every diagnostics read is keyed by its connection and refreshed by the one
 shared instance projection stream; nothing on this surface polls. The
 normal-user Workbench review is a separate presentation projection: it may show

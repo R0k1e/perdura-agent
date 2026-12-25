@@ -109,11 +109,24 @@ open. The time, code runs and cost cover the selected dates. The summary links
 open **Activity** with the same dates and the matching filter.
 
 A workspace's **Overview** shows its own Work, receipts and submitted files
-beside its conversation. The Unread filter includes both new messages and new
-deliveries. Reading a conversation clears its message unread status. Opening
-a receipt or submitted file clears the corresponding delivery mark. Work item
-completion with files creates results. Files sent in conversation appear as
-message attachments.
+beside its conversation, together with what the workspace's code currently holds:
+its variables (name, type, size, safe short preview and whether each is saved
+across restarts) and its open Handles (what each stands for, its current state
+and since when). Secrets and protected values stay hidden. The Unread filter
+includes both new messages and new deliveries. Reading a conversation clears
+its message unread status. Opening a receipt or submitted file clears the
+corresponding delivery mark. Work item completion with files creates results.
+Files sent in conversation appear as message attachments.
+
+In **Settings → Runtime diagnostics**, opening a workspace shows its executions
+over time along with the same held variables and open Handles. Opening one
+execution shows its model calls in order across three channels: context sent
+(with the cached part), output tokens, and model-call plus code duration.
+Pointing at or focusing a bar reads its numbers and selecting it opens that
+record; failed, cancelled and running states differ by pattern and marker as
+well as colour, and unrecorded values appear as a dash rather than zero. The
+totals below the chart come directly from the Host and match **Usage** and
+`perdura observe`.
 
 Perdura can wait for a time, event or answer and continue when it arrives.
 Keep the computer awake and Perdura running when it needs to act; closing the

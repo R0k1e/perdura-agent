@@ -731,3 +731,18 @@ statistics count each once from the Context's own rows and never add
 item rows; the unattributed figures hold executions with no item and the time
 no item held. No total is stored: one pass over the figures of the turns and
 CodeRuns answers every item of a page.
+
+## Held variables and open Handles
+
+A workspace's **Overview** (`WorkspaceBriefing`), execution route, and
+diagnostics Context view project the namespace a Context's code holds from
+`GET /ui-api/v1/contexts/{context_id}/namespace`. Variables read the latest
+`NAMESPACE_VIEW` row and report name, type, estimated bytes, share of resident
+memory, oversized flag, whether the value was saved at checkpoint or why it was
+not, and the bounded excerpt generated inside the sandbox so secrets and
+protected values stay hidden just as they do for the Agent. Handles omit
+`me.context` and refresh their live reference, session, result, operation
+outcome, subject details, and opening timestamp directly from the Context's
+`OPERATION`, `WORK_ITEM`, `SUBSCRIPTION`, `MESSAGE`, and `CHANNEL` rows — the
+same rows that render `[Handles]`. Unrecorded timestamps stay unknown rather
+than zero.
