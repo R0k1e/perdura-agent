@@ -75,13 +75,44 @@ def _failed(error: DeliveryError) -> InteractionRequestLifecycleView:
         ((message_send(_CARD, error=_REFUSED),), _failed(_REFUSED)),
         ((message_send(_CARD, error=_CUT_OFF),), _failed(_CUT_OFF)),
         (
-            (message_send(_CARD), message_send(_CARD, recipient="another")),
+            (
+                message_send(_CARD, error=_REFUSED),
+                message_send(_CARD, recipient="another", receipt="42"),
+            ),
             InteractionRequestLifecycleView(
-                state=InteractionRequestLifecycleState.INVALID
+                state=InteractionRequestLifecycleState.AWAITING_RESPONSE,
+                delivery_id="send-card-another",
+                provider_message_id="42",
             ),
         ),
+        (
+            (
+                message_send(_CARD, error=_REFUSED),
+                message_send(_CARD, recipient="another"),
+            ),
+            InteractionRequestLifecycleView(
+                state=InteractionRequestLifecycleState.DELIVERY_PENDING,
+                delivery_id="send-card-another",
+            ),
+        ),
+        (
+            (
+                message_send(_CARD, error=_REFUSED),
+                message_send(_CARD, recipient="another", error=_REFUSED),
+            ),
+            _failed(_REFUSED),
+        ),
     ],
-    ids=("shown-here", "waiting", "arrived", "refused", "cut-off", "sent-twice"),
+    ids=(
+        "shown-here",
+        "waiting",
+        "arrived",
+        "refused",
+        "cut-off",
+        "one-of-two-arrived",
+        "one-of-two-waits",
+        "none-of-two-arrived",
+    ),
 )
 async def test_a_card_shows_how_its_send_fared(
     tmp_path: Path,

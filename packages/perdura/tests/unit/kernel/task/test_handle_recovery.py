@@ -35,6 +35,7 @@ from perdura.abi.json import JsonValue
 from perdura.abi.notice.agent_context import AgentHandleRecoveryOutcome
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import CommunicationOrigin
+from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
@@ -93,6 +94,7 @@ from perdura.kernel.context.work.models import (
     WorkPhase,
 )
 from perdura.kernel.delivery.models import (
+    DeliveryError,
     ProviderReceipt,
 )
 from perdura.kernel.execution.handle_recovery import (
@@ -249,8 +251,17 @@ _SLACK = ImDeliveryTarget(
 )
 
 
+_REFUSED = DeliveryError(
+    category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="the chat is closed"
+)
+
+
 def _sent(
-    message_id: MessageId, *, delivered: bool, name: str = "send-1"
+    message_id: MessageId,
+    *,
+    delivered: bool,
+    name: str = "send-1",
+    error: DeliveryError | None = None,
 ) -> NativeOperationRecord:
     return outbound_send(
         context_id=_CONTEXT_ID,
@@ -259,6 +270,7 @@ def _sent(
         target=_SLACK,
         operation_id=name,
         receipt=ProviderReceipt(receipt_id="receipt-1") if delivered else None,
+        error=error,
     )
 
 
@@ -948,14 +960,23 @@ async def test_the_result_vocabulary_does_not_mirror_a_referent_lifecycle() -> N
     assert delivery_states == {HandleStates(result=ResultState.PENDING)}
 
 
-async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventing_a_state() -> (
-    None
-):
-    request_message_id = MessageId("interaction-delivery-contradiction")
+@pytest.mark.parametrize(
+    ("other", "shown"),
+    [
+        ({"delivered": True}, ResultState.PENDING),
+        ({"delivered": False}, ResultState.PENDING),
+        ({"delivered": False, "error": _REFUSED}, ResultState.COMPLETED),
+    ],
+    ids=("the-other-shows-it", "the-other-may-still", "it-reached-nobody"),
+)
+async def test_a_card_waits_while_one_of_its_chats_can_answer_it(
+    other: dict[str, object], shown: ResultState
+) -> None:
+    request_message_id = MessageId("interaction-in-two-chats")
     state = _rows(
         _card(request_message_id),
-        _sent(request_message_id, delivered=False),
-        _sent(request_message_id, delivered=True, name="send-2"),
+        _sent(request_message_id, delivered=False, error=_REFUSED),
+        _sent(request_message_id, name="send-2", **other),
     )
 
     plan = await plan_handle_recovery(
@@ -973,9 +994,10 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
         chain=_CHAIN,
     )
 
-    assert plan.handles == ()
+    (handle,) = plan.handles
+    assert handle.states == HandleStates(result=shown)
     assert [entry.outcome for entry in plan.report] == [
-        AgentHandleRecoveryOutcome.DROPPED
+        AgentHandleRecoveryOutcome.RECONCILED
     ]
 
 

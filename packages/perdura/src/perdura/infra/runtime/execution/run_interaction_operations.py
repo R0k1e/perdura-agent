@@ -1182,10 +1182,10 @@ def _lifecycle(
 
     content = _request(card)
     lifecycle = card_lifecycle(rows, content, card.message_id)
-    if content.run_id is None or lifecycle.state in {
-        InteractionRequestLifecycleState.INVALID,
-        InteractionRequestLifecycleState.ANSWERED,
-    }:
+    if (
+        content.run_id is None
+        or lifecycle.state is InteractionRequestLifecycleState.ANSWERED
+    ):
         return lifecycle
     return InteractionRequestLifecycleView(
         state=InteractionRequestLifecycleState.UNANSWERABLE

@@ -20,13 +20,16 @@ from perdura.kernel.operation.outbound_rows import (
 )
 from perdura.primitive.identities import MessageId
 
+# What a card sent to several chats shows is the send nearest to an answer: one
+# chat that shows the card, or still may, is enough for a person to answer it.
 _SENT_CARD = {
-    SendState.PENDING: InteractionRequestLifecycleState.DELIVERY_PENDING,
     SendState.SENT: InteractionRequestLifecycleState.AWAITING_RESPONSE,
-    SendState.FAILED: InteractionRequestLifecycleState.DELIVERY_FAILED,
+    SendState.PENDING: InteractionRequestLifecycleState.DELIVERY_PENDING,
     # It may have arrived. Nothing sends it again, so its asker must decide.
     SendState.UNKNOWN: InteractionRequestLifecycleState.DELIVERY_FAILED,
+    SendState.FAILED: InteractionRequestLifecycleState.DELIVERY_FAILED,
 }
+_NEAREST_FIRST = tuple(_SENT_CARD)
 
 
 def card_lifecycle(
@@ -39,14 +42,10 @@ def card_lifecycle(
     """
 
     sends = sends_of_messages(rows, (message_id,)).get(message_id, ())
-    if len(sends) > 1:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.INVALID
-        )
     if (settled := _settled(rows, content, message_id)) is not None:
         return InteractionRequestLifecycleView(state=settled)
     if sends:
-        return _sent(sends[0])
+        return _sent(min(sends, key=lambda send: _NEAREST_FIRST.index(send.state)))
     return InteractionRequestLifecycleView(
         state=InteractionRequestLifecycleState.AWAITING_RESPONSE
     )

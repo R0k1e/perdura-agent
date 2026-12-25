@@ -84,7 +84,6 @@ from perdura.kernel.context.resolution import (
     ResolvedContext,
 )
 from perdura.kernel.context.rows import OPERATION
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
@@ -210,9 +209,8 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
             operation_origin: OperationOrigin,
             step_id: StepId | None,
             deadline: LocalDeadline,
-            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationExecutor:
-            del step_id, mailbox_handle_bindings
+            del step_id
             call = code.read_at_once(
                 OWNER, lambda rows: rows.get(OPERATION, str(operation_id))
             )

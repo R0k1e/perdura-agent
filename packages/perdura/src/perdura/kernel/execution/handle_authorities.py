@@ -350,10 +350,12 @@ class InteractionRequestAuthority:
                 or card.content.request.intent is not self.intent
             ):
                 return None
-            # A card that never arrived is not waited for: its await says so.
-            ended = response_to(rows, card.message_id) is not None or any(
-                send.settled and not send.delivered
-                for send in sends_of(rows, card.message_id)
+            # A card that reached nobody is not waited for: its await says so.
+            # One chat that shows it, or still may, is enough for an answer.
+            sends = sends_of(rows, card.message_id)
+            ended = response_to(rows, card.message_id) is not None or (
+                bool(sends)
+                and all(send.settled and not send.delivered for send in sends)
             )
             return DurableControlObservation(
                 data={"message_id": raw_id},

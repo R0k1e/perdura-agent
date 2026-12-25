@@ -53,9 +53,9 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.conversation_projection import OWN_INPUTS
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.delegation import (
+    DELEGATION_OWNER_LOST,
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
@@ -602,11 +602,24 @@ def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
     assert _carried(delivery, "input") == limit.flags
 
 
+# The rows of work and of code hand these to this Agent as inputs themselves; no
+# registered visibility wakes it for them.
+_OWN_INPUTS = frozenset(
+    {
+        DELEGATION_OWNER_LOST,
+        DELEGATION_SETTLED,
+        WORK_CANCEL_REQUESTED,
+        WORK_IDLE_REMINDED,
+        INFERENCE_CONTEXT_FULL,
+    }
+)
+
+
 def _waking_inputs() -> frozenset[MessageName]:
     """Every Message the model can be woken by, as the registry declares them."""
 
     registry = context_message_registry()
-    return OWN_INPUTS | {
+    return _OWN_INPUTS | {
         item.name
         for item in context_message_definitions()
         if registry.has_visibility(item.name)

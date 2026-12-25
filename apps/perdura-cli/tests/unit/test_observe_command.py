@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,16 +13,18 @@ from unittest.mock import AsyncMock, MagicMock
 import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_store import CONTEXT
 from helpers.instance_administration import open_instance_administration
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.long_context_reads import (
-    LongContextObservabilityReads,
-    call_context,
-)
-from helpers.upgraded_history import upgraded
+from helpers.lived_context import open_lived_context
+from helpers.long_context_reads import call_context
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.json import JsonObject
-from perdura.abi.observability import SpanRecord, UsageSummaryView, UsageView
+from perdura.abi.observability import (
+    SpanRecord,
+    StoreBytesView,
+    UsageSummaryView,
+    UsageView,
+)
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -41,6 +44,7 @@ from perdura.cli.composition.observe_commands import (
 )
 from perdura.cli.context import CliDependencies, CliProviderDependencies
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
@@ -54,6 +58,7 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
@@ -297,7 +302,45 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
                 assert payload == []
 
 
-class Reads(LongContextObservabilityReads):
+async def _lived(path: Path) -> None:
+    """One Inference that ran two codes."""
+
+    context = await open_lived_context(path)
+    try:
+        inference = await context.answers(await context.hears("Request"))
+        for code in ("first", "second"):
+            await context.ends(await context.runs(code, inference))
+    finally:
+        await context.close()
+
+
+class Reads:
+    """One stored Context and the telemetry recorded beside it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        if context_id != CONTEXT:
+            raise LookupError("Unknown Context")
+        return await anyio.to_thread.run_sync(
+            read_context_rows, self.path, context_id, question
+        )
+
+    async def context_storage(
+        self, context_id: ContextId
+    ) -> tuple[StoreBytesView, StoreBytesView, int]:
+        del context_id
+        empty = StoreBytesView(bytes=0, sampled_at="2026-01-01T00:00:00Z")
+        return empty, empty, 1
+
+    async def inference_diagnostics(
+        self, **_asked: object
+    ) -> dict[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
+        return {}
+
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
         return (
             SpanRecord(
@@ -311,7 +354,7 @@ class Reads(LongContextObservabilityReads):
                 status_code="OK",
                 status_message="",
                 service_name="perdura",
-                context_id=LONG_CONTEXT_ID,
+                context_id=CONTEXT,
                 run_id=RunId("internal-execution"),
                 attributes={
                     "perdura.step_id": "step-0",
@@ -328,7 +371,7 @@ class Reads(LongContextObservabilityReads):
     async def diagnostics(
         self, *, context_id: ContextId | None, run_id: RunId | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        if context_id != LONG_CONTEXT_ID or run_id is not None:
+        if context_id != CONTEXT or run_id is not None:
             raise LookupError("Unknown diagnostic owner")
         return (
             RuntimeDiagnosticRecord(
@@ -337,7 +380,7 @@ class Reads(LongContextObservabilityReads):
                 code=RuntimeDiagnosticCode.INFERENCE_RETRY,
                 occurred_at=1,
                 summary="Inference retry",
-                context_id=LONG_CONTEXT_ID,
+                context_id=CONTEXT,
                 code_run_id="run-0:step-0",
                 provider="anthropic",
                 attempt=1,
@@ -348,7 +391,7 @@ class Reads(LongContextObservabilityReads):
     async def usage(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        if context_id != LONG_CONTEXT_ID or inference_id is not None:
+        if context_id != CONTEXT or inference_id is not None:
             raise LookupError("Unknown usage owner")
         return UsageView(
             summary=UsageSummaryView(
@@ -371,32 +414,28 @@ class Services:
     provider: ObservabilityQueryProvider
 
 
-def _services() -> Services:
-    provider = ObservabilityQueryProvider(
-        Reads(upgraded(long_context(runs=1, steps_per_run=2, messages_per_run=0)))
-    )
+@pytest.fixture
+def services(tmp_path: Path) -> Services:
+    path = tmp_path / "domain.db"
+    anyio.run(_lived, path)
+    provider = ObservabilityQueryProvider(Reads(path))
     return Services(DiagnosticsQueries(provider), provider)
 
 
-async def test_context_matches_the_direct_native_provider_totals() -> None:
-    services = _services()
-    result = (
-        (await services.diagnostics.context(call_context(), LONG_CONTEXT_ID))
-        .unwrap()
-        .root
-    )
-    direct = await services.provider.context_summary(LONG_CONTEXT_ID)
+async def test_context_matches_the_direct_native_provider_totals(
+    services: Services,
+) -> None:
+    result = (await services.diagnostics.context(call_context(), CONTEXT)).unwrap().root
+    direct = await services.provider.context_summary(CONTEXT)
     assert result.usage.model_dump(mode="json") == direct.usage.model_dump(mode="json")
     assert result.operations.model_dump(mode="json") == direct.operations.model_dump(
         mode="json"
     )
 
 
-async def test_usage_preserves_the_provider_summary() -> None:
+async def test_usage_preserves_the_provider_summary(services: Services) -> None:
     result = (
-        (await _services().diagnostics.usage(call_context(), LONG_CONTEXT_ID, None))
-        .unwrap()
-        .root
+        (await services.diagnostics.usage(call_context(), CONTEXT, None)).unwrap().root
     )
     assert result.summary.model_dump(mode="json") == UsageView(
         summary=UsageSummaryView(
@@ -414,7 +453,7 @@ async def test_usage_preserves_the_provider_summary() -> None:
 
 
 def _context_payload() -> JsonObject:
-    return {"kind": "context", "context_id": str(LONG_CONTEXT_ID)}
+    return {"kind": "context", "context_id": str(CONTEXT)}
 
 
 _TEST_INSTANCE_ROOT = Path("/tmp/perdura-observe-test-instance")
@@ -469,48 +508,43 @@ class _RecordedServicesScope:
 
 @pytest.mark.asyncio
 async def test_open_and_dispatch_returns_the_recorded_context_view(
-    monkeypatch: pytest.MonkeyPatch, capsys
+    services: Services, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    services = _services()
     factory = _RecordedServicesScope(services)
     dependencies = _cli_dependencies(monkeypatch, factory)
 
     exit_code = await anyio.to_thread.run_sync(
-        lambda: context_command(
-            _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
-        )
+        lambda: context_command(_RootContext(dependencies), context_id=str(CONTEXT))
     )
     assert exit_code == 0
-    assert json.loads(capsys.readouterr().out)["context_id"] == str(LONG_CONTEXT_ID)
+    assert json.loads(capsys.readouterr().out)["context_id"] == str(CONTEXT)
 
 
 def test_run_observability_query_prints_only_the_json_result_to_stdout(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`cli_output_contract`: stdout carries exactly one JSON result; no
     prose, no progress text."""
 
-    services = _services()
     factory = _RecordedServicesScope(services)
     dependencies = _cli_dependencies(monkeypatch, factory)
 
-    exit_code = context_command(
-        _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
-    )
+    exit_code = context_command(_RootContext(dependencies), context_id=str(CONTEXT))
 
     assert exit_code == 0
     captured = capsys.readouterr()
     assert captured.err == ""
     printed = json.loads(captured.out)
-    assert printed["context_id"] == str(LONG_CONTEXT_ID)
+    assert printed["context_id"] == str(CONTEXT)
 
 
 def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
     capsys,
 ) -> None:
-    services = _services()
     diagnostics = MagicMock(spec=DiagnosticsQueries)
     diagnostics.context = AsyncMock(
         return_value=Failure(
@@ -520,9 +554,7 @@ def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
     dependencies = _cli_dependencies(
         monkeypatch, _RecordedServicesScope(Services(diagnostics, services.provider))
     )
-    exit_code = context_command(
-        _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
-    )
+    exit_code = context_command(_RootContext(dependencies), context_id=str(CONTEXT))
     assert exit_code != 0
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -540,32 +572,32 @@ class _RootContext:
 
 
 def test_context_command_reads_the_context_totals(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    services = _services()
     dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = context_command(
         _RootContext(dependencies),
-        context_id=str(LONG_CONTEXT_ID),
+        context_id=str(CONTEXT),
     )
 
     assert exit_code == 0
     printed = json.loads(capsys.readouterr().out)
-    assert printed["context_id"] == str(LONG_CONTEXT_ID)
+    assert printed["context_id"] == str(CONTEXT)
 
 
 def test_usage_command_reads_the_context_totals(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    services = _services()
     dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = usage_command(
         _RootContext(dependencies),
-        context_id=str(LONG_CONTEXT_ID),
+        context_id=str(CONTEXT),
     )
 
     assert exit_code == 0
@@ -575,16 +607,16 @@ def test_usage_command_reads_the_context_totals(
 
 
 def test_trace_command_wires_trace_id_into_the_query(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    services = _services()
     dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = trace_command(
         _RootContext(dependencies),
         trace_id="trace-recorded",
-        context_id=str(LONG_CONTEXT_ID),
+        context_id=str(CONTEXT),
     )
 
     assert exit_code == 0
@@ -597,9 +629,10 @@ def test_trace_command_wires_trace_id_into_the_query(
 
 
 def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors(
+    services: Services,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(_services()))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
     runner = CliRunner()
     for command, selection in (
         ("context", []),
@@ -608,7 +641,7 @@ def test_observe_cli_projects_context_usage_and_trace_without_execution_selector
     ):
         result = runner.invoke(
             observe_app,
-            [command, "--context-id", str(LONG_CONTEXT_ID), *selection],
+            [command, "--context-id", str(CONTEXT), *selection],
             obj=dependencies,
         )
         assert result.exit_code == 0, result.output
@@ -619,7 +652,7 @@ def test_observe_cli_projects_context_usage_and_trace_without_execution_selector
             [
                 command,
                 "--context-id",
-                str(LONG_CONTEXT_ID),
+                str(CONTEXT),
                 *selection,
                 "--run-id",
                 "internal-execution",
