@@ -421,7 +421,11 @@ def detect_boundary_violation(
                 "denied_path": None,
                 "guidance": _syscall_guidance(process_boundary, explanation),
             }
-    if marker == _ENOENT_MARKER and denied_path in credential_files:
+    if (
+        marker == _ENOENT_MARKER
+        and denied_path is not None
+        and denied_path in credential_files
+    ):
         # Whether a credential file exists is no secret: a tool that finds none
         # goes on. One the person made after this command's view of the home was
         # built is hidden there as absent.

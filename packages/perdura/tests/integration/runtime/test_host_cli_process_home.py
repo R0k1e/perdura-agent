@@ -25,6 +25,7 @@ import platform
 import shlex
 import shutil
 import stat
+import tempfile
 from asyncio import gather
 from collections.abc import Iterator
 from contextlib import suppress
@@ -33,6 +34,7 @@ from threading import Event, Thread
 from uuid import uuid4
 
 import anyio
+import psutil
 import pytest
 import uvloop
 from helpers.host_environment import real_host_execution_snapshot
@@ -1401,12 +1403,45 @@ async def test_a_home_whose_masks_the_task_could_change_is_refused(
     await registry.aclose()
 
 
+@pytest.fixture
+def overlay_home() -> Iterator[Path]:
+    """A home on the container's own overlay root; other machines have none."""
+
+    [root] = [
+        item for item in psutil.disk_partitions(all=True) if item.mountpoint == "/"
+    ]
+    if root.fstype != "overlay" or not os.access("/srv", os.W_OK):
+        pytest.skip("needs a writable directory on an overlay root")
+    directory = Path(tempfile.mkdtemp(prefix="perdura-home-", dir="/srv"))
+    yield directory
+    shutil.rmtree(directory)
+
+
+@pytest.mark.asyncio
+@_bwrap_required
+async def test_a_home_on_an_overlay_keeps_its_credential_files_closed(
+    tmp_path: Path, overlay_home: Path
+) -> None:
+    await _tampering_uncovers_nothing(
+        tmp_path, overlay_home, absent="Permission denied"
+    )
+
+
 @pytest.mark.asyncio
 @_bwrap_required
 async def test_a_task_cannot_uncover_a_credential_file_by_changing_its_masks(
     tmp_path: Path,
 ) -> None:
     host_home = tmp_path / "home"
+    host_home.mkdir()
+    await _tampering_uncovers_nothing(
+        tmp_path, host_home, absent="No such file or directory"
+    )
+
+
+async def _tampering_uncovers_nothing(
+    tmp_path: Path, host_home: Path, *, absent: str
+) -> None:
     for name in (".codex/auth.json", ".ssh/id_fixture"):
         (host_home / name).parent.mkdir(parents=True)
         (host_home / name).write_text("invented-secret")
@@ -1456,9 +1491,9 @@ async def test_a_task_cannot_uncover_a_credential_file_by_changing_its_masks(
         runtime_identity=identity, process_home=home, profile=profile
     )
     try:
-        absent = await run("cat ~/.netrc; echo own > ~/.netrc && cat ~/.netrc")
-        assert "No such file" in absent, absent
-        assert "own" in absent, absent
+        met = await run("cat ~/.netrc; echo own > ~/.netrc && cat ~/.netrc")
+        assert f".netrc: {absent}" in met, met
+        assert ("own" in met.splitlines()) is (absent != "Permission denied"), met
         await run(
             f"rm -f ~/.netrc; cd {runtime}; echo writable > proof; "
             "for mask in *-masks; do "

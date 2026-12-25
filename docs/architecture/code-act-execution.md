@@ -776,6 +776,11 @@ mount point in the sandbox that no process can rename. Home construction refuses
 a profile that does not exclude it. It is built with each view and removed when
 the view is released.
 
+The kernel stacks two filesystems at most. A Host home that is itself on an
+overlay, as in a container, leaves no room for the extra layer. There the upper
+holds an empty file for each credential file, a mask covers it, and a command
+meets a file that cannot be opened also where the Host has none.
+
 A private upper file and a miss inside an owned upper directory stay native.
 Neither an absent upper entry nor a private `/tmp` miss authorizes an arbitrary
 Host fallback. Typed reads and metadata retain their verified requested,

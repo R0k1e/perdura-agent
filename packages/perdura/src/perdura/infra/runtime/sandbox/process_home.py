@@ -18,6 +18,9 @@ The credential files of the Host home are hidden one layer below the Task's
 upper, by a second overlay the Task never writes to. A file the Host does not
 have is a whiteout there, so a program meets it as absent, and removing a file
 of the same name from the upper never uncovers one the person made meanwhile.
+The kernel stacks two filesystems at most, so a Host home that is itself on an
+overlay, as in a container, has no room for that layer. There each file is
+covered in the upper by a mask that cannot be opened, also where none exists.
 
 A host that cannot prove both a read-only lower and an isolated writable upper
 raises before any process is spawned. There is no writable-Host-home fallback
@@ -42,6 +45,7 @@ from threading import Lock as ThreadLock
 from threading import Thread
 from typing import Protocol
 
+import psutil
 from anyio import CancelScope, Lock, fail_after
 from perdura.abi.execution.sandbox import (
     SandboxProcessHome,
@@ -373,8 +377,12 @@ class ProcessHomeRegistry:
                             raise ProcessHomeUnavailable(
                                 "Home masks belong to another view"
                             )
-                        _prepare_masked_home_entries(profile)
-                        credential_files = _credential_files_to_hide(profile)
+                        hidden = _credential_files_to_hide(profile)
+                        stacked = _is_on_a_stacked_filesystem(process_home.lower)
+                        _prepare_masked_home_entries(
+                            profile, covered_files=hidden if stacked else ()
+                        )
+                        credential_files = () if stacked else hidden
                     namespace = await self._namespace_factory(
                         runtime_identity=runtime_identity,
                         process_home=process_home,
@@ -761,14 +769,33 @@ def _prepare_layers(process_home: SandboxProcessHome) -> None:
         make_directories(Path(value))
 
 
-def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
+def _is_on_a_stacked_filesystem(directory: str) -> bool:
+    """Whether the kernel counts this directory's filesystem as one stack level."""
+
+    path = Path(directory).resolve()
+    holding = max(
+        (
+            partition
+            for partition in psutil.disk_partitions(all=True)
+            if path.is_relative_to(partition.mountpoint)
+        ),
+        # The later of two mounts on one directory is the one that shows.
+        key=lambda partition: len(Path(partition.mountpoint).parts),
+        default=None,
+    )
+    return holding is not None and holding.fstype in {"overlay", "ecryptfs"}
+
+
+def _prepare_masked_home_entries(
+    profile: SandboxProfile, *, covered_files: tuple[Path, ...]
+) -> None:
     """Fix mask destinations in owned upper state before the namespace opens.
 
     A live Host symlink or a later Host directory cannot replace these lexical
     entries. All mutations stay below a no-follow descriptor of the Task upper.
     A folder above a mask that the Host has as a link is kept as that link, as
-    it is now: what it leads to has its own mask. Credential files are hidden
-    below the upper instead, by their own layer.
+    it is now: what it leads to has its own mask. Of the credential files only
+    ``covered_files`` get an entry; their own layer hides the others.
     """
     home = profile.process_home
     if home is None or not process_home_has_host_lower(profile):
@@ -779,7 +806,7 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
         {
             Path(root)
             for root in (*profile.file_excluded_roots, *profile.file_scoped_roots)
-            if root not in profile.file_excluded_files
+            if (root not in profile.file_excluded_files or Path(root) in covered_files)
             and Path(root) != base
             and Path(root).is_relative_to(base)
         },
@@ -814,6 +841,18 @@ def _prepare_masked_home_entries(profile: SandboxProfile) -> None:
                 if entry is not None and stat.S_ISLNK(entry.st_mode):
                     os.unlink(name, dir_fd=descriptor)
                     entry = None
+                if entry is None and final and root in covered_files:
+                    # A program meets a file it may not open, not a folder. The
+                    # file itself is empty and readable for the Host.
+                    os.close(
+                        os.open(
+                            name,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                            0o600,
+                            dir_fd=descriptor,
+                        )
+                    )
+                    break
                 if entry is None:
                     os.mkdir(name, mode=0o700, dir_fd=descriptor)
                     entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
