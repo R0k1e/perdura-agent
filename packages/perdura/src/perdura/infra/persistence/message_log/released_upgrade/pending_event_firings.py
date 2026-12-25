@@ -47,6 +47,7 @@ from pydantic import TypeAdapter
 from ..current_state_record import context_goal_revision_on
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
+from ..retired_waits_and_actions_upgrade import carried_command_firings
 from .retired import captured_payload, retired_payloads, stored_under
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -127,6 +128,7 @@ def _outstanding(
             ),
         )
     }
+    carried = carried_command_firings(connection)
     boundaries = _action_boundaries(connection, subscriptions, through=through)
     goal_change = _latest_goal_change(connection, through=through)
     migration = CONTEXT_MESSAGE_MIGRATIONS[EVENT_FIRED]
@@ -140,6 +142,20 @@ def _outstanding(
             from_version=SchemaVersion(version),
         ).payload
         fire = EventFired.model_validate(current)
+        if message_id in carried:
+            # A command v0.1.4 selected and had not started: its fire fact
+            # names no function, and v0.1.4 ran it whatever the instructions.
+            carried_firing = PendingEventFiring(
+                message_id=MessageId(message_id),
+                position=LogPosition(position),
+                subscription_id=fire.subscription_id,
+                action=subscriptions[fire.subscription_id].subscription.action,
+                source=fire.source,
+                goal_revision=goal_revision,
+            )
+            if carried_firing.matches(subscriptions[fire.subscription_id], owner=owner):
+                yield carried_firing
+            continue
         if LogPosition(position) < max(
             goal_change, boundaries.get(fire.subscription_id, LogPosition(0))
         ):

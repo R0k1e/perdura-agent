@@ -8,12 +8,14 @@ import io
 import json
 import sqlite3
 from hashlib import sha256
-from types import FunctionType
+from types import FunctionType, SimpleNamespace
 
 import anyio
 import pytest
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import EventSubscriptionStatus
+from perdura.abi.plugin.security import OpaqueSecretRef
+from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
@@ -49,6 +51,8 @@ def _upgraded(
     source: JsonObject = _TIMER,
     *,
     origin: str = "agent",
+    operations: tuple[JsonObject, ...] = (),
+    schedules: tuple[JsonObject, ...] = (),
     **facts: object,
 ) -> EventSubscriptionRecord:
     """One stored subscription after the upgrade step."""
@@ -80,24 +84,53 @@ def _upgraded(
     text = canonical_json(record)
     with contextlib.closing(sqlite3.connect(":memory:")) as connection:
         connection.executescript(
-            "CREATE TABLE actor_state_root (singleton, scope);"
-            "INSERT INTO actor_state_root VALUES (1, 'context');"
+            "CREATE TABLE actor_state_root (singleton, scope, position);"
+            "INSERT INTO actor_state_root VALUES (1, 'context', 1);"
+            "CREATE TABLE actor_state_partition (partition, record_count,"
+            " last_changed_position);"
             "CREATE TABLE actor_state_record (partition, record_key, ordinal,"
             " payload_json, payload_sha256);"
         )
-        connection.execute(
-            "INSERT INTO actor_state_record VALUES (?, 'event:1', 0, ?, ?)",
+        stored = (
+            ("context.event_subscription", "event:1", text),
+            *(
+                ("context.operation", str(item["operation_id"]), canonical_json(item))
+                for item in operations
+            ),
+            *(
+                ("context.schedule", str(item["schedule_id"]), canonical_json(item))
+                for item in schedules
+            ),
+        )
+        connection.executemany(
+            "INSERT INTO actor_state_record VALUES (?, ?, 0, ?, ?)",
             (
-                "context.event_subscription",
-                pack_record_payload(text),
-                sha256(text.encode("utf-8")).hexdigest(),
+                (
+                    partition,
+                    key,
+                    pack_record_payload(payload),
+                    sha256(payload.encode("utf-8")).hexdigest(),
+                )
+                for partition, key, payload in stored
             ),
         )
         retire_waits_and_event_actions(connection)
+        _UPGRADED_SCHEDULES[:] = [
+            json.loads(unpack_record_payload(payload))
+            for (payload,) in connection.execute(
+                "SELECT payload_json FROM actor_state_record "
+                "WHERE partition = 'context.schedule'"
+            )
+        ]
         ((payload,),) = connection.execute(
-            "SELECT payload_json FROM actor_state_record"
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.event_subscription'"
         ).fetchall()
     return EventSubscriptionRecord.model_validate_json(unpack_record_payload(payload))
+
+
+# The schedules the last `_upgraded` call left.
+_UPGRADED_SCHEDULES: list[JsonObject] = []
 
 
 def _run(program: str, event: object = None) -> tuple[str, str, dict[str, object]]:
@@ -175,8 +208,8 @@ _CODE: JsonObject = {
 }
 
 
-@pytest.mark.parametrize("action", [_SPAWN, _CODE], ids=["spawn", "code"])
-def test_a_cancelled_command_is_named_with_its_schedule(action: JsonObject) -> None:
+def test_a_cancelled_code_action_is_named_with_its_schedule() -> None:
+    action = _CODE
     record = _upgraded(action, fire_count=1)
     assert record.status is EventSubscriptionStatus.CANCELLED
     cancelled = cancelled_commands_program(EventState(subscriptions=(record,)))
@@ -198,8 +231,120 @@ def test_a_finished_command_is_not_named(facts: dict[str, object]) -> None:
     assert cancelled_commands_program(EventState(subscriptions=(record,))) is None
 
 
-def test_a_command_still_due_at_its_last_firing_is_named() -> None:
+def _fire(
+    record: EventSubscriptionRecord, exit_code: int = 0
+) -> tuple[list[dict[str, object]], str]:
+    """Run one firing of a converted command; return its calls and output."""
+
+    calls: list[dict[str, object]] = []
+
+    async def spawn(command: list[str], **options: object) -> dict[str, object]:
+        # What the Agent's `shell.spawn` binds, so a stored secret reference
+        # reaches it as one.
+        calls.append(bind_shell_spawn({"command": command, **options}).model_dump())
+        return {"exit_code": exit_code, "stdout": "marked\n", "stderr": "disk full"}
+
+    assert record.subscription.action is not None
+    program = action_program(record.subscription.action)
+    names: dict[str, object] = {
+        "shell": SimpleNamespace(spawn=spawn),
+        "args": {"event": None},
+    }
+    code = compile(program, "firing", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        anyio.run(FunctionType(code, names))
+    return calls, output.getvalue()
+
+
+def test_a_command_runs_the_same_call_on_each_firing() -> None:
+    action: JsonObject = {
+        "kind": "spawn",
+        "call": {
+            "command": ["bash", "-c", "echo x >> marks.txt"],
+            "env": [
+                ["LEDGER", "main"],
+                ["TOKEN", {"kind": "opaque_secret_ref", "name": "ledger-token"}],
+            ],
+            "input": "y\n",
+            "timeout": None,
+        },
+    }
+    record = _upgraded(action, fire_count=1, missed_count=2)
+    assert record.status is EventSubscriptionStatus.ACTIVE
+    assert (record.fire_count, record.missed_count) == (1, 2)
+    assert cancelled_commands_program(EventState(subscriptions=(record,))) is None
+    calls, output = _fire(record)
+    assert calls == [
+        {
+            "command": ("bash", "-c", "echo x >> marks.txt"),
+            "timeout": None,
+            "env": (
+                ("LEDGER", "main"),
+                ("TOKEN", OpaqueSecretRef(name="ledger-token").model_dump()),
+            ),
+            "input": "y\n",
+        }
+    ]
+    assert output == "marked\n\n"
+
+
+def test_a_failed_command_fails_its_firing() -> None:
+    record = _upgraded(_SPAWN)
+    with pytest.raises(RuntimeError, match="exited with 3: disk full"):
+        _fire(record, exit_code=3)
+
+
+def test_a_paused_command_stays_paused() -> None:
     record = _upgraded(
-        _SPAWN, fire_count=2, pending_spawn_fire_id="fired", pending_spawn_fired_at=1.0
+        _SPAWN,
+        fire_count=5,
+        spawn_failure_streak=3,
+        spawn_hold="consecutive_failures",
     )
-    assert cancelled_commands_program(EventState(subscriptions=(record,))) is not None
+    assert record.status is EventSubscriptionStatus.PAUSED
+    assert record.subscription.action is not None
+
+
+_NEXT_TIME: JsonObject = {
+    "schedule_id": "next",
+    "purpose": "event_timer",
+    "phase": "pending",
+    "due_at": 2.0,
+    "target": {"subscription_id": "event:1", "fire_ordinal": 2},
+}
+
+
+@pytest.mark.parametrize(
+    ("phase", "status", "next_time"),
+    [
+        ("executing", EventSubscriptionStatus.PAUSED, "cancelled"),
+        ("request_committed", EventSubscriptionStatus.ACTIVE, "pending"),
+    ],
+    ids=["started", "not-started"],
+)
+def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
+    phase: str, status: EventSubscriptionStatus, next_time: str
+) -> None:
+    """A started command is of unknown outcome; one not started never ran."""
+
+    record = _upgraded(
+        _SPAWN,
+        fire_count=1,
+        active_spawn_operation_id="op",
+        active_spawn_fired_at=1.0,
+        operations=(
+            {
+                "operation_id": "op",
+                "phase": phase,
+                "origin": {
+                    "kind": "event",
+                    "subscription_id": "event:1",
+                    "fired_message_id": "fired",
+                },
+            },
+        ),
+        schedules=(_NEXT_TIME,),
+    )
+    assert record.status is status
+    assert [item["phase"] for item in _UPGRADED_SCHEDULES] == [next_time]
