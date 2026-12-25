@@ -215,9 +215,7 @@ class ContextCompletionUseCases:
 
         async def current() -> ContextCompletionView:
             async with self._runtime.hold():
-                pending = await self._runtime.pending_requests(
-                    call, await self._runtime.snapshot(call, context_id)
-                )
+                pending = await self._runtime.pending_requests(call, context_id)
 
                 def stands(
                     rows: RowReader,

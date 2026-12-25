@@ -45,9 +45,9 @@ class SettingsRows:
         return await self._contexts.read(context_id, question)
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
-        del call, state
+        del call, context_id
         return self._pending
 
     async def snapshot_directory(self, call: BoundaryCallContext) -> ContextDirectory:

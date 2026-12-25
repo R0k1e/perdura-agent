@@ -187,9 +187,9 @@ class LocalContextFileRuntime:
         return await self._contexts.get_message(context_id, message_id)
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
-        return await self._reads.pending_requests(call, state.record.context_id)
+        return await self._reads.pending_requests(call, context_id)
 
     async def read_by_name(
         self,

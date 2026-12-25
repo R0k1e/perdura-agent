@@ -158,7 +158,7 @@ def _known_objects(rows: ContextRows) -> _KnownObjects:
 
 class ContextSettingsRuntime(InstanceSettingsRuntime, OperatorRowReads, Protocol):
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]: ...
 
     async def snapshot_directory(
@@ -550,7 +550,7 @@ class ContextSettingsUseCases:
             authorize_operator_call(call)
             known = await self._runtime.read(call, context_id, _known_objects)
             state = known.now
-            pending = await self._runtime.pending_requests(call, state)
+            pending = await self._runtime.pending_requests(call, context_id)
             objects: list[PermissionObject] = [
                 AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID)
             ]
