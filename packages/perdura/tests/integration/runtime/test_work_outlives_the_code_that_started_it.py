@@ -73,7 +73,9 @@ class _Conversation:
         state = await self.wait(
             lambda current: len(current.code_run_ends) >= count
             and not current.open_code_runs
-            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+            and all(
+                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
+            ),
             f"CodeRun {count} and its request to end",
         )
         return state.code_run_ends[count - 1]

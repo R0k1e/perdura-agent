@@ -164,11 +164,11 @@ class _ConversationRuntime:
 
     async def snapshot(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await view_context(self.contexts, context_id)
+        return await self.contexts.snapshot(context_id)
 
     async def current(self, call_context: BoundaryCallContext, context_id: ContextId):
         LocalOperatorContextReads.authorize_operator_call(call_context)
-        return await view_context(self.contexts, context_id)
+        return await self.contexts.current(context_id)
 
     async def require_context_access_held(self, context_id: ContextId):
         state = await view_context(self.contexts, context_id)
@@ -447,7 +447,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             )
             assert wrong_scope.failure().kind.value == "not_found"
     async with supervisor().running() as recovered:
-        recovered_state = await recovered.snapshot(context_id)
+        recovered_state = await view_context(recovered, context_id)
         assert len(recovered_state.inputs) == 2
         assert (
             ContextResourceServices(
@@ -456,12 +456,11 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             == b"source evidence"
         )
         assert recovered_state.messages[0].attachments[0].resource_id == resource_id
-        history = recovered_state.communication
-        assert tuple(message.content.text for message in history.all_messages()) == (
+        assert tuple(message.content.text for message in recovered_state.messages) == (
             "Question",
             "Answer",
         )
-        assert history.channels[0].definition.name == "Research notes"
+        assert recovered_state.channels[0].definition.name == "Research notes"
 
 
 @pytest.mark.anyio
@@ -732,7 +731,7 @@ async def test_context_close_is_durable_and_original_receipt_replays(
         )
 
     async with supervisor().running() as recovered:
-        state = await recovered.snapshot(context_id)
+        state = await view_context(recovered, context_id)
         assert state.record.lifecycle is ContextLifecycle.CLOSED
         assert state.position == closed_position
         assert state.conversation == initial.conversation
