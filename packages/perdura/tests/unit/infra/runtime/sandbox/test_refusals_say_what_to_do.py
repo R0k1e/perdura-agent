@@ -12,11 +12,20 @@ from pathlib import Path
 
 import pytest
 from helpers.lived_context import open_lived_context
+from perdura.abi.execution.process_boundary import (
+    ProcessBoundaryGuarantee,
+    ProcessBoundaryKind,
+    ResolvedProcessBoundary,
+)
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
 from perdura.infra.runtime.sandbox import syscall_refusal
 from perdura.infra.runtime.sandbox.code_run_flow import failure_detail
+from perdura.infra.runtime.sandbox.isolation import (
+    IsolationRequest,
+    SeatbeltIsolation,
+)
 from perdura.infra.runtime.sandbox.patches import (
     PROCESS_CREATION_REFUSAL,
     code_run_file_check,
@@ -183,6 +192,110 @@ def test_eperm_on_unadmitted_os_chroot_names_chroot_and_enoent_stays_plain(
         {"os": os, "target": str(tmp_path)},
     )
     assert "syscall" not in enoent_detail
+
+
+@pytest.mark.parametrize(
+    ("code", "call_name", "platform"),
+    (
+        ("os.chmod(target, 0o644)\n", "chmod", "linux"),
+        ("os.utime(target, None)\n", "utime", "linux"),
+        ("os.mkfifo(target)\n", "mkfifo", "linux"),
+        ("os.chmod(target, 0o644)\n", "chmod", "darwin"),
+        ("os.utime(target, None)\n", "utime", "darwin"),
+        ("os.mkfifo(target)\n", "mkfifo", "darwin"),
+        ('os.removexattr(target, "user.x")\n', "removexattr", "darwin"),
+    ),
+)
+def test_eperm_on_admitted_call_gives_no_filter_hint_on_both_platform_rule_tables(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    code: str,
+    call_name: str,
+    platform: str,
+) -> None:
+    target = tmp_path / "unowned.txt"
+    target.write_text("owned by another user\n", encoding="utf-8")
+
+    # Confirm both platform rule tables actually admit file metadata changes:
+    # Linux seccomp admits chmod and utime syscalls directly; macOS Seatbelt
+    # renders `(allow file-write* (subpath ...))` for writable roots.
+    if platform == "linux":
+        assert {"chmod", "fchmod", "fchmodat", "utimensat", "utime"}.issubset(
+            syscall_refusal.SECCOMP_ADMITTED_SYSCALLS
+        )
+    else:
+        seatbelt = SeatbeltIsolation(
+            ResolvedProcessBoundary(
+                kind=ProcessBoundaryKind.SEATBELT,
+                executable=Path("/usr/bin/sandbox-exec"),
+                guarantees=(
+                    ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
+                    ProcessBoundaryGuarantee.SYSCALL_RESTRICTIONS,
+                    ProcessBoundaryGuarantee.NETWORK_ISOLATION,
+                ),
+            )
+        )
+        argv = seatbelt.isolate(
+            IsolationRequest(
+                base_cmd=("/usr/bin/python3",),
+                workdir=str(tmp_path),
+                runtime_identity="test",
+                sandbox_profile=SandboxProfile(
+                    profile_id="test-seatbelt",
+                    file_read_roots=(str(tmp_path.resolve()),),
+                    file_write_roots=(str(tmp_path.resolve()),),
+                ),
+            )
+        )
+        profile_text = argv[2]
+        assert f'(allow file-write* (subpath "{tmp_path.resolve()}"))' in profile_text
+
+    def _refuse_eperm(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(target))
+
+    monkeypatch.setattr(os, call_name, _refuse_eperm, raising=False)
+    lines = code.splitlines(keepends=True)
+    filename = "<coderun:admitted>"
+    linecache.cache[filename] = (len(code), None, lines, filename)
+    with pytest.raises(PermissionError) as caught:
+        builtins.__dict__["exec"](
+            compile(code, filename, "exec"), {"os": os, "target": str(target)}
+        )
+    detail = failure_detail(caught.value, filename, {}, platform=platform)
+    assert "syscall filter" not in detail
+    assert "does not admit" not in detail
+
+
+@pytest.mark.parametrize(
+    ("code", "call_name", "platform", "expected_syscall"),
+    (
+        ('os.removexattr(target, "user.x")\n', "removexattr", "linux", "removexattr"),
+        ("os.chroot(target)\n", "chroot", "linux", "chroot"),
+        ("os.chroot(target)\n", "chroot", "darwin", "chroot"),
+    ),
+)
+def test_eperm_on_unadmitted_call_names_syscall_on_that_platform_rule_table(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    code: str,
+    call_name: str,
+    platform: str,
+    expected_syscall: str,
+) -> None:
+    def _refuse_eperm(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(tmp_path))
+
+    monkeypatch.setattr(os, call_name, _refuse_eperm, raising=False)
+    lines = code.splitlines(keepends=True)
+    filename = "<coderun:unadmitted>"
+    linecache.cache[filename] = (len(code), None, lines, filename)
+    with pytest.raises(PermissionError) as caught:
+        builtins.__dict__["exec"](
+            compile(code, filename, "exec"), {"os": os, "target": str(tmp_path)}
+        )
+    detail = failure_detail(caught.value, filename, {}, platform=platform)
+    assert expected_syscall in detail
+    assert "does not admit" in detail
 
 
 @pytest.mark.parametrize(

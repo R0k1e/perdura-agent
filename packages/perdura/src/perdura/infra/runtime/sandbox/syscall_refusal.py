@@ -28,7 +28,14 @@ import types
 from collections.abc import Mapping
 from typing import Final
 
-from perdura.infra.runtime.sandbox.patches import SECCOMP_ADMITTED_SYSCALLS
+from perdura.infra.runtime.sandbox.isolation import (
+    SEATBELT_ADMITTED_OPERATIONS,
+    SEATBELT_ADMITTED_SYSCALLS,
+)
+from perdura.infra.runtime.sandbox.patches import (
+    SECCOMP_ADMITTED_SYSCALLS,
+    SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS,
+)
 
 # The timestamp syscalls behind every "preserve mtime" operation. An
 # architecture implements only some of them (arm64 has utimensat alone), which
@@ -80,6 +87,7 @@ _OPERATION_SYSCALLS: Final[Mapping[str, tuple[str, ...]]] = {
         *_XATTR_READ_SYSCALLS,
         *_XATTR_WRITE_SYSCALLS,
     ),
+    "os.chmod": _MODE_SYSCALLS,
     "os.utime": _TIMESTAMP_SYSCALLS,
     "os.setxattr": _XATTR_WRITE_SYSCALLS,
     "os.listxattr": _XATTR_READ_SYSCALLS,
@@ -96,11 +104,19 @@ _OPERATION_SYSCALLS: Final[Mapping[str, tuple[str, ...]]] = {
 }
 
 
-def _unadmitted(operation: str) -> tuple[str, ...]:
+def _unadmitted(operation: str, *, platform: str | None = None) -> tuple[str, ...]:
+    if platform == "darwin":
+        if operation in SEATBELT_ADMITTED_OPERATIONS:
+            return ()
+        admitted: tuple[str, ...] = SEATBELT_ADMITTED_SYSCALLS
+    else:
+        if operation in SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS:
+            return ()
+        admitted = SECCOMP_ADMITTED_SYSCALLS
     return tuple(
         syscall
         for syscall in _OPERATION_SYSCALLS.get(operation, ())
-        if syscall not in SECCOMP_ADMITTED_SYSCALLS
+        if syscall not in admitted
     )
 
 
@@ -147,15 +163,20 @@ def operation_at_raise_site(exc: BaseException) -> str | None:
     return None
 
 
-def explain_syscall_refusal(operation: str) -> str | None:
+def explain_syscall_refusal(
+    operation: str,
+    *,
+    platform: str | None = None,
+) -> str | None:
     """Name the syscalls this boundary does not admit for *operation*.
 
     ``None`` when the operation is unknown here, and ``None`` when every
-    syscall it issues is admitted -- an EPERM there is somebody else's to
-    explain, and this module says nothing about it.
+    syscall it issues is admitted on the active platform's rule table -- an
+    EPERM there is somebody else's to explain, and this module says nothing
+    about it.
     """
 
-    unadmitted = _unadmitted(operation)
+    unadmitted = _unadmitted(operation, platform=platform)
     if not unadmitted:
         return None
     return (

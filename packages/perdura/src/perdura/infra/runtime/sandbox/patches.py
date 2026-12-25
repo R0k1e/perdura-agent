@@ -2218,6 +2218,12 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
 )
 """Native filter admission shared with operation refusal diagnostics."""
 
+# Operations whose syscalls are admitted conditionally by `build_linux_seccomp_filter`
+# (here `mknod`/`mknodat` with `stat.S_IFIFO` for named pipes).
+SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS: Final[frozenset[str]] = frozenset(
+    {"os.mkfifo"}
+)
+
 
 def _install_linux_seccomp(
     process_mode: ProcessMode,
