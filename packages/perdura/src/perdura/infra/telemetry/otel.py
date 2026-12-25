@@ -9,7 +9,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.trace import ProxyTracerProvider, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -144,6 +144,22 @@ class BindableLocalTraceCapture:
             self._target = target
 
 
+class _ContextInheritance(SpanProcessor):
+    """A span under one that names its Context belongs to that Context too."""
+
+    def on_start(
+        self, span: Span, parent_context: otel_context.Context | None = None
+    ) -> None:
+        parent = trace.get_current_span(parent_context)
+        if not isinstance(parent, ReadableSpan):
+            return
+        context_id = (parent.attributes or {}).get("perdura.context_id")
+        if context_id is not None and "perdura.context_id" not in (
+            span.attributes or {}
+        ):
+            span.set_attribute("perdura.context_id", context_id)
+
+
 def build_tracer_provider(
     config: OTelConfig,
     capture: LocalTraceCapture | None,
@@ -178,7 +194,8 @@ def build_tracer_provider(
     provider = TracerProvider(
         resource=Resource(attributes={SERVICE_NAME: config.service_name})
     )
-    for processor in processors:
+    # First, so that every exporter sees what a span inherited.
+    for processor in (_ContextInheritance(), *processors):
         provider.add_span_processor(processor)
     return provider
 

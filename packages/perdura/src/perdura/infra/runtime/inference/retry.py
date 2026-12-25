@@ -130,6 +130,11 @@ class RetryWrappedLLMService:
             attributes={
                 "llm.model": model_name,
                 "llm.max_attempts": max_attempts,
+                **(
+                    {}
+                    if context_id is None
+                    else {"perdura.context_id": str(context_id)}
+                ),
             },
         ) as request_span:
             started = anyio.current_time()

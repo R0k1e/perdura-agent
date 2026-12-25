@@ -325,14 +325,6 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
     LaunchEffect.PREPARED_RUNTIME,
     reason="Launches only the prepared perdura CLI with a temporary instance and an ephemeral port.",
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "Model-call spans carry no context id, so `observe trace` refuses the "
-        "trace that the same Context's diagnostics report"
-    ),
-)
 async def test_the_trace_a_diagnostic_reports_can_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
