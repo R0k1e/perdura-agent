@@ -87,6 +87,7 @@ from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -546,8 +547,8 @@ def _author_sources(rows: RowReader, message_id: MessageId) -> _Sources:
         if isinstance(posted.content, InteractionRequestContent):
             return _of_run(rows, posted.content.run_id)
         return _of_run(rows, None if posted.origin is None else posted.origin.run_id)
-    for delegation in rows.where(DELEGATION, "request", str(message_id)):
-        return _code(rows, delegation.code_run_id)
+    for _number, (delegation_id,) in rows.keys(DELEGATION, "request", str(message_id)):
+        return _delegated(rows, MessageId(delegation_id))
     # The receiver alone keeps a message sent to an Agent below; the call that
     # sent it names it in its result.
     return next(
@@ -610,7 +611,11 @@ def _idle(rows: RowReader, entry: InboxEntry) -> _Sources:
 
 
 def _delegated(rows: RowReader, delegation_id: MessageId) -> _Sources:
-    delegation = rows.get(DELEGATION, str(delegation_id))
+    try:
+        delegation = rows.get(DELEGATION, str(delegation_id))
+    except StoredRowInvalid:
+        # Its request is unknown, so every one it may have come from counts.
+        return _unnamed_sources(rows)
     return () if delegation is None else _code(rows, delegation.code_run_id)
 
 

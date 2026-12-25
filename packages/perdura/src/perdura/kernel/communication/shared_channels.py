@@ -117,7 +117,7 @@ def _was_handed(
     )
     return bool(
         rows.get(MESSAGE, str(message_id))
-        or rows.where(DELEGATION, "request", str(message_id))
+        or rows.count(DELEGATION, "request", str(message_id))
         or rows.get(MESSAGE, str(derive_message_id(shown, 0)))
     )
 

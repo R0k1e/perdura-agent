@@ -11,6 +11,7 @@ from typing import Protocol, Self
 import anyio
 from anyio import ClosedResourceError, EndOfStream
 from anyio.abc import TaskGroup, TaskStatus
+from loguru import logger
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -432,6 +433,9 @@ class ContextObserverSupervisor:
         """State one failure once, and what happens next."""
 
         outcome = "not restarted" if delay is None else f"restarting in {delay:g}s"
+        logger.opt(exception=error).error(
+            "Context observers stopped: context_id={}; {}", context_id, outcome
+        )
         self._diagnostics.publish(
             RuntimeDiagnosticDraft(
                 severity=RuntimeDiagnosticSeverity.ERROR,

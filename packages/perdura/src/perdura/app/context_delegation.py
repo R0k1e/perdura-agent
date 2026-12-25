@@ -139,6 +139,8 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, StoredKind
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -151,6 +153,7 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from pydantic import BaseModel
 
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
@@ -231,6 +234,28 @@ def operator_delegation(
     )
 
 
+def _readable[RowT: BaseModel](
+    rows: ContextRows, *, kind: StoredKind[RowT], lookups: tuple[str, ...]
+) -> tuple[tuple[RowT, ...], tuple[StoredRowInvalid, ...]]:
+    """The rows found by these flags, or all without one; the damaged apart."""
+
+    pages = [RowPage(lookup=(name, "1")) for name in lookups] or [RowPage()]
+    found = [row for page in pages for _number, row in rows.readable(kind, page)]
+    return (
+        tuple(row for row in found if not isinstance(row, StoredRowInvalid)),
+        tuple(row for row in found if isinstance(row, StoredRowInvalid)),
+    )
+
+
+def _sound_delegation(rows: ContextRows, key: MessageId) -> Delegation | None:
+    """This delegation; None also for a damaged one, which its Agent names."""
+
+    try:
+        return rows.get(DELEGATION, str(key))
+    except StoredRowInvalid:
+        return None
+
+
 @dataclass(frozen=True)
 class _Owner:
     """An Agent that owns delegated WorkItems, with those items, at one position."""
@@ -308,8 +333,12 @@ def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
     if not replies:
         return ()
     anchored: dict[MessageId, list[Delegation]] = {}
-    for record in rows.all(DELEGATION):
-        if record.anchor_message_id is not None:
+    for _number, record in rows.readable(DELEGATION, RowPage()):
+        # A reply under a damaged one stays with this Agent.
+        if (
+            not isinstance(record, StoredRowInvalid)
+            and record.anchor_message_id is not None
+        ):
             anchored.setdefault(record.anchor_message_id, []).append(record)
     return tuple(
         _Reply(entry, posted, endpoint_row(rows, person).endpoint, record)
@@ -406,9 +435,13 @@ class ContextDelegations:
         self._configurations = configurations
         self._deadline = deadline
         self._resources = resources
-        # Settled delegations of an owner that is not open with no later end to
-        # record: such an owner commits none until its metadata changes.
-        self._drained: set[tuple[MessageId, MessageId, int]] = set()
+        # The revision at which every later end of an Agent's settled delegations
+        # was taken and none is open again. Afterwards the owner's own commits
+        # bring the next one; an Agent that reopens, or a Host that starts, looks
+        # once more.
+        self._caught_up: dict[ContextId, int] = {}
+        # The damaged rows the log already names.
+        self._named_damage: set[tuple[ContextId, str, str]] = set()
 
     # -- delegation -------------------------------------------------------
 
@@ -589,27 +622,45 @@ class ContextDelegations:
         """Bring every delegation this Context takes part in up to date."""
 
         definitions = self._definitions(context_id)
-        sent, received = await self._contexts.read(
+        state = (await self._contexts.now(context_id)).record
+        catching_up = self._caught_up.get(context_id) != state.revision
+        sent, damage = await self._contexts.read(
             context_id,
-            lambda rows: (
-                rows.all(DELEGATION),
-                _owner(
-                    rows,
-                    item_ids=frozenset(
-                        item.work_item_id
-                        for item in rows.all(WORK_ITEM)
-                        if item.delegation is not None
-                        and item.delegation.delegator_context_id is not None
-                    ),
-                    definitions=definitions,
-                ),
+            partial(
+                _readable,
+                kind=DELEGATION,
+                lookups=() if catching_up else ("live",),
             ),
         )
+        self._name_damage(context_id, damage)
         by_owner: dict[ContextId, list[Delegation]] = {}
         for record in sent:
             by_owner.setdefault(record.receiver_context_id, []).append(record)
+        rests = True
         for owner_id, records in by_owner.items():
-            await self._reconcile_sent(context_id, owner_id, tuple(records))
+            rests &= await self._reconcile_sent(context_id, owner_id, tuple(records))
+        if catching_up and rests:
+            self._caught_up[context_id] = state.revision
+        # An item that ended once is still open in its delegator's record until
+        # that end is delivered; the delegator is always the parent.
+        awaited = await self._awaited_items(state.parent_context_id, context_id)
+        held, damage = await self._contexts.read(
+            context_id,
+            partial(_readable, kind=WORK_ITEM, lookups=("live", "ended_again")),
+        )
+        self._name_damage(context_id, damage)
+        item_ids = awaited | {
+            item.work_item_id
+            for item in held
+            if item.delegation is not None
+            and item.delegation.delegator_context_id is not None
+        }
+        if not item_ids:
+            return
+        received = await self._contexts.read(
+            context_id,
+            partial(_owner, item_ids=item_ids, definitions=definitions),
+        )
         by_delegator: dict[ContextId, list[tuple[MessageId, WorkItemRecord]]] = {}
         for item in received.items.values():
             delegation = item.delegation
@@ -623,6 +674,43 @@ class ContextDelegations:
         for delegator_id, items in by_delegator.items():
             await self._deliver_ends(delegator_id, received, tuple(items))
 
+    async def _awaited_items(
+        self, delegator_id: ContextId | None, owner_id: ContextId
+    ) -> frozenset[WorkItemId]:
+        """What the Agent above still waits for from this one."""
+
+        if delegator_id is None:
+            return frozenset()
+        try:
+            sent, _damage = await self._contexts.read(
+                delegator_id, partial(_readable, kind=DELEGATION, lookups=("live",))
+            )
+        except _COUNTERPART_UNAVAILABLE as error:
+            # It reads the ends itself when it is available again.
+            logger.debug("Results wait: {}", type(error).__name__)
+            return frozenset()
+        return frozenset(
+            record.work_item_id
+            for record in sent
+            if record.receiver_context_id == owner_id
+        )
+
+    def _name_damage(
+        self, context_id: ContextId, damage: tuple[StoredRowInvalid, ...]
+    ) -> None:
+        """Say once of each damaged row that the work it holds is left alone."""
+
+        for row in damage:
+            named = (context_id, row.kind, row.key)
+            if named in self._named_damage:
+                continue
+            self._named_damage.add(named)
+            logger.warning(
+                "Delegated work of {} is left alone: a stored row does not read; "
+                "kind={} key={}",
+                *named,
+            )
+
     async def _deliver_ends(
         self,
         delegator_id: ContextId,
@@ -634,18 +722,23 @@ class ContextDelegations:
         try:
             records = await self._contexts.read(
                 delegator_id,
-                lambda rows: [rows.get(DELEGATION, str(key)) for key, _ in items],
+                lambda rows: [_sound_delegation(rows, key) for key, _ in items],
             )
         except _COUNTERPART_UNAVAILABLE as error:
             logger.debug("Results wait: {}", type(error).__name__)
+            self._caught_up.pop(delegator_id, None)
             return
         for record, (delegation_id, item) in zip(records, items, strict=True):
             if record is None or _knows_the_end(record, item):
                 continue
+            if record.outcome is not None and not item.phase.is_terminal:
+                # Taken up again: its delegator follows it beside its open ones.
+                self._caught_up.pop(delegator_id, None)
             try:
                 if not await self._settle(delegator_id, record, owner, item):
                     await self._report_owner_stopped(delegator_id, record, owner, item)
             except _COUNTERPART_UNAVAILABLE as error:
+                self._caught_up.pop(delegator_id, None)
                 logger.debug(
                     "Delegation {} result is not delivered now: {}",
                     delegation_id,
@@ -657,9 +750,14 @@ class ContextDelegations:
         delegator_id: ContextId,
         owner_id: ContextId,
         records: tuple[Delegation, ...],
-    ) -> None:
-        """Bring what one Agent was asked to do up to date."""
+    ) -> bool:
+        """Bring what one Agent was asked to do up to date.
 
+        Whether every settled record among these stays as it is until the owner
+        commits something about it.
+        """
+
+        rests = True
         item_ids = frozenset(record.work_item_id for record in records)
         owner: _Owner | None = None
         failure: Exception | None = None
@@ -684,40 +782,37 @@ class ContextDelegations:
                     if failure is not None:
                         raise failure
                     continue
-                await self._reconcile_one(delegator_id, record, owner)
+                more = await self._reconcile_one(delegator_id, record, owner)
+                rests &= record.outcome is None or not more
             except _COUNTERPART_UNAVAILABLE as error:
+                rests &= record.outcome is None or isinstance(
+                    error, (ContextNotFoundError, ContextDeletedError)
+                )
                 logger.debug(
                     "Delegation {} is not reconciled now: {}",
                     record.delegation_id,
                     type(error).__name__,
                 )
                 await self._report_unreadable_owner(delegator_id, record, error)
+        return rests
 
     async def _reconcile_one(
         self, delegator_id: ContextId, record: Delegation, owner: _Owner
-    ) -> None:
+    ) -> bool:
+        """Bring one delegation up to date; say whether more may follow.
+
+        More does after an end that was taken now and while the item is open.
+        """
+
         item = owner.items.get(record.work_item_id)
         if item is None:
             if record.outcome is None:
                 await self._deliver_held(record)
-            return
+            return False
         if _knows_the_end(record, item):
-            return
-        drained = None
-        if (
-            record.outcome is not None
-            and owner.context.lifecycle is not ContextLifecycle.OPEN
-        ):
-            drained = (
-                record.delegation_id,
-                record.outcome.terminal_message_id,
-                owner.context.revision,
-            )
-            if drained in self._drained:
-                return
+            return False
         ended = await self._settle(delegator_id, record, owner, item)
-        if not ended and drained is not None:
-            self._drained.add(drained)
+        more = ended or not item.phase.is_terminal
         if (
             owner.context.lifecycle is ContextLifecycle.CLOSED
             and not item.phase.is_terminal
@@ -729,12 +824,12 @@ class ContextDelegations:
                 episode=f"closed:{close_open_revision(owner.context)}",
                 last_progress=item.progress,
             )
-            return
+            return more
         if not ended:
             await self._report_owner_stopped(delegator_id, record, owner, item)
         parent = record.parent
         if parent is None or item.phase.is_terminal:
-            return
+            return more
         own = await self._contexts.read(
             delegator_id, lambda rows: rows.get(WORK_ITEM, str(parent.work_item_id))
         )
@@ -743,7 +838,7 @@ class ContextDelegations:
             or own.phase is not WorkPhase.CANCELLED
             or own.terminal_message_id is None
         ):
-            return
+            return more
         cancelled = await self._contexts.read(
             delegator_id,
             partial(
@@ -762,6 +857,7 @@ class ContextDelegations:
             reason="The WorkItem this delegation was for was cancelled",
             occurred_at=cancelled.occurred_at,
         )
+        return more
 
     async def _settle(
         self,

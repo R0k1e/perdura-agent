@@ -29,7 +29,8 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     context_of,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId
 
@@ -57,8 +58,11 @@ def context_attachments(rows: RowReader) -> tuple[HeldAttachment, ...]:
             ),
             *(
                 attachment
-                for delegation in rows.where(DELEGATION, "attached", "1")
-                if delegation.outcome is not None
+                for _number, delegation in rows.readable(
+                    DELEGATION, RowPage(lookup=("attached", "1"))
+                )
+                if not isinstance(delegation, StoredRowInvalid)
+                and delegation.outcome is not None
                 for attachment in delegation.outcome.attachments
             ),
         ),

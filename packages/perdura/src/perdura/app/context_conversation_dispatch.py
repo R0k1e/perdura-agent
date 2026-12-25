@@ -123,6 +123,8 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
@@ -668,12 +670,13 @@ class ContextConversationDispatcher:
             except ContextAccessDenied:
                 return ()
             delegations = await self._contexts.read(
-                parent_id, lambda rows: rows.all(DELEGATION)
+                parent_id, lambda rows: rows.readable(DELEGATION, RowPage())
             )
             sent = [
                 (record.anchor_message_id, record)
-                for record in delegations
-                if record.receiver_context_id == workspace_id
+                for _number, record in delegations
+                if not isinstance(record, StoredRowInvalid)
+                and record.receiver_context_id == workspace_id
                 and record.anchor_message_id is not None
                 and record.anchor_message_id in request_ids
             ]
@@ -779,13 +782,13 @@ class ContextConversationDispatcher:
             for receiver_id in shared.receivers:
                 if only not in (None, receiver_id):
                     continue
-                owed = await owed_messages(
-                    self._contexts,
-                    source_id,
-                    shared.channel.definition.channel_id,
-                    receiver_id,
-                )
                 try:
+                    owed = await owed_messages(
+                        self._contexts,
+                        source_id,
+                        shared.channel.definition.channel_id,
+                        receiver_id,
+                    )
                     await self._forward_owed(source_id, receiver_id, owed, shared)
                 except ContextRuntimeUnavailableError as error:
                     if error.context_id == source_id:

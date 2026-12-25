@@ -63,6 +63,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 )
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.said_rows import what_input_says
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -568,11 +569,22 @@ def workspace_directory_entries(reading: StateReading) -> tuple[ContextEntry, ..
     """
 
     open_delegations: dict[ContextId, list[WorkItemId]] = {}
-    for record in reading.rows.where(DELEGATION, "live", "1"):
+    entries = []
+    for _number, record in reading.rows.readable(
+        DELEGATION, RowPage(lookup=("live", "1"))
+    ):
+        if isinstance(record, StoredRowInvalid):
+            entries.append(
+                _entry(
+                    f"{WORKSPACE_ENTRY_PREFIX}unreadable:{record.key}",
+                    WORKSPACE_KIND,
+                    f"delegation {record.key} cannot be read: its stored row is damaged",
+                )
+            )
+            continue
         open_delegations.setdefault(record.receiver_context_id, []).append(
             record.work_item_id
         )
-    entries = []
     for workspace in reading.workspaces:
         text = str(workspace.context_id)
         if workspace.name is not None:

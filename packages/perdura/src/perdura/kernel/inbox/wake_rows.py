@@ -147,8 +147,8 @@ def work_has_ended(rows: RowReader) -> bool:
         return False
     return not (
         has_open_code(rows)
-        or rows.where(WORK_ITEM, "live", "1")
-        or rows.where(DELEGATION, "live", "1")
+        or rows.count(WORK_ITEM, "live", "1")
+        or rows.count(DELEGATION, "live", "1")
         or any(
             isinstance(call.origin, CodeRunOperationOrigin)
             for call in rows.where(OPERATION, "open", "1")

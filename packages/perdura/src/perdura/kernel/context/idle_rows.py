@@ -81,7 +81,8 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
+from pydantic import BaseModel
 
 # Kinds with an end, and which rows of them have not reached it. A paused
 # subscription fires nothing until a commit resumes it.
@@ -163,9 +164,7 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if context.lifecycle is not ContextLifecycle.OPEN:
         return "closing"
     for kind in CONTEXT_KINDS:
-        if kind.name not in RECORD_KINDS and rows.page(
-            kind, RowPage(lookup=UNFINISHED_ROWS.get(kind.name), limit=1)
-        ):
+        if kind.name not in RECORD_KINDS and _unfinished(rows, kind):
             return kind.name
     if context.paused:
         # Nothing begins before a person resumes it.
@@ -177,6 +176,14 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if control_waits(rows):
         return "control"
     return None
+
+
+def _unfinished(rows: RowReader, kind: StoredKind[BaseModel]) -> bool:
+    """Whether a kind has a row without its end. A damaged row counts too."""
+
+    if (lookup := UNFINISHED_ROWS.get(kind.name)) is None:
+        return bool(rows.page(kind, RowPage(limit=1)))
+    return rows.count(kind, *lookup) > 0
 
 
 def awaits_nothing(
@@ -203,7 +210,7 @@ def awaits_nothing(
             for firing in rows.all(PENDING_FIRING)
         )
         or any(
-            rows.page(kind, RowPage(lookup=UNFINISHED_ROWS[kind.name], limit=1))
+            rows.count(kind, *UNFINISHED_ROWS[kind.name])
             for kind in (OPERATION, DELEGATION)
         )
         or any(

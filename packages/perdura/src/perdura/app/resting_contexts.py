@@ -64,7 +64,8 @@ from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import ContextId, OccurredAt, PluginName
 
 
@@ -289,8 +290,12 @@ class RestingContexts:
             return parent_id is not None and await self._contexts.read(
                 parent_id,
                 lambda rows: any(
-                    delegation.receiver_context_id == context_id
-                    for delegation in rows.where(DELEGATION, "live", "1")
+                    # A damaged one may be for this Agent, which then stays.
+                    isinstance(delegation, StoredRowInvalid)
+                    or delegation.receiver_context_id == context_id
+                    for _number, delegation in rows.readable(
+                        DELEGATION, RowPage(lookup=("live", "1"))
+                    )
                 ),
             )
         except ContextRuntimeUnavailableError:
