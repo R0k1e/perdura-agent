@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-refused-page-serves-no-call"
+
+[change.source]
+kind = "human_direction"
+summary = "When a browser page navigates itself to a document that is not allowed, the refusal waits for the page to close. A close that hangs replaces the refusal with a timeout, and after one more refusal the page serves later calls again."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one repair: the refusal reaches the caller at once, a refused page serves no later call, and a close that does not end discards the browser session."
+
+[change.contract]
+version = 1
+approved_base = "8952e02839ea62467fb2bc937983622b2321cd9d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call on a page that shows a refused document gets the refusal at once, and the page serves no later call."
+acceptance = ["With a page whose close does not return, the running call gets the refusal while the close is still pending.", "Every later call on that page is refused and none of them reads the document.", "A wait that was already running on the page ends with the refusal."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A page close that does not end is reported and ends the browser session that holds the page."
+acceptance = ["When the close bound expires, a warning names the page and the session is released with its processes.", "A call whose outcome is unknown reports that outcome also when the close of its page hangs."]
+
+[change.contract.autonomy]
+allowed = ["Place the close of a page and its fallback in the browser resource"]
+requires_confirmation = ["Any longer limit", "Any document admitted that is refused today"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let the navigation policy keep the refusal of a page for as long as the session lives and interrupt the calls the page is serving."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Close a page through one method of the browser resource that ends the session when the close does not end."

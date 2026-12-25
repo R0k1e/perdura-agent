@@ -2,7 +2,7 @@
 
 import asyncio
 import traceback
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,8 +38,11 @@ class _Page:
 
 
 class _Resource:
-    async def check(self, _page):
+    def check(self, _page):
         pass
+
+    def serving(self, _page):
+        return nullcontext()
 
     @property
     def navigation_policy(self):
