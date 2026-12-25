@@ -15,7 +15,6 @@ from dotenv.parser import parse_stream
 from dotenv.variables import parse_variables
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
-    PERDURA_BLOB_NAMESPACE_ENV,
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
@@ -186,7 +185,6 @@ def build_patch_config(
     process_boundary_guarantees: tuple[str, ...],
     sandbox_mode: SandboxMode = SandboxMode.WORKSPACE_WRITE,
     isolation_released: bool = False,
-    shared_blob_journal_directory: Path | None = None,
 ) -> dict[str, Any]:
     return {
         "type": "patch_config",
@@ -202,11 +200,6 @@ def build_patch_config(
         "process_mode": (
             ProcessMode.ALLOW if isolation_released else ProcessMode.DENY
         ).value,
-        "shared_blob_journal_directory": (
-            str(shared_blob_journal_directory.resolve())
-            if shared_blob_journal_directory is not None
-            else None
-        ),
         "max_var_value_len": security_config.max_var_value_len,
         "rlimit_fsize_mb": security_config.rlimit_fsize_mb,
         "rlimit_nofile": security_config.rlimit_nofile,
@@ -271,7 +264,6 @@ def build_sandbox_env(
     task_dotenv: CapturedTaskDotenv,
     patch_config_path: Path,
     runtime_identity: str,
-    blob_namespace: str,
     provider_env_mutators: tuple[ProviderSandboxEnvMutator, ...],
     workdir: Path | str | None = None,
     timezone_name: str | None = None,
@@ -298,7 +290,6 @@ def build_sandbox_env(
     ).value
     runtime[PERDURA_PATCH_CONFIG_PATH_ENV] = str(patch_config_path.resolve())
     runtime[PERDURA_RUNTIME_IDENTITY_ENV] = runtime_identity
-    runtime[PERDURA_BLOB_NAMESPACE_ENV] = blob_namespace
     runtime[PERDURA_BOOT_REQUESTED_AT_NS_ENV] = str(time.time_ns())
     for name in _INTERPRETER_SELECTION_ENV_NAMES:
         runtime[name] = None
@@ -369,7 +360,6 @@ _LAUNCH_ENVIRONMENT_NAMES = frozenset(
     {
         PERDURA_PATCH_CONFIG_PATH_ENV,
         PERDURA_RUNTIME_IDENTITY_ENV,
-        PERDURA_BLOB_NAMESPACE_ENV,
         PERDURA_BOOT_REQUESTED_AT_NS_ENV,
         "TZ",
     }

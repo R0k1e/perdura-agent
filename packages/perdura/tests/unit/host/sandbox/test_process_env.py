@@ -82,7 +82,6 @@ def test_sandbox_env_forces_local_litellm_cost_map() -> None:
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
     )
@@ -100,7 +99,6 @@ def test_sandbox_env_forwards_the_resolved_log_level(
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
     )
@@ -118,7 +116,6 @@ def test_sandbox_env_normalizes_an_invalid_log_level(
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
     )
@@ -141,7 +138,6 @@ def test_sandbox_env_uses_the_platform_tmp_surface_without_workdir_side_effect(
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         workdir=workdir,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
@@ -176,7 +172,6 @@ def test_sandbox_env_overrides_tz_from_patch_config() -> None:
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         timezone_name="Asia/Shanghai",
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
@@ -191,7 +186,6 @@ def test_sandbox_env_exports_patch_config_path_only() -> None:
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
     )
@@ -288,7 +282,6 @@ def test_a_sandbox_exports_no_import_path_to_the_processes_an_agent_starts() -> 
         host_execution=HostExecutionPolicy(),
         patch_config_path=Path("/tmp/patch-config.json"),
         runtime_identity="run-1",
-        blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
     )

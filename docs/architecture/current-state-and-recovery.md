@@ -465,10 +465,9 @@ classes, functions and modules a load finds again by name) are encoded again
 together as one part, so no object is in two parts. A part of at least one
 memory page, and every buffer of at least one page a part reaches, is an
 out-of-band buffer of the skeleton. The sandbox hands the skeleton and every
-such buffer over as shared-memory segments of their own, so no object it
-creates is larger than its `RLIMIT_FSIZE`. A value the pickler cannot encode
-(an open file, a socket, a generator, a lock, some C extension objects), a
-buffer larger than that limit and a part whose own encoding is larger omit
+such buffer over on its channel, each no larger than its `RLIMIT_FSIZE`. A
+value the pickler cannot encode (an open file, a socket, a generator, a lock,
+some C extension objects), a buffer larger than that limit and a part whose own encoding is larger omit
 from the generation exactly the top-level names that reach them, and the
 generation of every other name is saved. Their variable observation rows
 state why (the buffer's size and the limit, or the pickler's error) and that

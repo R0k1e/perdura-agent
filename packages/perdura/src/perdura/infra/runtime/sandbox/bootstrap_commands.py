@@ -1,25 +1,18 @@
 from __future__ import annotations
 
 import asyncio
-import builtins
-import difflib
 import importlib
 import inspect
-import resource
-import symtable
 import threading
-import warnings
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from perdura.abi.execution.canonical_code import canonicalize_agent_code
 from perdura.abi.execution.current_context import (
     set_sandbox_ctx as bind_sandbox_context,
 )
-from perdura.abi.execution.namespace import ITaskExecutionNamespace
 from perdura.abi.execution.sandbox import ISandboxCtx, ToolRuntime
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.plugin.module_reference import (
@@ -36,7 +29,6 @@ from perdura.abi.plugin.sandbox_bindings import (
 from perdura.abi.tool.specification import ToolSpec
 from perdura.abi.tool.submitted_handle import bind_declared_handle_loader
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
-from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     Module,
     invoke_visible_tool_async,
@@ -50,9 +42,10 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     CODE_RUN_START,
 )
-from perdura.infra.runtime.sandbox.exec_output import shm_put_raw_impl
-from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    SandboxProcessContext,
+    file_size_limit,
+)
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     write_msg,
@@ -71,83 +64,15 @@ from perdura.kernel.execution.namespace_generation import (
     UnavailableNamespaceValueGraph,
     load_namespace,
 )
-from perdura.kernel.execution.namespace_state import (
-    CodeRuntimePreparation,
-)
 from perdura.kernel.execution.namespace_transport import encode_generation
 from perdura.kernel.execution.namespace_value_graph import (
     ValueGraphSerializationFailed,
     load_value_graph,
 )
 
-_NAMESPACE_GENERATION_PURPOSE = "namespace_generation"
-
-
 if TYPE_CHECKING:
     from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
     from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
-
-
-def _is_namespace_dict(
-    ns: ITaskExecutionNamespace,
-) -> TypeGuard[TaskExecutionNamespace]:
-    return isinstance(ns, dict)
-
-
-def _require_namespace_dict(ns: ITaskExecutionNamespace) -> TaskExecutionNamespace:
-    if _is_namespace_dict(ns):
-        return ns
-    raise TypeError(
-        "sandbox bootstrap expected TaskExecutionNamespace dict runtime; "
-        f"got {type(ns).__name__}"
-    )
-
-
-def _dispatch_syscall_result(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    _ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    handle_syscall_result(msg, ctx)
-
-
-def _dispatch_load_tools_inline(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    handle_load_tools_inline(msg, _require_namespace_dict(ns), ctx, tool_maps)
-
-
-def _dispatch_unload_tools_inline(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    handle_unload_tools_inline(msg, _require_namespace_dict(ns), ctx, tool_maps)
-
-
-def _dispatch_exec_module(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    handle_exec_module(msg, _require_namespace_dict(ns), ctx, tool_maps)
-
-
-def _installed_file_size_limit() -> int | None:
-    """The largest object this process can create, or None when unlimited."""
-
-    soft, _hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-    return None if soft == resource.RLIM_INFINITY else int(soft)
 
 
 def _largest_in_band_contributors(
@@ -195,40 +120,23 @@ def _observe_for_generation(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _HandedOverBuffer:
-    """One out-of-band buffer of a dump: its digest, its size and its segment.
-
-    A buffer the Host already holds under the same digest is named by that
-    digest alone and crosses no segment.
-    """
-
-    sha256: str
-    size: int
-    shm_uid: str | None
-
-    def message(self) -> dict[str, str | int | None]:
-        return {"sha256": self.sha256, "size": self.size, "shm_uid": self.shm_uid}
-
-
 def _hand_over_generation(
     namespace: TaskExecutionNamespace,
     ctx: SandboxProcessContext,
     held_buffers: AbstractSet[str],
-) -> tuple[str, tuple[_HandedOverBuffer, ...]]:
-    """Dump the namespace and hand it over: the envelope uid and the buffers.
+) -> dict[str, object]:
+    """Dump the namespace: the envelope and the out-of-band buffers, attached.
 
     ``held_buffers`` are the digests of the buffers the Host can take over
-    from the generation before; a buffer with one of them crosses no segment.
-    Every value-related failure is an unavailable generation, never an error
-    reply: a graph that cannot be pickled outside every name, an envelope over
-    the file-size limit, and a segment that cannot be created. A value that
-    cannot be pickled and a buffer over the limit only omit the names that
-    reach them. Segments created before a failure stay
-    tracked by the Host, which releases every one the reply does not name.
+    from the generation before; a buffer with one of them crosses as that
+    digest alone. Every value-related failure is an unavailable generation,
+    never an error reply: a graph that cannot be pickled outside every name and
+    an envelope over the file-size limit. A value that cannot be pickled and a
+    buffer over the limit only omit the names that reach them.
     """
 
-    limit_bytes = _installed_file_size_limit()
+    limit_bytes = file_size_limit()
+    unavailable: UnavailableNamespaceValueGraph | None = None
     try:
         durable = namespace.durable_value_graph(object_limit_bytes=limit_bytes)
     except ValueGraphSerializationFailed as failure:
@@ -236,119 +144,66 @@ def _hand_over_generation(
             reason=NamespaceValueGraphUnavailableReason.SERIALIZATION_FAILED,
             summary=f"ordinary value/function graph serialization failed: {failure}",
         )
+    else:
+        dumped = durable.dump
         envelope = encode_generation(
-            _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
-        )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    dumped = durable.dump
-    envelope = encode_generation(
-        NamespaceGenerationPayload(
-            availability=NamespaceGenerationAvailability.AVAILABLE,
-            value_graph=dumped.skeleton,
-            handle_bindings=namespace.handle_bindings(durable.durable_handle_pairs),
-            observation=_observe_for_generation(
-                namespace, ctx, durable.content_digests
-            ),
-        )
-    )
-    if limit_bytes is not None and len(envelope) > limit_bytes:
-        unavailable = UnavailableNamespaceValueGraph(
-            reason=NamespaceValueGraphUnavailableReason.OVER_FILE_SIZE_LIMIT,
-            summary=(
-                f"the value graph's in-band part is {len(envelope)} bytes, over "
-                f"the sandbox file-size limit of {limit_bytes} bytes"
-            ),
-            contributors=_largest_in_band_contributors(
-                dumped.in_band_shares, len(envelope), limit_bytes
-            ),
-            limit_bytes=limit_bytes,
-        )
-        envelope = encode_generation(
-            _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
-        )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    handed_over: list[_HandedOverBuffer] = []
-    try:
-        for buffer in dumped.buffers:
-            digest = sha256(buffer.view).hexdigest()
-            handed_over.append(
-                _HandedOverBuffer(
-                    sha256=digest,
-                    size=buffer.view.nbytes,
-                    shm_uid=None
-                    if digest in held_buffers
-                    else shm_put_raw_impl(
-                        ctx, buffer.view, purpose=_NAMESPACE_GENERATION_PURPOSE
-                    ),
-                )
+            NamespaceGenerationPayload(
+                availability=NamespaceGenerationAvailability.AVAILABLE,
+                value_graph=dumped.skeleton,
+                handle_bindings=namespace.handle_bindings(durable.durable_handle_pairs),
+                observation=_observe_for_generation(
+                    namespace, ctx, durable.content_digests
+                ),
             )
-        envelope_uid = shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
         )
-    except OSError as error:
-        failed = (
-            dumped.buffers[len(handed_over)]
-            if len(handed_over) < len(dumped.buffers)
-            else None
-        )
-        unavailable = UnavailableNamespaceValueGraph(
-            reason=NamespaceValueGraphUnavailableReason.TRANSPORT_FAILED,
-            summary=f"a namespace segment could not be created: {error}",
-            contributors=(
-                ()
-                if failed is None
-                else (
-                    NamespaceSizeContribution(
-                        public_path=failed.public_path, size_bytes=failed.view.nbytes
-                    ),
-                )
-            ),
-            limit_bytes=limit_bytes,
-        )
+        if limit_bytes is not None and len(envelope) > limit_bytes:
+            unavailable = UnavailableNamespaceValueGraph(
+                reason=NamespaceValueGraphUnavailableReason.OVER_FILE_SIZE_LIMIT,
+                summary=(
+                    f"the value graph's in-band part is {len(envelope)} bytes, over "
+                    f"the sandbox file-size limit of {limit_bytes} bytes"
+                ),
+                contributors=_largest_in_band_contributors(
+                    dumped.in_band_shares, len(envelope), limit_bytes
+                ),
+                limit_bytes=limit_bytes,
+            )
+    if unavailable is not None:
         envelope = encode_generation(
             _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
         )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    return envelope_uid, tuple(handed_over)
+        return {"buffers": [], "attachments": [envelope]}
+    attachments: list[bytes | memoryview] = [envelope]
+    described: list[dict[str, object]] = []
+    for buffer in dumped.buffers:
+        digest = sha256(buffer.view).hexdigest()
+        held = digest in held_buffers
+        described.append({"sha256": digest, "size": buffer.view.nbytes, "held": held})
+        if not held:
+            attachments.append(buffer.view)
+    return {"buffers": described, "attachments": attachments}
 
 
 def _dispatch_dump_current_task_namespace(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
+    ns: TaskExecutionNamespace,
     _loop: asyncio.AbstractEventLoop,
 ) -> None:
     seq_key = msg.get("_seq")
     try:
-        held_buffers = msg.get("held_buffers", [])
-        if not isinstance(held_buffers, list) or not all(
-            isinstance(digest, str) for digest in held_buffers
-        ):
-            raise TypeError(
-                "dump_current_task_namespace requires held_buffers to be a list "
-                "of digests"
-            )
-        namespace_shm_uid, buffers = _hand_over_generation(
-            _require_namespace_dict(ns),
-            ctx,
-            frozenset(digest for digest in held_buffers if isinstance(digest, str)),
-        )
+        held_buffers = frozenset(str(digest) for digest in msg["held_buffers"])
         write_msg(
             ctx,
             {
                 "type": "dump_current_task_namespace_ok",
                 "_seq": seq_key,
-                "namespace_shm_uid": namespace_shm_uid,
-                "buffers": [buffer.message() for buffer in buffers],
+                **_hand_over_generation(ns, ctx, held_buffers),
             },
         )
+        # The buffers are views of the live values: no code runs on this loop
+        # until they have left.
+        ctx.flush_messages()
     except Exception as exc:
         write_msg(
             ctx,
@@ -363,23 +218,13 @@ def _dispatch_dump_current_task_namespace(
 def _dispatch_restore_current_task_namespace(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
+    ns: TaskExecutionNamespace,
     _loop: asyncio.AbstractEventLoop,
 ) -> None:
     seq_key = msg.get("_seq")
     try:
-        namespace = _require_namespace_dict(ns)
-        namespace_shm_uid = msg.get("namespace_shm_uid")
-        if not isinstance(namespace_shm_uid, str) or namespace_shm_uid == "":
-            raise ValueError(
-                "restore_current_task_namespace requires namespace_shm_uid"
-            )
-        encoded_namespace = read_shm(namespace_shm_uid, namespace=ctx.blob_namespace)
-        if not isinstance(encoded_namespace, bytes):
-            raise TypeError("namespace generation SHM payload must contain bytes")
-        loaded_restore = load_namespace(encoded_namespace)
-        del encoded_namespace
+        namespace = ns
+        loaded_restore = load_namespace(msg.pop("attachments")[0])
         restore = NamespaceRestorePayload.model_validate(loaded_restore)
         # Build every Handle before any namespace write so a namespace is never
         # left holding a prefix of its Handles. The value graph places each
@@ -421,8 +266,7 @@ def _dispatch_restore_current_task_namespace(
 def _dispatch_observe_data_plane_namespace(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
+    ns: TaskExecutionNamespace,
     _loop: asyncio.AbstractEventLoop,
 ) -> None:
     seq_key = msg.get("_seq")
@@ -430,7 +274,7 @@ def _dispatch_observe_data_plane_namespace(
         value_limit = msg.get("value_limit")
         if not isinstance(value_limit, int):
             raise TypeError("observe_data_plane_namespace requires integer value_limit")
-        observation = _require_namespace_dict(ns).observe_data_plane(
+        observation = ns.observe_data_plane(
             step_id=ctx.current_step_id,
             value_limit=value_limit,
             hard_limit_bytes=int(ctx.patch["variable_memory_hard_limit_bytes"]),
@@ -455,70 +299,14 @@ def _dispatch_observe_data_plane_namespace(
         )
 
 
-def _dispatch_prepare_code_runtime(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    seq_key = msg.get("_seq")
-    try:
-        preparation_shm_uid = msg.get("preparation_shm_uid")
-        if not isinstance(preparation_shm_uid, str) or not preparation_shm_uid:
-            raise TypeError(
-                "prepare_code_runtime requires non-empty preparation_shm_uid"
-            )
-        encoded_preparation = read_shm(
-            preparation_shm_uid, namespace=ctx.blob_namespace
-        )
-        if not isinstance(encoded_preparation, bytes):
-            raise TypeError("Code preparation SHM payload must contain bytes")
-        decoded_preparation = load_namespace(encoded_preparation)
-        if not isinstance(decoded_preparation, dict):
-            raise TypeError("Code preparation payload must decode to a dict")
-        preparation = decoded_preparation.get("preparation")
-        if not isinstance(preparation, CodeRuntimePreparation):
-            raise TypeError(
-                "Code preparation payload requires CodeRuntimePreparation; "
-                f"actual_type={type(preparation).__name__!r}"
-            )
-        ctx.disable_grounded_write_authority()
-        _require_namespace_dict(ns).prepare_code_runtime(preparation)
-        write_msg(
-            ctx,
-            {"type": "prepare_code_runtime_ok", "_seq": seq_key},
-        )
-    except Exception as exc:
-        write_msg(
-            ctx,
-            {
-                "type": "prepare_code_runtime_error",
-                "_seq": seq_key,
-                "error": str(exc),
-            },
-        )
-
-
-def _dispatch_check_code(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    handle_check_code(msg, ns, ctx)
-
-
 def _schedule_code_run(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
+    ns: TaskExecutionNamespace,
     loop: asyncio.AbstractEventLoop,
 ) -> None:
     try:
-        start_code_run(msg, ctx, _require_namespace_dict(ns), tool_maps, loop)
+        start_code_run(msg, ctx, ns, loop)
     except Exception as exc:
         write_msg(
             ctx,
@@ -532,66 +320,12 @@ def _schedule_code_run(
                 "failed_line": None,
                 "decision": None,
                 "value_excerpt": None,
-                "value_shm_uid": None,
                 "value_projection": None,
                 "file_writes": [],
                 "stdout_tail": "",
                 "stderr_tail": "",
             },
         )
-
-
-def _cancel_code_run(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    loop: asyncio.AbstractEventLoop,
-) -> None:
-    cancel_code_run(msg, ctx, _require_namespace_dict(ns), tool_maps, loop)
-
-
-_ASYNC_DISPATCH_HANDLERS: dict[
-    str,
-    Callable[
-        [
-            dict[str, Any],
-            SandboxProcessContext,
-            ITaskExecutionNamespace,
-            ToolMaps,
-            asyncio.AbstractEventLoop,
-        ],
-        None,
-    ],
-] = {
-    CODE_RUN_START: _schedule_code_run,
-    CODE_RUN_CANCEL: _cancel_code_run,
-}
-
-
-_SYNC_DISPATCH_HANDLERS: dict[
-    str,
-    Callable[
-        [
-            dict[str, Any],
-            SandboxProcessContext,
-            ITaskExecutionNamespace,
-            ToolMaps,
-            asyncio.AbstractEventLoop,
-        ],
-        None,
-    ],
-] = {
-    "syscall_result": _dispatch_syscall_result,
-    "load_tools": _dispatch_load_tools_inline,
-    "unload_tools": _dispatch_unload_tools_inline,
-    "exec_module": _dispatch_exec_module,
-    "dump_current_task_namespace": _dispatch_dump_current_task_namespace,
-    "restore_current_task_namespace": _dispatch_restore_current_task_namespace,
-    "observe_data_plane_namespace": _dispatch_observe_data_plane_namespace,
-    "prepare_code_runtime": _dispatch_prepare_code_runtime,
-    "check_code": _dispatch_check_code,
-}
 
 
 def set_sandbox_ctx(
@@ -860,286 +594,49 @@ def build_module_obj(
     return module
 
 
-def update_tool_maps(tool_maps: ToolMaps, tool: ToolRuntime) -> None:
-    spec = tool.spec
-    name = spec.name
-    tool_maps.registered_names.add(name)
-    signature = spec.signature
-    tool_maps.signatures[name] = signature
-
-
-def build_tool_maps(tools: list[ToolRuntime]) -> ToolMaps:
-    tool_maps = ToolMaps()
-    for tool in tools:
-        update_tool_maps(tool_maps, tool)
-    return tool_maps
-
-
-def load_inline_tool(
-    entry: dict[str, Any],
-    *,
-    ctx: SandboxProcessContext,
-) -> tuple[str, ToolRuntime]:
-    bus = SandboxCtxBus(ctx)
-    name = str(entry["name"])
-    module_path = str(entry["module"])
-    cls_name = str(entry["cls"])
-    init_kwargs = dict(entry.get("init_kwargs", {}))
-    package_input = entry.get("package")
-    package = (
-        PluginModulePackage.model_validate(package_input)
-        if package_input is not None
-        else None
-    )
-    tool_cls = resolve_sandbox_reference(package, module_path, cls_name)
-    if not isinstance(tool_cls, _ToolFactory):
-        raise TypeError(f"Invalid inline tool class: {module_path}:{cls_name}")
-    tool = tool_cls(**init_kwargs)
-    if not isinstance(tool, ToolRuntime):
-        raise TypeError(
-            f"inline tool {module_path}.{cls_name} did not produce a ToolRuntime"
-        )
-    tool.setup(bus)
-    return name, tool
-
-
-def discover_exec_module_tools(
-    ns: dict[str, Any],
-    before_keys: set[str],
-    tool_maps: ToolMaps,
-) -> list[dict[str, str]]:
-    new_keys = set(ns.keys()) - before_keys
-    tools_info: list[dict[str, str]] = []
-    for key in sorted(new_keys):
-        if key.startswith("_"):
-            continue
-        obj = ns[key]
-        if not callable(obj) or isinstance(obj, type):
-            continue
-        try:
-            signature = f"{key}{inspect.signature(obj)}"
-        except (ValueError, TypeError):
-            raise TypeError(
-                f"Loaded callable {key!r} must expose an inspectable signature"
-            ) from None
-        doc = inspect.getdoc(obj) or ""
-        tool_maps.registered_names.add(key)
-        tool_maps.signatures[key] = signature
-        tools_info.append({"name": key, "signature": signature, "description": doc})
-    return tools_info
-
-
-def handle_load_tools_inline(
-    msg: dict[str, Any],
-    ns: dict[str, Any],
-    ctx: SandboxProcessContext,
-    tool_maps: ToolMaps,
-) -> None:
-    seq_key = msg.get("_seq")
-    try:
-        for entry in msg.get("tools", []):
-            name, tool = load_inline_tool(entry, ctx=ctx)
-            ns[name] = tool
-            update_tool_maps(tool_maps, tool)
-        write_msg(ctx, {"type": "load_ok", "_seq": seq_key})
-    except Exception as exc:
-        write_msg(ctx, {"type": "load_error", "_seq": seq_key, "error": str(exc)})
-
-
-def handle_unload_tools_inline(
-    msg: dict[str, Any],
-    ns: dict[str, Any],
-    ctx: SandboxProcessContext,
-    tool_maps: ToolMaps,
-) -> None:
-    seq_key = msg.get("_seq")
-    try:
-        for name in msg.get("names", []):
-            ns.pop(name, None)
-            tool_maps.registered_names.discard(name)
-            tool_maps.signatures.pop(name, None)
-        write_msg(ctx, {"type": "unload_ok", "_seq": seq_key})
-    except Exception as exc:
-        write_msg(ctx, {"type": "unload_error", "_seq": seq_key, "error": str(exc)})
-
-
-def handle_exec_module(
-    msg: dict[str, Any],
-    ns: dict[str, Any],
-    ctx: SandboxProcessContext,
-    tool_maps: ToolMaps,
-) -> None:
-    seq_key = msg.get("_seq")
-    module_name: str = msg.get("name", "<module>")
-    code: str = msg.get("code", "")
-    try:
-        before_keys = set(ns.keys())
-        executor = builtins.__dict__["exec"]
-        if not callable(executor):
-            raise TypeError("sandbox module executor is not callable")
-        executor(compile(code, f"<module:{module_name}>", "exec"), ns)
-        tools_info = discover_exec_module_tools(ns, before_keys, tool_maps)
-        write_msg(ctx, {"type": "exec_module_ok", "_seq": seq_key, "tools": tools_info})
-    except Exception as exc:
-        write_msg(
-            ctx, {"type": "exec_module_error", "_seq": seq_key, "error": str(exc)}
-        )
-
-
-@dataclass(frozen=True)
-class UndefinedName:
-    name: str
-    scope: str
-    suggestion: str | None = None
-
-
-def _scope_label(table: symtable.SymbolTable) -> str:
-    if table.get_type() == "module":
-        return "module"
-    return f"{table.get_type()} {table.get_name()}"
-
-
-def _symbol_definitions(table: symtable.SymbolTable) -> set[str]:
-    return {
-        sym.get_name()
-        for sym in table.get_symbols()
-        if sym.is_assigned()
-        or sym.is_imported()
-        or sym.is_parameter()
-        or sym.is_namespace()
-    }
-
-
-def _undefined_names_in_table(
-    table: symtable.SymbolTable,
-    known_names: set[str],
-) -> list[UndefinedName]:
-    current_known = set(known_names) | _symbol_definitions(table)
-    undefined: list[UndefinedName] = []
-    scope = _scope_label(table)
-    for sym in table.get_symbols():
-        name = sym.get_name()
-        if (
-            sym.is_referenced()
-            and not sym.is_assigned()
-            and not sym.is_imported()
-            and not sym.is_parameter()
-            and name not in current_known
-        ):
-            suggestion = None
-            matches = difflib.get_close_matches(name, current_known, n=1, cutoff=0.84)
-            underscored = f"_{name}"
-            if underscored in current_known:
-                suggestion = underscored
-            elif matches:
-                suggestion = matches[0]
-            undefined.append(
-                UndefinedName(name=name, scope=scope, suggestion=suggestion)
-            )
-    for child in table.get_children():
-        undefined.extend(_undefined_names_in_table(child, current_known))
-    return undefined
-
-
-def check_undefined_name_details(
-    code: str, known_names: set[str]
-) -> list[UndefinedName]:
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SyntaxWarning)
-            table = symtable.symtable(code, "<exec>", "exec")
-    except SyntaxError:
-        return []
-    all_known = set(dir(builtins)) | known_names
-    return _undefined_names_in_table(table, all_known)
-
-
-def _undefined_name_error(item: UndefinedName) -> str:
-    text = f"undefined name {item.name!r}"
-    if item.scope != "module":
-        text = f"{text} inside {item.scope}"
-    if item.suggestion:
-        text = f"{text}; did you mean {item.suggestion!r}"
-    return text
-
-
-def _undefined_name_contract_error(item: UndefinedName) -> str:
-    return _undefined_name_error(item)
-
-
-def check_syntax_warnings(code: str) -> list[str]:
-    try:
-        with warnings.catch_warnings(record=True) as caught_warnings:
-            warnings.simplefilter("always", SyntaxWarning)
-            symtable.symtable(code, "<exec>", "exec")
-    except SyntaxError:
-        return []
-    return [
-        f"SyntaxWarning at line {warning.lineno or 1}: {warning.message}"
-        for warning in caught_warnings
-        if issubclass(warning.category, SyntaxWarning)
-    ]
-
-
-def handle_check_code(
-    msg: dict[str, Any],
-    ns: ITaskExecutionNamespace,
-    ctx: SandboxProcessContext,
-) -> None:
-    seq_key = msg.get("_seq")
-    raw_code = str(msg.get("code", ""))
-    code = canonicalize_agent_code(raw_code).canonical_code
-    try:
-        public_name_set = getattr(ns, "public_name_set", None)
-        if callable(public_name_set):
-            known_names = set(public_name_set())
-        else:
-            known_names = set(ns._kernel_ns.keys()) | {key for key, _ in ns.items()}
-        raw_known_public_names = msg.get("known_public_names")
-        if isinstance(raw_known_public_names, list):
-            known_names.update(
-                name for name in raw_known_public_names if isinstance(name, str)
-            )
-        undefined = check_undefined_name_details(code, known_names)
-        errors = [_undefined_name_contract_error(item) for item in undefined]
-        syntax_warnings = check_syntax_warnings(code)
-        write_msg(
-            ctx,
-            {
-                "type": "check_code_ok",
-                "_seq": seq_key,
-                "errors": errors,
-                "warnings": syntax_warnings,
-            },
-        )
-    except Exception as exc:
-        write_msg(ctx, {"type": "check_code_error", "_seq": seq_key, "error": str(exc)})
-
-
-def handle_syscall_result(
+def _handle_syscall_result(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
+    _ns: TaskExecutionNamespace,
+    _loop: asyncio.AbstractEventLoop,
 ) -> None:
     operation_id = str(msg.get("operation_id", ""))
     fut = ctx.pending_syscalls.get(operation_id)
     if fut is None or fut.done():
         return
+    for value in msg.pop("attachments", ()):
+        ctx.arrived_values[operation_id] = value
     fut.set_result(msg)
+
+
+# Every command a Host sends, by its message type.
+_COMMANDS: dict[
+    str,
+    Callable[
+        [
+            dict[str, Any],
+            SandboxProcessContext,
+            TaskExecutionNamespace,
+            asyncio.AbstractEventLoop,
+        ],
+        None,
+    ],
+] = {
+    CODE_RUN_START: _schedule_code_run,
+    CODE_RUN_CANCEL: cancel_code_run,
+    "syscall_result": _handle_syscall_result,
+    "dump_current_task_namespace": _dispatch_dump_current_task_namespace,
+    "restore_current_task_namespace": _dispatch_restore_current_task_namespace,
+    "observe_data_plane_namespace": _dispatch_observe_data_plane_namespace,
+}
 
 
 def dispatch_command(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
+    ns: TaskExecutionNamespace,
     loop: asyncio.AbstractEventLoop,
 ) -> None:
-    if msg_type := str(msg.get("type")):
-        async_handler = _ASYNC_DISPATCH_HANDLERS.get(msg_type)
-        if async_handler is not None:
-            async_handler(msg, ctx, ns, tool_maps, loop)
-            return
-
-        sync_handler = _SYNC_DISPATCH_HANDLERS.get(msg_type)
-        if sync_handler is not None:
-            sync_handler(msg, ctx, ns, tool_maps, loop)
+    command = _COMMANDS.get(str(msg.get("type")))
+    if command is not None:
+        command(msg, ctx, ns, loop)

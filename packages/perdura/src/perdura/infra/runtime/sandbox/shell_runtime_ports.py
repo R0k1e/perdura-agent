@@ -26,6 +26,10 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.host_cli import HostCliExecutorPort
+from perdura.abi.plugin.network_permission import (
+    OngoingOperationEgressPort,
+    ResourceNetworkEgressPort,
+)
 from perdura.abi.plugin.package_runtime import (
     PACKAGE_COMMAND_TIMEOUT_SECONDS,
     PackageAction,
@@ -361,6 +365,15 @@ class ManagedPackageCommands:
             ownership=prepared.ownership,
             refusal_aliases=prepared.refusal_aliases,
         )
+        # The command runs on after its call has returned, and may outlive the
+        # code that made the call. Until it ends, its traffic asks through its
+        # own Operation, then has the current permissions of its Context.
+        ended = asyncio.Event()
+        egress = ctx.network_egress
+        if isinstance(egress, OngoingOperationEgressPort):
+            egress = egress.for_operation(operation_id)
+        if isinstance(egress, ResourceNetworkEgressPort):
+            egress = egress.live_or_resource_background(lambda: not ended.is_set())
         async with ctx.authorized_execution(
             prepared.requirements,
             ownership=prepared.ownership,
@@ -380,7 +393,7 @@ class ManagedPackageCommands:
                 launch_directory=prepared.launch_directory,
                 task_dotenv=task_dotenv,
                 shared_dir=ctx.shared_dir,
-                network_egress=ctx.network_egress,
+                network_egress=egress,
                 task_session_controlled_routes=ctx.task_session_controlled_routes,
                 environment={
                     **dict(command.process_environment),
@@ -395,6 +408,7 @@ class ManagedPackageCommands:
                     stdin_text=None, timeout=None, operation_id=operation_id
                 )
         finally:
+            ended.set()
             await process.cancel()
 
 

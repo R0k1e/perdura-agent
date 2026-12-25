@@ -737,6 +737,7 @@ jobs:
           packages/perdura/tests/integration/runtime/test_a_step_does_not_wait.py::test_a_workdir_project_environment_survives_a_new_residency
 
       - name: Run controlled apt package-manager contract
+        if: ${{ !cancelled() }}
         working-directory: ${{ env.PERDURA_APT_SOURCE }}
         env:
           PATH: ${{ env.PERDURA_APT_PATH }}

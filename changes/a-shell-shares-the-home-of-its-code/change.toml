@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-shell-shares-the-home-of-its-code"
+
+[change.source]
+kind = "agent_direction"
+summary = "On Linux no shell starts when a protected folder of the home, such as .ssh, is a symbolic link. The shell no longer joins the private home of its Context, which the documented rule requires and version 0.1.4 did."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of the shell that dies where .ssh is a link, with shell checks that prove a protected path stays unread and with the same case for the other protected folders. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "fea2f10a3ea64af3f4365863efb289848b6385c8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "On Linux a shell joins the private home and the private temporary directory of its Context, as its code does."
+acceptance = ["A shell reads what the code of its Context wrote in the home, and the code reads what the shell wrote there.", "The home of the person stays unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A protected folder stays unread in a shell, whatever form it has."
+acceptance = ["A shell starts and works when a protected folder is a symbolic link.", "The shell reads the linked folder neither through the link nor at its target.", "A protected folder that appears after the shell was opened stays unread in it."]
+
+[change.contract.autonomy]
+allowed = ["Restore the choice of version 0.1.4 for a shell", "Tests that run on Linux only"]
+requires_confirmation = ["Any change to what a shell may read or write on macOS"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Compile the profile of a call with the private home that its code has, and prove it with a test of the profile and with real shells on Linux."
