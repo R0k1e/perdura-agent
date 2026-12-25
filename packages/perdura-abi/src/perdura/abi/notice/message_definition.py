@@ -48,6 +48,10 @@ class MessageDefinition(BaseModel):
     `migration_chain` is `None` for the ordinary case, where `schema_version`
     is the only version any build has ever written and `decode_payload`
     validates raw bytes against `payload` directly.
+
+    The runtime does not call `reducer`: a Command writes its rows and records
+    the Message beside them. The field stays part of the contract, so a package
+    that names one installs and its stored declaration reads the same.
     """
 
     model_config = ConfigDict(

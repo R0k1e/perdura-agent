@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse
+from helpers.conversation_runs import converse, run_steps
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
     scripted_inference,
 )
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -76,3 +78,86 @@ async def test_every_call_of_the_example_plugins_answers(
     # What the model reads as the result of its code.
     told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
     assert told["outcome"] == "succeeded", told
+
+
+_OWN_MESSAGE = """
+
+class ExampleNoted(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    text: str
+
+
+def reduce_noted(state: BaseModel, message: object) -> BaseModel:
+    raise RuntimeError("the runtime called the reducer of a package")
+
+
+def message_definitions(*, scope):
+    from perdura.abi.notice.message_definition import MessageDefinition
+    from perdura.abi.notice.message_name import parse_message_name
+    from perdura.primitive.identities import SchemaVersion
+
+    return (
+        MessageDefinition(
+            name=parse_message_name("plugin.example_tool.noted"),
+            scope=scope,
+            payload=ExampleNoted,
+            schema_version=SchemaVersion(1),
+            reducer=reduce_noted,
+        ),
+    )
+
+
+def message_presentations():
+    return ()
+"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Calls the example status Tool, which reads configuration.",
+)
+def _show_the_status():
+    return execute_python_turn("Show the status.", "print(await example_status())")
+
+
+async def test_a_package_with_a_reducer_of_its_own_installs_and_its_results_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "example_tool"
+    shutil.copytree(_EXAMPLES / "example_tool", package)
+    source = package / "dev.perdura" / "plugin.py"
+    source.write_text(source.read_text() + _OWN_MESSAGE)
+    manifest = json.loads((package / "plugin.json").read_text())
+    manifest["extensions"]["dev.perdura"]["definitions"] = [
+        {"name": "plugin.example_tool.noted", "schema_version": 1}
+    ]
+    (package / "plugin.json").write_text(json.dumps(manifest))
+    store_root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            store_root, monkeypatch, (_show_the_status(), "Done.")
+        ) as inference,
+        open_lane_host(store_root) as host,
+    ):
+        created = (
+            await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Try the example.",
+                    spec=ContextCreateSpec(
+                        model_id=SCRIPTED_MODEL_ID, mcp_servers=[], plugins=[package]
+                    ),
+                ),
+                idempotency_key=IdempotencyKey("own-reducer"),
+            )
+        ).unwrap()
+        context_id = str(created.context_id)
+        run_id = await converse(host, context_id, "Go on.")
+        [shown] = await run_steps(host, context_id, run_id)
+    told = json.loads(inference.received_payloads[1]["messages"][-1]["content"])
+    assert told["outcome"] == "succeeded", told
+    assert "{'configured': False}" in json.dumps(told), told
+    assert [
+        (call.outcome, call.result_excerpt)
+        for call in shown.tool_calls
+        if call.name == "example_status"
+    ] == [(OperationOutcome.SUCCEEDED, '{"configured":false}')]

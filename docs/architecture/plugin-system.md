@@ -24,7 +24,9 @@ format revision and migration baseline are both 1, with no steps).
 For trusted executable Plugins, the admission child executes `register(ctx)` once and captures tool and Handle
 contracts, docs, configuration schemas, hooks and runtime factory descriptors. It
 also keeps any Message payload schemas, presentations and message guides a package
-still declares: the Plugin page lists them, and the Host runs none of them. Every callable
+still declares: the Plugin page lists them, and the Host runs none of them. A
+`MessageDefinition` still names a `reducer`, which admission validates and
+stores; the runtime does not call it. Every callable
 leaf names a package-local `module:attribute` reference; initializer values are
 JSON data. The Instance cache's `plugin-declarations` area stores the
 completed document beside the package's digest identity, under a key derived from that

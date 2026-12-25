@@ -4,9 +4,8 @@ Examples demonstrate the same public plugin mechanism used by built-ins.
 
 Declare visible callables and their providers together through the plugin tool
 surface. Register typed Plugin-owned RPC ports when a UI or Host consumer needs
-a backend capability. Register a complete namespaced MessageDefinition when
-plugin data must be durable or agent-visible; attach a MessagePresentation and
-visibility declaration when that Message family may enter agent context.
+a backend capability. Return what the Agent should read from the tool call. The
+Host records every tool result itself, so a package needs no Message of its own.
 
 Registration executes in the admission child and emits a digest-bound declaration
 document. Use package-local callable references for runtime factories and JSON
