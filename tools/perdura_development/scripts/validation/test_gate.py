@@ -4472,7 +4472,14 @@ def static(
     verdict needs both this and every shard, and in hosted CI the job of each
     check left out with `--without`.
     """
-    _load_manifest(DEFAULT_CONFIG, GateMode.FINAL)
+    manifest = _load_manifest(DEFAULT_CONFIG, GateMode.FINAL)
+    # Shard and contract family ownership: a shard with one file that declares
+    # no registered family stops before it runs any test.
+    _validate_final(
+        manifest,
+        _resolve_test_roots(manifest.test_roots, GateMode.FINAL),
+        _repository_inventory(GateMode.FINAL),
+    )
     delegated = [
         argument for check in without or () for argument in ("--without", check)
     ]
