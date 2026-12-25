@@ -5,6 +5,7 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 
 from helpers.handle_classes import hold_handle_class
 from hypothesis import given
@@ -14,7 +15,9 @@ from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
-    render_agent_data_plane_namespace_sections,
+    handle_container_tallies,
+    render_handles_section,
+    render_variables_section,
 )
 from perdura.kernel.execution.handle_introspection import is_handle_value
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
@@ -36,6 +39,24 @@ hold_handle_class(HANDLE_CLASS_REGISTRY, PackagesHandle)
 
 class _RuntimeModule:
     _is_module = True
+
+
+def _sections(observation) -> SimpleNamespace:
+    """The namespace categories as the prompt renders them."""
+
+    return SimpleNamespace(
+        variables=render_variables_section(observation),
+        handles=render_handles_section(
+            observation.handles,
+            flat_handle_container_public_paths=(
+                observation.flat_handle_container_public_paths
+            ),
+            container_tallies=handle_container_tallies(
+                observation.handles,
+                observation.flat_handle_container_public_paths,
+            ),
+        ),
+    )
 
 
 def test_sandbox_globals_keeps_single_underscore_top_level_names(
@@ -75,7 +96,7 @@ def test_sandbox_globals_keeps_single_underscore_top_level_names(
         "_scratch",
         "public_state",
     }
-    rendered = render_agent_data_plane_namespace_sections(observation)
+    rendered = _sections(observation)
     assert "_scratch:" in rendered.variables
 
 
@@ -128,7 +149,7 @@ def test_underscore_bind_of_an_open_work_item_is_the_public_name(
         value_limit=2_000,
     )
     assert tuple(item.public_path for item in observation.handles) == ("_work",)
-    rendered = render_agent_data_plane_namespace_sections(observation)
+    rendered = _sections(observation)
     assert "_work:" in rendered.handles
 
 
@@ -218,7 +239,7 @@ def test_a_flat_handle_list_is_not_rendered_individually_in_handles_text(
 
     assert [handle.public_path for handle in observation.handles] == ["profiles[0]"]
     assert observation.flat_handle_container_public_paths == frozenset({"profiles"})
-    render_agent_data_plane_namespace_sections(observation)
+    _sections(observation)
 
 
 def test_a_flat_handle_tuple_is_not_rendered_individually_in_handles_text(
@@ -234,7 +255,7 @@ def test_a_flat_handle_tuple_is_not_rendered_individually_in_handles_text(
     observation = _observe(namespace)
 
     assert observation.flat_handle_container_public_paths == frozenset({"profiles"})
-    render_agent_data_plane_namespace_sections(observation)
+    _sections(observation)
 
 
 def test_a_flat_handle_mapping_is_not_rendered_individually_in_handles_text(
@@ -250,7 +271,7 @@ def test_a_flat_handle_mapping_is_not_rendered_individually_in_handles_text(
     observation = _observe(namespace)
 
     assert observation.flat_handle_container_public_paths == frozenset({"profiles"})
-    render_agent_data_plane_namespace_sections(observation)
+    _sections(observation)
 
 
 def test_a_mixed_handle_list_is_still_rendered_individually_in_handles_text(
@@ -271,7 +292,7 @@ def test_a_mixed_handle_list_is_still_rendered_individually_in_handles_text(
     observation = _observe(namespace)
 
     assert observation.flat_handle_container_public_paths == frozenset()
-    rendered = render_agent_data_plane_namespace_sections(observation)
+    rendered = _sections(observation)
     assert "profiles[0]: IMConfiguredProfileHandle" in rendered.handles
 
 

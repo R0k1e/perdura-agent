@@ -6,21 +6,22 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from helpers.communication_state import complete_communication
-from helpers.context_execution import bind_responsible, responsible_descriptor
-from helpers.dashboard_queries import StateRows, dashboard_queries
+from helpers.context_execution import responsible_descriptor
+from helpers.context_store import SOURCE
+from helpers.dashboard_queries import dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.history_rows import HeldRows
-from helpers.long_context_history import long_context, personal_run_naming_history
-from helpers.upgraded_history import upgraded_state
-from helpers.work_result_facts import recorded_result
+from helpers.held_contexts import HeldContext
+from helpers.histories_on_rows import (
+    DashboardReads,
+    Workspaces,
+    open_worked_context,
+)
+from helpers.work_rows import queued_inference
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -50,7 +51,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.abi.plugin.provider_usage import ProviderErrorCode
+from perdura.abi.plugin.provider_usage import ProviderErrorCode, UsageMetrics
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
@@ -77,31 +78,42 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
+from perdura.kernel.context.code_run_state import (
+    CodeRunRecord,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+    inference_public_id,
+)
+from perdura.kernel.context.configuration_rows import keep_configuration
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    ContextTransaction,
+    context_record,
+)
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     SchedulePurpose,
     ScheduleRecord,
-    ScheduleState,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.settings_commands import (
+    CHANGE_CONTEXT_SETTINGS,
+    ChangeContextSettings,
+)
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
     WorkRef,
-    WorkState,
+    WorkResultHead,
 )
 from perdura.kernel.execution.models import (
     ErrorCategory,
     ModelRequestFailure,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -112,13 +124,10 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
-    ResourceScope,
-    ResourceState,
     canonical_resource_locator,
 )
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -133,8 +142,6 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     ScheduleId,
-    StepId,
-    StepSeq,
     WorkItemId,
 )
 
@@ -160,7 +167,9 @@ def _result_body() -> ResourceRecord:
     )
 
 
-class ReadPort(StateRows):
+class ReadPort:
+    """One Context of rows held in memory, built anew at each read of it."""
+
     def __init__(self, title: str | None = "Current title"):
         self.title = title
         self.owner = ContextId("personal")
@@ -168,6 +177,31 @@ class ReadPort(StateRows):
         self.denied = False
         self.foreign = False
         self.position = LogPosition(1)
+        self.cards: tuple[PostedCommunicationMessage, ...] = ()
+
+    def record(self, context_id: ContextId) -> ContextRecord:
+        return ContextRecord(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title=self.title,
+            instructions="Current goal",
+        )
+
+    def rows(self, tx: ContextTransaction) -> None:
+        """What a test states in the Context besides who it is."""
+
+    def held(self, context_id: ContextId) -> HeldContext:
+        if self.unavailable:
+            raise ContextRuntimeUnavailableError(context_id)
+        held = HeldContext(
+            self.record(ContextId("foreign") if self.foreign else context_id)
+        )
+        held.write(self.rows)
+        return held
+
+    async def read(self, call, context_id, question):
+        return self.held(context_id).ask(question, position=self.position)
 
     async def directory(self, call):
         if self.denied:
@@ -196,25 +230,16 @@ class ReadPort(StateRows):
             ),
         )
 
-    async def now(self, call, context_id):
-        if self.unavailable:
-            raise ContextRuntimeUnavailableError(context_id)
-        owner = ContextId("foreign") if self.foreign else context_id
-        return ContextState(
-            log_position=self.position,
-            record=ContextRecord(
-                context_id=owner,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title=self.title,
-                instructions="Current goal",
-            ),
-        )
-
     async def applications(self, call, state, run_id=None):
         return ()
 
     async def pending_requests(self, call, context_id):
+        return self.cards
+
+    async def receipt_positions(self, call, context_id, through, identities):
+        return 0, {}
+
+    async def work_ends(self, *_asked):
         return ()
 
     async def workspace_folder(self, call, context_id):
@@ -233,17 +258,148 @@ class ReadPort(StateRows):
         raise LookupError(resource_id)
 
 
+def _card(
+    message_id: str,
+    context_id: ContextId,
+    *,
+    run_id: str,
+    request: ApprovalRequest | ConfirmationRequest,
+    at: float,
+    channel: str,
+) -> PostedCommunicationMessage:
+    return PostedCommunicationMessage(
+        message_id=MessageId(message_id),
+        channel_id=ChannelId(channel),
+        sender_endpoint_id=context_endpoint_id(context_id),
+        content=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=context_id,
+            run_id=RunId(run_id),
+            request=request,
+        ),
+        attachments=(),
+        reply_to=None,
+        occurred_at=OccurredAt(at),
+        origin=None,
+    )
+
+
+def _confirmation(title: str, body: str) -> ConfirmationRequest:
+    return ConfirmationRequest(
+        intent=InteractionIntent.CONFIRMATION, title=title, body=body
+    )
+
+
+def _completion(work: str, title: str, message_id: str, at: float) -> Message:
+    """The fact by which a released WorkItem delivered one result."""
+
+    return Message(
+        meta=MessageMeta(
+            id=MessageId(message_id),
+            name=parse_message_name("work.completed"),
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                content_authority=MessageAuthority.RUNTIME,
+                component_id=RuntimeComponentId("context"),
+            ),
+            at=OccurredAt(at),
+        ),
+        data=WorkCompleted(
+            work_item_id=WorkItemId(work),
+            result=WorkResultVersion(
+                version=1,
+                goal="Publish a result",
+                done_when=None,
+                title=title,
+                resources=(
+                    SubmittedResource(
+                        resource_id=ResourceId("result-body"), name="result.md"
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _delivering(work: str, *heads: tuple[str, float]) -> WorkItemRecord:
+    """A completed WorkItem and the versions it delivered, the latest last."""
+
+    return WorkItemRecord(
+        context_id=ContextId("personal"),
+        work_item_id=WorkItemId(work),
+        goal="Publish a result",
+        phase=WorkPhase.COMPLETED,
+        results=tuple(
+            WorkResultHead(
+                version=number,
+                message_id=MessageId(identity),
+                title=identity,
+                completed_at=OccurredAt(at),
+                file_count=1,
+                files=("result.md",),
+            )
+            for number, (identity, at) in enumerate(heads, start=1)
+        ),
+    )
+
+
+def _inference(
+    name: str,
+    phase: InferencePhase,
+    *,
+    settled: float = 2.0,
+    failure: RunFailure | None = None,
+    **fields: object,
+) -> InferenceAdmission:
+    return queued_inference(
+        name,
+        context_id=ContextId("personal"),
+        lifecycle=InferenceLifecycle(
+            phase=phase,
+            settled_at=OccurredAt(settled),
+            terminal_message_id=MessageId(f"{name}-ended"),
+            failure=failure,
+        ),
+        **fields,
+    )
+
+
+def _failure(
+    summary: str,
+    *,
+    category: ErrorCategory = ErrorCategory.UNKNOWN,
+    model_failure: ModelRequestFailure | None = None,
+    limit: RunLimit | None = None,
+) -> RunFailure:
+    return RunFailure(
+        category=category,
+        developer=DeveloperDiagnostic(summary=summary),
+        agent_sentence=summary,
+        exit_code=1,
+        model_failure=model_failure,
+        limit=limit,
+    )
+
+
+class InferencePort(ReadPort):
+    """A Context that admitted these Inferences, the earliest first."""
+
+    def __init__(self, *inferences: InferenceAdmission) -> None:
+        super().__init__()
+        self.inferences = inferences
+
+    def rows(self, tx: ContextTransaction) -> None:
+        tx.put(*self.inferences)
+
+
 @pytest.mark.anyio
 async def test_creation_time_comes_from_the_exact_opened_fact():
     class OpenedReads(ReadPort):
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            return state.model_copy(
-                update={
-                    "record": state.record.model_copy(
-                        update={"opened_message_id": MessageId("actual-open")}
-                    )
-                }
+        def record(self, context_id):
+            return (
+                super()
+                .record(context_id)
+                .model_copy(update={"opened_message_id": MessageId("actual-open")})
             )
 
         async def message(self, call, context_id, message_id):
@@ -278,69 +434,35 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
 
 
 @pytest.mark.anyio
-async def test_directory_projects_the_latest_activity_from_canonical_facts():
-    class StepReads(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.include_active = True
-
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            settled = StepProjection(
-                context_id=context_id,
-                run_id=RunId("settled-run"),
-                step_id=StepId("settled-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("settled-start"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED,
-                    output=StepOutput(value=None),
-                    error=None,
-                ),
-                terminal_message_id=MessageId("settled-terminal"),
-                terminal_at=OccurredAt(3),
-            )
-            active = StepProjection(
-                context_id=context_id,
-                run_id=RunId("active-run"),
-                step_id=StepId("active-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("active-start"),
-                started_at=OccurredAt(4),
-                inbox_message_ids=(),
-            )
-            steps = (settled, active) if self.include_active else (settled,)
-            ends = {"settled-run": RunPhase.SUCCEEDED, "active-run": RunPhase.RUNNING}
-            return upgraded_state(
-                state.model_copy(
-                    update={
-                        "runs": tuple(
-                            _recorded_run(
-                                state, str(step.run_id), phase=ends[str(step.run_id)]
-                            ).model_copy(update={"step_ids": (step.step_id,)})
-                            for step in steps
-                        ),
-                        "steps": steps,
-                    }
-                )
-            )
-
-    port = StepReads()
+async def test_directory_projects_the_latest_activity_from_canonical_facts(tmp_path):
+    context = await open_worked_context(
+        tmp_path / "activity.db", context_id=ContextId("personal")
+    )
+    port = Workspaces(context.store)
     queries = dashboard_queries(
         port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+        clock=lambda: OccurredAt(1_000),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(1_000)),
     )
-    directory = await queries.directory(call())
-    assert directory.items[0].latest_activity_at == OccurredAt(4)
-    port.include_active = False
-    port.position = LogPosition(2)
+
+    async def recorded() -> dict[str, CodeRunRecord]:
+        return await context.store.read(
+            lambda rows: {
+                str(row.code_run_id): row for row in rows.all(CODE_RUN_RECORD)
+            }
+        )
+
+    await context.ends(await context.runs("settled"))
+    settled_at = (await recorded())["settled"].settled_at
     settled_only = await queries.directory(call())
-    assert settled_only.items[0].latest_activity_at == OccurredAt(3)
+    assert settled_only.items[0].latest_activity_at == settled_at
+    await context.runs("active")
+    started_at = (await recorded())["active"].submitted_at
+    assert settled_at is not None and started_at is not None
+    assert started_at > settled_at
+    directory = await queries.directory(call())
+    assert directory.items[0].latest_activity_at == started_at
+    await context.close()
 
 
 @pytest.mark.anyio
@@ -390,45 +512,16 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            if context_id != self.owner:
-                return state
-            if failed_read == "created":
-                return state.model_copy(
-                    update={
-                        "record": state.record.model_copy(
-                            update={"opened_message_id": MessageId("opened")}
-                        )
-                    }
-                )
-            if failed_read == "result":
-                payload = WorkCompleted(
-                    work_item_id=WorkItemId("result-work"),
-                    result=WorkResultVersion(
-                        version=1,
-                        goal="Publish a result",
-                        done_when=None,
-                        title="Publication",
-                        resources=(
-                            SubmittedResource(
-                                resource_id=ResourceId("result-body"), name="result.md"
-                            ),
-                        ),
-                    ),
-                )
-                return state.model_copy(
-                    update={
-                        "work": recorded_result(
-                            state.work,
-                            state.record.context_id,
-                            payload,
-                            MessageId("submitted"),
-                            OccurredAt(1),
-                        )
-                    }
-                )
-            return state
+        def record(self, context_id):
+            record = super().record(context_id)
+            if context_id != self.owner or failed_read != "created":
+                return record
+            return record.model_copy(update={"opened_message_id": MessageId("opened")})
+
+        def rows(self, tx):
+            owner = tx.context.context_id
+            if owner == self.owner and failed_read == "result":
+                tx.put(_delivering("result-work", ("submitted", 1)), _result_body())
 
         async def pending_requests(self, call, context_id):
             if failed_read == "pending" and context_id == self.owner:
@@ -464,33 +557,8 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
 )
 async def test_directory_does_not_hide_projection_refusals(refusal: type[Exception]):
     class RefusedReadPort(ReadPort):
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            payload = WorkCompleted(
-                work_item_id=WorkItemId("result-work"),
-                result=WorkResultVersion(
-                    version=1,
-                    goal="Publish a result",
-                    done_when=None,
-                    title="Publication",
-                    resources=(
-                        SubmittedResource(
-                            resource_id=ResourceId("result-body"), name="result.md"
-                        ),
-                    ),
-                ),
-            )
-            return state.model_copy(
-                update={
-                    "work": recorded_result(
-                        state.work,
-                        state.record.context_id,
-                        payload,
-                        MessageId("submitted"),
-                        OccurredAt(1),
-                    )
-                }
-            )
+        def rows(self, tx):
+            tx.put(_delivering("result-work", ("submitted", 1)), _result_body())
 
         async def message(self, call, context_id, message_id):
             raise refusal("Canonical projection refused")
@@ -507,110 +575,47 @@ async def test_directory_does_not_hide_projection_refusals(refusal: type[Excepti
 
 @pytest.mark.anyio
 async def test_directory_counts_current_work_and_heads_and_previews_latest_result():
-    class PublicationPort(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.include_requests = False
-            self.result_work = WorkState()
-            self.messages: dict[MessageId, Message] = {}
-            for identity, at, replaces in (
-                ("draft", 1, None),
-                ("latest", 9, "draft"),
-                ("other", 3, None),
-            ):
-                payload = WorkCompleted(
-                    work_item_id=WorkItemId(
-                        "other-work" if identity == "other" else "result-work"
-                    ),
-                    result=WorkResultVersion(
-                        version=2
-                        if (MessageId(replaces) if replaces else None) is not None
-                        else 1,
-                        goal="Publish a result",
-                        done_when=None,
-                        title=identity,
-                        resources=(
-                            SubmittedResource(
-                                resource_id=ResourceId("result-body"), name="result.md"
-                            ),
-                        ),
-                    ),
-                )
-                message_id = MessageId(identity)
-                self.result_work = recorded_result(
-                    self.result_work, self.owner, payload, message_id, OccurredAt(at)
-                )
-                self.messages[message_id] = Message(
-                    meta=MessageMeta(
-                        id=message_id,
-                        name=parse_message_name("work.completed"),
-                        source=RuntimeMessageSource(
-                            kind=MessageSourceKind.RUNTIME,
-                            content_authority=MessageAuthority.RUNTIME,
-                            component_id=RuntimeComponentId("context"),
-                        ),
-                        at=OccurredAt(at),
-                    ),
-                    data=payload,
-                )
-
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            requests = (
-                tuple(
-                    PostedCommunicationMessage(
-                        message_id=MessageId(identity),
-                        channel_id=ChannelId("decision-channel"),
-                        sender_endpoint_id=context_endpoint_id(context_id),
-                        content=InteractionRequestContent(
-                            kind=MessageContentKind.INTERACTION_REQUEST,
-                            context_id=context_id,
-                            run_id=RunId("request-owner"),
-                            request=ConfirmationRequest(
-                                intent=InteractionIntent.CONFIRMATION,
-                                title=identity,
-                                body="Decide the next action",
-                            ),
-                        ),
-                        attachments=(),
-                        reply_to=None,
-                        occurred_at=OccurredAt(5),
-                        origin=None,
-                    )
-                    for identity in ("z-decision", "a-decision")
-                )
-                if self.include_requests
-                else ()
-            )
-            return state.model_copy(
+    delivered = (("draft", 1), ("latest", 9))
+    messages = {
+        MessageId(identity): _completion(work, identity, identity, at)
+        for work, identity, at in (
+            ("result-work", "draft", 1),
+            ("result-work", "latest", 9),
+            ("other-work", "other", 3),
+        )
+    }
+    # The series of one result counts once, by its latest version.
+    messages[MessageId("latest")] = messages[MessageId("latest")].model_copy(
+        update={
+            "data": messages[MessageId("latest")].data.model_copy(
                 update={
-                    "resources": ResourceState(
-                        scope=ResourceScope.CONTEXT, records=(_result_body(),)
-                    ),
-                    "communication": complete_communication(messages=requests),
-                    "work": WorkState(
-                        items=(
-                            *self.result_work.items,
-                            *tuple(
-                                WorkItemRecord(
-                                    context_id=context_id,
-                                    work_item_id=WorkItemId(phase.value),
-                                    goal=phase.value,
-                                    phase=phase,
-                                )
-                                for phase in WorkPhase
-                            ),
-                        )
-                    ),
+                    "result": messages[MessageId("latest")].data.result.model_copy(
+                        update={"version": 2}
+                    )
                 }
+            )
+        }
+    )
+
+    class PublicationPort(ReadPort):
+        def rows(self, tx):
+            tx.put(
+                _delivering("result-work", *delivered),
+                _delivering("other-work", ("other", 3)),
+                _result_body(),
+                *(
+                    WorkItemRecord(
+                        context_id=tx.context.context_id,
+                        work_item_id=WorkItemId(phase.value),
+                        goal=phase.value,
+                        phase=phase,
+                    )
+                    for phase in WorkPhase
+                ),
             )
 
         async def message(self, call, context_id, message_id):
-            return self.messages[message_id]
-
-        async def pending_requests(self, call, context_id):
-            state = await self.now(call, context_id)
-            return state.communication.all_messages()
+            return messages[message_id]
 
     port = PublicationPort()
     queries = dashboard_queries(
@@ -625,7 +630,17 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
     assert item.contextual_preview.result_id == MessageId("latest")
     assert item.contextual_preview.version == 2
     assert item.contextual_preview.committed_at == OccurredAt(9)
-    port.include_requests = True
+    port.cards = tuple(
+        _card(
+            identity,
+            port.owner,
+            run_id="request-owner",
+            request=_confirmation(identity, "Decide the next action"),
+            at=5,
+            channel="decision-channel",
+        )
+        for identity in ("z-decision", "a-decision")
+    )
     port.position = LogPosition(2)
     (with_decision,) = (await queries.directory(call())).items
     assert with_decision.pending_request_count == 2
@@ -661,82 +676,45 @@ async def test_a_foreign_or_absent_execution_is_refused():
 
 
 @pytest.mark.anyio
-@pytest.mark.anyio
-async def test_a_released_run_reads_the_configuration_it_was_admitted_with():
-    class RunPort(ReadPort):
-        empty = False
+async def test_a_run_reads_the_configuration_it_was_admitted_with(tmp_path):
+    context = await open_worked_context(
+        tmp_path / "configuration.db", context_id=ContextId("personal")
+    )
+    port = DashboardReads(context.store)
+    owner = context.store.context_id
 
-        async def now(self, call, context_id):
-            current = bind_responsible(await super().now(call, context_id))
-            frozen = current.record.model_copy(
-                update={
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="UTC")
-                    )
-                }
-            )
-            run = RunRecord(
-                permission_goal_epoch=0,
-                driver=LlmDriverSpec(description="Fixture execution"),
-                responsible_endpoint_id=current.record.responsible_endpoint_id,
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=RunId("execution"),
-                    operation_id=OperationId("invoke"),
-                ),
-                configuration=resolve_context(ContextLineage(nodes=(frozen,))),
-                admitted_message_id=MessageId("admitted"),
-                admitted_at=OccurredAt(1),
-                step_ids=(StepId("opaque-step"),),
-                phase=RunPhase.RUNNING,
-                attempt=1,
-                system_recovery_ceiling=3,
-            )
-            changed = current.record.model_copy(
-                update={
-                    "revision": 1,
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="Asia/Tokyo")
-                    ),
-                }
-            )
-            step = StepProjection(
-                context_id=context_id,
-                run_id=RunId("execution"),
-                step_id=StepId("opaque-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("step-started"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-            )
-            state = current.model_copy(
-                update={"record": changed, "runs": (run,), "steps": (step,)}
-            )
-            if self.empty:
-                return upgraded_state(
-                    state.model_copy(
-                        update={
-                            "runs": (run.model_copy(update={"step_ids": ()}),),
-                            "steps": (),
-                        }
-                    )
-                )
-            return upgraded_state(state)
+    async def set_timezone(zone: str) -> int:
+        record = await context.store.read(context_record)
+        await context.happens(
+            CHANGE_CONTEXT_SETTINGS,
+            ChangeContextSettings(
+                context_id=owner,
+                expected_revision=record.revision,
+                settings=ExecutionSettings(user_timezone=zone),
+                message_id=MessageId(zone),
+                occurred_at=OccurredAt(context.time),
+                source=SOURCE,
+            ),
+        )
+        return (await context.store.read(context_record)).revision
 
-    port = RunPort()
+    admitted_revision = await set_timezone("UTC")
+    inference = await context.answers(await context.hears("job"))
+    assert await set_timezone("Asia/Tokyo") > admitted_revision
     queries = dashboard_queries(
         port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+        clock=lambda: OccurredAt(1_000),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(1_000)),
     )
-    detail = await queries.inference(call(), port.owner, RunId("execution"))
-    assert detail.configuration.settings.user_timezone == "UTC"
-    assert detail.configuration.lineage[0].revision == 0
-    assert detail.code_run_count == 1
-    port.empty = True
-    empty = await queries.inference(call(), port.owner, RunId("execution"))
+    address = inference_public_id(inference.origin)
+    empty = await queries.inference(call(), owner, address)
     assert empty.code_run_count == 0
+    await context.runs("opaque", inference)
+    detail = await queries.inference(call(), owner, address)
+    assert detail.configuration.settings.user_timezone == "UTC"
+    assert detail.configuration.lineage[0].revision == admitted_revision
+    assert detail.code_run_count == 1
+    await context.close()
 
 
 @pytest.mark.anyio
@@ -744,33 +722,23 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     class WorkPort(ReadPort):
         populated = False
 
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
+        def rows(self, tx):
             if not self.populated:
-                return state
-            return state.model_copy(
-                update={
-                    "work": WorkState(
-                        items=(
-                            WorkItemRecord(
-                                context_id=context_id,
-                                work_item_id=WorkItemId("read"),
-                                goal="Read sources",
-                                phase=WorkPhase.COMPLETED,
-                            ),
-                            WorkItemRecord(
-                                context_id=context_id,
-                                work_item_id=WorkItemId("compare"),
-                                goal="Compare sources",
-                                refs=(
-                                    WorkRef(
-                                        message_id=MessageId("source-fact"),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    )
-                }
+                return
+            owner = tx.context.context_id
+            tx.put(
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=WorkItemId("read"),
+                    goal="Read sources",
+                    phase=WorkPhase.COMPLETED,
+                ),
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=WorkItemId("compare"),
+                    goal="Compare sources",
+                    refs=(WorkRef(message_id=MessageId("source-fact")),),
+                ),
             )
 
     port = WorkPort()
@@ -816,41 +784,13 @@ async def test_attention_reports_unavailable_source_without_treating_it_as_empty
         await queries.attention(call())
 
 
-def _recorded_run(state: ContextState, run_id: str, *, phase: RunPhase) -> RunRecord:
-    current = bind_responsible(state)
-    return RunRecord(
-        permission_goal_epoch=0,
-        driver=LlmDriverSpec(description="Fixture execution"),
-        responsible_endpoint_id=current.record.responsible_endpoint_id,
-        invocation=RunInvocation(
-            context_id=state.record.context_id,
-            run_id=RunId(run_id),
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        configuration=resolve_context(ContextLineage(nodes=(current.record,))),
-        admitted_message_id=MessageId(f"admitted-{run_id}"),
-        admitted_at=OccurredAt(1),
-        phase=phase,
-        settled_at=OccurredAt(2),
-        attempt=1,
-        system_recovery_ceiling=3,
-    )
-
-
 @pytest.mark.anyio
 async def test_attention_keeps_only_the_latest_outstanding_failure():
-    class FailedRunsPort(ReadPort):
-        latest_phase = RunPhase.FAILED
-
-        async def now(self, call, context_id):
-            state = bind_responsible(await super().now(call, context_id))
-            runs = (
-                _recorded_run(state, "earlier", phase=RunPhase.FAILED),
-                _recorded_run(state, "latest", phase=self.latest_phase),
-            )
-            return upgraded_state(state.model_copy(update={"runs": runs}))
-
-    port = FailedRunsPort()
+    earlier = _inference("earlier", InferencePhase.FAILED, failure=_failure("Early"))
+    port = InferencePort(
+        earlier,
+        _inference("latest", InferencePhase.FAILED, failure=_failure("Late")),
+    )
     queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
@@ -858,10 +798,10 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
     )
     outstanding = await queries.attention(call())
     assert [run.inference_id for run in outstanding.failed_inferences] == [
-        RunId("latest")
+        inference_public_id(port.inferences[1].origin)
     ]
     assert outstanding.sources[0].failed_inference_count == 1
-    port.latest_phase = RunPhase.SUCCEEDED
+    port.inferences = (earlier, _inference("latest", InferencePhase.SUCCEEDED))
     port.position = LogPosition(2)
     recovered = await queries.attention(call())
     assert recovered.failed_inferences == ()
@@ -870,24 +810,13 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
 
 @pytest.mark.anyio
 async def test_attention_states_why_released_work_stopped():
-    class FailedRunPort(ReadPort):
-        async def now(self, call, context_id):
-            state = bind_responsible(await super().now(call, context_id))
-            run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
-                update={
-                    "error": RunFailure(
-                        category=ErrorCategory.UNKNOWN,
-                        developer=DeveloperDiagnostic(
-                            summary="The model provider rejected the credentials."
-                        ),
-                        agent_sentence="The model provider rejected the credentials.",
-                        exit_code=1,
-                    )
-                }
-            )
-            return upgraded_state(state.model_copy(update={"runs": (run,)}))
-
-    port = FailedRunPort()
+    port = InferencePort(
+        _inference(
+            "failed",
+            InferencePhase.FAILED,
+            failure=_failure("The model provider rejected the credentials."),
+        )
+    )
     queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
@@ -938,24 +867,18 @@ async def test_a_failure_cause_follows_its_recorded_limit_and_category(
     limit: RunLimit | None,
     cause: DashboardInferenceFailureCause,
 ) -> None:
-    class FailedPort(ReadPort):
-        async def now(self, call, context_id):
-            state = bind_responsible(await super().now(call, context_id))
-            run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
-                update={
-                    "error": RunFailure(
-                        category=category,
-                        developer=DeveloperDiagnostic(summary="It stopped"),
-                        exit_code=1,
-                        agent_sentence="It stopped.",
-                        model_failure=model_failure,
-                        limit=limit,
-                    )
-                }
-            )
-            return upgraded_state(state.model_copy(update={"runs": (run,)}))
-
-    port = FailedPort()
+    port = InferencePort(
+        _inference(
+            "failed",
+            InferencePhase.FAILED,
+            failure=_failure(
+                "It stopped.",
+                category=category,
+                model_failure=model_failure,
+                limit=limit,
+            ),
+        )
+    )
     queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
@@ -971,36 +894,20 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
         answerable = True
         dependency_available = True
 
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("external-request"),
-                channel_id=ChannelId("shared-channel"),
-                sender_endpoint_id=context_endpoint_id(ContextId("external-owner")),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=ContextId("external-owner"),
-                    run_id=RunId("external-run"),
-                    request=ConfirmationRequest(
-                        intent=InteractionIntent.CONFIRMATION,
-                        title="Continue external work",
-                        body="Confirm the next part",
-                    ),
-                ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
-            )
-            return state.model_copy(
-                update={"communication": complete_communication(messages=(request,))}
-            )
-
         async def pending_requests(self, call, context_id):
             if not self.dependency_available:
                 raise ContextRuntimeUnavailableError(ContextId("external-owner"))
-            state = await self.now(call, context_id)
-            return state.communication.all_messages() if self.answerable else ()
+            external = _card(
+                "external-request",
+                ContextId("external-owner"),
+                run_id="external-run",
+                request=_confirmation(
+                    "Continue external work", "Confirm the next part"
+                ),
+                at=4,
+                channel="shared-channel",
+            )
+            return (external,) if self.answerable else ()
 
     port = DependentPort()
     queries = dashboard_queries(
@@ -1033,10 +940,10 @@ async def test_a_dropped_history_is_freed_after_one_more_read():
     class DroppingPort(ReadPort):
         def __init__(self) -> None:
             super().__init__()
-            self.given: list[weakref.ref[HeldRows]] = []
+            self.given: list[weakref.ref[HeldContext]] = []
 
         async def read(self, call, context_id, question):
-            held = HeldRows.of(await self.now(call, context_id))
+            held = self.held(context_id)
             self.given.append(weakref.ref(held))
             return held.ask(question)
 
@@ -1059,8 +966,8 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
     proof = prepared_host_watch_source(tmp_path)
 
     class EventPort(ReadPort):
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
+        def rows(self, tx):
+            context_id = tx.context.context_id
             active = EventSubscriptionRecord(
                 subscription=EventSubscription(
                     filesystem_source=None,
@@ -1115,34 +1022,27 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 registered_message_id=MessageId("cancelled-registered"),
                 cancelled=True,
             )
-            return state.model_copy(
-                update={
-                    "events": EventState(
-                        subscriptions=(active, exhausted, webhook, watched, cancelled)
-                    ),
-                    "schedules": ScheduleState(
-                        schedules=(
-                            ScheduleRecord(
-                                schedule_id=ScheduleId("scheduled-review"),
-                                purpose=SchedulePurpose.EVENT_TIMER,
-                                due_at=OccurredAt(50),
-                                target=EventTimerTarget(
-                                    subscription_id=SubscriptionId("watch"),
-                                    fire_ordinal=FireOrdinal(1),
-                                ),
-                            ),
-                            ScheduleRecord(
-                                schedule_id=ScheduleId("cancelled-review"),
-                                purpose=SchedulePurpose.EVENT_TIMER,
-                                due_at=OccurredAt(60),
-                                target=EventTimerTarget(
-                                    subscription_id=SubscriptionId("cancelled"),
-                                    fire_ordinal=FireOrdinal(1),
-                                ),
-                            ),
-                        )
-                    ),
-                }
+            tx.put(
+                active,
+                exhausted,
+                webhook,
+                watched,
+                cancelled,
+                *(
+                    ScheduleRecord(
+                        schedule_id=ScheduleId(name),
+                        purpose=SchedulePurpose.EVENT_TIMER,
+                        due_at=OccurredAt(due),
+                        target=EventTimerTarget(
+                            subscription_id=SubscriptionId(subscription),
+                            fire_ordinal=FireOrdinal(1),
+                        ),
+                    )
+                    for name, due, subscription in (
+                        ("scheduled-review", 50, "watch"),
+                        ("cancelled-review", 60, "cancelled"),
+                    )
+                ),
             )
 
     port = EventPort()
@@ -1204,36 +1104,24 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
                 }
             )
 
-        async def now(self, call, context_id):
+        def held(self, context_id):
             if context_id == ContextId("quarantined"):
                 raise ContextRuntimeUnavailableError(context_id)
-            state = await super().now(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("canonical-request"),
-                channel_id=ChannelId("selected-channel"),
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("actual-owner-run"),
-                    request=ConfirmationRequest(
-                        intent=InteractionIntent.CONFIRMATION,
-                        title="Investigate outage",
-                        body="Review the canonical result",
-                    ),
-                ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
-            )
-            return state.model_copy(
-                update={"communication": complete_communication(messages=(request,))}
-            )
+            return super().held(context_id)
 
         async def pending_requests(self, call, context_id):
-            state = await self.now(call, context_id)
-            return state.communication.all_messages()
+            return (
+                _card(
+                    "canonical-request",
+                    context_id,
+                    run_id="actual-owner-run",
+                    request=_confirmation(
+                        "Investigate outage", "Review the canonical result"
+                    ),
+                    at=4,
+                    channel="selected-channel",
+                ),
+            )
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1307,7 +1195,7 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
                 }
             )
 
-        async def now(self, call, context_id):
+        def held(self, context_id):
             raise ContextRuntimeUnavailableError(context_id)
 
     port = UnopenedPort()
@@ -1327,18 +1215,14 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
 
 async def test_attention_describes_an_approval_with_the_reasons_it_gives():
     class AttentionPort(ReadPort):
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("approval-request"),
-                channel_id=ChannelId("selected-channel"),
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("actual-owner-run"),
+        async def pending_requests(self, call, context_id):
+            return (
+                _card(
+                    "approval-request",
+                    context_id,
+                    run_id="actual-owner-run",
                     request=ApprovalRequest(
-                        goal_epoch=state.record.permission_goal_epoch,
+                        goal_epoch=0,
                         intent=InteractionIntent.APPROVAL,
                         title="2 permissions required",
                         permissions=(
@@ -1376,19 +1260,10 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
                             ),
                         ),
                     ),
+                    at=4,
+                    channel="selected-channel",
                 ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
             )
-            return state.model_copy(
-                update={"communication": complete_communication(messages=(request,))}
-            )
-
-        async def pending_requests(self, call, context_id):
-            state = await self.now(call, context_id)
-            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1434,37 +1309,18 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def now(self, call, context_id):
-            state = await super().now(call, context_id)
-            requests = tuple(
-                PostedCommunicationMessage(
-                    message_id=message_id,
-                    channel_id=ChannelId("operator"),
-                    sender_endpoint_id=context_endpoint_id(context_id),
-                    content=InteractionRequestContent(
-                        kind=MessageContentKind.INTERACTION_REQUEST,
-                        context_id=context_id,
-                        run_id=RunId("asking-run"),
-                        request=ConfirmationRequest(
-                            intent=InteractionIntent.CONFIRMATION,
-                            title=str(message_id),
-                            body="",
-                        ),
-                    ),
-                    attachments=(),
-                    reply_to=None,
-                    occurred_at=OccurredAt(at),
-                    origin=None,
+        async def pending_requests(self, call, context_id):
+            return tuple(
+                _card(
+                    str(message_id),
+                    context_id,
+                    run_id="asking-run",
+                    request=_confirmation(str(message_id), ""),
+                    at=at,
+                    channel="operator",
                 )
                 for message_id, at in asked[context_id]
             )
-            return state.model_copy(
-                update={"communication": complete_communication(messages=requests)}
-            )
-
-        async def pending_requests(self, call, context_id):
-            state = await self.now(call, context_id)
-            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1494,26 +1350,30 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
 async def test_progress_keeps_the_latest_of_each_ending_and_history_keeps_every_one() -> (
     None
 ):
-    original = personal_run_naming_history(runs=200).state
-    only_failed = original.runs[10].model_copy(update={"phase": RunPhase.FAILED})
-    last_to_finish = original.runs[20].model_copy(
-        update={"settled_at": OccurredAt(10_000)}
+    record = ReadPort().record(ContextId("personal"))
+    configuration = resolve_context(ContextLineage(nodes=(record,)))
+    reference = configuration_ref(configuration)
+    count = 200
+    settled = {index: float(index + 1) for index in range(count)}
+    settled[20] = 10_000.0
+    settled[count - 1] = settled[count - 2]
+    runs = tuple(
+        _inference(
+            f"run-{index:03}",
+            InferencePhase.FAILED if index == 10 else InferencePhase.SUCCEEDED,
+            settled=settled[index],
+            failure=_failure("It stopped") if index == 10 else None,
+            configuration_ref=reference,
+        )
+        for index in range(count)
     )
-    latest = original.runs[-1].model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "settled_at": original.runs[-2].settled_at,
-        }
-    )
-    runs = list(original.runs)
-    runs[10], runs[20], runs[-1] = only_failed, last_to_finish, latest
-    state = upgraded_state(original.model_copy(update={"runs": tuple(runs)}))
 
-    class LongHistoryPort(ReadPort):
-        async def now(self, call, context_id):
-            return state
+    class LongHistoryPort(InferencePort):
+        def rows(self, tx):
+            keep_configuration(tx, configuration)
+            super().rows(tx)
 
-    port = LongHistoryPort()
+    port = LongHistoryPort(*runs)
 
     def clock() -> OccurredAt:
         return OccurredAt(20_000)
@@ -1521,44 +1381,48 @@ async def test_progress_keeps_the_latest_of_each_ending_and_history_keeps_every_
     queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
-    owner = state.record.context_id
-    progress = await queries.progress(call(), owner)
-    history = await queries.inferences(call(), owner)
-    historical = await queries.inference(
-        call(), owner, original.runs[0].invocation.run_id
-    )
+    identities = tuple(inference_public_id(run.origin) for run in runs)
+    progress = await queries.progress(call(), port.owner)
+    history = await queries.inferences(call(), port.owner)
+    historical = await queries.inference(call(), port.owner, identities[0])
 
-    assert progress.inferences[0].inference_id == runs[-1].invocation.run_id
+    assert progress.inferences[0].inference_id == identities[-1]
     assert {row.inference_id for row in progress.inferences} == {
-        run.invocation.run_id for run in (latest, only_failed, last_to_finish)
+        identities[-1],
+        identities[10],
+        identities[20],
     }
     assert tuple(row.inference_id for row in history.items) == tuple(
-        run.invocation.run_id for run in reversed(runs)
+        reversed(identities)
     )
     assert historical.inference == history.items[-1]
 
 
 @pytest.mark.anyio
-async def test_run_detail_counts_every_recorded_execution() -> None:
-    state = upgraded_state(
-        long_context(runs=1, steps_per_run=120, messages_per_run=4).state
+async def test_run_detail_counts_every_recorded_execution(tmp_path: Path) -> None:
+    context = await open_worked_context(
+        tmp_path / "long.db", context_id=ContextId("personal")
     )
-
-    class LongRunPort(ReadPort):
-        async def now(self, call, context_id):
-            return state
+    inference = await context.answers(await context.hears("job"))
+    for turn in range(120):
+        await context.thinks_and_runs(
+            f"code-{turn:03}",
+            inference,
+            UsageMetrics(input_tokens=1, output_tokens=1),
+            turn=turn,
+        )
 
     def clock() -> OccurredAt:
         return OccurredAt(20_000)
 
-    port = LongRunPort()
+    port = DashboardReads(context.store)
     queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
-    (admission,) = state.code_runs.admissions
     detail = await queries.inference(
-        call(), state.record.context_id, inference_public_id(admission.origin)
+        call(), context.store.context_id, inference_public_id(inference.origin)
     )
 
     assert detail.code_run_count == 120
-    assert detail.turn_count == len(state.code_runs.turns)
+    assert detail.turn_count == 120
+    await context.close()

@@ -1,23 +1,55 @@
 """A receipt states what its work took inside any range, however it is cut."""
 
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+
 import pytest
-from helpers.dated_receipt_history import (
-    DAY,
-    FIRST,
-    WORKSPACES,
-    queries,
-    receipts,
-    seed,
+from helpers.dashboard_queries import dashboard_queries
+from helpers.dated_receipt_history import DAY, END, FIRST, WORKSPACES, receipts
+from helpers.histories_on_rows import (
+    Workspaces,
+    open_dated_workspace,
+    open_worked_context,
 )
 from helpers.long_context_reads import call_context
-from perdura.primitive.identities import WorkItemId
+from perdura.app.context_dashboard_queries import ContextDashboardQueries
+from perdura.primitive.identities import ContextId, OccurredAt, WorkItemId
 
 pytestmark = pytest.mark.anyio
 
+PERSONAL = ContextId("personal")
+type Seed = Callable[..., Awaitable[ContextDashboardQueries]]
 
-async def test_the_same_receipt_counts_only_activity_inside_each_day() -> None:
-    reads = seed(3, owners=(WORKSPACES[0],))
-    query = queries(reads)
+
+@pytest.fixture
+async def seed(tmp_path: Path) -> AsyncIterator[Seed]:
+    """Queries over Personal and these workspaces, each with three days of work."""
+
+    built: list[Workspaces] = []
+
+    async def build(*owners: ContextId) -> ContextDashboardQueries:
+        personal = await open_worked_context(
+            tmp_path / "personal.db", context_id=PERSONAL
+        )
+        stores = [
+            (
+                await open_dated_workspace(tmp_path / f"{owner}.db", owner, PERSONAL)
+            ).store
+            for owner in owners
+        ]
+        built.append(Workspaces(personal.store, *stores))
+        return dashboard_queries(built[0], clock=lambda: OccurredAt(END + 3600))
+
+    yield build
+    for reads in built:
+        for store in reads.stores.values():
+            await store.log.close()
+
+
+async def test_the_same_receipt_counts_only_activity_inside_each_day(
+    seed: Seed,
+) -> None:
+    query = await seed(WORKSPACES[0])
     totals, (workspace,) = await receipts(query, None)
     spanning = next(row for row in workspace.items if row.goal == "Three days")
     days = []
@@ -49,10 +81,11 @@ async def test_the_same_receipt_counts_only_activity_inside_each_day() -> None:
     assert totals.code_run_count == 12
 
 
-async def test_receipt_edges_clip_active_time_and_keep_event_clocks() -> None:
-    reads = seed(3, owners=(WORKSPACES[0],))
-    query = queries(reads)
-    # The first CodeRun is active from its model request, 1 s after its Step.
+async def test_receipt_edges_clip_active_time_and_keep_event_clocks(
+    seed: Seed,
+) -> None:
+    query = await seed(WORKSPACES[0])
+    # The first CodeRun is active from its model request, 1 s after 01:00.
     start = FIRST + 3601
     cut = start + 0.75
     terminal = FIRST + 3650
@@ -77,9 +110,10 @@ async def test_receipt_edges_clip_active_time_and_keep_event_clocks() -> None:
         assert part.summary.cost == pytest.approx(period.cost)
 
 
-async def test_every_page_states_the_same_sums_for_the_same_work() -> None:
-    reads = seed(3, owners=WORKSPACES[:2])
-    query, call = queries(reads), call_context()
+async def test_every_page_states_the_same_sums_for_the_same_work(
+    seed: Seed,
+) -> None:
+    query, call = await seed(*WORKSPACES[:2]), call_context()
     period, workspaces = await receipts(query, None)
     summaries = []
     for workspace in workspaces:

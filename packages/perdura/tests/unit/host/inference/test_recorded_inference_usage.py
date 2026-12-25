@@ -6,10 +6,8 @@ from collections.abc import Iterable
 from functools import partial
 
 import pytest
-from helpers.history_rows import HeldRows
-from helpers.long_context_history import long_context
+from helpers.histories_on_rows import upgraded_model_calls
 from helpers.mock_provider import execute_python_completion
-from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -30,14 +28,13 @@ from perdura.abi.plugin.provider import (
     UsageMetrics,
 )
 from perdura.kernel.context.request_rows import recorded_requests
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.usage import (
     RecordedRequest,
     spend_of,
     total_usage,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -55,7 +52,6 @@ from perdura.primitive.operation_identity import (
 _CONTEXT_ID = ContextId("long-context")
 _RUN_ID = RunId("run-0")
 _OTHER_RUN_ID = RunId("run-1")
-_BASE_STATE = long_context(runs=2, steps_per_run=4, messages_per_run=0).state
 
 
 def _completion(*, input_tokens: int, cost: float, basis: CostBasis) -> ModelCompletion:
@@ -132,23 +128,22 @@ def _operation(
     )
 
 
-def _state(*operations: NativeOperationRecord) -> ContextState:
-    snapshot = _BASE_STATE.model_dump(mode="python")
-    snapshot["operations"] = NativeOperationState(operations=operations)
-    return ContextState.model_validate(snapshot)
-
-
 _BILLED = UsageMetrics(input_tokens=100, output_tokens=10, total_tokens=110)
 
 
 def _requests(
-    state: ContextState, inference_id: InferenceAddress | None = None
+    operations: tuple[NativeOperationRecord, ...],
+    inference_id: InferenceAddress | None = None,
 ) -> tuple[RecordedRequest, ...]:
     """The model requests the rows hold once this released work is upgraded."""
 
-    return HeldRows.of(upgraded_state(state)).ask(
+    return upgraded_model_calls(*operations).ask(
         partial(recorded_requests, inference_id=inference_id)
     )
+
+
+def _state(*operations: NativeOperationRecord) -> tuple[NativeOperationRecord, ...]:
+    return operations
 
 
 def _measured(requests: Iterable[RecordedRequest]) -> UsageMetrics:

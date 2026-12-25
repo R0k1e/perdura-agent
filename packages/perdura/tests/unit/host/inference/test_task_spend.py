@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import pytest
-from helpers.history_rows import HeldRows
-from helpers.long_context_history import long_context
-from helpers.upgraded_history import upgraded_state
+from helpers.histories_on_rows import released_records, upgraded_model_calls
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -26,20 +22,17 @@ from perdura.abi.plugin.provider import (
     ProviderModelMetadata,
     UsageMetrics,
 )
-from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.context.request_rows import recorded_requests
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.models import StepExecutionFacts
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelPrices,
     RecordedRequest,
     spend_of,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
-    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -54,24 +47,28 @@ from pydantic import ValidationError
 
 _CONTEXT_ID = ContextId("long-context")
 _RUN_ID = RunId("run-0")
-_OTHER_RUN_ID = RunId("run-1")
-_BASE_STATE = long_context(runs=2, steps_per_run=8, messages_per_run=0).state
 
 
 @pytest.mark.parametrize("missing", (True, False))
 def test_a_recorded_execution_requires_its_measured_duration(missing: bool) -> None:
-    recorded = _step(step_index=0, execution_ms=1.0).model_dump(mode="json")
-    execution = recorded["execution"]
-    assert isinstance(execution, dict)
+    step = released_records("three_steps", "context.step")[0]
+    released = step["execution"]
+    assert isinstance(released, dict)
+    execution = {
+        name: value
+        for name, value in released.items()
+        if name in StepExecutionFacts.model_fields
+    }
+    StepExecutionFacts.model_validate(execution)
     if missing:
         del execution["execution_ms"]
     else:
         execution["execution_ms"] = None
 
     with pytest.raises(ValidationError) as refused:
-        StepProjection.model_validate(recorded)
+        StepExecutionFacts.model_validate(execution)
 
-    assert refused.value.errors()[0]["loc"] == ("execution", "execution_ms")
+    assert refused.value.errors()[0]["loc"] == ("execution_ms",)
     assert refused.value.errors()[0]["type"] == ("missing" if missing else "float_type")
 
 
@@ -156,82 +153,26 @@ def _decision(
     )
 
 
-def _step(
-    *,
-    step_index: int,
-    run_id: RunId = _RUN_ID,
-    execution_ms: float = 0.0,
-    tool_calls: tuple[ToolCallRecord, ...] = (),
-    executed: bool = True,
-) -> StepProjection:
-    step_id = StepId(f"{run_id}:step-{step_index}")
-    template = _BASE_STATE.step(step_id)
-    execution = template.execution
-    if executed and execution is not None:
-        execution = execution.model_copy(
-            update={"execution_ms": execution_ms, "tool_calls": tool_calls}
-        )
-    else:
-        execution = None
-    return template.model_copy(update={"execution": execution})
-
-
-def _state(
-    steps: tuple[StepProjection, ...],
-    operations: tuple[NativeOperationRecord, ...] = (),
-) -> ContextState:
-    base = _BASE_STATE.model_dump(mode="python")
-    selected = {step.step_id: step for step in steps}
-    base_steps = tuple(
-        selected.get(
-            step.step_id,
-            step.model_copy(
-                update={
-                    "execution": None,
-                }
-            ),
-        )
-        for step in _BASE_STATE.steps
-    )
-    base["steps"] = base_steps
-    base["operations"] = NativeOperationState(operations=operations)
-    return ContextState.model_validate(base)
-
-
-def _tool_call(*, name: str, failed: bool = False) -> ToolCallRecord:
-    return ToolCallRecord(
-        tool_name=name,
-        invocation_key=f"invocation-{name}-{failed}",
-        args={},
-        result=None if failed else {"ok": True},
-        duration_ms=5.0,
-        error="boom" if failed else None,
-    )
-
-
 def _requests(
-    state: ContextState, inference_id: InferenceAddress | None = None
+    operations: tuple[NativeOperationRecord, ...],
 ) -> tuple[RecordedRequest, ...]:
     """The model requests the rows hold once this released work is upgraded."""
 
-    return HeldRows.of(upgraded_state(state)).ask(
-        partial(recorded_requests, inference_id=inference_id)
-    )
+    return upgraded_model_calls(*operations).ask(recorded_requests)
 
 
-def _spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpend:
+def _spend(
+    operations: tuple[NativeOperationRecord, ...], prices: ModelPrices | None = None
+) -> JobSpend:
     return spend_of(
-        (call for request in _requests(state) for call in request.calls), prices
+        (call for request in _requests(operations) for call in request.calls), prices
     )
 
 
 def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1, cost=2.0, basis=CostBasis.PRICE_TABLE),
-        ),
+    state = (
+        _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
+        _decision(step_index=1, cost=2.0, basis=CostBasis.PRICE_TABLE),
     )
 
     spend = _spend(state)
@@ -244,12 +185,9 @@ def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:
 def test_a_job_holding_an_estimate_is_an_estimate_even_beside_a_billed_request() -> (
     None
 ):
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1, cost=2.0, basis=CostBasis.ESTIMATED),
-        ),
+    state = (
+        _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
+        _decision(step_index=1, cost=2.0, basis=CostBasis.ESTIMATED),
     )
 
     spend = _spend(state)
@@ -261,12 +199,9 @@ def test_a_job_holding_an_estimate_is_an_estimate_even_beside_a_billed_request()
 def test_a_job_with_one_unpriced_request_has_an_unknown_cost_not_a_partial_sum() -> (
     None
 ):
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1),
-        ),
+    state = (
+        _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
+        _decision(step_index=1),
     )
 
     spend = _spend(state)
@@ -285,12 +220,9 @@ def test_a_job_estimate_includes_the_configured_rates_for_cached_input_and_write
         cache_write_input_tokens=20,
         output_tokens=10,
     )
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1, usage=usage),
-        ),
+    state = (
+        _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
+        _decision(step_index=1, usage=usage),
     )
     prices = {
         "example-model": ProviderModelMetadata(
@@ -323,10 +255,7 @@ def test_a_job_cannot_estimate_cost_without_usage_and_a_registered_model(
     model_id: str,
     usage: UsageMetrics,
 ) -> None:
-    state = _state(
-        (_step(step_index=0),),
-        (_decision(step_index=0, usage=usage, model_id=model_id),),
-    )
+    state = (_decision(step_index=0, usage=usage, model_id=model_id),)
     prices = {
         "example-model": ProviderModelMetadata(
             model_name="example-model",
@@ -345,12 +274,9 @@ def test_a_job_cannot_estimate_cost_without_usage_and_a_registered_model(
 def test_a_request_that_never_reached_a_provider_does_not_make_the_cost_unknown() -> (
     None
 ):
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1, succeeded=False),
-        ),
+    state = (
+        _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
+        _decision(step_index=1, succeeded=False),
     )
 
     spend = _spend(state)

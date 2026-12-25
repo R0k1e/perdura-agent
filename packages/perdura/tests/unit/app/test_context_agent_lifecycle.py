@@ -11,7 +11,7 @@ from helpers.context_directory import (
     mark_contexts_deleted,
     mark_contexts_deleting,
 )
-from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.context_execution import responsible_descriptor
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.workdir import FileAccess
@@ -25,7 +25,7 @@ from perdura.kernel.context.lifecycle_commands import (
     RequestContextClose,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -34,6 +34,7 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -94,35 +95,26 @@ def _directory() -> ContextDirectory:
     )
 
 
-def _state(context_id: str, lifecycle: ContextLifecycle) -> ContextState:
-    return bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=ContextId(context_id),
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title=context_id,
-                instructions="",
-                opened_message_id=MessageId("opened"),
-                lifecycle=lifecycle,
-            ),
-        )
+def _state(context_id: str, lifecycle: ContextLifecycle) -> ContextNow:
+    return ContextNow(
+        position=LogPosition(0),
+        record=ContextRecord(
+            context_id=ContextId(context_id),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title=context_id,
+            instructions="",
+            opened_message_id=MessageId("opened"),
+            lifecycle=lifecycle,
+        ),
     )
 
 
 def _lifecycle(
-    target: ContextState,
+    target: ContextNow,
 ) -> tuple[ContextAgentLifecycle, MagicMock]:
     access = MagicMock(spec=ContextExecutionAccess)
-    # The caller's state holds the one Run the call acts for.
-    run = MagicMock()
-    run.responsible_endpoint_id = _state(
-        "a", ContextLifecycle.OPEN
-    ).record.responsible_endpoint_id
-    source = MagicMock()
-    source.execution_index.return_value.runs.get.return_value = 0
-    source.runs = (run,)
-    access.validate_call = AsyncMock(return_value=source)
+    access.validate_call = AsyncMock()
     access.target = AsyncMock(return_value=target)
     access.submit_target = AsyncMock()
     return (

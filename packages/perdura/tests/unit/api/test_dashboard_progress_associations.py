@@ -3,59 +3,58 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
+import pytest
 from fastapi import FastAPI, Request
-from fastapi.testclient import TestClient
 from helpers.dashboard_queries import dashboard_queries
-from helpers.long_context_history import LongContext, long_context
-from helpers.long_context_reads import LongContextStepReads
-from helpers.upgraded_history import upgraded_state
+from helpers.histories_on_rows import DashboardReads, open_worked_context
 from helpers.workspace_folders import workspace_folder_policy
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.api.http.dashboard.contexts import router
 from perdura.api.http.deps import get_application_services
 from perdura.app.context_provisioning import ContextProvisioningService
-from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
-from perdura.kernel.context.work.records import WorkItemRecord, WorkState
+from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.primitive.identities import OccurredAt, WorkItemId
 
 
-def test_a_work_item_lists_each_execution_it_recorded_once():
-    fixture = long_context(runs=1, steps_per_run=4, messages_per_run=1)
-    owner = fixture.state.record.context_id
-    items = tuple(
-        WorkItemRecord(
-            context_id=owner,
-            work_item_id=WorkItemId(f"work-{index}"),
-            goal=f"Inspect part {index}",
-            activity_step_ids=(fixture.state.steps[index].step_id,),
+@pytest.mark.anyio
+async def test_a_work_item_lists_each_execution_it_recorded_once(
+    tmp_path: Path,
+) -> None:
+    context = await open_worked_context(tmp_path / "work.db")
+    inference = await context.answers(await context.hears("job"))
+    names = tuple(f"code-{index}" for index in range(4))
+    for turn, name in enumerate(names):
+        await context.thinks_and_runs(name, inference, UsageMetrics(), turn=turn)
+    owner = context.store.context_id
+    ran = await context.store.read(lambda rows: rows.all(CODE_RUN_RECORD))
+    # The fourth CodeRun served no item, and the first item served no other's.
+    served = {"work-0": names[:1], "work-1": names[1:3], "work-2": ()}
+    by_run = {run: item for item, runs in served.items() for run in runs}
+    await context.store.step(
+        lambda tx: tx.put(
+            *(
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=WorkItemId(item),
+                    goal=f"Inspect {item}",
+                )
+                for item in served
+            ),
+            *(
+                record.model_copy(
+                    update={"work_item_ids": (WorkItemId(by_run[record.code_run_id]),)}
+                )
+                for record in ran
+                if record.code_run_id in by_run
+            ),
         )
-        for index in range(3)
     )
-    state = upgraded_state(
-        fixture.state.model_copy(
-            update={
-                "work": WorkState(items=items),
-                "steps": (
-                    *(
-                        step.model_copy(update={"work_item_ids": (item.work_item_id,)})
-                        for step, item in zip(fixture.state.steps, items, strict=False)
-                    ),
-                    *fixture.state.steps[len(items) :],
-                ),
-            }
-        )
-    )
-
-    class Reads(LongContextStepReads):
-        async def pending_requests(self, call, state):
-            return ()
-
-    reads = Reads(LongContext(state, fixture.log))
     queries = dashboard_queries(
-        reads,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(10)),
+        DashboardReads(context.store), clock=lambda: OccurredAt(10_000)
     )
 
     class Services:
@@ -76,16 +75,19 @@ def test_a_work_item_lists_each_execution_it_recorded_once():
         request.state.capabilities = frozenset()
         return await call_next(request)
 
-    with TestClient(app) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
         responses = [
-            client.get(
-                f"/ui-api/v1/contexts/{owner}/work-items/{item.work_item_id}",
-                headers={"X-Request-ID": f"associations-{item.work_item_id}"},
+            await client.get(
+                f"/ui-api/v1/contexts/{owner}/work-items/{item}",
+                headers={"X-Request-ID": f"associations-{item}"},
             )
-            for item in items
+            for item in served
         ]
     assert [response.status_code for response in responses] == [200, 200, 200]
     assert [
-        [code_run["code_run_id"] for code_run in response.json()["code_runs"]]
+        sorted(run["code_run_id"] for run in response.json()["code_runs"])
         for response in responses
-    ] == [[str(step_id) for step_id in item.activity_step_ids] for item in items]
+    ] == [list(runs) for runs in served.values()]
+    await context.close()

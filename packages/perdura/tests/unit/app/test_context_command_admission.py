@@ -21,7 +21,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import (
     ContextCommandActorPort,
@@ -31,8 +30,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
@@ -54,14 +51,6 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     record_wait: str,
 ) -> None:
     owner = ContextId("owner")
-    state = ContextState(
-        record=ContextRecord(
-            context_id=owner,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            instructions="test",
-        ),
-    )
     receipt = AppendReceipt(
         first_position=LogPosition(1),
         last_position=LogPosition(1),
@@ -72,10 +61,9 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
         if record_wait == "receipt":
             clock.advance(_RECORD_SECONDS)
 
-    async def now(*args: object) -> ContextState:
+    async def now(*args: object) -> None:
         if record_wait == "now":
             clock.advance(_RECORD_SECONDS)
-        return state
 
     actors = Mock(spec=ContextCommandActorPort)
     actors.read_command_receipt = AsyncMock(side_effect=read_receipt)

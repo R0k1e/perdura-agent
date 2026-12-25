@@ -1,109 +1,101 @@
 """Context opening owns its operator Channel and exact parent communication."""
 
-from helpers.context_execution import responsible_descriptor
+from pathlib import Path
+
+import pytest
+from helpers.lived_context import open_lived_context
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    reduce_communication,
-)
 from perdura.kernel.communication.context_opening import (
-    opening_communication_facts,
     operator_channel_id,
     parent_context_channel_id,
 )
-from perdura.kernel.communication.queries import (
-    context_channels,
-    context_operator_channel,
-    members_for_channel,
-)
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+from perdura.kernel.context.rows import CHANNEL, ENDPOINT, MEMBERSHIP
+from perdura.primitive.identities import ContextId
+
+pytestmark = pytest.mark.anyio
 
 
-def _opened_communication(
-    context_id: ContextId,
-    *,
-    parent_context_id: ContextId | None = None,
-) -> CommunicationState:
-    parent = (
-        None if parent_context_id is None else responsible_descriptor(parent_context_id)
+async def _opened(path: Path, context_id: ContextId, parent: ContextId | None = None):
+    """The Channels, members and endpoints a newly opened Context holds."""
+
+    context = await open_lived_context(
+        path / "context.db", context_id=context_id, parent=parent
     )
-    state = CommunicationState()
-    for fact in opening_communication_facts(
-        responsible=responsible_descriptor(context_id),
-        parent_endpoint=parent,
-        opening_message_id=MessageId(f"opened-{context_id}"),
-        occurred_at=OccurredAt(1),
-        communication=state,
-    ):
-        state = reduce_communication(state, fact)
-    return state
+    try:
+        return await context.read(
+            lambda rows: (rows.all(CHANNEL), rows.all(MEMBERSHIP), rows.all(ENDPOINT))
+        )
+    finally:
+        await context.close()
 
 
-def test_a_root_context_opens_one_operator_channel() -> None:
+def _members(memberships, channel_id):
+    return {item.endpoint_id for item in memberships if item.channel_id == channel_id}
+
+
+async def test_a_root_context_opens_one_operator_channel(tmp_path: Path) -> None:
     context_id = ContextId("root")
-    state = _opened_communication(context_id)
+    channels, memberships, _ = await _opened(tmp_path, context_id)
 
-    channels = context_channels(state, context_id)
     assert len(channels) == 1
     assert channels[0].definition.channel_id == operator_channel_id(context_id)
     assert str(channels[0].definition.name) == "Conversation"
-    assert {
-        member.endpoint.endpoint_id
-        for member in members_for_channel(state, operator_channel_id(context_id))
-    } == {context_endpoint_id(context_id), dashboard_endpoint_id(context_id)}
-    assert context_operator_channel(state, context_id) == channels[0]
+    assert _members(memberships, operator_channel_id(context_id)) == {
+        context_endpoint_id(context_id),
+        dashboard_endpoint_id(context_id),
+    }
 
 
-def test_a_child_context_opens_parent_communication_before_its_operator_channel() -> (
-    None
-):
+async def test_a_child_context_opens_parent_communication_before_its_operator_channel(
+    tmp_path: Path,
+) -> None:
     parent_id, child_id = ContextId("parent"), ContextId("child")
-    state = _opened_communication(child_id, parent_context_id=parent_id)
+    channels, memberships, _ = await _opened(tmp_path, child_id, parent_id)
 
-    channels = context_channels(state, child_id)
-    parent_channel = state.channel(parent_context_channel_id(child_id, parent_id))
-    operator_channel = context_operator_channel(state, child_id)
-    assert operator_channel is not None
-    assert [item.definition.channel_id for item in channels] == [
-        parent_channel.definition.channel_id,
-        operator_channel_id(child_id),
-    ]
-    assert str(parent_channel.definition.name) == "Parent conversation"
-    assert {
-        member.endpoint.endpoint_id
-        for member in members_for_channel(state, parent_channel.definition.channel_id)
-    } == {context_endpoint_id(child_id), context_endpoint_id(parent_id)}
+    parent_channel_id = parent_context_channel_id(child_id, parent_id)
+    held = {item.definition.channel_id: item for item in channels}
+    assert set(held) == {parent_channel_id, operator_channel_id(child_id)}
+    assert str(held[parent_channel_id].definition.name) == "Parent conversation"
+    assert (
+        held[parent_channel_id].created_at
+        <= held[operator_channel_id(child_id)].created_at
+    )
+    assert _members(memberships, parent_channel_id) == {
+        context_endpoint_id(child_id),
+        context_endpoint_id(parent_id),
+    }
 
 
-def test_siblings_have_distinct_parent_channels_and_exact_membership() -> None:
+async def test_siblings_have_distinct_parent_channels_and_exact_membership(
+    tmp_path: Path,
+) -> None:
     parent_id = ContextId("parent")
     first_id, second_id = ContextId("first"), ContextId("second")
-    first = _opened_communication(first_id, parent_context_id=parent_id)
-    second = _opened_communication(second_id, parent_context_id=parent_id)
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    _, first, _ = await _opened(tmp_path / "first", first_id, parent_id)
+    _, second, _ = await _opened(tmp_path / "second", second_id, parent_id)
 
     first_channel_id = parent_context_channel_id(first_id, parent_id)
     second_channel_id = parent_context_channel_id(second_id, parent_id)
     assert first_channel_id != second_channel_id
-    assert {
-        member.endpoint.endpoint_id
-        for member in members_for_channel(first, first_channel_id)
-    } == {context_endpoint_id(first_id), context_endpoint_id(parent_id)}
-    assert {
-        member.endpoint.endpoint_id
-        for member in members_for_channel(second, second_channel_id)
-    } == {context_endpoint_id(second_id), context_endpoint_id(parent_id)}
+    assert _members(first, first_channel_id) == {
+        context_endpoint_id(first_id),
+        context_endpoint_id(parent_id),
+    }
+    assert _members(second, second_channel_id) == {
+        context_endpoint_id(second_id),
+        context_endpoint_id(parent_id),
+    }
 
 
-def test_context_opening_facts_have_stable_identity_for_the_same_intent() -> None:
-    context_id, parent_id = ContextId("child"), ContextId("parent")
+async def test_context_opening_facts_have_stable_identity_for_the_same_intent(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    child, parent = ContextId("child"), ContextId("parent")
 
-    def facts() -> tuple:
-        return opening_communication_facts(
-            responsible=responsible_descriptor(context_id),
-            parent_endpoint=responsible_descriptor(parent_id),
-            opening_message_id=MessageId("same-opening"),
-            occurred_at=OccurredAt(7),
-            communication=CommunicationState(),
-        )
-
-    assert facts() == facts()
+    assert await _opened(tmp_path / "first", child, parent) == await _opened(
+        tmp_path / "second", child, parent
+    )

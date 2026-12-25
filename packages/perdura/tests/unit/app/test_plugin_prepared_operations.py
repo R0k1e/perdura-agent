@@ -7,8 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_execution import bind_responsible
-from helpers.native_work import with_code, with_inference
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.context_operations import ContextCaller
@@ -53,11 +51,12 @@ from perdura.kernel.context.filesystem import (
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
+    LogPosition,
     OperationId,
     PluginContentDigest,
     PluginName,
@@ -107,25 +106,20 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
             ),
         )
     )
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=owner,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Owner",
-                instructions="",
-                declarations=ContextDeclarations(
-                    permissions=PermissionConfiguration(rules=rules)
-                ),
-            ),
-        )
+    record = ContextRecord(
+        context_id=owner,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Owner",
+        instructions="",
+        declarations=ContextDeclarations(
+            permissions=PermissionConfiguration(rules=rules)
+        ),
     )
-    lineage = ContextLineage(nodes=(state.record,))
+    lineage = ContextLineage(nodes=(record,))
     caller = ContextCaller(
         context_id=owner, run_id=None, operation_id=OperationId("plugin")
     )
-    state = with_code(with_inference(state, lineage))
     source = CurrentLineage(lineage)
     live = ContextLivePermissions(owner, source)
 
@@ -146,7 +140,9 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
         filesystem_ownership=(),
     )
     contexts = MagicMock()
-    contexts.resident_state.return_value = state
+    contexts.now_at_once.return_value = ContextNow(
+        position=LogPosition(0), record=record
+    )
     configurations = MagicMock(require_context_access=AsyncMock())
     lower = MagicMock(
         agent_list=AsyncMock(return_value={"packages": []}),
@@ -486,20 +482,12 @@ async def test_local_install_uses_the_captured_package_binding_before_mutation(
             capture_agent_plugin_source=AsyncMock(side_effect=capture),
             agent_install_captured=AsyncMock(return_value={"status": "installed"}),
         )
-        state = bind_responsible(
-            ContextState(
-                record=policy.record,
-            )
-        )
-        policy.record = state.record
-        resolved = await policy.lineage(context.context_id)
-        state = with_code(with_inference(state, resolved))
 
         class AdmittedContext:
             def now_at_once(self, context_id):
-                if context_id != state.record.context_id:
+                if context_id != policy.record.context_id:
                     raise ValueError("The fixture owns another Context")
-                return state.model_copy(update={"record": policy.record})
+                return ContextNow(position=LogPosition(0), record=policy.record)
 
         app = PluginAgentUseCases(
             lower,

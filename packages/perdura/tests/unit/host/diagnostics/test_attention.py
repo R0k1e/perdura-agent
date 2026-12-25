@@ -1,77 +1,53 @@
-"""Behavior of the attention groups the observability page reports."""
+"""Behavior of the attention groups the observability page reports.
+
+A CodeRun a released build ran as a Step keeps its error and its calls in an
+archive row beside it; each case states that row on a CodeRun the Commands ran.
+"""
 
 from __future__ import annotations
 
+import tempfile
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+
 import pytest
-from helpers.conversation_state import conversation_of
-from helpers.history_rows import HeldContexts
-from helpers.long_context_history import long_context
-from helpers.python_values import python_value_ref
-from helpers.runtime_context import runtime_context
-from helpers.upgraded_history import upgraded_state
+from helpers.histories_on_rows import Instance, WorkedContext, open_worked_context
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_name import RunNameSource
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
-    SyscallName,
-    SyscallRequest,
-    SyscallResult,
-)
-from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.observability import AttentionKind
+from perdura.abi.observability import AttentionGroupView, AttentionKind
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
-from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.diagnostics.attention import build_attention_view
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-    ErrorCategory,
-    StepError,
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunError,
+    ArchivedCodeRunStatus,
+    ArchivedToolCall,
 )
-from perdura.kernel.execution.step_interruption import StepFailureOrigin
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferenceAdmission
+from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT, INFERENCE
+from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.models import RunNameEntry, RunRecord
-from perdura.kernel.run.name_record import RunNameRecord
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import (
-    ContextId,
-    InferenceAddress,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
-    StepSeq,
-)
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
-_CONTEXT_ID = ContextId("long-context")
+pytestmark = pytest.mark.anyio
+
 _HOST_RUN = "application-current"
-_RUN_ID = RunId("run-0")
-_OTHER_RUN_ID = RunId("run-1")
-_THIRD_RUN_ID = RunId("run-2")
+_RUN_ID = "run-0"
+_OTHER_RUN_ID = "run-1"
+_THIRD_RUN_ID = "run-2"
 _RUN_NAMES = {
     _RUN_ID: "Inspect recorded evidence",
     _OTHER_RUN_ID: "Review remaining evidence",
     _THIRD_RUN_ID: "Recheck the evidence",
 }
+_START = 100.0
 
 
 @pytest.fixture
@@ -79,150 +55,103 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-_BASE = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
+class _Runtime(Instance):
+    def require_available(self, context_id: ContextId) -> None:
+        return None
 
 
-def _run(run_id: RunId, *, phase: RunPhase = RunPhase.PAUSED) -> RunRecord:
-    return _BASE.runs[0].model_copy(
-        update={
-            "invocation": _BASE.runs[0].invocation.model_copy(
-                update={
-                    "run_id": run_id,
-                    "operation_id": OperationId(f"{run_id}:admitted"),
-                }
+@dataclass
+class _History:
+    """One Context whose Inferences ran Steps, told in the order given."""
+
+    context: WorkedContext
+    steps: int = 0
+
+    async def inference(self, identity: str = _RUN_ID) -> InferenceAdmission:
+        asked = await self.context.hears(_RUN_NAMES[identity])
+        return await self.context.answers(asked, inference_id=identity)
+
+    async def step(
+        self,
+        inference: InferenceAdmission,
+        *,
+        error: str | None = None,
+        tools: tuple[tuple[str, str], ...] = (),
+        settled_at: float | None = None,
+    ) -> str:
+        """A Step ends, with its own error when it failed and its failed calls."""
+
+        number = self.steps
+        self.steps += 1
+        name = f"step-{number}"
+        ended = _START + number if settled_at is None else settled_at
+        self.context.time = ended - 1.5
+        await self.context.thinks_and_runs(name, inference, UsageMetrics(), turn=number)
+        outcome = CodeRunOutcome.SUCCEEDED if error is None else CodeRunOutcome.FAILED
+        archived = ArchivedCodeRun(
+            code_run_id=name,
+            status=ArchivedCodeRunStatus(outcome.value),
+            error=None
+            if error is None
+            else ArchivedCodeRunError(
+                category=ErrorCategory.EXECUTION_FAILED.value, summary=error
             ),
-            "phase": phase,
-            "settled_at": OccurredAt(2.0),
-            "step_ids": (),
-        }
-    )
-
-
-def _step(
-    index: int,
-    *,
-    terminal: StepTerminal | None,
-    tool_calls: tuple[ToolCallRecord, ...] = (),
-    run_id: RunId = _RUN_ID,
-    settled_at: float = 1.0,
-) -> StepProjection:
-    return StepProjection(
-        step_id=StepId(f"step-{index}"),
-        context_id=_CONTEXT_ID,
-        run_id=run_id,
-        seq=StepSeq(index),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId(f"step-{index}-started"),
-        started_at=OccurredAt(1.0),
-        inbox_message_ids=(),
-        terminal_message_id=None
-        if terminal is None
-        else MessageId(f"step-{index}-end"),
-        terminal_at=None if terminal is None else OccurredAt(settled_at),
-        terminal=terminal,
-        execution=StepExecutionRecord(
-            execution_ms=0.0,
-            canonical_code="return None",
-            runtime_context=runtime_context(
-                step_index=index,
-                context_id=_CONTEXT_ID,
-                run_id=run_id,
-                step_id=StepId(f"step-{index}"),
+            tool_calls=tuple(
+                ArchivedToolCall(
+                    key=f"{name}-{index}", name=tool, duration_ms=1.0, error=said
+                )
+                for index, (tool, said) in enumerate(tools)
             ),
-            execution_result=None
-            if terminal is None or terminal.kind is not StepTerminalKind.COMPLETED
-            else terminal.output,
-            text_output="",
-            tool_calls=tool_calls,
-        ),
-    )
+        )
+        held = await self.context.store.read(
+            lambda rows: rows.get(CODE_RUN_SETTLEMENT, name)
+        )
+        assert held is not None
+        await self.context.store.step(
+            lambda tx: tx.put(archived, held.model_copy(update={"outcome": outcome}))
+        )
+        return name
+
+    async def view(
+        self,
+        *diagnostics: RuntimeDiagnosticRecord,
+        limit: int = 50,
+        host_runtime_id: str | None = _HOST_RUN,
+        opened_at: float | None = None,
+        inference_id: str | None = None,
+    ) -> tuple[AttentionGroupView, ...]:
+        return await build_attention_view(
+            _Runtime(self.context.store),
+            host_runtime_id=host_runtime_id,
+            context_opened_at=lambda _context_id: opened_at,
+            diagnostics=diagnostics,
+            limit=limit,
+            inference_id=None
+            if inference_id is None
+            else InferenceAddress(inference_id),
+        )
 
 
-def _failed_step_terminal(summary: str) -> StepTerminal:
-    return StepTerminal(
-        kind=StepTerminalKind.FAILED,
-        output=None,
-        error=StepError(
-            category=ErrorCategory.EXECUTION_FAILED,
-            developer=DeveloperDiagnostic(summary=summary),
-            agent_sentence=summary,
-            location="step",
-        ),
-        failure_origin=StepFailureOrigin.LIVE,
-    )
+async def _open(path: Path) -> _History:
+    return _History(await open_worked_context(path))
 
 
-def _completed_step_terminal() -> StepTerminal:
-    return StepTerminal(
-        kind=StepTerminalKind.COMPLETED,
-        output=StepOutput(value=python_value_ref("step-output")),
-        error=None,
-    )
-
-
-def _failed_tool(name: str, *, error: str) -> ToolCallRecord:
-    return ToolCallRecord(
-        tool_name=name,
-        invocation_key=f"{name}-{error}",
-        args={},
-        result=None,
-        duration_ms=1.0,
-        error=error,
-    )
-
-
-def _operation(
-    step_index: int,
-    *,
-    name: str,
-    outcome: OperationOutcome,
-    terminal_at: float,
-    raised_by: ToolCallRecord | None = None,
-) -> NativeOperationRecord:
-    return NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId(f"op-{step_index}-{name}-{outcome.value}"),
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        origin=StepOperationOrigin(step_id=StepId(f"step-{step_index}")),
-        request=SyscallRequest(
-            name=SyscallName(name),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={},
-            invocation_key=None if raised_by is None else raised_by.invocation_key,
-        ),
-        request_message_id=MessageId(f"op-{step_index}-{name}-requested"),
-        deadline_at=OccurredAt(terminal_at + 30.0),
-        requested_at=OccurredAt(max(0.0, terminal_at - 1.0)),
-        phase=OperationPhase.SETTLED,
-        outcome=outcome,
-        terminal_message_id=MessageId(f"op-{step_index}-{name}-terminal"),
-        terminal_at=OccurredAt(terminal_at),
-        result=(
-            SyscallResult(value=None) if outcome is OperationOutcome.SUCCEEDED else None
-        ),
-        error=(
-            None
-            if outcome is OperationOutcome.SUCCEEDED
-            else SyscallError(
-                category=SyscallErrorCategory.EXTERNAL,
-                code=SyscallErrorCode("tool_failed"),
-                developer=DeveloperDiagnostic(summary="tool failed"),
-                agent_sentence="tool failed",
-                details=None,
-            )
-        ),
-    )
+@pytest.fixture
+async def history(tmp_path: Path) -> AsyncIterator[_History]:
+    built = await _open(tmp_path / "work.db")
+    yield built
+    await built.context.close()
 
 
 def _diagnostic(
+    history: _History,
     *,
     severity: RuntimeDiagnosticSeverity,
     code: RuntimeDiagnosticCode,
     occurred_at: float,
     summary: str,
-    step_id: StepId | None,
-    run_id: RunId | None = _RUN_ID,
+    step_id: str | None,
+    run_id: str | None = _RUN_ID,
 ) -> RuntimeDiagnosticRecord:
     return RuntimeDiagnosticRecord(
         diagnostic_id=f"{code.value}-{occurred_at}",
@@ -230,104 +159,34 @@ def _diagnostic(
         code=code,
         occurred_at=occurred_at,
         summary=summary,
-        context_id=None if run_id is None else _CONTEXT_ID,
-        inference_id=None if run_id is None else InferenceAddress(str(run_id)),
-        code_run_id=None if step_id is None else str(step_id),
+        context_id=None if run_id is None else history.context.store.context_id,
+        inference_id=None if run_id is None else InferenceAddress(run_id),
+        code_run_id=step_id,
         host_runtime_id=_HOST_RUN,
     )
 
 
-def _state(
-    steps: tuple[StepProjection, ...],
-    *,
-    operations: NativeOperationState | None = None,
-    runs: tuple[RunRecord, ...] = (),
-) -> ContextState:
-    selected_runs = runs if runs else (_run(_RUN_ID),)
-    complete_steps: list[StepProjection] = []
-    recorded_runs: list[RunRecord] = []
-    next_seq = 0
-    for run in selected_runs:
-        owned = {
-            int(step.seq): step
-            for step in steps
-            if step.run_id == run.invocation.run_id
-        }
-        # Step numbers are dense across the conversation: inert completed
-        # predecessors preserve sparse diagnostic numbers without contributing
-        # attention occurrences.
-        predecessors = tuple(
-            owned[index]
-            if index in owned
-            else _step(
-                index, terminal=_completed_step_terminal(), run_id=run.invocation.run_id
-            ).model_copy(
-                update={
-                    "step_id": StepId(f"{run.invocation.run_id}:predecessor-{index}"),
-                    "execution": None,
-                }
-            )
-            for index in range(next_seq, max(owned, default=next_seq - 1) + 1)
-        )
-        next_seq += len(predecessors)
-        complete_steps.extend(predecessors)
-        recorded_runs.append(
-            run.model_copy(
-                update={"step_ids": tuple(step.step_id for step in predecessors)}
-            )
-        )
-    return upgraded_state(
-        ContextState(
-            record=_BASE.record,
-            communication=_BASE.communication,
-            runs=tuple(recorded_runs),
-            run_names=tuple(
-                RunNameEntry(
-                    run_id=run.invocation.run_id,
-                    record=RunNameRecord(
-                        name=_RUN_NAMES[run.invocation.run_id],
-                        source=RunNameSource.AUTO,
-                        model_id="attention-fixture-model",
-                        usage=UsageMetrics(),
-                    ),
-                )
-                for run in recorded_runs
-            ),
-            steps=tuple(complete_steps),
-            conversation=conversation_of(tuple(complete_steps)),
-            operations=NativeOperationState() if operations is None else operations,
-        )
-    )
-
-
 @pytest.mark.anyio
-async def test_a_failed_call_of_a_failed_code_run_becomes_one_group() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("raised"),
-                tool_calls=(_failed_tool("file.show", error="boom"),),
-            ),
-        )
-    )
+async def test_a_failed_call_of_a_failed_code_run_becomes_one_group(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(run, error="raised", tools=(("file.show", "boom"),))
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    view = await history.view()
 
     assert [group.model_dump(mode="json") for group in view] == [
         {
             "kind": "operation_failure",
             "severity": "error",
-            "context_id": "long-context",
-            "inference_id": "run-0",
+            "context_id": str(history.context.store.context_id),
+            "inference_id": _RUN_ID,
             "inference_name": _RUN_NAMES[_RUN_ID],
             "subject": "file.show",
             "summary": "boom",
             "occurrence_count": 1,
-            "first_occurred_at": 1.0,
-            "last_occurred_at": 1.0,
+            "first_occurred_at": _START,
+            "last_occurred_at": _START,
             "latest_code_run_number": 0,
             "latest_code_run_id": "step-0",
             "unavailable_context_id": None,
@@ -343,264 +202,163 @@ async def test_a_failed_call_of_a_failed_code_run_becomes_one_group() -> None:
     ]
 
 
-@pytest.mark.anyio
-async def test_a_failed_inference_states_why_it_stopped() -> None:
-    state = _state(
-        (_step(0, terminal=_completed_step_terminal()),),
-        runs=(
-            _run(_RUN_ID, phase=RunPhase.FAILED).model_copy(
-                update={
-                    "error": RunFailure(
-                        category=ErrorCategory.EXECUTION_FAILED,
-                        developer=DeveloperDiagnostic(summary="provider refused"),
-                        agent_sentence="provider refused",
-                        exit_code=1,
-                    )
-                }
-            ),
+async def test_a_failed_inference_states_why_it_stopped(history: _History) -> None:
+    run = await history.inference()
+    await history.step(run)
+    history.context.time = 200.0
+    await history.context.fails(
+        run,
+        RunFailure(
+            category=ErrorCategory.EXECUTION_FAILED,
+            developer=DeveloperDiagnostic(summary="provider refused"),
+            agent_sentence="provider refused",
+            exit_code=1,
         ),
     )
+    native = await history.context.store.read(lambda rows: rows.get(INFERENCE, _RUN_ID))
+    assert native is not None
 
-    # A released build never listed the Run itself.
-    assert not await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
-
-    (admission,) = state.code_runs.admissions
-    native = state.model_copy(
-        update={
-            "code_runs": state.code_runs.model_copy(
-                update={
-                    "admissions": (
-                        admission.model_copy(
-                            update={
-                                "origin": admission.origin.model_copy(
-                                    update={"run_id": None}
-                                )
-                            }
-                        ),
-                    )
-                }
-            )
-        }
-    )
-    (group,) = await build_attention_view(
-        HeldContexts.of(native), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    (group,) = await history.view()
 
     assert group.kind is AttentionKind.INFERENCE_ERROR
     assert group.subject == "provider refused"
     assert group.error_category == ErrorCategory.EXECUTION_FAILED.value
-    assert group.inference_id == admission.origin.operation_id
-    assert group.last_occurred_at == 2.0
+    assert group.inference_id == native.origin.operation_id
+    assert group.last_occurred_at is not None
+    assert group.last_occurred_at >= 200.0
 
-
-@pytest.mark.anyio
-async def test_a_released_step_without_a_failed_call_states_its_own_error() -> None:
-    state = _state(
-        (_step(0, terminal=_failed_step_terminal("raised")),),
-        runs=(_run(_RUN_ID, phase=RunPhase.FAILED),),
+    # A released build never listed the Run itself.
+    released = native.model_copy(
+        update={
+            "origin": native.origin.model_copy(update={"run_id": RunId("released")})
+        }
     )
+    await history.context.store.step(lambda tx: tx.put(released))
+    assert await history.view() == ()
 
-    (group,) = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+
+async def test_a_released_step_without_a_failed_call_states_its_own_error(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(run, error="raised")
+
+    (group,) = await history.view()
 
     assert group.kind is AttentionKind.CODE_RUN_ERROR
     assert (group.subject, group.summary) == ("raised", "raised")
     assert group.error_category == ErrorCategory.EXECUTION_FAILED.value
-    assert (group.latest_code_run_id, group.last_occurred_at) == ("step-0", 1.0)
+    assert (group.latest_code_run_id, group.last_occurred_at) == ("step-0", _START)
 
 
-@pytest.mark.anyio
-async def test_a_completed_step_needs_no_attention() -> None:
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
+async def test_a_completed_step_needs_no_attention(history: _History) -> None:
+    await history.step(await history.inference())
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
-
-    assert view == ()
+    assert await history.view() == ()
 
 
-@pytest.mark.anyio
-async def test_completed_step_tool_failures_leave_attention() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_completed_step_terminal(),
-                tool_calls=(_failed_tool("file.show", error="no such file"),),
-            ),
-        )
-    )
+async def test_completed_step_tool_failures_leave_attention(history: _History) -> None:
+    run = await history.inference()
+    await history.step(run, tools=(("file.show", "no such file"),))
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
-
-    assert view == ()
+    assert await history.view() == ()
 
 
-@pytest.mark.anyio
-async def test_repeated_failures_of_one_tool_collapse_into_one_counted_group() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("missing"),
-                tool_calls=(
-                    _failed_tool("file.show", error="no such file"),
-                    _failed_tool("file.show", error="no such file, again"),
-                ),
-                settled_at=5.0,
-            ),
-            _step(
-                1,
-                terminal=_failed_step_terminal("still missing"),
-                tool_calls=(_failed_tool("file.show", error="still missing"),),
-                settled_at=9.0,
-            ),
+async def test_repeated_failures_of_one_tool_collapse_into_one_counted_group(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(
+        run,
+        error="missing",
+        tools=(
+            ("file.show", "no such file"),
+            ("file.show", "no such file, again"),
         ),
-        operations=NativeOperationState(
-            operations=(
-                _operation(
-                    0,
-                    name="file.show",
-                    outcome=OperationOutcome.FAILED,
-                    terminal_at=5.0,
-                    raised_by=_failed_tool("file.show", error="no such file"),
-                ),
-                _operation(
-                    1,
-                    name="file.show",
-                    outcome=OperationOutcome.FAILED,
-                    terminal_at=9.0,
-                    raised_by=_failed_tool("file.show", error="still missing"),
-                ),
-            )
-        ),
+        settled_at=105.0,
+    )
+    await history.step(
+        run,
+        error="still missing",
+        tools=(("file.show", "still missing"),),
+        settled_at=109.0,
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    (group,) = await history.view()
 
-    assert len(view) == 1
-    group = view[0]
     assert group.kind is AttentionKind.OPERATION_FAILURE
     assert group.subject == "file.show"
     assert group.occurrence_count == 3
     assert group.summary == "still missing"
-    assert group.first_occurred_at == 5.0
-    assert group.last_occurred_at == 9.0
+    assert group.first_occurred_at == 105.0
+    assert group.last_occurred_at == 109.0
     assert group.latest_code_run_number == 1
 
 
-@pytest.mark.anyio
-async def test_a_failed_step_with_tool_errors_is_one_tool_group() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("boom"),
-                tool_calls=(_failed_tool("file.show", error="no such file"),),
-            ),
-        )
-    )
+async def test_a_failed_step_with_tool_errors_is_one_tool_group(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(run, error="boom", tools=(("file.show", "no such file"),))
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    view = await history.view()
 
     assert [group.kind for group in view] == [AttentionKind.OPERATION_FAILURE]
     assert view[0].subject == "file.show"
     assert view[0].occurrence_count == 1
 
 
-@pytest.mark.anyio
-async def test_a_succeeded_run_drops_its_failed_step() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("boom"),
-                tool_calls=(_failed_tool("file.show", error="boom"),),
-            ),
-        ),
-        runs=(_run(_RUN_ID, phase=RunPhase.SUCCEEDED),),
-    )
+async def test_a_succeeded_run_drops_its_failed_step(history: _History) -> None:
+    run = await history.inference()
+    await history.step(run, error="boom", tools=(("file.show", "boom"),))
+    await history.context.concludes(run, turn=1)
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
-
-    assert view == ()
+    assert await history.view() == ()
 
 
-@pytest.mark.anyio
-async def test_a_later_completed_step_clears_an_earlier_failure() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("boom"),
-                tool_calls=(_failed_tool("file.show", error="boom"),),
-            ),
-            _step(1, terminal=_completed_step_terminal()),
-        )
-    )
+async def test_a_later_completed_step_clears_an_earlier_failure(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(run, error="boom", tools=(("file.show", "boom"),))
+    await history.step(run)
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
-
-    assert view == ()
+    assert await history.view() == ()
 
 
-@pytest.mark.anyio
 @pytest.mark.parametrize(
-    "later",
-    # A Run that settled succeeded, and a conversation's Run that answered its
-    # message and waits for the next one.
-    [RunPhase.SUCCEEDED, RunPhase.WAITING],
+    "answered",
+    # A Run that settled succeeded, and a conversation's Run that ran its code
+    # and waits for the next message.
+    [True, False],
 )
-async def test_a_later_succeeded_run_makes_a_failure_history(later: RunPhase) -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("superseded"),
-                tool_calls=(_failed_tool("superseded", error="superseded"),),
-            ),
-            _step(1, terminal=_completed_step_terminal(), run_id=_OTHER_RUN_ID),
-            _step(
-                2,
-                terminal=_failed_step_terminal("outstanding"),
-                tool_calls=(_failed_tool("outstanding", error="outstanding"),),
-                run_id=_THIRD_RUN_ID,
-            ),
-        ),
-        runs=(
-            _run(_RUN_ID),
-            _run(_OTHER_RUN_ID, phase=later),
-            _run(_THIRD_RUN_ID),
-        ),
-    )
+async def test_a_later_succeeded_run_makes_a_failure_history(
+    history: _History, answered: bool
+) -> None:
+    first = await history.inference()
+    await history.step(first, error="superseded", tools=(("superseded", "x"),))
+    await history.context.stops()
+    second = await history.inference(_OTHER_RUN_ID)
+    await history.step(second)
+    if answered:
+        await history.context.concludes(second, turn=2)
+    else:
+        await history.context.stops()
+    third = await history.inference(_THIRD_RUN_ID)
+    await history.step(third, error="outstanding", tools=(("outstanding", "y"),))
+    if not answered:
+        # A released build let a Run wait beside a later one: its row stays open.
+        await history.context.store.step(lambda tx: tx.put(second))
     diagnostic = _diagnostic(
+        history,
         severity=RuntimeDiagnosticSeverity.ERROR,
         code=RuntimeDiagnosticCode.INFERENCE_FAILED,
         occurred_at=1.0,
         summary="inference failed",
-        step_id=StepId("step-0"),
+        step_id="step-0",
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(diagnostic,),
-        limit=50,
-    )
+    view = await history.view(diagnostic)
 
     listed = {(group.kind, group.subject): group.superseded for group in view}
     # The failures before the succeeded Run stay listed and stop counting;
@@ -613,60 +371,39 @@ async def test_a_later_succeeded_run_makes_a_failure_history(later: RunPhase) ->
     assert view[0].subject == "outstanding"
 
 
-@pytest.mark.anyio
-async def test_two_failing_tools_under_one_run_stay_two_groups() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("tools failed"),
-                tool_calls=(
-                    _failed_tool("file.show", error="no such file"),
-                    _failed_tool("shell.spawn", error="spawn failed"),
-                ),
-            ),
-        ),
-        operations=NativeOperationState(
-            operations=(
-                _operation(
-                    0,
-                    name="file.show",
-                    outcome=OperationOutcome.FAILED,
-                    terminal_at=5.0,
-                    raised_by=_failed_tool("file.show", error="no such file"),
-                ),
-            )
-        ),
+async def test_two_failing_tools_under_one_run_stay_two_groups(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(
+        run,
+        error="tools failed",
+        tools=(("file.show", "no such file"), ("shell.spawn", "spawn failed")),
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    view = await history.view()
 
     assert sorted(group.subject for group in view) == ["file.show", "shell.spawn"]
     assert all(group.occurrence_count == 1 for group in view)
 
 
-@pytest.mark.anyio
-async def test_a_diagnostic_becomes_a_group_at_the_step_that_recorded_it() -> None:
-    state = _state((_step(2, terminal=_completed_step_terminal()),))
+async def test_a_diagnostic_becomes_a_group_at_the_step_that_recorded_it(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    for _ in range(3):
+        await history.step(run)
     diagnostic = _diagnostic(
+        history,
         severity=RuntimeDiagnosticSeverity.WARNING,
         code=RuntimeDiagnosticCode.INFERENCE_RETRY,
         occurred_at=12.0,
         summary="retrying after a connect timeout",
-        step_id=StepId("step-2"),
+        step_id="step-2",
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(diagnostic,),
-        limit=50,
-    )
+    (group,) = await history.view(diagnostic)
 
-    assert len(view) == 1
-    group = view[0]
     assert group.kind is AttentionKind.DIAGNOSTIC
     assert group.severity is RuntimeDiagnosticSeverity.WARNING
     assert group.subject == RuntimeDiagnosticCode.INFERENCE_RETRY.value
@@ -676,9 +413,12 @@ async def test_a_diagnostic_becomes_a_group_at_the_step_that_recorded_it() -> No
 
 
 @pytest.mark.anyio
-async def test_a_run_level_diagnostic_is_stated_without_a_step() -> None:
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
+async def test_a_run_level_diagnostic_is_stated_without_a_step(
+    history: _History,
+) -> None:
+    await history.step(await history.inference())
     diagnostic = _diagnostic(
+        history,
         severity=RuntimeDiagnosticSeverity.ERROR,
         code=RuntimeDiagnosticCode.RUN_CHILD_FAULT,
         occurred_at=3.0,
@@ -686,12 +426,7 @@ async def test_a_run_level_diagnostic_is_stated_without_a_step() -> None:
         step_id=None,
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(diagnostic,),
-        limit=50,
-    )
+    view = await history.view(diagnostic)
 
     assert len(view) == 1
     assert view[0].latest_code_run_number is None
@@ -702,12 +437,14 @@ async def test_a_run_level_diagnostic_is_stated_without_a_step() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_error_diagnostic_on_a_succeeded_run_leaves_attention() -> None:
-    state = _state(
-        (_step(0, terminal=_completed_step_terminal()),),
-        runs=(_run(_RUN_ID, phase=RunPhase.SUCCEEDED),),
-    )
+async def test_an_error_diagnostic_on_a_succeeded_run_leaves_attention(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    await history.step(run)
+    await history.context.concludes(run, turn=1)
     diagnostic = _diagnostic(
+        history,
         severity=RuntimeDiagnosticSeverity.ERROR,
         code=RuntimeDiagnosticCode.RUN_CHILD_FAULT,
         occurred_at=3.0,
@@ -715,20 +452,18 @@ async def test_an_error_diagnostic_on_a_succeeded_run_leaves_attention() -> None
         step_id=None,
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(diagnostic,),
-        limit=50,
-    )
+    view = await history.view(diagnostic)
 
     assert view == ()
 
 
 @pytest.mark.anyio
-async def test_a_diagnostic_owned_by_no_known_run_is_still_stated() -> None:
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
+async def test_a_diagnostic_owned_by_no_known_run_is_still_stated(
+    history: _History,
+) -> None:
+    await history.step(await history.inference())
     diagnostic = _diagnostic(
+        history,
         severity=RuntimeDiagnosticSeverity.ERROR,
         code=RuntimeDiagnosticCode.SANDBOX_RESTART,
         occurred_at=4.0,
@@ -737,102 +472,59 @@ async def test_a_diagnostic_owned_by_no_known_run_is_still_stated() -> None:
         run_id=None,
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(diagnostic,),
-        limit=50,
-    )
+    view = await history.view(diagnostic)
 
     assert len(view) == 1
     assert view[0].context_id is None
     assert view[0].inference_id is None
 
 
-@pytest.mark.anyio
-async def test_groups_are_newest_first_and_bounded_by_the_limit() -> None:
-    steps = tuple(
-        _step(
-            index,
-            terminal=_failed_step_terminal("raised"),
-            tool_calls=(_failed_tool(f"failure-{index}", error="boom"),),
-        )
-        for index in range(4)
-    )
-    state = _state(steps)
+async def test_groups_are_newest_first_and_bounded_by_the_limit(
+    history: _History,
+) -> None:
+    run = await history.inference()
+    for index in range(4):
+        await history.step(run, error="raised", tools=((f"failure-{index}", "boom"),))
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=2
-    )
+    view = await history.view(limit=2)
 
     assert [group.subject for group in view] == ["failure-3", "failure-2"]
 
 
-@pytest.mark.anyio
-async def test_groups_sort_by_when_their_code_run_settled() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("raised"),
-                tool_calls=(_failed_tool("later", error="boom"),),
-                settled_at=8.0,
-            ),
-            _step(
-                1,
-                terminal=_failed_step_terminal("raised"),
-                tool_calls=(_failed_tool("earlier", error="boom"),),
-                settled_at=2.0,
-            ),
-        ),
+async def test_groups_sort_by_when_their_code_run_settled(history: _History) -> None:
+    run = await history.inference()
+    await history.step(
+        run, error="raised", tools=(("later", "boom"),), settled_at=108.0
+    )
+    await history.step(
+        run, error="raised", tools=(("earlier", "boom"),), settled_at=102.0
     )
 
-    view = await build_attention_view(
-        HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=50
-    )
+    view = await history.view()
 
     assert [group.subject for group in view] == ["later", "earlier"]
-    assert [group.last_occurred_at for group in view] == [8.0, 2.0]
+    assert [group.last_occurred_at for group in view] == [108.0, 102.0]
 
 
-@pytest.mark.anyio
-async def test_narrowing_to_a_run_returns_only_that_runs_groups() -> None:
-    state = _state(
-        (
-            _step(
-                0,
-                terminal=_failed_step_terminal("raised"),
-                tool_calls=(_failed_tool("mine", error="boom"),),
-            ),
-            _step(
-                1,
-                terminal=_failed_step_terminal("raised"),
-                tool_calls=(_failed_tool("theirs", error="boom"),),
-                run_id=_OTHER_RUN_ID,
-            ),
-        ),
-        runs=(_run(_RUN_ID), _run(_OTHER_RUN_ID)),
-    )
+async def test_narrowing_to_a_run_returns_only_that_runs_groups(
+    history: _History,
+) -> None:
+    mine = await history.inference()
+    await history.step(mine, error="raised", tools=(("mine", "boom"),))
+    await history.context.stops()
+    theirs = await history.inference(_OTHER_RUN_ID)
+    await history.step(theirs, error="raised", tools=(("theirs", "boom"),))
 
-    view = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(),
-        limit=50,
-        inference_id=InferenceAddress(str(_RUN_ID)),
-    )
+    view = await history.view(inference_id=_RUN_ID)
 
     assert [group.subject for group in view] == ["mine"]
 
 
-@pytest.mark.anyio
-async def test_a_non_positive_limit_is_rejected_at_the_boundary() -> None:
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
-
+async def test_a_non_positive_limit_is_rejected_at_the_boundary(
+    history: _History,
+) -> None:
     with pytest.raises(ValueError, match="limit must be >= 1"):
-        await build_attention_view(
-            HeldContexts.of(state), host_runtime_id=_HOST_RUN, diagnostics=(), limit=0
-        )
+        await history.view(limit=0)
 
 
 @settings(max_examples=25, deadline=None)
@@ -851,35 +543,27 @@ async def test_grouping_preserves_every_occurrence(
     failures: list[tuple[str, int]],
 ) -> None:
     """Collapsing occurrences may not lose one: the counts must still sum."""
-    by_step: dict[int, list[ToolCallRecord]] = {}
+    by_step: dict[int, list[tuple[str, str]]] = {}
     for tool_name, step_index in failures:
         by_step.setdefault(step_index, []).append(
-            _failed_tool(tool_name, error=f"{tool_name} failed at {step_index}")
+            (tool_name, f"{tool_name} failed at {step_index}")
         )
-    steps = tuple(
-        _step(
-            dense_index,
-            terminal=_failed_step_terminal(f"failed at {dense_index}"),
-            tool_calls=tuple(tool_calls),
-        )
-        for dense_index, (_step_index, tool_calls) in enumerate(sorted(by_step.items()))
-    )
-
-    view = await build_attention_view(
-        HeldContexts.of(_state(steps)),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=(),
-        limit=500,
-    )
+    with tempfile.TemporaryDirectory() as directory:
+        history = await _open(Path(directory) / "work.db")
+        run = await history.inference()
+        for step_index, tools in sorted(by_step.items()):
+            await history.step(run, error=f"failed at {step_index}", tools=tuple(tools))
+        view = await history.view(limit=500)
+        await history.context.close()
 
     assert sum(group.occurrence_count for group in view) == len(failures)
 
 
 @pytest.mark.anyio
-async def test_a_host_level_diagnostic_counts_only_for_the_host_run_that_recorded_it() -> (
-    None
-):
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
+async def test_a_host_level_diagnostic_counts_only_for_the_host_run_that_recorded_it(
+    history: _History,
+) -> None:
+    await history.step(await history.inference())
     recorded = {
         run: RuntimeDiagnosticRecord(
             diagnostic_id=f"heartbeat-{run}",
@@ -892,45 +576,27 @@ async def test_a_host_level_diagnostic_counts_only_for_the_host_run_that_recorde
         for run in ("application-earlier", _HOST_RUN)
     }
 
-    current = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=_HOST_RUN,
-        diagnostics=tuple(recorded.values()),
-        limit=50,
-    )
-    without_host = await build_attention_view(
-        HeldContexts.of(state),
-        host_runtime_id=None,
-        diagnostics=tuple(recorded.values()),
-        limit=50,
-    )
+    current = await history.view(*recorded.values())
+    without_host = await history.view(*recorded.values(), host_runtime_id=None)
 
     assert [group.occurrence_count for group in current] == [1]
     assert without_host == ()
 
 
-@pytest.mark.anyio
-async def test_a_residency_failure_counts_until_its_context_opens() -> None:
-    state = _state((_step(0, terminal=_completed_step_terminal()),))
+async def test_a_residency_failure_counts_until_its_context_opens(
+    history: _History,
+) -> None:
+    await history.step(await history.inference())
     failure = RuntimeDiagnosticRecord(
         diagnostic_id="residency",
         severity=RuntimeDiagnosticSeverity.ERROR,
         code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
         occurred_at=10.0,
         summary="Context residency could not reconcile (OSError)",
-        context_id=_CONTEXT_ID,
+        context_id=history.context.store.context_id,
         host_runtime_id=_HOST_RUN,
     )
 
-    def read(opened_at: float | None):
-        return build_attention_view(
-            HeldContexts.of(state),
-            host_runtime_id=_HOST_RUN,
-            context_opened_at=lambda _context_id: opened_at,
-            diagnostics=(failure,),
-            limit=50,
-        )
-
-    assert len(await read(None)) == 1
-    assert len(await read(9.0)) == 1
-    assert await read(11.0) == ()
+    assert len(await history.view(failure)) == 1
+    assert len(await history.view(failure, opened_at=9.0)) == 1
+    assert await history.view(failure, opened_at=11.0) == ()

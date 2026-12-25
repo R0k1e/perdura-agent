@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 
 import pytest
-from helpers.conversation_state import conversation_of
-from helpers.history_rows import HeldContexts
-from helpers.long_context_history import long_context
-from helpers.upgraded_history import upgraded_state
+from helpers.histories_on_rows import Instance, open_worked_context
 from perdura.abi.execution.process_boundary import (
     FileEnforcementStrength,
     ProcessBoundaryDegradation,
@@ -18,14 +16,6 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
     SandboxMode,
 )
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallRequest,
-    SyscallResult,
-)
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.observability import (
     RuntimeStartupPhaseName,
     RuntimeStartupPhaseView,
@@ -33,28 +23,8 @@ from perdura.abi.observability import (
     RuntimeStorageView,
     StoreBytesView,
 )
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.infra.diagnostics.runtime_stats import build_runtime_stats_view
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
-    StepSeq,
-)
-
-_CONTEXT_ID = ContextId("long-context")
-_RUN_ID = RunId("run-0")
 
 _BOUNDARY = ResolvedProcessBoundary(
     kind=ProcessBoundaryKind.BWRAP,
@@ -75,68 +45,6 @@ _STORAGE = RuntimeStorageView(
 )
 _STARTUP = RuntimeStartupView(duration_ns=0, phases=())
 
-_BASE = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-
-
-def _context_state(
-    *,
-    steps: tuple[StepProjection, ...],
-    operations: NativeOperationState,
-) -> ContextState:
-    return upgraded_state(
-        ContextState(
-            record=_BASE.record,
-            communication=_BASE.communication,
-            runs=(
-                _BASE.runs[0].model_copy(
-                    update={"step_ids": tuple(step.step_id for step in steps)}
-                ),
-            ),
-            steps=steps,
-            conversation=conversation_of(steps),
-            operations=operations,
-        )
-    )
-
-
-def _step(index: int, *, at: float, settled_at: float) -> StepProjection:
-    return StepProjection(
-        step_id=StepId(f"step-{index}"),
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        seq=StepSeq(index),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId(f"step-{index}-started"),
-        started_at=OccurredAt(at),
-        inbox_message_ids=(),
-        terminal=StepTerminal(
-            kind=StepTerminalKind.COMPLETED, output=StepOutput(value=None), error=None
-        ),
-        terminal_message_id=MessageId(f"step-{index}:completed"),
-        terminal_at=OccurredAt(settled_at),
-    )
-
-
-def _operation(index: int, *, terminal_at: float) -> NativeOperationRecord:
-    return NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId(f"op-{index}"),
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        origin=StepOperationOrigin(step_id=StepId(f"step-{index}")),
-        request=SyscallRequest(
-            name="fs.read", result_authority=MessageAuthority.RUNTIME, arguments={}
-        ),
-        request_message_id=MessageId(f"op-{index}-requested"),
-        deadline_at=OccurredAt(terminal_at + 30.0),
-        requested_at=OccurredAt(terminal_at - 1.0),
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        terminal_message_id=MessageId(f"op-{index}-succeeded"),
-        terminal_at=OccurredAt(terminal_at),
-        result=SyscallResult(value=None),
-    )
-
 
 def _yesterday() -> float:
     now = datetime.datetime.now(datetime.UTC)
@@ -150,35 +58,33 @@ def _an_hour_ago() -> float:
 
 
 @pytest.mark.anyio
-async def test_a_code_run_counts_on_the_day_it_settled() -> None:
-    state = _context_state(
-        steps=(
-            _step(0, at=_yesterday(), settled_at=_yesterday()),
-            _step(1, at=_yesterday(), settled_at=_an_hour_ago()),
-        ),
-        operations=NativeOperationState(
-            operations=(
-                _operation(0, terminal_at=_yesterday()),
-                _operation(1, terminal_at=_an_hour_ago()),
-            )
-        ),
+async def test_a_code_run_counts_on_the_day_it_settled(tmp_path: Path) -> None:
+    context = await open_worked_context(tmp_path / "work.db")
+    inference = await context.answers(await context.hears("job"))
+    # The first ran and ended yesterday; the second began then and ended today.
+    started = _yesterday()
+    context.time = started
+    await context.thinks_and_runs("early", inference, UsageMetrics())
+    context.time = started
+    await context.thinks_and_runs(
+        "late", inference, UsageMetrics(), turn=1, ran=_an_hour_ago() - started - 1.5
     )
-    runtime = HeldContexts.of(state)
 
     view = await build_runtime_stats_view(
-        runtime,
-        _BOUNDARY,
-        _STORAGE,
-        _STARTUP,
+        Instance(context.store), _BOUNDARY, _STORAGE, _STARTUP
     )
 
     assert view.code_runs.total == 2
     assert view.code_runs.settled_today == 1
+    assert view.code_runs.running == 0
+    assert (view.contexts.total, view.contexts.open) == (1, 1)
+    assert view.inferences.total == 1
+    await context.close()
 
 
 @pytest.mark.anyio
 async def test_a_degraded_boundary_reports_why_it_degraded() -> None:
-    runtime = HeldContexts.of()
+    runtime = Instance()
     degraded = ResolvedProcessBoundary(
         kind=ProcessBoundaryKind.MANAGED_PROCESS,
         guarantees=(
@@ -217,7 +123,7 @@ async def test_strict_boundary_projects_strict_file_enforcement() -> None:
     )
 
     view = await build_runtime_stats_view(
-        HeldContexts.of(),
+        Instance(),
         boundary,
         _STORAGE,
         _STARTUP,
@@ -243,7 +149,7 @@ def _managed_degraded_boundary() -> ResolvedProcessBoundary:
 @pytest.mark.anyio
 async def test_managed_process_projects_degraded_python_only() -> None:
     view = await build_runtime_stats_view(
-        HeldContexts.of(),
+        Instance(),
         _managed_degraded_boundary(),
         _STORAGE,
         _STARTUP,
@@ -259,7 +165,7 @@ async def test_managed_process_projects_degraded_python_only() -> None:
 @pytest.mark.anyio
 async def test_an_empty_instance_reports_zero_rather_than_failing() -> None:
     view = await build_runtime_stats_view(
-        HeldContexts.of(),
+        Instance(),
         _BOUNDARY,
         _STORAGE,
         _STARTUP,
@@ -273,7 +179,7 @@ async def test_an_empty_instance_reports_zero_rather_than_failing() -> None:
 @pytest.mark.anyio
 async def test_the_host_process_is_read_live() -> None:
     view = await build_runtime_stats_view(
-        HeldContexts.of(),
+        Instance(),
         _BOUNDARY,
         _STORAGE,
         _STARTUP,
@@ -305,9 +211,7 @@ async def test_linux_without_bwrap_projects_managed_python_confinement() -> None
             detail="bwrap is not installed",
         ),
     )
-    view = await build_runtime_stats_view(
-        HeldContexts.of(), boundary, _STORAGE, _STARTUP
-    )
+    view = await build_runtime_stats_view(Instance(), boundary, _STORAGE, _STARTUP)
     assert view.process_boundary.kind is ProcessBoundaryKind.MANAGED_PROCESS
     assert view.process_boundary.isolation_released is False
     assert view.process_boundary.mode is SandboxMode.WORKSPACE_WRITE
@@ -341,7 +245,7 @@ async def test_runtime_stats_project_the_in_memory_startup_snapshot() -> None:
         ),
     )
     view = await build_runtime_stats_view(
-        HeldContexts.of(),
+        Instance(),
         _BOUNDARY,
         _STORAGE,
         recorded,

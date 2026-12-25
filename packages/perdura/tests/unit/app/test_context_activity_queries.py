@@ -3,22 +3,18 @@
 import json
 from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, responsible_descriptor
-from helpers.history_rows import HeldRows
-from helpers.upgraded_history import upgraded_state
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
-    SyscallResult,
+from helpers.context_execution import responsible_descriptor
+from helpers.held_contexts import HeldContext
+from helpers.histories_on_rows import (
+    ActivityReads,
+    open_released,
+    open_worked_context,
+    released_records,
 )
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -46,27 +42,18 @@ from perdura.contracts.dashboard.activity import (
 )
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkResultVersion,
 )
-from perdura.kernel.context.work.records import WorkItemRecord, WorkState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
+from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -74,17 +61,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.messages import (
-    STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    StepExitRecorded,
-    StepStarted,
-)
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED, SyscallSucceeded
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -95,11 +71,8 @@ from perdura.primitive.identities import (
     PrincipalId,
     RequestId,
     ResourceId,
-    RunId,
     RuntimeComponentId,
     SchemaVersion,
-    StepId,
-    StepSeq,
     WorkItemId,
 )
 
@@ -139,12 +112,7 @@ def fact(
     seq: int,
     at: float,
     name: MessageName,
-    payload: WorkCompleted
-    | ContextOpened
-    | MessagePosted
-    | StepStarted
-    | StepExitRecorded
-    | SyscallSucceeded,
+    payload: WorkCompleted | ContextOpened | MessagePosted,
 ) -> PositionedMessage:
     return (
         LogPosition(seq),
@@ -201,11 +169,6 @@ class IndexedFacts:
     ) -> None:
         self.rows = list(rows)
         self.opened = opened
-        self.layer = AgentRole.PERSONAL
-        self.steps: tuple[StepProjection, ...] = ()
-        self.return_origin: RunCommunicationOrigin | None = None
-        self.has_return = False
-        self.operations: tuple[NativeOperationRecord, ...] = ()
         self.high_water = max((row[0] for row in rows), default=LogPosition(0))
         self.read_count = 0
         self.page_sizes: list[int] = []
@@ -227,48 +190,17 @@ class IndexedFacts:
         self.read_count += 1
         if self.denied:
             raise PermissionError("Read denied")
-        return HeldRows.of(self.history(context_id)).ask(question)
-
-    def history(self, context_id: ContextId) -> ContextState:
-        state = ContextState(
-            record=ContextRecord(
+        held = HeldContext(
+            ContextRecord(
                 context_id=ContextId("foreign") if self.foreign_owner else context_id,
                 parent_context_id=None,
-                layer=self.layer,
+                layer=AgentRole.PERSONAL,
                 title="Work",
                 instructions="Goal",
                 opened_message_id=self.opened,
-            ),
-            log_position=self.high_water,
+            )
         )
-        if self.has_return or self.steps:
-            state = bind_responsible(state)
-            descriptor = responsible_descriptor(context_id)
-            run = RunRecord(
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=RunId("run"),
-                    operation_id=OperationId("operation"),
-                    communication_origin=self.return_origin,
-                ),
-                permission_goal_epoch=0,
-                responsible_endpoint_id=context_endpoint_id(context_id),
-                driver=descriptor.driver,
-                configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-                phase=RunPhase.SUCCEEDED if self.has_return else RunPhase.RUNNING,
-                system_recovery_ceiling=0,
-                step_ids=tuple(step.step_id for step in self.steps),
-            )
-            return upgraded_state(
-                state.model_copy(
-                    update={
-                        "runs": (run,),
-                        "steps": self.steps,
-                        "operations": NativeOperationState(operations=self.operations),
-                    }
-                )
-            )
-        return state
+        return held.ask(question, position=self.high_water)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -806,117 +738,49 @@ async def test_global_continuation_reauthorizes_every_frozen_owner() -> None:
 
 
 @pytest.mark.anyio
-async def test_step_work_association_excludes_success_committed_after_frozen_high_water() -> (
-    None
-):
-    run_id = RunId("run")
+async def test_code_run_work_association_excludes_success_committed_after_frozen_high_water(
+    tmp_path: Path,
+) -> None:
+    context = await open_worked_context(tmp_path / "work.db")
+    owner = context.store.context_id
     work_id = WorkItemId("review")
-    steps = tuple(
-        (
-            StepProjection(
-                context_id=OWNER,
-                run_id=run_id,
-                step_id=StepId(f"step-{seq}"),
-                seq=StepSeq(index),
-                attempt=AttemptOrdinal(1),
-                started_message_id=MessageId(f"m{seq}"),
-                started_at=OccurredAt(seq),
-                inbox_message_ids=(),
-            )
-            for index, seq in enumerate((2, 4))
+    await context.store.step(
+        lambda tx: tx.put(
+            WorkItemRecord(work_item_id=work_id, context_id=owner, goal="Review")
         )
     )
-    operation = NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId("start-review"),
-        context_id=OWNER,
-        run_id=run_id,
-        origin=StepOperationOrigin(step_id=steps[0].step_id),
-        request=SyscallRequest(
-            name=SyscallName("work.start"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"work_item_id": str(work_id)},
-        ),
-        request_message_id=MessageId("request"),
-        deadline_at=None,
-        requested_at=OccurredAt(3),
-        phase=OperationPhase.REQUEST_COMMITTED,
-    )
-
-    class StepFacts(IndexedFacts):
-        def __init__(self) -> None:
-            super().__init__(
-                *(
-                    fact(seq, seq, STEP_STARTED, StepStarted(step=step))
-                    for seq, step in zip((2, 4), steps, strict=True)
-                )
-            )
-            self.steps = steps
-            self.operations = (operation,)
-
-        def history(self, context_id: ContextId) -> ContextState:
-            return (
-                super()
-                .history(context_id)
-                .model_copy(
-                    update={
-                        "work": WorkState(
-                            items=(
-                                WorkItemRecord(
-                                    work_item_id=work_id,
-                                    context_id=OWNER,
-                                    goal="Review",
-                                ),
-                            )
-                        ),
-                    }
-                )
-            )
-
-    port = StepFacts()
-    query = ContextActivityQueries(port)
+    inference = await context.answers(await context.hears("job"))
+    await context.ends(await context.runs("first", inference))
+    claim = await context.runs("second", inference, turn=1)
+    call = await context.calls(claim, "work.start", {"work_item_id": str(work_id)})
+    query = ContextActivityQueries(ActivityReads(context.store))
     first = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS, limit=1
+        CALL, owner, filter=DashboardWorkActivityFilter.CODE_RUNS, limit=1
     )
     assert first.next_cursor is not None
-    result = SyscallResult(value={"work_item_id": str(work_id)})
-    succeeded = fact(
-        5,
-        5,
-        SYSCALL_SUCCEEDED,
-        SyscallSucceeded(operation_id=operation.operation_id, result=result),
-    )
-    port.rows.append(succeeded)
-    port.high_water = LogPosition(5)
-    port.operations = (
-        operation.model_copy(
-            update={
-                "phase": OperationPhase.SETTLED,
-                "outcome": OperationOutcome.SUCCEEDED,
-                "terminal_message_id": MessageId("m5"),
-                "terminal_at": OccurredAt(5),
-                "result": result,
-            }
-        ),
-    )
+
+    await context.returns(call, {"work_item_id": str(work_id)})
+    await context.ends(claim)
+
     frozen = await query.page(
         CALL,
-        OWNER,
+        owner,
         filter=DashboardWorkActivityFilter.CODE_RUNS,
         cursor=first.next_cursor,
     )
-    assert frozen.source_high_water == 4
-    assert len(frozen.items) == 1
-    frozen_step = frozen.items[0]
-    assert isinstance(frozen_step, DashboardWorkActivityCodeRun)
-    assert frozen_step.code_run_id == steps[0].step_id
-    assert frozen_step.work_item_ids == ()
+    assert frozen.source_high_water == first.source_high_water
+    (frozen_run,) = frozen.items
+    assert isinstance(frozen_run, DashboardWorkActivityCodeRun)
+    assert frozen_run.code_run_id == "first"
+    assert frozen_run.work_item_ids == ()
     current = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS
+        CALL, owner, filter=DashboardWorkActivityFilter.CODE_RUNS
     )
-    current_step = current.items[1]
-    assert isinstance(current_step, DashboardWorkActivityCodeRun)
-    assert current_step.work_item_ids == (work_id,)
+    current_run = current.items[0]
+    assert isinstance(current_run, DashboardWorkActivityCodeRun)
+    assert current_run.code_run_id == "second"
+    assert current_run.work_item_ids == (work_id,)
+    await context.close()
 
 
 DAY = 86400.0
@@ -1065,64 +929,42 @@ async def test_the_global_window_is_inclusive_below_exclusive_above_and_frozen()
         await query.global_page(CALL, cursor=first.next_cursor, limit=1)
 
 
-VALUE = PythonValueRef(python_value_id=PythonValueId("a" * 64))
-
-
-def goal_return(seq: int, at: float, owner: ContextId) -> PositionedMessage:
-    return fact(
-        seq,
-        at,
-        STEP_EXIT_RECORDED,
-        StepExitRecorded(
-            context_id=owner,
-            run_id=RunId("run"),
-            step_id=StepId("step"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=VALUE),
-                error=None,
-            ),
-            execution=None,
-            transition=RunReturn(value=VALUE),
-            phase=RunPhase.SUCCEEDED,
-        ),
-    )
-
-
-def returned_step(owner: ContextId) -> StepProjection:
-    return StepProjection(
-        context_id=owner,
-        run_id=RunId("run"),
-        step_id=StepId("step"),
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId("started"),
-        started_at=OccurredAt(1),
-        inbox_message_ids=(),
-    )
-
-
 @pytest.mark.anyio
-async def test_briefing_filters_message_only_returns_and_replies_filter_selects_them() -> (
-    None
-):
-    port = GlobalFacts()
-    for owner in (port.personal, *port.members[:1]):
-        facts = IndexedFacts(goal_return(1, 10, owner))
-        facts.steps = (returned_step(owner),)
-        facts.has_return = True
-        if owner == port.personal:
-            facts.return_origin = RunCommunicationOrigin(
-                channel_id=ChannelId("operator"),
-                source_context_id=owner,
-                message_id=MessageId("question"),
+async def test_briefing_filters_message_only_returns_and_replies_filter_selects_them(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db", context_id=ContextId("personal")
+    )
+    workspace = await open_worked_context(
+        tmp_path / "work.db",
+        context_id=ContextId("work-a"),
+        parent=ContextId("personal"),
+        layer=AgentRole.WORKSPACE,
+    )
+    await personal.concludes(
+        await personal.answers(await personal.hears("question"), inference_id="reply")
+    )
+    work_id = WorkItemId("review")
+    await workspace.store.step(
+        lambda tx: tx.put(
+            WorkItemRecord(
+                work_item_id=work_id,
+                context_id=workspace.store.context_id,
+                goal="Review",
             )
-        facts.layer = (
-            AgentRole.PERSONAL if owner == port.personal else AgentRole.WORKSPACE
         )
-        port.ports[owner] = facts
-    query = ContextActivityQueries(port)
+    )
+    # The workspace ran code that changed its work and answered nobody.
+    goal = await workspace.goes_on(await workspace.hears("goal"))
+    claim = await workspace.runs("review", goal)
+    call = await workspace.calls(claim, "work.start", {"work_item_id": str(work_id)})
+    await workspace.returns(call, {"work_item_id": str(work_id)})
+    await workspace.ends(claim)
+    await workspace.concludes(goal, turn=1)
+    query = ContextActivityQueries(ActivityReads(personal.store, workspace.store))
+    mine, theirs = personal.store.context_id, workspace.store.context_id
+
     briefing = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.BRIEFING, limit=50
     )
@@ -1130,11 +972,11 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
         (item.kind, item.context_id)
         for item in briefing.items
         if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
-    ] == [(DashboardWorkActivityKind.INFERENCE_RETURNED, port.members[0])]
+    ] == [(DashboardWorkActivityKind.INFERENCE_RETURNED, theirs)]
     replies = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.REPLIES, limit=50
     )
-    assert [item.context_id for item in replies.items] == [port.personal]
+    assert [item.context_id for item in replies.items] == [mine]
     everything = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.WORK, limit=50
     )
@@ -1142,4 +984,39 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
         item.context_id
         for item in everything.items
         if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
-    } == {port.personal, port.members[0]}
+    } == {mine, theirs}
+    await personal.close()
+    await workspace.close()
+
+
+@pytest.mark.anyio
+async def test_an_upgraded_history_lists_each_released_code_run_once(
+    tmp_path: Path,
+) -> None:
+    released = await open_released("three_steps", tmp_path)
+    (context_id,) = released.context_ids()
+    reads = ActivityReads(*released.stores.values())
+
+    identities: list[str] = []
+    cursor = None
+    for _ in range(30):
+        page = await ContextActivityQueries(reads).page(
+            CALL,
+            context_id,
+            filter=DashboardWorkActivityFilter.CODE_RUNS,
+            cursor=cursor,
+            limit=1,
+        )
+        identities.extend(item.code_run_id for item in page.items)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    else:
+        pytest.fail("Bounded activity pagination did not terminate")
+
+    steps = released_records("three_steps", "context.step")
+    newest_first = sorted(
+        steps, key=lambda step: float(str(step["started_at"])), reverse=True
+    )
+    assert identities == [step["step_id"] for step in newest_first]
+    await released.close()

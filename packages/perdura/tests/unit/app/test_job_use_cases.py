@@ -7,23 +7,21 @@ This module keeps the migrated no-default-greeting Work contract at the current
 Context opening boundary.
 """
 
-from helpers.context_execution import responsible_descriptor
-from perdura.kernel.communication.channel_records import CommunicationState
-from perdura.kernel.communication.context_opening import opening_communication_facts
-from perdura.kernel.context.work.messages import WORK_CREATED
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+from pathlib import Path
+
+import pytest
+from helpers.lived_context import open_lived_context
+from perdura.kernel.context.rows import MESSAGE, WORK_ITEM
+
+pytestmark = pytest.mark.anyio
 
 
-def test_context_opening_creates_no_default_greeting_work_item() -> None:
-    context_id = ContextId("research")
-    facts = opening_communication_facts(
-        responsible=responsible_descriptor(context_id),
-        parent_endpoint=None,
-        opening_message_id=MessageId("context-opened"),
-        occurred_at=OccurredAt(1.0),
-        communication=CommunicationState(),
-    )
-
-    assert facts
-    assert all(str(fact.meta.name).startswith("communication.") for fact in facts)
-    assert all(fact.meta.name != WORK_CREATED for fact in facts)
+async def test_context_opening_creates_no_default_greeting_work_item(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        assert await context.read(lambda rows: rows.all(WORK_ITEM)) == ()
+        assert await context.read(lambda rows: rows.all(MESSAGE)) == ()
+    finally:
+        await context.close()

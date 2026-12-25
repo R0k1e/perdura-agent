@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
 import pytest
-from helpers.context_execution import responsible_descriptor
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
+from helpers.context_store import CONTEXT
+from helpers.conversation_rows import post
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.plugin.channel import (
+    ChannelInteractionRequestData,
+    InteractionRequestLifecycleState,
 )
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
-from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
-    dashboard_endpoint_id,
-)
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResponse,
+    ConfirmationRequest,
     InteractionIntent,
 )
 from perdura.abi.plugin.permission import (
@@ -31,205 +28,160 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    reduce_communication,
-)
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    EndpointRegistered,
-    MemberAdded,
-    MessagePosted,
-)
+from perdura.app.channel_views import message_views
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
-    CommunicationEndpoint,
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
+    PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.rows import MESSAGE, context_record
+from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.operation.records import NativeOperationState
-from perdura.primitive.identities import (
-    ChannelId,
-    ContextId,
-    MessageId,
-    OccurredAt,
-    RunId,
-    RuntimeComponentId,
-)
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.identities import MessageId, RunId
 
-_CONTEXT = ContextId("context-1")
-_RUN = RunId("run-1")
-_CHANNEL = ChannelId("channel:context-ui")
+pytestmark = pytest.mark.anyio
+
 _REQUEST = MessageId("request-1")
 
-RECORDED_PHASES = tuple(RunPhase)
 
-
-def _fact(
-    message_id: str,
-    name: object,
-    payload: object,
-    *,
-    at: float,
-    reply_to: MessageId | None = None,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("answerability-test"),
-            ),
-            at=OccurredAt(at),
-            reply_to=reply_to,
+async def _failed(context: LivedContext, inference: InferenceAdmission) -> None:
+    await context.fails(
+        inference,
+        RunFailure(
+            category=ErrorCategory.SANDBOX_FAILED,
+            developer=DeveloperDiagnostic(summary="Runtime lost"),
+            agent_sentence="Runtime lost",
+            exit_code=1,
         ),
-        data=payload,
     )
 
 
-def _state_with_open_request() -> CommunicationState:
-    context_endpoint = context_endpoint_id(_CONTEXT)
-    reader = dashboard_endpoint_id(str(_CONTEXT))
-    facts = (
-        _fact(
-            "endpoint-context",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=context_endpoint,
-                    descriptor=responsible_descriptor(_CONTEXT),
-                )
-            ),
-            at=1.0,
-        ),
-        _fact(
-            "endpoint-reader",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=reader,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform="dashboard",
-                        connection="default",
-                        session=str(_CONTEXT),
-                        name="Dashboard",
-                        owner_context_id=_CONTEXT,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                )
-            ),
-            at=2.0,
-        ),
-        _fact(
-            "channel",
-            CHANNEL_CREATED,
-            ChannelCreated(
-                channel=ChannelDefinition(
-                    channel_id=_CHANNEL,
-                    name=ChannelName("Context UI"),
-                )
-            ),
-            at=3.0,
-        ),
-        _fact(
-            "member-context",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=_CHANNEL, endpoint_id=context_endpoint),
-            at=4.0,
-        ),
-        _fact(
-            "member-reader",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=_CHANNEL, endpoint_id=reader),
-            at=5.0,
-        ),
-        _fact(
-            str(_REQUEST),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHANNEL,
-                sender_endpoint_id=context_endpoint,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=_CONTEXT,
-                    run_id=_RUN,
-                    request=ApprovalRequest(
-                        goal_epoch=0,
-                        intent=InteractionIntent.APPROVAL,
-                        title="Approve",
-                        permissions=(
-                            PermissionRequest(
-                                requirements=(
-                                    PermissionRequirement(
-                                        object=ContextPermissionObject(
-                                            instance_id=LOCAL_INSTANCE_ID,
-                                            context_id=_CONTEXT,
-                                        ),
-                                        level=PermissionLevel.READ,
-                                    ),
-                                ),
-                                reason="Inspect the participating Context",
-                            ),
+async def _working(context: LivedContext, inference: InferenceAdmission) -> None:
+    del context, inference
+
+
+async def _succeeded(context: LivedContext, inference: InferenceAdmission) -> None:
+    await context.concludes(inference)
+
+
+async def _cancelled(context: LivedContext, inference: InferenceAdmission) -> None:
+    del inference
+    await context.stops()
+
+
+async def _paused(context: LivedContext, inference: InferenceAdmission) -> None:
+    del inference
+    await context.pauses()
+
+
+def _approval(goal: int) -> ApprovalRequest:
+    return ApprovalRequest(
+        goal_epoch=goal,
+        intent=InteractionIntent.APPROVAL,
+        title="Approve",
+        permissions=(
+            PermissionRequest(
+                requirements=(
+                    PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=LOCAL_INSTANCE_ID,
+                            context_id=CONTEXT,
                         ),
+                        level=PermissionLevel.READ,
                     ),
                 ),
-                attachments=(),
-                origin=None,
+                reason="Inspect the participating Context",
             ),
-            at=10.0,
         ),
     )
-    state = CommunicationState()
-    for fact in facts:
-        state = reduce_communication(state, fact)
-    return state
 
 
-def test_a_request_with_missing_run_is_unanswerable() -> None:
-    lifecycle = interaction_request_lifecycle(
-        communication=_state_with_open_request(),
-        operations=NativeOperationState(),
-        request_message_id=_REQUEST,
-        owning_run_phase=None,
+async def _asking(context: LivedContext, *, approval: bool) -> InferenceAdmission:
+    """An Inference answers the person and leaves a card that names it."""
+
+    inference = await context.answers(await context.hears("Inspect it"))
+    goal = (await context.read(context_record)).permission_goal_epoch
+    # Code asks without a Run now, so only the upgrade leaves a card that names one.
+    await _holds(
+        context,
+        post(
+            str(_REQUEST),
+            sender=context_endpoint_id(CONTEXT),
+            at=context.time,
+            channel_id=operator_channel_id(CONTEXT),
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=CONTEXT,
+                run_id=RunId(str(inference.origin.operation_id)),
+                request=_approval(goal)
+                if approval
+                else ConfirmationRequest(
+                    intent=InteractionIntent.CONFIRMATION,
+                    title="Continue",
+                    body="Continue with the report?",
+                ),
+            ),
+        ),
     )
+    return inference
 
-    assert lifecycle.state is InteractionRequestLifecycleState.UNANSWERABLE
 
-
-@pytest.mark.parametrize("phase", RECORDED_PHASES)
-def test_any_recorded_run_leaves_its_request_awaiting(phase: RunPhase) -> None:
-    lifecycle = interaction_request_lifecycle(
-        communication=_state_with_open_request(),
-        operations=NativeOperationState(),
-        request_message_id=_REQUEST,
-        owning_run_phase=phase,
+async def _holds(context: LivedContext, sent: PostCommunicationMessage) -> None:
+    held = PostedCommunicationMessage.model_validate(
+        sent.model_dump(include=set(PostedCommunicationMessage.model_fields))
     )
+    await context.store.step(lambda tx: tx.put(held))
 
-    assert lifecycle.state is InteractionRequestLifecycleState.AWAITING_RESPONSE
+
+async def _read_state(context: LivedContext) -> InteractionRequestLifecycleState:
+    def question(rows):
+        held = rows.get(MESSAGE, str(_REQUEST))
+        assert held is not None
+        return message_views(rows, (held,))
+
+    (view,) = await context.read(question)
+    assert isinstance(view.data, ChannelInteractionRequestData)
+    return view.data.lifecycle.state
 
 
-def test_an_answer_given_before_the_run_failed_still_reads_as_answered() -> None:
-    reader = dashboard_endpoint_id(str(_CONTEXT))
-    answered = reduce_communication(
-        _state_with_open_request(),
-        _fact(
-            "response-1",
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHANNEL,
-                sender_endpoint_id=reader,
+@pytest.mark.parametrize(
+    "happens", [_working, _succeeded, _failed, _cancelled, _paused]
+)
+async def test_any_recorded_run_leaves_its_request_awaiting(
+    tmp_path: Path,
+    happens: Callable[[LivedContext, InferenceAdmission], Awaitable[None]],
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        inference = await _asking(context, approval=False)
+        await happens(context, inference)
+
+        assert await _read_state(context) is (
+            InteractionRequestLifecycleState.AWAITING_RESPONSE
+        )
+    finally:
+        await context.close()
+
+
+async def test_an_answer_given_before_the_run_failed_still_reads_as_answered(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        inference = await _asking(context, approval=True)
+        await _holds(
+            context,
+            post(
+                "response-1",
+                sender=dashboard_endpoint_id(CONTEXT),
+                at=context.time,
+                channel_id=operator_channel_id(CONTEXT),
+                reply_to=str(_REQUEST),
                 content=InteractionResponseContent(
                     kind=MessageContentKind.INTERACTION_RESPONSE,
                     response=ApprovalResponse(
@@ -237,20 +189,11 @@ def test_an_answer_given_before_the_run_failed_still_reads_as_answered() -> None
                         decision=ApprovalDecision.APPROVE,
                     ),
                 ),
-                attachments=(),
-                origin=None,
             ),
-            at=11.0,
-            reply_to=_REQUEST,
-        ),
-    )
+        )
+        await _failed(context, inference)
 
-    lifecycle = interaction_request_lifecycle(
-        communication=answered,
-        operations=NativeOperationState(),
-        request_message_id=_REQUEST,
-        owning_run_phase=RunPhase.FAILED,
-    )
-
-    # It really was answered; the Run failing afterwards does not unmake that.
-    assert lifecycle.state is InteractionRequestLifecycleState.ANSWERED
+        # It really was answered; the Run failing afterwards does not unmake that.
+        assert await _read_state(context) is InteractionRequestLifecycleState.ANSWERED
+    finally:
+        await context.close()

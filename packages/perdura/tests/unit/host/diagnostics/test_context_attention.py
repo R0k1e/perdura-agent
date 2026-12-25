@@ -1,7 +1,7 @@
 """Attention navigation preserves canonical diagnostic owner and Step identity."""
 
 import pytest
-from helpers.history_rows import HeldContexts
+from helpers.held_contexts import HeldContext, HeldContexts
 from perdura.abi.observability import AttentionKind, ContextUnavailableCause
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -12,26 +12,37 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 _HOST_RUN = "application-current"
 
 
-_READS = HeldContexts.of(
-    *(
-        ContextState(
-            record=ContextRecord(
-                context_id=ContextId(context_id),
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                instructions="Inspect",
-            ),
+class _Reads(HeldContexts):
+    """The Contexts of an Instance, as its diagnostics ask them."""
+
+    def __init__(self, *names: str) -> None:
+        super().__init__(
+            HeldContext(
+                ContextRecord(
+                    context_id=ContextId(name),
+                    parent_context_id=None,
+                    layer=AgentRole.PERSONAL,
+                    title="Context",
+                    instructions="Inspect",
+                )
+            )
+            for name in names
         )
-        for context_id in ("one", "two")
-    )
-)
+        self._names = tuple(ContextId(name) for name in names)
+
+    def context_ids(self) -> tuple[ContextId, ...]:
+        return self._names
+
+    def require_available(self, context_id: ContextId) -> None:
+        self.at(context_id)
+
+
+_READS = _Reads("one", "two")
 
 
 @pytest.mark.anyio
@@ -75,12 +86,13 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
     assert tuple(item.context_id for item in scoped) == (ContextId("one"),)
 
 
-class UnavailableReads(HeldContexts):
+class UnavailableReads(_Reads):
     """The rows of `one` answer as ever; its owner is known to have failed."""
 
     def require_available(self, context_id):
         if context_id == ContextId("one"):
             raise ContextRuntimeUnavailableError(context_id)
+        super().require_available(context_id)
 
 
 @pytest.mark.anyio
@@ -117,7 +129,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         )
     )
     view = await build_attention_view(
-        UnavailableReads(_READS.held),
+        UnavailableReads("one", "two"),
         host_runtime_id=_HOST_RUN,
         diagnostics=records,
         limit=20,
@@ -132,7 +144,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         ),
     }
     scoped = await build_attention_view(
-        UnavailableReads(_READS.held),
+        UnavailableReads("one", "two"),
         host_runtime_id=_HOST_RUN,
         diagnostics=records,
         limit=20,
@@ -145,7 +157,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     # A Run of an owner that cannot open has no readable state to report.
     assert (
         await build_attention_view(
-            UnavailableReads(_READS.held),
+            UnavailableReads("one", "two"),
             host_runtime_id=_HOST_RUN,
             diagnostics=records,
             limit=20,
@@ -157,7 +169,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     # Without a recorded fault the unavailable owner is still one item, never a
     # failed query.
     (only,) = await build_attention_view(
-        UnavailableReads(_READS.held),
+        UnavailableReads("one", "two"),
         host_runtime_id=_HOST_RUN,
         diagnostics=(),
         limit=20,

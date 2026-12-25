@@ -3,54 +3,49 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import pytest
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.context_store import CONTEXT as TARGET
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.workdir import FileAccess
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_agent_run_control import ContextAgentRunControl
-from perdura.kernel.context.control import (
-    CONTROL_CONTEXT,
-    ControlContext,
-    context_control_commands,
-    context_control_messages,
-)
+from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
+from perdura.kernel.context.rows import context_record
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 
 
 class _Access:
-    def __init__(self, *, authorized: bool = True) -> None:
-        self.state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
+    def __init__(self, context: LivedContext, *, authorized: bool = True) -> None:
+        self.context = context
         self.authorized = authorized
         self.commands = []
-        self.state_at_submit = None
+        self.happens_first = None
 
     async def validate_call(self, caller, operation, arguments):
         assert caller.context_id == ContextId("parent-context")
         assert operation is ContextHostOperation.CANCEL
-        assert arguments["context_id"] == LONG_CONTEXT_ID
-        return self.state
+        assert arguments["context_id"] == TARGET
+        return await self.context.now()
 
     async def target(self, caller, target_context_id, access):
         del caller
-        assert target_context_id == LONG_CONTEXT_ID
+        assert target_context_id == TARGET
         assert access in {FileAccess.READ_ONLY, FileAccess.READ_WRITE}
         if not self.authorized:
             raise ContextAccessDenied("Context control is not authorized")
-        return self.state
+        return await self.context.now()
 
     async def submit_target(self, caller, target_context_id, command):
         del caller
-        assert target_context_id == LONG_CONTEXT_ID
-        if self.state_at_submit is not None:
-            self.state = self.state_at_submit
-        (definition,) = context_control_commands()
-        (message,) = definition.decision(command.data, self.state)
+        assert target_context_id == TARGET
+        if self.happens_first is not None:
+            await self.happens_first()
         self.commands.append(command)
-        (projection,) = context_control_messages()
-        self.state = projection.reducer(self.state, message)
+        await self.context.happens(command.name, command.data)
 
 
 class _Coordinator:
@@ -59,8 +54,12 @@ class _Coordinator:
         yield
 
 
-def _control(*, authorized: bool = True):
-    access = _Access(authorized=authorized)
+async def _control(tmp_path: Path, *, authorized: bool = True):
+    """A parent's control of a Context that is answering a person."""
+
+    context = await open_lived_context(tmp_path / "context.db")
+    await context.answers(await context.hears("Work"))
+    access = _Access(context, authorized=authorized)
     return (
         ContextAgentRunControl(
             access=access,
@@ -82,55 +81,65 @@ def _caller() -> ContextCaller:
 
 
 @pytest.mark.asyncio
-async def test_cancel_preserves_the_instructions_and_controls_current_work() -> None:
-    control, access = _control()
-    before = access.state
+async def test_cancel_preserves_the_instructions_and_controls_current_work(
+    tmp_path: Path,
+) -> None:
+    control, access = await _control(tmp_path)
+    before = await access.context.read(context_record)
 
     result = await control.control(
         _caller(),
-        context_id=LONG_CONTEXT_ID,
+        context_id=TARGET,
         action=ContextControlAction.CANCEL,
     )
 
     assert result == {
-        "context_id": LONG_CONTEXT_ID,
+        "context_id": TARGET,
         "paused": False,
     }
     (command,) = access.commands
     assert command.name == CONTROL_CONTEXT
     assert isinstance(command.data, ControlContext)
     assert command.data.action is ContextControlAction.CANCEL
-    assert access.state.record.control_revision == before.record.control_revision + 1
-    assert access.state.record.instructions == before.record.instructions
+    after = await access.context.read(context_record)
+    assert after.control_revision == before.control_revision + 1
+    assert after.instructions == before.instructions
 
 
 @pytest.mark.asyncio
-async def test_cancel_refuses_an_unauthorized_context_before_submitting() -> None:
-    control, access = _control(authorized=False)
-    before = access.state
+async def test_cancel_refuses_an_unauthorized_context_before_submitting(
+    tmp_path: Path,
+) -> None:
+    control, access = await _control(tmp_path, authorized=False)
+    before = await access.context.read(context_record)
 
     with pytest.raises(ContextAccessDenied, match="not authorized"):
         await control.control(
             _caller(),
-            context_id=LONG_CONTEXT_ID,
+            context_id=TARGET,
             action=ContextControlAction.CANCEL,
         )
 
     assert access.commands == []
-    assert access.state == before
+    assert await access.context.read(context_record) == before
 
 
 @pytest.mark.asyncio
-async def test_cancel_uses_the_revision_current_at_command_decision() -> None:
-    control, access = _control()
-    successor = long_context(runs=2, steps_per_run=1, messages_per_run=0).state
-    access.state_at_submit = successor.model_copy(
-        update={"record": successor.record.model_copy(update={"control_revision": 1})}
-    )
+async def test_cancel_uses_the_revision_current_at_command_decision(
+    tmp_path: Path,
+) -> None:
+    control, access = await _control(tmp_path)
+    successor = []
+
+    async def work_moves_on() -> None:
+        await access.context.stops()
+        heard = await access.context.hears("More")
+        successor.append(await access.context.answers(heard))
+
+    access.happens_first = work_moves_on
     await control.control(
-        _caller(), context_id=LONG_CONTEXT_ID, action=ContextControlAction.CANCEL
+        _caller(), context_id=TARGET, action=ContextControlAction.CANCEL
     )
-    assert access.state.record.control_revision == 2
-    assert (
-        access.state.record.control_execution_id == successor.runs[-1].invocation.run_id
-    )
+    after = await access.context.read(context_record)
+    assert after.control_revision == 2
+    assert after.control_inference_id == successor[0].origin.operation_id

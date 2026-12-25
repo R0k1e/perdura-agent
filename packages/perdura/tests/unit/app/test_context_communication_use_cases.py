@@ -8,11 +8,11 @@ import anyio
 import pytest
 from helpers.channel_runtime import ChannelRuntime, said
 from helpers.context_store import CONTEXT
-from helpers.context_stream_reads import ContextStreamReads
 from helpers.conversation_rows import AGENT, PERSON, im_endpoint
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
+from helpers.row_stream_reads import ContextStreamReads
 from helpers.stored_cards import operator_call
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (

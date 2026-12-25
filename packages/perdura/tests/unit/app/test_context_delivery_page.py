@@ -5,8 +5,8 @@ from __future__ import annotations
 from functools import partial
 
 import pytest
-from helpers.communication_state import complete_communication, with_messages
-from helpers.history_rows import HeldRows
+from helpers.conversation_rows import channel_rows
+from helpers.held_contexts import HeldContext
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -21,7 +21,6 @@ from perdura.app.context_delivery_page import (
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
 from perdura.kernel.communication.channel_records import (
-    ChannelMembership,
     ChannelReadCursor,
     EndpointProjection,
 )
@@ -38,7 +37,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -102,7 +101,7 @@ def _state(
     *,
     read_through: int | None = None,
     person_at: tuple[int, ...] = (),
-) -> ContextState:
+) -> HeldContext:
     """A Context whose Agent posts at `times`; the person posts at the indexes `person_at`."""
 
     identity = ContextId(context_id)
@@ -111,49 +110,42 @@ def _state(
         _message(identity, index, at, from_person=index in person_at)
         for index, at in enumerate(times)
     )
-    cursors = (
-        ()
-        if read_through is None
-        else (
-            ChannelReadCursor(
-                channel_id=channel,
-                reader_endpoint_id=_READER,
-                through_message_id=messages[read_through].message_id,
-                through_index=read_through,
-            ),
-        )
-    )
-    return ContextState(
-        record=ContextRecord(
+    held = HeldContext(
+        ContextRecord(
             context_id=identity,
             parent_context_id=ContextId("personal"),
             layer=AgentRole.WORKSPACE,
             title=context_id,
             instructions="Deliver",
             opened_message_id=MessageId(f"{context_id}-opened"),
-        ),
-        communication=complete_communication(
-            endpoints=_endpoints(identity),
-            memberships=(
-                ChannelMembership(channel_id=channel, endpoint_id=_READER),
-                ChannelMembership(
-                    channel_id=channel, endpoint_id=context_endpoint_id(identity)
-                ),
-            ),
-            messages=messages,
-            channel_read_cursors=cursors,
-        ),
+        )
     )
+    held.write(
+        lambda tx: tx.put(
+            *_endpoints(identity),
+            *channel_rows(channel, _READER, context_endpoint_id(identity)),
+            *messages,
+        )
+    )
+    if read_through is not None:
+        read = messages[read_through].message_id
+        cursor = ChannelReadCursor(
+            channel_id=channel,
+            reader_endpoint_id=_READER,
+            through_message_id=read,
+            through_index=held.ask(lambda rows: rows.number(MESSAGE, str(read))) or 0,
+        )
+        held.write(lambda tx: tx.put(cursor))
+    return held
 
 
-type _Sources = tuple[tuple[DeliverySource, HeldRows], ...]
+type _Sources = tuple[tuple[DeliverySource, HeldContext], ...]
 
 
-def _sources(*states: ContextState) -> _Sources:
-    held = {state.record.context_id: HeldRows.of(state) for state in states}
+def _sources(*states: HeldContext) -> _Sources:
     return tuple(
-        (DeliverySource(context_id, rows.ask(delivered_messages)), rows)
-        for context_id, rows in held.items()
+        (DeliverySource(held.context_id, held.ask(delivered_messages)), held)
+        for held in states
     )
 
 
@@ -195,7 +187,7 @@ def test_the_persons_own_posts_are_not_deliveries_and_the_cursor_decides_unread(
     None
 ):
     state = _state("work", (1, 2, 3, 4), read_through=1, person_at=(2,))
-    delivered = HeldRows.of(state).ask(delivered_messages)
+    delivered = state.ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-3"]
     assert [str(entry.message_id) for entry in delivered.read] == ["work-0", "work-1"]
     assert not delivered.truncated
@@ -210,22 +202,8 @@ def test_another_agents_message_in_the_conversation_is_not_a_delivery() -> None:
             "channel_id": ChannelId("work-channel"),
         }
     )
-    state = state.model_copy(
-        update={
-            "communication": with_messages(
-                state.communication.model_copy(
-                    update={
-                        "endpoints": (
-                            *state.communication.endpoints,
-                            *_endpoints(other)[:1],
-                        )
-                    }
-                ),
-                (foreign, *state.communication.all_messages()),
-            )
-        }
-    )
-    delivered = HeldRows.of(state).ask(delivered_messages)
+    state.write(lambda tx: tx.put(*_endpoints(other)[:1], foreign))
+    delivered = state.ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-0", "work-1"]
 
 

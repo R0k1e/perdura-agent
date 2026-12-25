@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
-from helpers.history_rows import HeldRows
+from helpers.held_contexts import HeldContext
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
@@ -32,7 +32,6 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import (
     MessageLogCapabilityUnavailable,
@@ -42,25 +41,26 @@ from perdura.kernel.messaging.message_log import (
 from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 
 
-def _rows(*, opening: MessageId | None = None, position: int = 0) -> HeldRows:
-    return HeldRows.of(
-        ContextState(
-            record=ContextRecord(
-                context_id=ContextId("work"),
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Work",
-                instructions="Goal",
-                opened_message_id=opening,
-            ),
-            log_position=LogPosition(position),
+def _rows(*, opening: MessageId | None = None) -> HeldContext:
+    return HeldContext(
+        ContextRecord(
+            context_id=ContextId("work"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Work",
+            instructions="Goal",
+            opened_message_id=opening,
         )
     )
 
 
-def _supervisor(rows: HeldRows) -> MagicMock:
+def _supervisor(rows: HeldContext, *, position: int = 0) -> MagicMock:
     contexts = MagicMock(spec=ContextSupervisor)
-    contexts.read = AsyncMock(side_effect=lambda _, question: rows.ask(question))
+    contexts.read = AsyncMock(
+        side_effect=lambda _, question: rows.ask(
+            question, position=LogPosition(position)
+        )
+    )
     return contexts
 
 
@@ -211,7 +211,7 @@ def test_actual_adapter_never_labels_a_damaged_stored_message_as_client_input(
     opening_known, tmp_path
 ) -> None:
     contexts = _supervisor(
-        _rows(opening=MessageId("opening") if opening_known else None, position=1)
+        _rows(opening=MessageId("opening") if opening_known else None), position=1
     )
     failure = MessageLogDecodeFailed(
         path=tmp_path / "domain.db",

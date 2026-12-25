@@ -5,13 +5,6 @@ from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.plugin.resource import MediaType
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -39,11 +32,6 @@ from perdura.kernel.resource.commands import (
     register_resource_command_name,
 )
 from perdura.kernel.resource.errors import ResourceAccessDenied
-from perdura.kernel.resource.messages import (
-    ResourceRegistered,
-    reduce_resource_message,
-    resource_registered_name,
-)
 from perdura.kernel.resource.models import (
     ResourceRecord,
     ResourceScope,
@@ -57,7 +45,6 @@ from perdura.primitive.identities import (
     PrincipalId,
     RequestId,
     ResourceId,
-    RuntimeComponentId,
 )
 
 
@@ -72,6 +59,10 @@ def _call_context(idempotency_key: IdempotencyKey) -> MutationCallContext:
         ),
         idempotency_key=idempotency_key,
     )
+
+
+def _holding(state: ResourceState, record: ResourceRecord) -> ResourceState:
+    return ResourceState(scope=state.scope, records=(*state.records, record))
 
 
 class _Access:
@@ -90,23 +81,7 @@ class _Access:
         if command.name != register_resource_command_name(self.state.scope):
             raise AssertionError(f"unexpected command name {command.name!r}")
         payload = RegisterResource.model_validate(command.data)
-        message = Message(
-            meta=MessageMeta(
-                id=payload.message_id,
-                name=resource_registered_name(self.state.scope),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("test:resource"),
-                ),
-                at=payload.occurred_at,
-            ),
-            data=ResourceRegistered.model_validate(
-                payload.record.model_dump(mode="python")
-            ),
-        )
-
-        self.state = reduce_resource_message(self.state, message)
+        self.state = _holding(self.state, payload.record)
         return AppendReceipt(
             first_position=LogPosition(len(self.commands)),
             last_position=LogPosition(len(self.commands)),
@@ -246,24 +221,7 @@ class _RetryAfterUpgradeAccess(_Access):
         self, scope: ResourceScope, stored: ResourceRecord, stored_message: str
     ) -> None:
         super().__init__(scope)
-        self.state = reduce_resource_message(
-            self.state,
-            Message(
-                meta=MessageMeta(
-                    id=MessageId(stored_message),
-                    name=resource_registered_name(scope),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test:resource"),
-                    ),
-                    at=OccurredAt(1.0),
-                ),
-                data=ResourceRegistered.model_validate(
-                    stored.model_dump(mode="python")
-                ),
-            ),
-        )
+        self.state = _holding(self.state, stored)
         self._stored_message = MessageId(stored_message)
 
     async def submit(self, command: Command) -> AppendReceipt:
