@@ -204,7 +204,7 @@ class ContextCommunicationRuntime(OperatorRowReads, Protocol):
         command_id: CommandId,
     ) -> CommandCommitReceipt | None: ...
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]: ...
     def subscribe_changes(self) -> ContextChangeSubscription: ...
     def invalidate_backend(self) -> None: ...
@@ -235,9 +235,7 @@ class ChannelUseCases:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> list[Channel]:
         # A card shown here can ask for another Context, whose rows judge it.
-        cards = await self._runtime.pending_requests(
-            call, await self._runtime.now(call, context_id)
-        )
+        cards = await self._runtime.pending_requests(call, context_id)
         pending = frozenset(card.message_id for card in cards)
         return await self._runtime.read(
             call, context_id, partial(channel_list, pending=pending)

@@ -158,8 +158,8 @@ class _ConversationRuntime:
     async def get_message(self, context_id, message_id):
         return await self.contexts.get_message(context_id, message_id)
 
-    async def pending_requests(self, call_context, state):
-        return await self.read(call_context, state.record.context_id, open_requests)
+    async def pending_requests(self, call_context, context_id):
+        return await self.read(call_context, context_id, open_requests)
 
     def subscribe_activity(self):
         return self.activity.subscribe()

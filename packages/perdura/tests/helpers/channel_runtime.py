@@ -82,14 +82,14 @@ class ChannelRuntime:
         return self.context.command_time()
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextNow
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
         def reached(rows: ContextRows) -> tuple[PostedCommunicationMessage, ...]:
             cards = open_requests(rows)
             wanted = answerable(rows, cards)
             return tuple(card for card in cards if card.message_id in wanted)
 
-        return await self.context.read(state.record.context_id, reached)
+        return await self.context.read(context_id, reached)
 
     def subscribe(self, context_id: ContextId) -> TrackedSubscription:
         subscription = TrackedSubscription(self.changes.subscribe())
