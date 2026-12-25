@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 import perdura.plugins.builtin.weixin.adapter as adapter
+from perdura.abi.execution.agent_failure import exception_text
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     GatewayRestoredAdapterContext,
@@ -108,7 +109,7 @@ async def _run_setup_session(
             kind=IMInteractiveLoginEventKind.FAILED,
             fields={},
             recovery_code="retry_weixin_qr_login",
-            message=f"Weixin QR login failed to start: {exc}",
+            message=f"Weixin QR login failed to start: {exception_text(exc)}",
         )
         return
     yield IMInteractiveLoginEvent(
@@ -127,7 +128,7 @@ async def _run_setup_session(
             kind=IMInteractiveLoginEventKind.FAILED,
             fields={},
             recovery_code="retry_weixin_qr_login",
-            message=f"Weixin QR login failed: {exc}",
+            message=f"Weixin QR login failed: {exception_text(exc)}",
         )
         return
     if credentials is None:

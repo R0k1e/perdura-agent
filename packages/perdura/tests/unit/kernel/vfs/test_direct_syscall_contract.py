@@ -45,6 +45,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
+    RecordedSyscallTimedOut,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
@@ -756,6 +757,66 @@ async def test_a_cancel_while_the_driver_returns_its_work_still_stops_the_work()
     assert call.cancelled()
     assert entry.handed_over
     assert held == []
+
+
+@dataclass
+class _RecordedContext(_Context):
+    """A context whose calls are recorded by the runner."""
+
+    @property
+    def run_owned_operations(self):
+        return _RecordedOperations(self.policy)
+
+
+@pytest.mark.parametrize(
+    "silent", [TimeoutError(), OSError(), asyncio.CancelledError()]
+)
+async def test_work_that_ends_without_a_word_still_ends_with_a_reason(
+    silent: BaseException,
+) -> None:
+    """An exception with no text of its own reaches the runner as an end."""
+
+    async def run() -> object:
+        raise silent
+
+    async def begin(ctx: object) -> HandleWork:
+        del ctx
+        return HandleWork(handle={}, run=run)
+
+    async def prepare(arguments: JsonObject, ctx: object) -> PreparedHandleWork:
+        return PreparedHandleWork(
+            provider_input=_FrozenArguments(arguments_json="{}"),
+            begin=begin,
+            requirements=(),
+        )
+
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        kernel_op("tool.long", _never, prepare=prepare), owner=_OWNER
+    )
+    call = DriverCall(dispatcher, _RecordedContext()).run(
+        SyscallRequest(
+            name=SyscallName("tool.long"),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments={},
+        ),
+        operation_id=OperationId("operation-1"),
+        entry=_Entry(),
+    )
+    if isinstance(silent, asyncio.CancelledError):
+        # The runner records a raised error as unknown once the effect began.
+        with pytest.raises(RuntimeError):
+            await call
+        return
+    outcome = await call
+
+    if isinstance(silent, TimeoutError):
+        assert isinstance(outcome, RecordedSyscallTimedOut)
+        assert outcome.error.agent_sentence == "This work ran out of time"
+    else:
+        assert isinstance(outcome, RecordedSyscallFailure)
+        assert "it did not complete" in outcome.error.agent_sentence
+        assert outcome.error.developer.summary == "OSError"
 
 
 async def _never(arguments: object, context: object) -> object:

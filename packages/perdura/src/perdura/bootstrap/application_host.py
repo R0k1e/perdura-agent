@@ -216,6 +216,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ContextObserverSupervisor,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.app_shell_executor import AppShellExecutor
 from perdura.infra.runtime.execution.context_shell_executor import (
     ContextShellExecutor,
@@ -1272,8 +1273,9 @@ async def _open_live_host(
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
+                running_effects = RunningEffects()
                 execution = compose_context_scheduler(
-                    host, runtime, context, python_runtime
+                    host, runtime, context, python_runtime, running_effects
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,
@@ -1297,6 +1299,7 @@ async def _open_live_host(
                     coordinator=context.admission,
                     configurations=context.configurations,
                     shell=context_shell,
+                    running=running_effects,
                     instance_root=host.instance_root,
                 )
                 host.app_commands.bind_default_runner(app_shell)

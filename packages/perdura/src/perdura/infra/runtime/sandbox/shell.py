@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import psutil
+from anyio import CancelScope
 from anyio.to_thread import run_sync
 from loguru import logger
 from perdura.abi.execution.network import (
@@ -542,7 +543,10 @@ class PersistentShell:
         if before_release is not None:
             await before_release()
         self._queue.append(pending)
-        await self._dispatch()
+        # A caller that is stopped here must still learn which invocation it
+        # started, or nothing could end it.
+        with CancelScope(shield=True):
+            await self._dispatch()
         return ShellInvocation(
             invocation_id=pending.invocation_id,
             _future=future,

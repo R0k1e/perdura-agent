@@ -82,6 +82,7 @@ from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKey
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
@@ -451,7 +452,7 @@ async def _lifecycle_facet(
         len(invocation_operation_ids) == 7
         and len(set(invocation_operation_ids)) == 7
         and all(
-            item is not None and str(item.request.name) == "shell.invocation"
+            item is not None and str(item.request.name) == "shell.spawn"
             for item in invocations
         )
     )
@@ -1083,7 +1084,7 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
             for item in settled.operations
         }
 
-        assert ("shell.invocation", "succeeded") in operations
+        assert ("shell.spawn", "succeeded") in operations
 
         # Each CodeRun awaits every Handle it left pending, so the turn count
         # is fixed however readiness groups under load: the two setup turns,
@@ -1447,6 +1448,8 @@ def _assert_shell_approval_request(
 async def _shell_invocation_count(
     state: HostServerState, started: ContextCreated
 ) -> int:
+    """The Shell commands that started, a waiting or refused one not among them."""
+
     snapshot = await view_context(
         state.services.runtime, _runtime_context_id(started.context_id)
     )
@@ -1454,7 +1457,9 @@ async def _shell_invocation_count(
         [
             operation
             for operation in snapshot.operations
-            if str(operation.request.name) == "shell.invocation"
+            if isinstance(operation, NativeOperationRecord)
+            and operation.returned_handle
+            and str(operation.request.name).startswith("shell.")
         ]
     )
 
