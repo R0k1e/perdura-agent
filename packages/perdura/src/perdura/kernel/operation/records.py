@@ -6,6 +6,7 @@ from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    MessageOperationOrigin,
     OperationOrigin,
     OperationRecord,
     OperationState,
@@ -20,6 +21,7 @@ from perdura.abi.execution.web_transfer_admission import (
 )
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
+from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.primitive.identities import ContextId, LogPosition, OperationId, RunId
 from pydantic import Field, model_validator
 
@@ -34,6 +36,8 @@ class NativeOperationRecord(OperationRecord):
     host_handle_source_operation_id: OperationId | None
     host_admission: NativeOperationAdmission | None = None
     host_source_operation_id: OperationId | None = None
+    # The calling code holds a Handle to this Operation, whose work goes on.
+    returned_handle: bool = Field(default=False, exclude_if=lambda value: not value)
     shell_execution: ShellExecutionInterval | None = None
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
@@ -42,9 +46,15 @@ class NativeOperationRecord(OperationRecord):
     sources: tuple[SourceRead, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # The recipient and the attempts of an outbound send.
+    delivery: OutboundDelivery | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _require_native_source(self) -> Self:
+        if (self.delivery is None) is isinstance(self.origin, MessageOperationOrigin):
+            raise ValueError("An outbound send names its Message and its recipient")
         validate_native_source(
             self.request.name,
             self.host_admission,
@@ -57,6 +67,12 @@ class NativeOperationRecord(OperationRecord):
         )
         return self
 
+    @property
+    def outlives_its_code(self) -> bool:
+        """Whether a Handle stands for this work, which goes on without its code."""
+
+        return self.returned_handle or self.host_handle_source_operation_id is not None
+
     def public_record(self) -> OperationRecord:
         """Project Agent-visible operation data without Host source facts."""
         return OperationRecord.model_validate(
@@ -65,9 +81,11 @@ class NativeOperationRecord(OperationRecord):
                     "host_admission",
                     "host_source_operation_id",
                     "host_handle_source_operation_id",
+                    "returned_handle",
                     "shell_execution",
                     "value_ref",
                     "sources",
+                    "delivery",
                     "request_position",
                 }
             )

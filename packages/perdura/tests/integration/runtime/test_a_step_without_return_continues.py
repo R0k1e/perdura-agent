@@ -35,14 +35,14 @@ async def test_a_tools_only_code_run_continues_to_the_next_turn(
                 context_id=context,
                 predicate=lambda state: any(
                     note.text == "The conversation has been read."
-                    for note in state.code_runs.notes
+                    for note in state.notes
                 ),
                 what="the inference to continue after reading the conversation",
             )
             assert inference.request_count == 2
-            (settled,) = observed.code_runs.settled
+            (settled,) = observed.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED
-            (note,) = observed.code_runs.notes
+            (note,) = observed.notes
             assert str(note.input_message_id) == asked
 
 
@@ -73,20 +73,20 @@ await me.dashboard.send("Answered.", reply_to=question["message_id"])""",
                 context_id=context,
                 predicate=lambda state: any(
                     note.text == "I sent the reply and continued."
-                    for note in state.code_runs.notes
+                    for note in state.notes
                 ),
                 what="the inference to continue after sending its reply",
             )
             assert inference.request_count == 3
-            reply, continued = observed.code_runs.settled
+            reply, continued = observed.code_run_ends
             assert reply.outcome is CodeRunOutcome.SUCCEEDED
             assert continued.outcome is CodeRunOutcome.SUCCEEDED
             assert continued.value_excerpt == "True"
-            (note,) = observed.code_runs.notes
+            (note,) = observed.notes
             assert str(note.input_message_id) == asked
             (sent,) = [
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if str(message.reply_to) == asked
             ]
             assert getattr(sent.content, "text", None) == "Answered."

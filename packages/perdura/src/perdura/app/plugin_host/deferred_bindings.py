@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from threading import Lock
@@ -15,6 +15,11 @@ import anyio
 from anyio.to_thread import run_sync
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    HandleWork,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.browser import BrowserConfig, project_browser_config_values
@@ -436,6 +441,8 @@ class DeferredRegistrar:
                     f"{declaration.name}"
                 )
             prepared = await callback(arguments, context)
+            if isinstance(prepared, PreparedHandleWork):
+                return self._opened_first(prepared)
             return _ScopedPreparedEffect(prepared, self._open_scopes)
 
         return KernelOperationRegistration(
@@ -448,6 +455,25 @@ class DeferredRegistrar:
             enforcement=declaration.enforcement,
             scope_argument=declaration.scope_argument,
         )
+
+    def _opened_first(self, work: PreparedHandleWork) -> PreparedHandleWork:
+        """The same work, whose driver has its scopes open when it is entered."""
+
+        if (queue := work.queue) is not None:
+
+            async def queued(ctx: StepKernelCtx, depart: EffectDeparture) -> HandleWork:
+                await self._open_scopes()
+                return await queue(ctx, depart)
+
+            return replace(work, queue=queued)
+        if (begin := work.begin) is not None:
+
+            async def begun(ctx: StepKernelCtx) -> HandleWork:
+                await self._open_scopes()
+                return await begin(ctx)
+
+            return replace(work, begin=begun)
+        return work
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
         return tuple(

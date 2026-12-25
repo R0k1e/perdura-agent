@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
@@ -76,11 +77,11 @@ async def _run_code(
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=owner,
-        predicate=lambda snapshot: len(snapshot.code_runs.settled) == count
-        and any(record.text == note for record in snapshot.code_runs.notes),
+        predicate=lambda snapshot: len(snapshot.code_run_ends) == count
+        and any(record.text == note for record in snapshot.notes),
         what=f"the CodeRun for {request!r} and its answer to settle",
     )
-    return state.code_runs.settled[-1]
+    return state.code_run_ends[-1]
 
 
 def _assert_succeeded(settled: CodeRunSettlement) -> None:
@@ -170,16 +171,17 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
                 read_store_generation(instance_database)
                 == CURRENT_MESSAGE_LOG_GENERATION
             )
-            await host_server_state(host.app).services.runtime.current(ContextId(owner))
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(owner)
+            )
             restored = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: len(state.code_runs.settled) == 1,
+                predicate=lambda state: len(state.code_run_ends) == 1,
                 what="the committed CodeRun to survive store admission",
             )
             versions = {
-                (version.path, version.sha256)
-                for version in restored.grounded_write_versions
+                (version.path, version.sha256) for version in restored.grounded_writes
             }
             assert {
                 (str(existing.resolve()), sha256(content).hexdigest())

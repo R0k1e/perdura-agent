@@ -132,8 +132,8 @@ from perdura.kernel.inbox.claims import (
     goal_revision,
     receive_own_fact,
     release_inputs,
+    settlement_wakes,
 )
-from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -393,13 +393,8 @@ def _settlement(
             "progress": progress,
             "progress_limited": limited,
             "claimed_inline": inline,
-            "wakes": fact.claim.goal_revision == goal_revision(tx)
-            and code_run_settlement_wakes(
-                submission,
-                claimed_inline=inline,
-                outcome=fact.outcome,
-                operations=fact.operations,
-                progress_limited=limited,
+            "wakes": settlement_wakes(
+                tx, submission, fact, claimed_inline=inline, progress_limited=limited
             ),
         }
     )

@@ -52,11 +52,10 @@ async def test_native_checkpoint_omits_only_the_oversized_value_after_restart(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: snapshot.code_runs.namespace_view
-                is not None,
+                predicate=lambda snapshot: snapshot.namespace_view is not None,
                 what="the native namespace checkpoint",
             )
-            view = state.code_runs.namespace_view
+            view = state.namespace_view
             assert view is not None
             rows = {item.public_path: item for item in view.observed().variables}
             omission = rows["blob"].checkpoint_omission
@@ -70,9 +69,9 @@ async def test_native_checkpoint_omits_only_the_oversized_value_after_restart(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) >= 2,
                 what="the restored namespace check",
             )
-            result = state.code_runs.settled[-1]
+            result = state.code_run_ends[-1]
             assert result.outcome is CodeRunOutcome.SUCCEEDED
             assert result.value_excerpt == "('kept', False)"

@@ -119,7 +119,7 @@ async def _run(
                 )
                 values = [
                     item.value_excerpt
-                    for item in state.code_runs.settled
+                    for item in state.code_run_ends
                     if item.outcome is CodeRunOutcome.SUCCEEDED
                     and item.value_excerpt is not None
                 ]

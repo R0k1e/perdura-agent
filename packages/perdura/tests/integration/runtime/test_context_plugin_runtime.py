@@ -10,8 +10,9 @@ from zipfile import ZipFile, ZipInfo
 
 import anyio
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from helpers.instance_cache import plugin_package_root_store_for_tests
+from helpers.native_work import INFERENCE, with_inference
 from helpers.plugin_classes import resolve_tool_class
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.plugin.hooks import HookPhase, ToolPreUseHookInput
@@ -33,6 +34,7 @@ from perdura.app.context_applications import project_context_applications
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import ConfiguredContextSecretResolvers
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -44,7 +46,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
     read_plugin_package_contents,
 )
@@ -52,7 +53,6 @@ from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -65,13 +65,12 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
-    OperationId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -576,16 +575,9 @@ def register(ctx):
         await runtime.ensure(denied_configuration)
         denied_docs = runtime.runtime_for(
             denied_configuration
-        ).registry.build_context_tool_docs_snapshot(denied_configuration)
-        assert denied_docs == views[0].registry.build_context_tool_docs_snapshot(
-            configurations[0]
-        )
+        ).registry.context_tool_docs(denied_configuration)
+        assert denied_docs == views[0].registry.context_tool_docs(configurations[0])
         original, replacement = records
-        invocation = RunInvocation(
-            context_id=original.context_id,
-            run_id=RunId("frozen"),
-            operation_id=OperationId("invoke"),
-        )
         initial = bind_responsible(
             ContextState(
                 record=original,
@@ -596,14 +588,7 @@ def register(ctx):
             )
         )
         original = initial.record
-        admitted = admit_run(
-            initial,
-            invocation,
-            ContextLineage(nodes=(original,)),
-            configuration=resolve_context(ContextLineage(nodes=(original,))),
-            responsible=read_responsible(initial),
-            system_recovery_ceiling=3,
-        )
+        admitted = with_inference(initial)
         current = admitted.model_copy(
             update={
                 "record": original.model_copy(
@@ -637,7 +622,7 @@ def register(ctx):
             ),
             dashboard_url=_DASHBOARD_URL,
         )
-        frozen = await query.read(original.context_id, invocation.run_id)
+        frozen = await query.read(original.context_id, InferenceAddress(str(INFERENCE)))
         live = await query.read(original.context_id)
         assert frozen.plugins[0].version == PluginVersion("1.0.0")
         assert live.plugins[0].version == PluginVersion("2.0.0")
@@ -663,7 +648,10 @@ def register(ctx):
         assert disabled.tools.tool_specs == ()
         assert disabled.disabled_plugins[0].name == PluginName("versioned-tool")
         assert disabled.disabled_plugins[0].origin == disabled.lineage[-1]
-        assert await query.read(original.context_id, invocation.run_id) == frozen
+        assert (
+            await query.read(original.context_id, InferenceAddress(str(INFERENCE)))
+            == frozen
+        )
     assert sorted(shutdowns) == ["1.0.0", "2.0.0"]
 
 

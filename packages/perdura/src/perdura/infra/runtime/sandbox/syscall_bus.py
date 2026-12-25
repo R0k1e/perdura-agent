@@ -8,7 +8,7 @@ Wire format (JSON, PUB socket, topic = f"{task_id}:{json}"):
     "operation_id": "<operation-key>",
     "step_id": "<step-id>",
     "deadline_at": <epoch-seconds float>,
-    "name": "web.request_start",
+    "name": "web.request",
     "tool_name": "<tool-name, or null>",
     "tool_effect": "<declared effect of that tool, or null>",
     "arguments": {"url": "..."},
@@ -57,9 +57,7 @@ from typing import (
 from anyio import to_thread
 from loguru import logger
 from perdura.abi.execution.python_value import PythonValueTransfer
-from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
-    AUTHORIZATION_WAIT_DEFERRED,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
@@ -303,18 +301,6 @@ def _recorded_outcome(
         ) from error
 
 
-def _stopped_waiting_for_approval(reply: object) -> bool:
-    """Whether the Host settled this call because its Step must end waiting."""
-
-    if not isinstance(reply, dict):
-        return False
-    outcome = reply.get("outcome")
-    if not isinstance(outcome, dict) or outcome.get("kind") != "cancelled":
-        return False
-    error = outcome.get("error")
-    return isinstance(error, dict) and error.get("code") == AUTHORIZATION_WAIT_DEFERRED
-
-
 async def _do_syscall(
     ctx: SandboxProcessContext,
     name: str,
@@ -379,8 +365,6 @@ async def _do_syscall(
             scope.waiting_for = None
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
         ctx.record_syscall_settled(operation_id)
-        if _stopped_waiting_for_approval(result):
-            raise SuspendSignal()
         return result
     finally:
         ctx.pending_syscalls.pop(str(operation_id), None)

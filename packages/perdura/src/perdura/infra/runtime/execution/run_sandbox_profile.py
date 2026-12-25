@@ -37,7 +37,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
+    writable_media_inputs_root,
 )
 from perdura.infra.persistence.instance.protected_storage import private_storage_roots
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
@@ -58,7 +58,6 @@ from perdura.kernel.context.filesystem_sources import (
     source_binding,
 )
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.execution.directives import RunActivation
 from perdura.primitive.identities import ContextId, InstanceId
 
 
@@ -234,8 +233,8 @@ class _KeptProfiles:
 class ContextRunSandboxProfileResolver:
     """Compile a Run's sandbox profile, reusing one whose derivation still holds.
 
-    A profile is reused only for exactly the same activation (with its current
-    file policy value, so every grant and revocation), projection, roots and
+    A profile is reused only for exactly the same file policy (so every grant
+    and revocation), configuration, projection, roots and
     launch flags, the same Host-stated protected, sealed, plugin and private
     roots, and only while every filesystem answer its derivation read is
     unchanged; anything else compiles afresh. Permission decisions and
@@ -253,45 +252,6 @@ class ContextRunSandboxProfileResolver:
     _kept: _KeptProfiles = field(
         default_factory=_KeptProfiles, init=False, repr=False, compare=False
     )
-
-    def __call__(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-        constructor_private_tmp: bool,
-        runtime_ipc_root: Path | None = None,
-        isolation_released: bool = False,
-        constructs_process_home: bool = True,
-    ) -> CompiledRunSandboxProfile:
-        self._require_run_projection(activation, projection)
-        return self.compile_for_owner(
-            policy=activation.file_policy,
-            configuration=activation.run.configuration,
-            projection=projection,
-            runtime_root=runtime_root,
-            environment_root=environment_root,
-            media_inputs_root=media_inputs_root,
-            constructor_private_tmp=constructor_private_tmp,
-            runtime_ipc_root=runtime_ipc_root,
-            isolation_released=isolation_released,
-            publication_only=False,
-            constructs_process_home=constructs_process_home,
-        )
-
-    @staticmethod
-    def _require_run_projection(
-        activation: RunActivation, projection: ContextFilesystemProjection
-    ) -> None:
-        invocation = activation.run.invocation
-        if (projection.context_id, projection.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
-            raise ValueError("Sandbox filesystem projection belongs to another Run")
 
     def compile_for_owner(
         self,
@@ -697,10 +657,8 @@ class ContextRunSandboxProfileResolver:
             capability_roots=roots_with_memory,
             host_read_roots=not publication_only,
         )
-        artifact_roots = writable_artifact_roots(
-            runtime_root / "artifacts",
-            media_inputs_root,
-            is_symlink=facts.is_symlink,
+        media_inputs = writable_media_inputs_root(
+            media_inputs_root, is_symlink=facts.is_symlink
         )
         compiled_profile = profile.model_copy(
             update={
@@ -768,7 +726,7 @@ class ContextRunSandboxProfileResolver:
                                 if runtime_ipc_root is not None
                                 else ()
                             ),
-                            *(str(canonical(root)) for root in artifact_roots),
+                            str(canonical(media_inputs)),
                         )
                     )
                 ),

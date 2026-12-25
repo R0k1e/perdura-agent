@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import httpx
 import pytest
 from helpers.codex_marketplace import codex_marketplace_transport
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
@@ -34,7 +35,6 @@ from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -156,7 +156,7 @@ _CASES = {
 # search is the Host's own provider call, as for a Step: it asks nothing.
 _ASKS: dict[str, list[str]] = {
     "web": ["shell.external"],
-    "web asks": ["web.request_start"],
+    "web asks": ["web.request"],
     # The opening asks; what code then does through that file does not.
     "outside files": ["file.python_io"],
     "configure a plugin": ["workspace.plugins.configure"],
@@ -208,12 +208,12 @@ def _program(cases: dict[str, str], url: str, outside: Path) -> str:
     return "\n".join(lines)
 
 
-def _asking(state: ContextState) -> dict[MessageId, str]:
+def _asking(state: ContextView) -> dict[MessageId, str]:
     """The unanswered cards of calls of code, with the operation each is for."""
 
     return {
         card: str(operation.request.name)
-        for operation in state.current_operations.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -234,8 +234,8 @@ async def _allow_once(host: LaneHost, context: str, card: MessageId) -> None:
     assert answered.status_code == 200, answered.text
 
 
-def _card_body(state: ContextState, card: MessageId) -> str:
-    content = state.communication.posted_message(card).content
+def _card_body(state: ContextView, card: MessageId) -> str:
+    content = state.message(card).content
     assert isinstance(content, InteractionRequestContent)
     assert isinstance(content.request, ApprovalRequest)
     return permission_request_body(content.request.permissions)
@@ -417,24 +417,24 @@ async def test_code_uses_every_open_tool(
                     state = await wait_for_context_state(
                         host_server_state(host.app),
                         context_id=context,
-                        predicate=lambda current: bool(current.code_runs.settled)
+                        predicate=lambda current: bool(current.code_run_ends)
                         or bool(_asking(current).keys() - asked.keys()),
                         what="the code to ask or to settle",
                     )
-                    if state.code_runs.settled:
+                    if state.code_run_ends:
                         break
                     for card, operation in _asking(state).items():
                         if card not in asked:
                             asked[card] = operation
                             await _allow_once(host, context, card)
-    settled = state.code_runs.settled[0]
+    settled = state.code_run_ends[0]
     told = context_workspace_root(tmp_path, ContextId(context)) / "told.json"
     results = json.loads(told.read_text()) if told.exists() else {}
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, (settled.detail, results)
     failed = [item for item in results.items() if item[1] is not True]
     why = [
         (str(operation.request.name), operation.error.developer.summary)
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.error is not None
     ]
     assert not failed, "\n".join(map(str, (*failed, *why)))

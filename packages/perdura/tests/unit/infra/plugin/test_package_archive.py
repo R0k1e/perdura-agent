@@ -6,22 +6,14 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
-from perdura.infra.plugin.draft import (
-    checkout_plugin_package_draft,
-    resolve_plugin_draft_path,
-    resolve_plugin_install_source,
-)
 from perdura.infra.plugin.package_archive import (
     build_canonical_plugin_package,
     discover_plugin_mcp_servers,
     discover_plugin_skills,
+    materialize_plugin_package_contents,
     read_plugin_package_contents,
 )
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.primitive.identities import ContextId, RunId
 
 
 def _write_plugin(root: Path) -> None:
@@ -74,76 +66,6 @@ def _write_skill(root: Path, *, version: str | None = None) -> bytes:
 def _entries(content: bytes) -> dict[str, bytes]:
     with ZipFile(BytesIO(content)) as archive:
         return {name: archive.read(name) for name in archive.namelist()}
-
-
-def _projection(
-    *,
-    workdir: Path,
-    private_root: Path,
-    shared_root: Path,
-) -> ContextFilesystemProjection:
-    workdir.mkdir(parents=True, exist_ok=True)
-    private_root.mkdir(parents=True, exist_ok=True)
-    shared_root.mkdir(parents=True, exist_ok=True)
-    return ContextFilesystemProjection(
-        workspace_namespace=FilesystemNamespace.HOST,
-        user_namespace=FilesystemNamespace.HOST,
-        context_id=ContextId("context"),
-        run_id=RunId("run"),
-        workdir=workdir,
-        workspace_access=FileAccess.READ_WRITE,
-        shared_root=shared_root,
-        user_root=workdir,
-    )
-
-
-def test_plugin_paths_resolve_any_absolute_capability_path(tmp_path: Path) -> None:
-    projection = _projection(
-        workdir=tmp_path / "workdir",
-        private_root=tmp_path / "private",
-        shared_root=tmp_path / "shared",
-    )
-    source = projection.workdir / "ui_sources" / "sample_panel"
-    source.mkdir(parents=True)
-
-    assert resolve_plugin_draft_path(projection, str(source)) == source.resolve()
-    assert resolve_plugin_install_source(projection, str(source)) == (
-        source.resolve(),
-        True,
-    )
-    archive = projection.shared_root / "packages" / "sample_panel.zip"
-    archive.parent.mkdir(parents=True)
-    archive.write_bytes(b"zip-bytes")
-    assert resolve_plugin_install_source(projection, str(archive)) == (
-        archive.resolve(),
-        False,
-    )
-
-
-def test_plugin_paths_reject_a_relative_input(tmp_path: Path) -> None:
-    projection = _projection(
-        workdir=tmp_path / "workdir",
-        private_root=tmp_path / "private",
-        shared_root=tmp_path / "shared",
-    )
-
-    with pytest.raises(ValueError, match="absolute Agent path"):
-        resolve_plugin_draft_path(projection, "ui_sources/sample_panel")
-    with pytest.raises(ValueError, match="absolute Agent path"):
-        resolve_plugin_install_source(projection, "sample_panel.zip")
-
-
-def test_plugin_paths_reject_a_path_outside_every_capability(tmp_path: Path) -> None:
-    projection = _projection(
-        workdir=tmp_path / "workdir",
-        private_root=tmp_path / "private",
-        shared_root=tmp_path / "shared",
-    )
-    outside = tmp_path / "outside" / "sample_panel"
-    outside.mkdir(parents=True)
-
-    with pytest.raises(ValueError):
-        resolve_plugin_draft_path(projection, str(outside))
 
 
 def test_claude_code_layout_normalizes_to_one_canonical_package(
@@ -907,16 +829,12 @@ def test_skill_round_trips_through_checkout_without_a_shell(tmp_path: Path) -> N
     skill_md = _write_skill(source)
     original = build_canonical_plugin_package(source)
 
-    workdir = tmp_path / "workdir"
-    checkout_plugin_package_draft(
-        entries=read_plugin_package_contents(
+    checked_out = materialize_plugin_package_contents(
+        read_plugin_package_contents(
             original.content, expected_digest=original.content_digest
-        ).entries,
-        private_root=workdir / ".perdura",
-        name=original.manifest.name,
-        version=original.manifest.version,
+        ),
+        target_root=tmp_path / "checkout",
     )
-    checked_out = next((workdir / ".perdura" / "plugins").iterdir())
 
     assert not (checked_out / "dev.perdura/plugin.py").exists()
     assert (checked_out / "skills/review-code/SKILL.md").read_bytes() == skill_md

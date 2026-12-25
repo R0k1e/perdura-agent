@@ -68,10 +68,10 @@ async def test_a_message_ends_a_window_past_the_operation_deadline(
             running = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running),
+                predicate=lambda snapshot: bool(snapshot.running_code),
                 what="the waited CodeRun to run",
             )
-            (claim,) = running.code_runs.running
+            (claim,) = running.running_code
             await anyio.sleep(_QUESTION_AFTER_SECONDS)
             question = await post_directed_message(host, context, "How far is it?")
             await wait_for_context_state(
@@ -83,18 +83,18 @@ async def test_a_message_ends_a_window_past_the_operation_deadline(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and snapshot.code_runs.active_inference() is None
-                and len(snapshot.code_runs.admissions) == 3,
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
+                and snapshot.active_inference is None
+                and len(snapshot.inferences) == 3,
                 what="the code to settle and be read in the background",
             )
-            (code,) = settled.code_runs.settled
+            (code,) = settled.code_run_ends
             assert code.claim.claim_id == claim.claim_id
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             assert not code.claimed_inline
             phases = [
                 admission.lifecycle.phase
-                for admission in settled.code_runs.admissions
+                for admission in settled.inferences
                 if admission.lifecycle is not None
             ]
             assert phases == [InferencePhase.SUCCEEDED] * 3

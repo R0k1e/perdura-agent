@@ -36,9 +36,7 @@ def test_the_catalog_follows_the_recorded_layer_not_the_depth():
     registry = builtin_registry()
 
     def available(depth: int, leaf: AgentRole) -> set[str]:
-        snapshot = registry.build_context_tool_docs_snapshot(
-            _configuration(depth, leaf=leaf)
-        )
+        snapshot = registry.context_tool_docs(_configuration(depth, leaf=leaf))
         return {spec.qualified_name for spec in snapshot.tool_specs}
 
     space_writes = {"workspace.settings.configure", "workspace.plugins.install"}
@@ -93,7 +91,7 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     full = {
         spec.qualified_name for spec in registry.build_tool_docs_snapshot().tool_specs
     }
-    selected = registry.build_context_tool_docs_snapshot(_configuration(depth))
+    selected = registry.context_tool_docs(_configuration(depth))
     available = {spec.qualified_name for spec in selected.tool_specs}
     # Personal subscribes only to the messages it receives; timer, file,
     # webhook and WorkItem sources belong to workspaces.
@@ -155,9 +153,7 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
 
 @pytest.mark.parametrize("depth", (1, 2, 3))
 def test_the_info_index_signs_exactly_the_role_available_calls(depth):
-    snapshot = builtin_registry().build_context_tool_docs_snapshot(
-        _configuration(depth)
-    )
+    snapshot = builtin_registry().context_tool_docs(_configuration(depth))
     index = render_info(tool_docs_snapshot=snapshot)
     assert {tool.name for tool in index.tools} == {
         spec.qualified_name for spec in snapshot.tool_specs

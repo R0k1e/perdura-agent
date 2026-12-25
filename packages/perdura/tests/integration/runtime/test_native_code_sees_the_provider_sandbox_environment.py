@@ -68,12 +68,12 @@ async def test_native_code_sees_the_litellm_sandbox_environment(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda snapshot: any(
-                    note.text == _DONE for note in snapshot.code_runs.notes
+                    note.text == _DONE for note in snapshot.notes
                 ),
                 what="the inference to read the Provider sandbox environment",
             )
 
-    (code_run,) = state.code_runs.settled
+    (code_run,) = state.code_run_ends
     assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
     assert code_run.value_excerpt is not None
     assert literal_eval(code_run.value_excerpt) == {

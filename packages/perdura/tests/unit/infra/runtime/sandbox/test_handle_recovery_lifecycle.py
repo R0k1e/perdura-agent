@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
 from helpers.run_canonical_code import CanonicalStateReader
@@ -18,7 +19,6 @@ from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
     plan_handle_recovery,
@@ -64,7 +64,7 @@ class _Sandbox:
                 workdir=str(root),
                 context_id=_CONTEXT_ID,
                 run_id=_RUN_ID,
-                runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+                runtime_identity="handle-recovery",
             ),
         )
 
@@ -134,7 +134,7 @@ def _declared_handle_classes() -> None:
         PageHandle,
         *INPUT_HANDLE_CLASSES,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 @pytest.mark.anyio
@@ -147,7 +147,7 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
             workdir=str(tmp_path / "runtime-a"),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
-            runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+            runtime_identity="handle-recovery",
         ),
     )
     first[_WORK_PATH] = WorkItemHandle(

@@ -10,6 +10,7 @@ item. A new Workspace's first inference reaches the opening its input names.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -18,7 +19,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkWaitKind
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -72,10 +72,10 @@ await item.update(waiting_for=card)
 await item.complete(result=(await card)["value"])"""
 
 
-def _card(state: ContextState) -> str:
+def _card(state: ContextView) -> str:
     (card,) = (
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.recent_messages
         if isinstance(message.content, InteractionRequestContent)
     )
     return card
@@ -99,7 +99,7 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="Personal to open both Workspaces",
             )
 
@@ -115,12 +115,12 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
                     item.waiting_for is not None
                     and item.waiting_for.target_id
                     == str(state.delegations[1].work_item_id)
-                    for item in state.work.items
+                    for item in state.work_items
                 ),
                 what="Personal to wait for its second delegation",
             )
             alpha, beta = declared.delegations
-            (mine,) = (item for item in declared.work.items if item.waiting_for)
+            (mine,) = (item for item in declared.work_items if item.waiting_for)
             assert mine.waiting_for is not None
             assert mine.waiting_for.kind is WorkWaitKind.WORK_ITEM
 
@@ -128,13 +128,13 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
                 server,
                 context_id=str(alpha.receiver_context_id),
                 predicate=lambda state: any(
-                    item.waiting_for is not None for item in state.work.items
+                    item.waiting_for is not None for item in state.work_items
                 ),
                 what="alpha to wait for the person's choice",
             )
             opened = next(
                 run
-                for run in alpha_state.code_runs.settled
+                for run in alpha_state.code_run_ends
                 if run.value_excerpt is not None
             )
             assert opened.value_excerpt == repr("AgentHandle")
@@ -145,7 +145,7 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
                     server,
                     context_id=workspace,
                     predicate=lambda state: any(
-                        item.waiting_for is not None for item in state.work.items
+                        item.waiting_for is not None for item in state.work_items
                     ),
                     what="the Workspace to wait for the person's choice",
                 )
@@ -166,14 +166,14 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             gathered = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2,
+                predicate=lambda state: len(state.code_run_ends) == 2,
                 what="Personal's gather to return both results",
             )
             # Each declared wait cleared when the delegated item it named
             # ended, and both Handles read that from the Host rather than
             # from the fields they received before it.
-            assert gathered.work.require(mine.work_item_id).waiting_for is None
-            assert gathered.code_runs.settled[-1].value_excerpt == repr(
+            assert gathered.work_item(mine.work_item_id).waiting_for is None
+            assert gathered.code_run_ends[-1].value_excerpt == repr(
                 [["main", "main"], None, False, False, 1]
             )
 
@@ -190,10 +190,10 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             read = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_runs.settled) == 3,
+                predicate=lambda state: len(state.code_run_ends) == 3,
                 what="Personal to get its delegated item after the restart",
             )
-            assert read.code_runs.settled[-1].value_excerpt == repr(
+            assert read.code_run_ends[-1].value_excerpt == repr(
                 ["WorkItemHandle", "main"]
             )
 

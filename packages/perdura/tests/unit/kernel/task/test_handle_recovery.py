@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.communication_state import complete_communication, with_messages
+from helpers.handle_classes import hold_handle_class
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import (
@@ -143,7 +144,7 @@ _CONNECT_OPERATION_ID = OperationId("handle:email:job-recovery:connect-1")
 
 def _declare(*handle_classes: type) -> None:
     for handle_class in handle_classes:
-        _HANDLE_CLASSES.register_class(handle_class)
+        hold_handle_class(_HANDLE_CLASSES, handle_class)
 
 
 @pytest.fixture(autouse=True)

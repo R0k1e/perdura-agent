@@ -9,10 +9,7 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.execution_path import native_execution
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -93,7 +90,7 @@ async def test_an_agent_statement_is_owned_by_its_context(
         ),
         what="the Context's inference to settle",
     )
-    assert latest_inference_phase(execution_state) is RunPhase.SUCCEEDED
+    assert execution_state.latest_phase is RunPhase.SUCCEEDED
     result = await wait_for_store_completion(
         host.store_root, ContextId(receipt.context_id)
     )

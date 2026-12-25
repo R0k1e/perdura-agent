@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import (
     PARK_PROGRAM,
@@ -92,7 +93,9 @@ async def test_an_uncommitted_value_is_discarded_and_committed_ones_survive_rest
     ):
         context_id = ContextId(await permitted_workspace_context(host))
         await converse(host, str(context_id), "Keep one long value.")
-        kept = host_server_state(host.app).services.runtime.resident_state(context_id)
+        kept = await view_context(
+            host_server_state(host.app).services.runtime, context_id
+        )
         assert parked(kept)
     referenced = _stored_digests(store_root, context_id)
     assert referenced
@@ -168,7 +171,9 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
         assert venv.is_dir()
 
         state = host_server_state(host.app)
-        revision = state.services.runtime.resident_state(workspace).record.revision
+        revision = (
+            await view_context(state.services.runtime, workspace)
+        ).record.revision
         archived = await host.http.post(
             f"/api/v1/workspaces/{workspace}:archive",
             params={"wait_for_archived": "true"},
@@ -182,7 +187,9 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
             "the closed workspace's venv is evicted behind its record",
         )
 
-        revision = state.services.runtime.resident_state(workspace).record.revision
+        revision = (
+            await view_context(state.services.runtime, workspace)
+        ).record.revision
         restored = await host.http.post(
             f"/api/v1/workspaces/{workspace}:restore",
             headers=headers("restore-rebuilds", "restore-rebuilds"),
@@ -190,9 +197,9 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
         )
         assert restored.status_code == 200, restored.text
         inference_id = await converse(host, str(workspace), "Do the second piece.")
-        settled = state.services.runtime.resident_state(
-            workspace
-        ).code_runs.inference_for_public_id(InferenceAddress(inference_id))
+        settled = (await view_context(state.services.runtime, workspace)).inference_at(
+            InferenceAddress(inference_id)
+        )
         assert settled is not None and settled.lifecycle is not None
         assert settled.lifecycle.phase is not InferencePhase.QUEUED
         written = list(

@@ -32,8 +32,6 @@ from helpers.tool_sandbox_lane_support import (
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import StepId
 from perdura.sdk import (
     Client,
@@ -136,7 +134,7 @@ async def _execute(
     )
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, run.error
+    assert run.state.status is ContextExecutionStatus.IDLE, run.error
     return run
 
 
@@ -147,9 +145,9 @@ async def _first_inference_context(store_root: Path, run: RunOutcome) -> JsonObj
     first CodeRun. A top-level `[Capabilities]` row opens with its kind.
     """
 
-    facts = inference_read_facts(run.state)
+    facts = run.state.inference_facts
     assert facts, run.context_id
-    code_runs = run.state.code_runs.records_of(facts[0].inference_id)
+    code_runs = run.state.code_runs_of(facts[0].inference_id)
     assert code_runs, facts[0]
     context = await read_test_context_step_context(
         store_root,

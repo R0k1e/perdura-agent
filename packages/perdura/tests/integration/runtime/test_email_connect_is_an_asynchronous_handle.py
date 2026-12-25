@@ -43,6 +43,7 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.email_corpus import attachment_bytes
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -87,8 +88,6 @@ from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
@@ -306,7 +305,7 @@ class _HoldingInference(QueuedInferenceServer):
         return self._responses.popleft()
 
 
-def _connect_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _connect_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     """The durable email connect Handle operations, told apart by their identity.
 
     The submitting syscall is an ordinary recorded operation with the same name;
@@ -316,19 +315,19 @@ def _connect_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
 
     return tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if isinstance(operation.request.arguments, dict)
         and isinstance(operation.request.arguments.get("identity"), dict)
         and operation.request.arguments["identity"].get("kind") == "email_connect"
     )
 
 
-def _shell_invocation_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _shell_invocation_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     """The durable Shell Handle operations, excluding the synchronous spawn call."""
 
     return tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if isinstance(operation.request.arguments, dict)
         and isinstance(operation.request.arguments.get("identity"), dict)
         and operation.request.arguments["identity"].get("kind") == "shell_invocation"
@@ -352,8 +351,8 @@ async def _wait_for_configuring_run_to_end(
     await wait_for_context_state(
         state,
         context_id=started.context_id,
-        predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-        and snapshot.code_runs.active_inference() is None,
+        predicate=lambda snapshot: bool(snapshot.code_run_ends)
+        and snapshot.active_inference is None,
         what="the configuring inference to end",
     )
     inference.configuring_run_ended.set()
@@ -406,7 +405,7 @@ async def _ask_to_connect(
 ) -> int:
     """Ask the Agent to connect; the number of CodeRuns settled before."""
 
-    settled = len(snapshot_of(state, started).code_runs.settled)
+    settled = len((await snapshot_of(state, started)).code_run_ends)
     sent = await client.channels.send_message(
         ContextId(started.context_id),
         ChannelId(started.channel_id),
@@ -419,30 +418,30 @@ async def _ask_to_connect(
 
 async def _wait_for_connect_code(
     state: HostServerState, started: MailboxContext, settled: int
-) -> ContextState:
+) -> ContextView:
     """Wait until this many CodeRuns have settled and no inference is live."""
 
     snapshot = await wait_for_context_state(
         state,
         context_id=started.context_id,
-        predicate=lambda current: len(current.code_runs.settled) >= settled
-        and current.code_runs.active_inference() is None,
+        predicate=lambda current: len(current.code_run_ends) >= settled
+        and current.active_inference is None,
         what=f"{settled} CodeRuns to settle with no live inference",
     )
-    for item in snapshot.code_runs.settled:
+    for item in snapshot.code_run_ends:
         assert item.outcome is CodeRunOutcome.SUCCEEDED, item.traceback
     return snapshot
 
 
 def _submitting_code_has_ended(
-    snapshot: ContextState, operation: OperationRecord
+    snapshot: ContextView, operation: OperationRecord
 ) -> bool:
     origin = operation.origin
     assert isinstance(origin, CodeRunOperationOrigin)
     return any(
         item.claim.claim_id == origin.claim_message_id
         and item.outcome is CodeRunOutcome.SUCCEEDED
-        for item in snapshot.code_runs.settled
+        for item in snapshot.code_run_ends
     )
 
 
@@ -524,7 +523,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
             # pending after the submitting code ended. The adapter opens SMTP
             # before IMAP, so the SMTP greeting must be released before an
             # IMAP connection can be accepted.
-            in_flight = snapshot_of(state, started)
+            in_flight = await snapshot_of(state, started)
             (operation,) = _connect_operations(in_flight)
             assert operation.phase is OperationPhase.EXECUTING
             assert operation.result is None
@@ -545,7 +544,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
                 await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: snapshot.operations.require(
+                    predicate=lambda snapshot: snapshot.operation(
                         wake_operation.operation_id
                     ).outcome
                     is not None,
@@ -567,27 +566,27 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
                 # The collecting inference started before email connect
                 # settled. Its model turn stays held until the email Operation
                 # has settled.
-                woken = snapshot_of(state, started)
+                woken = await snapshot_of(state, started)
                 (still_connecting,) = _connect_operations(woken)
                 assert still_connecting.phase is OperationPhase.EXECUTING
                 (woken_shell_operation,) = _shell_invocation_operations(woken)
                 assert woken_shell_operation.operation_id == wake_operation.operation_id
                 assert woken_shell_operation.outcome is OperationOutcome.SUCCEEDED
-                assert len(woken.code_runs.settled) == settled + 1
-                assert woken.code_runs.active_inference() is not None
+                assert len(woken.code_run_ends) == settled + 1
+                assert woken.active_inference is not None
 
                 smtp.release_greeting()
                 imap.release_greeting()
                 await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: snapshot.operations.require(
+                    predicate=lambda snapshot: snapshot.operation(
                         operation.operation_id
                     ).outcome
                     is not None,
                     what="the email connect Operation to settle",
                 )
-                assert len(snapshot_of(state, started).code_runs.settled) == (
+                assert len((await snapshot_of(state, started)).code_run_ends) == (
                     settled + 1
                 )
             finally:
@@ -607,7 +606,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
                 what="closed Context released IMAP",
             )
             assert _registered_connection_names(state) == []
-            child_snapshot = snapshot_of(state, started)
+            child_snapshot = await snapshot_of(state, started)
             output = await read_written_json_object(
                 tmp_path / "instance",
                 ContextId(started.context_id),
@@ -617,10 +616,9 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
             assert _registered_connection_names(state) == []
             assert imap.open_connections == 0
 
-    assert (
-        context_execution_status(outer_run.unwrap().state)
-        is RuntimeContextExecutionStatus.IDLE
-    ), outer_run.unwrap().error
+    assert outer_run.unwrap().state.status is RuntimeContextExecutionStatus.IDLE, (
+        outer_run.unwrap().error
+    )
     assert output == {
         "submitted_type": "EmailConnectHandle",
         "mailbox_type": "EmailHandle",
@@ -632,7 +630,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
     assert settled_connect.result is not None
     # CodeRuns: the configuring one, the submitting one, and the collector that
     # started while connect was still running.
-    assert len(child_snapshot.code_runs.settled) == settled + 2
+    assert len(child_snapshot.code_run_ends) == settled + 2
 
 
 # ── SHARE-001 ───────────────────────────────────────────────────────────────
@@ -700,17 +698,16 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
                 what="closed Context released IMAP",
             )
             assert _registered_connection_names(state) == []
-            child_snapshot = snapshot_of(state, started)
+            child_snapshot = await snapshot_of(state, started)
             output = await read_written_json_object(
                 tmp_path / "instance",
                 ContextId(started.context_id),
                 context="email connect shared-name observation report",
             )
 
-    assert (
-        context_execution_status(outer_run.unwrap().state)
-        is RuntimeContextExecutionStatus.IDLE
-    ), outer_run.unwrap().error
+    assert outer_run.unwrap().state.status is RuntimeContextExecutionStatus.IDLE, (
+        outer_run.unwrap().error
+    )
     assert output["submitted_types"] == ["EmailConnectHandle"] * 2
     assert output["mailbox_types"] == ["EmailHandle"] * 2
     assert len(_connect_operations(child_snapshot)) == 2
@@ -808,17 +805,16 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
                 what="settled code released IMAP",
             )
             assert _registered_connection_names(state) == []
-            child_snapshot = snapshot_of(state, started)
+            child_snapshot = await snapshot_of(state, started)
             output = await read_written_json_object(
                 tmp_path / "instance",
                 ContextId(started.context_id),
                 context="email connect cancel observation report",
             )
 
-    assert (
-        context_execution_status(outer_run.unwrap().state)
-        is RuntimeContextExecutionStatus.IDLE
-    ), outer_run.unwrap().error
+    assert outer_run.unwrap().state.status is RuntimeContextExecutionStatus.IDLE, (
+        outer_run.unwrap().error
+    )
     first = output["first"]
     second = output["second"]
     assert isinstance(first, dict) and isinstance(second, dict)
@@ -951,10 +947,9 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
         listing_fetches = _listing_fetch_counts(list(imap.commands))
         read_uids = imap.seen_uids
 
-    assert (
-        context_execution_status(outer_run.unwrap().state)
-        is RuntimeContextExecutionStatus.IDLE
-    ), outer_run.unwrap().error
+    assert outer_run.unwrap().state.status is RuntimeContextExecutionStatus.IDLE, (
+        outer_run.unwrap().error
+    )
     newest_first = list(range(_MAILBOX_SIZE, _MAILBOX_SIZE - 20, -1))
     assert output == {
         "short_page": 5,
@@ -1101,10 +1096,9 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
         ]
         read_uids = imap.seen_uids
 
-    assert (
-        context_execution_status(outer_run.unwrap().state)
-        is RuntimeContextExecutionStatus.IDLE
-    ), outer_run.unwrap().error
+    assert outer_run.unwrap().state.status is RuntimeContextExecutionStatus.IDLE, (
+        outer_run.unwrap().error
+    )
     digest = hashlib.sha256(_QUOTATION).hexdigest()
     assert output["text"] == "Our quotation is attached."
     assert output["html"] == "<p>Our quotation is attached.</p>"
@@ -1186,8 +1180,8 @@ async def test_restart_keeps_open_context_email_and_releases_closed_context_befo
                 connection,
             )
             assert smtp.accepted_connections == accepted_before_restart + 1
-            snapshot = await reopened.services.runtime.snapshot(
-                RuntimeContextId(started.context_id)
+            snapshot = await view_context(
+                reopened.services.runtime, RuntimeContextId(started.context_id)
             )
             async with httpx.AsyncClient(
                 base_url="http://perdura.test", transport=httpx.ASGITransport(app=app)
@@ -1286,8 +1280,8 @@ async def test_archive_after_stop_is_requested_still_drops_the_email_lease(
             assert smtp.accepted_connections == accepted_before_reopen + 1
             assert smtp.open_connections >= 1
             clock.mark()
-            snapshot = await reopened.services.runtime.snapshot(
-                RuntimeContextId(started.context_id)
+            snapshot = await view_context(
+                reopened.services.runtime, RuntimeContextId(started.context_id)
             )
             async with httpx.AsyncClient(
                 base_url="http://perdura.test", transport=httpx.ASGITransport(app=app)
@@ -1303,8 +1297,8 @@ async def test_archive_after_stop_is_requested_still_drops_the_email_lease(
                     },
                 )
                 assert closed.status_code == 200, closed.text
-            archived = await reopened.services.runtime.snapshot(
-                RuntimeContextId(started.context_id)
+            archived = await view_context(
+                reopened.services.runtime, RuntimeContextId(started.context_id)
             )
             assert archived.record.lifecycle is ContextLifecycle.CLOSED
             assert (
@@ -1395,8 +1389,8 @@ async def test_a_failed_archive_release_retries_before_the_context_closes(
                 context_id, wait_for_archived=True
             )
             assert isinstance(retried, Success), retried
-            archived = await state.services.runtime.snapshot(
-                RuntimeContextId(started.context_id)
+            archived = await view_context(
+                state.services.runtime, RuntimeContextId(started.context_id)
             )
             assert archived.record.lifecycle is ContextLifecycle.CLOSED
             assert EmailConnectionUseCases(state.services.runtime).connections() == ()

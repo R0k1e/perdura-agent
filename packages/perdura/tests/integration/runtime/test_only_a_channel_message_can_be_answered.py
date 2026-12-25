@@ -80,17 +80,16 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "The probes ended." for note in state.code_runs.notes
+                    note.text == "The probes ended." for note in state.notes
                 ),
                 what="the native capability probes to settle",
             )
-            (settled,) = observed.code_runs.settled
+            (settled,) = observed.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             assert literal_eval(settled.value_excerpt) == ("AgentHandle", False)
             endpoint = context_endpoint_id(observed.record.context_id)
             assert not any(
-                message.sender_endpoint_id == endpoint
-                for message in observed.communication.all_messages()
+                message.sender_endpoint_id == endpoint for message in observed.messages
             )
 
 
@@ -125,20 +124,19 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "The message is answered."
-                    for note in state.code_runs.notes
+                    note.text == "The message is answered." for note in state.notes
                 ),
                 what="the CodeRun replying and citing the inbound message",
             )
-            (settled,) = observed.code_runs.settled
+            (settled,) = observed.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             (answer,) = [
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if str(message.reply_to) == inbound
             ]
             assert getattr(answer.content, "text", None) == _REPLY_TEXT
             assert literal_eval(settled.value_excerpt) == str(answer.message_id)
-            (item,) = observed.work.items
+            (item,) = observed.work_items
             assert item.phase is WorkPhase.CANCELLED
             assert [str(ref.message_id) for ref in item.refs] == [inbound]

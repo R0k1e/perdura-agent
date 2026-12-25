@@ -156,7 +156,7 @@ async def test_a_completion_that_raises_settles_its_operation_failed(
         assert report["details"] == {"exception_type": "RuntimeError"}
 
         # The Operation reached its terminal state rather than staying pending.
-        operation = state.operations.require(OperationId(str(report["operation_id"])))
+        operation = state.operation(OperationId(str(report["operation_id"])))
         assert operation.outcome is OperationOutcome.FAILED, operation
 
 
@@ -351,5 +351,5 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
         assert report["details"] == {"exception_type": "RuntimeError"}
 
         # The Operation reached its terminal state rather than staying pending.
-        operation = state.operations.require(OperationId(str(report["operation_id"])))
+        operation = state.operation(OperationId(str(report["operation_id"])))
         assert operation.outcome is OperationOutcome.FAILED, operation

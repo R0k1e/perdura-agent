@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -21,7 +22,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.memory")
@@ -58,10 +58,12 @@ async def test_a_pathlib_memory_directory_is_searched_by_the_next_code_run(
             personal_id = await permitted_personal_context(host)
             inference = await converse(host, personal_id, "Keep a note about zebras")
             state = host_server_state(host.app)
-            snapshot = await state.services.runtime.snapshot(ContextId(personal_id))
+            snapshot = await view_context(
+                state.services.runtime, ContextId(personal_id)
+            )
             (fact,) = (
                 item
-                for item in inference_read_facts(snapshot)
+                for item in snapshot.inference_facts
                 if str(item.inference_id) == inference
             )
             assert fact.phase is RunPhase.SUCCEEDED, fact.error

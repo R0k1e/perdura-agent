@@ -37,6 +37,8 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
     InferencePhase,
 )
 from perdura.kernel.context.conversation_projection import awaited_message_id
@@ -61,6 +63,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
@@ -312,6 +315,30 @@ def goal_revision(tx: ContextTransaction) -> int:
     return 0 if revision is None else revision.value
 
 
+def settlement_wakes(
+    tx: ContextTransaction,
+    submission: CodeRunSubmission,
+    settled: CodeRunSettlement,
+    *,
+    claimed_inline: bool,
+    progress_limited: bool,
+) -> bool:
+    """Whether this settlement becomes an input of the model.
+
+    Code of an earlier goal reports nothing: its instructions were replaced.
+    """
+
+    return settled.claim.goal_revision == goal_revision(
+        tx
+    ) and code_run_settlement_wakes(
+        submission,
+        claimed_inline=claimed_inline,
+        outcome=settled.outcome,
+        operations=settled.operations,
+        progress_limited=progress_limited,
+    )
+
+
 def awaits_now(tx: ContextTransaction, operation: NativeOperationRecord) -> bool:
     """Whether live code of the current goal still waits in this call.
 
@@ -502,6 +529,7 @@ __all__ = [
     "receive_own_fact",
     "release_answer",
     "release_inputs",
+    "settlement_wakes",
     "stopped_since_request",
     "take_awaited_input",
 ]

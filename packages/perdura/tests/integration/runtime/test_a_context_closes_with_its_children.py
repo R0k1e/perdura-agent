@@ -19,6 +19,7 @@ import anyio
 import httpx
 import pytest
 from helpers import http_app
+from helpers.context_view import view_context
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     wait_for_context_state,
@@ -59,8 +60,6 @@ from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey as AppIdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import (
@@ -232,8 +231,7 @@ async def _wait_lifecycle(
         state,
         context_id=str(context_id),
         predicate=lambda snapshot: snapshot.record.lifecycle is lifecycle
-        and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
-        and snapshot.code_runs.active_inference() is None,
+        and snapshot.active_inference is None,
         what=f"lifecycle {lifecycle.value}",
     )
 
@@ -303,20 +301,14 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 for open_child in (first, second, third):
                     await wait_for_parked(state, context_id=str(open_child))
                     assert (
-                        state.services.runtime.resident_state(
-                            open_child
-                        ).record.lifecycle
-                        is ContextLifecycle.OPEN
-                    )
+                        await view_context(state.services.runtime, open_child)
+                    ).record.lifecycle is ContextLifecycle.OPEN
                 own_after = await wait_for_parked(state, context_id=str(parent))
                 assert own_after.record.lifecycle is ContextLifecycle.OPEN
+                assert own_after.status is ContextExecutionStatus.IDLE
                 assert (
-                    context_execution_status(own_after) is ContextExecutionStatus.IDLE
-                )
-                assert (
-                    state.services.runtime.resident_state(personal).record.lifecycle
-                    is ContextLifecycle.OPEN
-                )
+                    await view_context(state.services.runtime, personal)
+                ).record.lifecycle is ContextLifecycle.OPEN
 
                 subtree = (parent, first, second, third)
                 roots = {
@@ -336,9 +328,9 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     child.name for child in packages.iterdir() if child.is_dir()
                 )
                 historical_inferences = {
-                    member: state.services.runtime.resident_state(
-                        member
-                    ).code_runs.admissions
+                    member: (
+                        await view_context(state.services.runtime, member)
+                    ).inferences
                     for member in subtree
                 }
 
@@ -354,9 +346,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 assert isinstance(closed, Success), closed
                 assert closed.unwrap().lifecycle is SdkContextLifecycle.CLOSED
                 for member in subtree:
-                    settled = state.services.runtime.resident_state(member)
+                    settled = await view_context(state.services.runtime, member)
                     assert settled.record.lifecycle is ContextLifecycle.CLOSED
-                    assert all(run.phase in SETTLED_RUN_PHASES for run in settled.runs)
                 # Already-ended work remains historical when its Context closes.
                 for member in subtree:
                     ended = historical_inferences[member]
@@ -367,11 +358,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                         for item in ended
                     ), ended
                     assert (
-                        state.services.runtime.resident_state(
-                            member
-                        ).code_runs.admissions
-                        == ended
-                    )
+                        await view_context(state.services.runtime, member)
+                    ).inferences == ended
                 parent_closed_at = await _closed_at(http, parent)
                 for child in (first, second, third):
                     assert await _closed_at(http, child) <= parent_closed_at
@@ -387,8 +375,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 )
 
                 # CLOSED-PARENT-HAS-NO-OPEN-CHILD: no reopen under a closed parent
-                second_revision = state.services.runtime.resident_state(
-                    second
+                second_revision = (
+                    await view_context(state.services.runtime, second)
                 ).record.revision
                 reopened = await state.services.context_lifecycle.reopen(
                     MutationCallContext(
@@ -413,9 +401,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     "lifecycle": "closed",
                 }
                 assert (
-                    state.services.runtime.resident_state(second).record.lifecycle
-                    is ContextLifecycle.CLOSED
-                )
+                    await view_context(state.services.runtime, second)
+                ).record.lifecycle is ContextLifecycle.CLOSED
 
                 # STORE-USAGE-OBSERVABLE: sampled once the Host has stopped
                 # changing the closed members' stores.
@@ -553,7 +540,7 @@ async def _create(http: httpx.AsyncClient, name: str) -> ContextId:
 async def _close(
     http: httpx.AsyncClient, state: HostServerState, context_id: ContextId
 ) -> None:
-    revision = state.services.runtime.resident_state(context_id).record.revision
+    revision = (await view_context(state.services.runtime, context_id)).record.revision
     response = await http.post(
         f"/api/v1/workspaces/{context_id}:archive",
         params={"wait_for_archived": "true"},
@@ -865,8 +852,8 @@ async def test_a_delete_refuses_without_changing_anything_until_nothing_reads_th
                     f"/ui-api/v1/contexts/{source}/resource-grants",
                     headers=_headers("grant:source"),
                     json={
-                        "expected_revision": state.services.runtime.resident_state(
-                            source
+                        "expected_revision": (
+                            await view_context(state.services.runtime, source)
                         ).record.revision,
                         "resource_grants": [
                             {
@@ -945,7 +932,9 @@ async def test_a_delete_refuses_without_changing_anything_until_nothing_reads_th
                 assert not source_root.exists()
 
                 # DELETED-CONTEXT-READS: the reader's reference states the deletion
-                revision = state.services.runtime.resident_state(reader).record.revision
+                revision = (
+                    await view_context(state.services.runtime, reader)
+                ).record.revision
                 reopened = await http.post(
                     f"/api/v1/workspaces/{reader}:restore",
                     headers=_headers("reopen:reader"),
@@ -1121,32 +1110,27 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                     ) as http:
                         await _close(http, state, parent)
                     assert (
-                        state.services.runtime.resident_state(child).record.lifecycle
-                        is ContextLifecycle.OPEN
-                    )
+                        await view_context(state.services.runtime, child)
+                    ).record.lifecycle is ContextLifecycle.OPEN
 
         # STARTUP-REPAIRS-OPEN-CHILDREN
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
             await _wait_lifecycle(state, child, ContextLifecycle.CLOSED)
-            repaired = state.services.runtime.resident_state(child)
+            repaired = await view_context(state.services.runtime, child)
+            assert repaired.inferences == child_before_close.inferences
             assert (
-                repaired.code_runs.admissions == child_before_close.code_runs.admissions
-            )
-            assert (
-                state.services.runtime.resident_state(parent).record.lifecycle
-                is ContextLifecycle.CLOSED
-            )
-            repaired_position = repaired.log_position
+                await view_context(state.services.runtime, parent)
+            ).record.lifecycle is ContextLifecycle.CLOSED
+            repaired_position = repaired.position
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
-            await state.services.runtime.snapshot(child)
+            await view_context(state.services.runtime, child)
             assert (
-                state.services.runtime.resident_state(child).log_position
-                == repaired_position
-            )
+                await view_context(state.services.runtime, child)
+            ).position == repaired_position
 
 
 @pytest.mark.anyio

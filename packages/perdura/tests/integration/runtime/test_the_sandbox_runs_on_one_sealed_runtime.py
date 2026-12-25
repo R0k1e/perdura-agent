@@ -87,8 +87,8 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
                             permissions=owned_context_permissions(),
                         )
                         settlements = [
-                            run.state.code_runs.settlement(record.code_run_id)
-                            for record in run.state.code_runs.records
+                            run.state.code_run_end(record.code_run_id)
+                            for record in run.state.code_runs
                         ]
                         assert settlements and all(
                             item is not None
@@ -202,7 +202,7 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_interrupts_its_code(
         assert inference.request_count == 2
     assert isinstance(result, Success), result
     run = result.unwrap()
-    (settlement,) = run.state.code_runs.settled
+    (settlement,) = run.state.code_run_ends
     assert settlement.outcome is CodeRunOutcome.INTERRUPTED
     assert settlement.detail == "The CodeRun process could not start"
     assert settlement.value_excerpt is None

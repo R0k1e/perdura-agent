@@ -52,7 +52,7 @@ it("names the parent a workspace is waiting on and opens the parent", async () =
   } finally { await view.close(); }
 });
 
-const ownerFailures = ["records_invalid", "plugin_failed", "store_failed", "other"] as const;
+const ownerFailures = ["records_invalid", "store_failed", "other"] as const;
 
 it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => ownerFailures.map(failure => [locale, failure] as const)))("states in %s what failed for an owner failure (%s) and the restart that opens it", async (locale, kind) => {
   setLocale(locale);

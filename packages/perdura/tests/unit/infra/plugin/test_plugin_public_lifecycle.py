@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.plugin_validation import admit_declarations
 from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.config_provider import PluginConfigProvider
@@ -51,12 +52,14 @@ from perdura.abi.tool.specification import (
 )
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadPhase, PluginLoadStatus
-from perdura.app.plugin_host.validation.model import ValidationTarget
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.app.plugin_host.status import (
+    PluginLoadPhase,
+    PluginLoadStatus,
+    PluginStatus,
+)
+from perdura.infra.plugin.manager import PluginPackage, load_plugins
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin_declarations
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -110,16 +113,7 @@ def _package(
     extension_root.mkdir()
     (extension_root / "plugin.py").write_text(register_module, encoding="utf-8")
     canonical = build_canonical_plugin_package(root)
-    result = validate_plugin_declarations(
-        ValidationTarget(
-            plugin_dir=root,
-            available_plugins=frozenset(
-                (dependency.name, dependency.version)
-                for dependency in manifest.plugin_dependencies
-            ),
-        ),
-        content_digest=canonical.content_digest,
-    )
+    result = admit_declarations(root)
     assert result.declarations is not None, result.violations
     return PluginPackage(
         manifest=manifest,
@@ -130,17 +124,17 @@ def _package(
     )
 
 
-def _manager(
+def _load(
     packages: tuple[PluginPackage, ...],
     registry: PluginRegistry,
-) -> PluginManager:
-    return PluginManager(
+) -> tuple[PluginStatus, ...]:
+    return load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: packages,
+        packages,
     )
 
 
@@ -156,9 +150,9 @@ def test_plugin_dependencies_load_before_dependents(tmp_path: Path) -> None:
     )
     registry = PluginRegistry()
 
-    statuses = _manager(
+    statuses = _load(
         (_package(tmp_path, dependent), _package(tmp_path, dependency)), registry
-    ).load_plugins()
+    )
 
     assert all(status.status is PluginLoadStatus.LOADED for status in statuses)
     assert tuple(
@@ -178,7 +172,7 @@ def test_missing_dependency_is_a_typed_load_failure(tmp_path: Path) -> None:
             ),
         ),
     )
-    statuses = _manager((_package(tmp_path, missing),), PluginRegistry()).load_plugins()
+    statuses = _load((_package(tmp_path, missing),), PluginRegistry())
 
     assert statuses[0].status is PluginLoadStatus.FAILED
     assert any(
@@ -507,7 +501,7 @@ def test_manifest_declared_config_and_probed_surfaces_agree(tmp_path: Path) -> N
             "    )\n"
         ),
     )
-    statuses = _manager((package,), registry).load_plugins()
+    statuses = _load((package,), registry)
 
     assert statuses[0].status is PluginLoadStatus.LOADED
     assert PluginSurface.CONFIG in statuses[0].provided_surfaces
@@ -618,7 +612,8 @@ async def test_no_closed_owner_surface_remains_callable_after_unload() -> None:
         )
         is None
     )
-    assert registry.resolve_callable_owner("alpha.visible") is None
+    assert registry.list_plugin_tools_for_owner("closing-owner") == ()
+    assert registry.iter_tool_specs() == ()
     assert registry.list_plugin_ports_for_owner("closing-owner") == ()
     with pytest.raises(ValueError, match="unknown platform"):
         registry.require_gateway_spec("alphagram")

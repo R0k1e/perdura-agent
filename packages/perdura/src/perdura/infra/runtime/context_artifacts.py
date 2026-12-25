@@ -9,7 +9,6 @@ from anyio.to_thread import run_sync
 from perdura.abi.plugin.file_shown import FILE_SHOWN
 from perdura.infra.runtime.context_packages import require_context_packages
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -61,7 +60,6 @@ class NativeContextArtifactsFactory:
     instance_state: Callable[[], InstanceRows]
     builtin_names: frozenset[PluginName]
     resource_dependencies: ResourceCommandDependencies
-    execution_config: ExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
     open_request: OpenRequestReader = no_open_request
@@ -74,7 +72,6 @@ class NativeContextArtifactsFactory:
         commands = CommandDefinitionRegistry()
         for definition in (
             *context_command_definitions(
-                self.execution_config,
                 message_definitions=messages,
                 skill_is_effective=self.skill_is_effective,
                 delivery_policies=self.delivery_policies,

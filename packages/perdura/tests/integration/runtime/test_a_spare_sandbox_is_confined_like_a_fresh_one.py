@@ -23,11 +23,8 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.host_context_observation import (
-    PARK_PROGRAM,
-    latest_inference_phase,
-    wait_for_parked,
-)
+from helpers.context_view import ContextView
+from helpers.host_context_observation import PARK_PROGRAM, wait_for_parked
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -41,7 +38,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.runtime.shutdown_debt import shutdown_debt_path
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -130,7 +126,7 @@ def _spare_processes() -> list[int]:
 
 async def _open_and_park(
     client: Client, state: HostServerState, decoy: Path, key: str
-) -> ContextState:
+) -> ContextView:
     started = (
         await client.contexts.create(
             ContextCreateRequest(
@@ -145,11 +141,11 @@ async def _open_and_park(
         )
     ).unwrap()
     parked_state = await wait_for_parked(state, context_id=started.context_id)
-    assert latest_inference_phase(parked_state) is RunPhase.SUCCEEDED
+    assert parked_state.latest_phase is RunPhase.SUCCEEDED
     return parked_state
 
 
-def _seen(store_root: Path, context: ContextState) -> dict[str, object]:
+def _seen(store_root: Path, context: ContextView) -> dict[str, object]:
     report = context_shared_root(store_root, context.record.context_id) / "seen.jsonl"
     (line,) = report.read_text().splitlines()
     return json.loads(line)

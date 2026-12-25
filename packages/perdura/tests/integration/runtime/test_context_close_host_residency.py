@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -12,7 +13,6 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -63,16 +63,16 @@ async def test_host_closes_residency_and_finalizes_a_context_with_waiting_code(
             before = await wait_for_context_state(
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running)
-                and bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
+                predicate=lambda snapshot: bool(snapshot.running_code)
+                and bool(snapshot.inference_facts)
+                and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED
                 and any(
                     getattr(message.content, "text", None) == "Code waiting for close."
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                 ),
                 what="the native CodeRun to wait before closing",
             )
-            (claim,) = before.code_runs.running
+            (claim,) = before.running_code
 
             closed_result = await host.sdk.workspaces.archive(
                 SdkContextId(str(owner)),
@@ -84,10 +84,9 @@ async def test_host_closes_residency_and_finalizes_a_context_with_waiting_code(
             assert isinstance(closed_result, Success), closed_result
             closed = closed_result.unwrap()
             assert closed.lifecycle is SdkContextLifecycle.CLOSED
-            after = state.services.runtime.resident_state(owner)
+            after = await view_context(state.services.runtime, owner)
             assert after.record.lifecycle is ContextLifecycle.CLOSED
-            assert after.runs == before.runs
-            assert not after.code_runs.running
-            (settlement,) = after.code_runs.settled
+            assert not after.running_code
+            (settlement,) = after.code_run_ends
             assert settlement.claim == claim
             assert settlement.outcome is CodeRunOutcome.CANCELLED

@@ -2,8 +2,8 @@
 
 import pytest
 from fastapi import FastAPI, Request
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
+from helpers.native_work import INFERENCE, with_inference
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller
@@ -22,13 +22,10 @@ from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingRequest,
     ContextPluginConfigPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.context.resolution import (
     ContextLineage,
-    resolve_context,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -38,7 +35,6 @@ from perdura.primitive.identities import (
     PluginName,
     PluginVersion,
     PrincipalId,
-    RunId,
 )
 from returns.result import Failure, Success
 
@@ -294,28 +290,17 @@ async def test_context_plugin_http_routes_preserve_revision_and_atomic_credentia
 
 
 @pytest.mark.anyio
-async def test_run_document_retains_frozen_plugin_values_and_exact_lineage(tmp_path):
+async def test_an_admitted_inference_retains_frozen_plugin_values_and_exact_lineage(
+    tmp_path,
+):
     service, runtime, backend, materializer = _harness(tmp_path)
     leaf = ContextId("leaf")
     parent = ContextId("parent")
-    run_id = RunId("frozen")
-    runtime.states[leaf] = admit_run(
+    runtime.states[leaf] = with_inference(
         runtime.states[leaf],
-        RunInvocation(
-            context_id=leaf,
-            run_id=run_id,
-            operation_id=OperationId("invoke"),
-        ),
         ContextLineage(
             nodes=(runtime.states[parent].record, runtime.states[leaf].record)
         ),
-        configuration=resolve_context(
-            ContextLineage(
-                nodes=(runtime.states[parent].record, runtime.states[leaf].record)
-            )
-        ),
-        responsible=read_responsible(runtime.states[leaf]),
-        system_recovery_ceiling=3,
     )
     changed = await service.patch(
         _call("parent-edit"),
@@ -336,7 +321,7 @@ async def test_run_document_retains_frozen_plugin_values_and_exact_lineage(tmp_p
     )
     live = await service.read(_call().call, leaf, PluginName("sample"))
     frozen = await service.read(
-        _call().call, leaf, PluginName("sample"), InferenceAddress(str(run_id))
+        _call().call, leaf, PluginName("sample"), InferenceAddress(str(INFERENCE))
     )
     assert isinstance(live, Success)
     assert isinstance(frozen, Success), frozen
@@ -344,9 +329,9 @@ async def test_run_document_retains_frozen_plugin_values_and_exact_lineage(tmp_p
     assert live.unwrap().config.read_only
     assert frozen.unwrap().config.values["region"] == "parent-region"
     assert frozen.unwrap().config.read_only
-    assert frozen.unwrap().inference_id == InferenceAddress(str(run_id))
+    assert frozen.unwrap().inference_id == InferenceAddress(str(INFERENCE))
     assert frozen.unwrap().lineage[0].revision == 3
-    listing = await service.list(_call().call, leaf, InferenceAddress(str(run_id)))
+    listing = await service.list(_call().call, leaf, InferenceAddress(str(INFERENCE)))
     assert isinstance(listing, Success)
     assert listing.unwrap().read_only
     assert listing.unwrap().bindings[0].origin.revision == 3
@@ -394,7 +379,7 @@ async def test_agent_secret_arguments_share_atomic_plugin_secret_preparation(tmp
     service, runtime, backend, materializer = _harness(tmp_path, agent=True)
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     request = ContextPluginConfigPatchRequest(
@@ -474,7 +459,7 @@ async def test_agent_binding_response_and_retry_retain_actual_read_only_projecti
     service, runtime, _backend, _materializer = _harness(tmp_path, agent=True)
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     request = ContextPluginBindingRequest(
@@ -562,7 +547,7 @@ async def test_agent_profile_configuration_with_foreign_refs_does_not_read_value
     configured = await service.configure_agent(
         ContextCaller(
             context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
+            run_id=None,
             operation_id=OperationId("configure"),
         ),
         ContextId("leaf"),

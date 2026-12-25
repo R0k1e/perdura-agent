@@ -48,10 +48,10 @@ async def test_another_cache_opener_leaves_the_files_of_a_live_code_process(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda current: len(current.code_runs.settled) == 2,
+                predicate=lambda current: len(current.code_run_ends) == 2,
                 what="both CodeRuns to end",
             )
-            assert [item.value_excerpt for item in state.code_runs.settled] == [
+            assert [item.value_excerpt for item in state.code_run_ends] == [
                 "41",
                 "42",
             ]

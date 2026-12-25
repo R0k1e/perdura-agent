@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -28,8 +29,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import CurrentContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -75,20 +75,20 @@ def _children(host: LaneHost, parent_id: str) -> set[str]:
     }
 
 
-def _settled(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _settled(state: ContextView) -> bool:
+    facts = state.inference_facts
     return (
         bool(facts)
         and all(fact.phase in SETTLED_RUN_PHASES for fact in facts)
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
-def _inference(state: ContextState, inference_id: str):
+def _inference(state: ContextView, inference_id: str):
     (fact,) = [
         item
-        for item in inference_read_facts(state)
+        for item in state.inference_facts
         if str(item.inference_id) == str(inference_id)
     ]
     return fact
@@ -121,7 +121,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
             )
             subscriptions = tuple(
                 record.subscription.subscription_id
-                for record in settled.events.subscriptions
+                for record in settled.subscriptions
                 if str(record.subscription.origin) == "agent" and not record.cancelled
             )
             assert len(subscriptions) == 1
@@ -138,7 +138,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
             assert (
                 tuple(
                     record.subscription.subscription_id
-                    for record in opened.events.subscriptions
+                    for record in opened.subscriptions
                     if str(record.subscription.origin) == "agent"
                     and not record.cancelled
                 )
@@ -150,16 +150,16 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
             asked_fact = _inference(personal, asked)
             assert asked_fact.phase is RunPhase.SUCCEEDED, asked_fact
 
-            before = len(opened.code_runs.admissions)
+            before = len(opened.inferences)
             await post_directed_message(host, workspace_id, "Is it still kept?")
             answered = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace_id,
                 predicate=lambda state: inference.unserved_turns == 0
                 and _settled(state)
-                and len(state.code_runs.admissions) > before,
+                and len(state.inferences) > before,
                 what="the workspace to answer the person",
             )
-            latest = inference_read_facts(answered)[-1]
+            latest = answered.inference_facts[-1]
             assert latest.phase is RunPhase.SUCCEEDED, latest
         assert inference.request_count == 2 + 2 * int(native_execution())

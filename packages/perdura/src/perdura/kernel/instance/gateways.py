@@ -44,7 +44,6 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict, model_validator
 
 REGISTER_GATEWAY_PROFILE = CommandName("gateway.register_profile")
-REMOVE_GATEWAY_PROFILE = CommandName("gateway.remove_profile")
 REGISTER_GATEWAY_SESSION = CommandName("gateway.register_session")
 UPDATE_GATEWAY_SESSION = CommandName("gateway.update_session")
 REMOVE_GATEWAY_SESSION = CommandName("gateway.remove_session")
@@ -53,7 +52,6 @@ REMOVE_EMAIL_CONNECTION = CommandName("email.remove_connection")
 SET_EMAIL_BINDING = CommandName("email.set_binding")
 REMOVE_EMAIL_BINDING = CommandName("email.remove_binding")
 GATEWAY_PROFILE_REGISTERED = parse_message_name("gateway.profile_registered")
-GATEWAY_PROFILE_REMOVED = parse_message_name("gateway.profile_removed")
 GATEWAY_SESSION_REGISTERED = parse_message_name("gateway.session_registered")
 GATEWAY_SESSION_UPDATED = parse_message_name("gateway.session_updated")
 GATEWAY_SESSION_REMOVED = parse_message_name("gateway.session_removed")
@@ -123,13 +121,6 @@ class RegisterGatewayProfile(BaseModel):
     occurred_at: OccurredAt
 
 
-class RemoveGatewayProfile(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    profile_id: GatewayProfileId
-    message_id: MessageId
-    occurred_at: OccurredAt
-
-
 class RegisterGatewaySession(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     session: GatewaySession
@@ -184,11 +175,6 @@ class GatewayProfileRegistered(BaseModel):
     profile: GatewayProfile
 
 
-class GatewayProfileRemoved(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    profile_id: GatewayProfileId
-
-
 class GatewaySessionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     session: GatewaySession
@@ -233,29 +219,6 @@ def register_gateway_profile(
         )
     tx.put(data.profile)
     tx.fact(GATEWAY_PROFILE_REGISTERED, GatewayProfileRegistered(profile=data.profile))
-
-
-def remove_gateway_profile(tx: InstanceTransaction, data: RemoveGatewayProfile) -> None:
-    gateways = tx.rows.gateways
-    profile = gateways.profile(data.profile_id)
-    if profile is None:
-        raise ValueError(f"gateway profile must exist; profile_id={data.profile_id!r}")
-    if any(item.profile_id == data.profile_id for item in gateways.sessions):
-        raise ValueError(
-            f"gateway profile has live sessions; profile_id={data.profile_id!r}"
-        )
-    tx.put(profile.model_copy(update={"retired": True}))
-    # A runtime fact and a discovery describe one Profile, so neither outlives it.
-    tx.delete(
-        gateways.runtime_failure(data.profile_id),
-        gateways.ready_runtime(data.profile_id),
-        *(
-            record
-            for record in gateways.im_discoveries
-            if record.header.profile_id == data.profile_id
-        ),
-    )
-    tx.fact(GATEWAY_PROFILE_REMOVED, GatewayProfileRemoved(profile_id=data.profile_id))
 
 
 def register_gateway_session(
@@ -447,7 +410,6 @@ __all__ = [
     "EMAIL_CONNECTION_REGISTERED",
     "EMAIL_CONNECTION_REMOVED",
     "GATEWAY_PROFILE_REGISTERED",
-    "GATEWAY_PROFILE_REMOVED",
     "GATEWAY_SESSION_REGISTERED",
     "GATEWAY_SESSION_REMOVED",
     "GATEWAY_SESSION_UPDATED",
@@ -456,7 +418,6 @@ __all__ = [
     "REGISTER_GATEWAY_SESSION",
     "REMOVE_EMAIL_BINDING",
     "REMOVE_EMAIL_CONNECTION",
-    "REMOVE_GATEWAY_PROFILE",
     "REMOVE_GATEWAY_SESSION",
     "SET_EMAIL_BINDING",
     "UPDATE_GATEWAY_SESSION",
@@ -465,7 +426,6 @@ __all__ = [
     "EmailConnectionRegistered",
     "EmailConnectionRemoved",
     "GatewayProfileRegistered",
-    "GatewayProfileRemoved",
     "GatewaySessionRegistered",
     "GatewaySessionRemoved",
     "GatewaySessionUpdated",
@@ -475,7 +435,6 @@ __all__ = [
     "RegisterGatewaySession",
     "RemoveEmailBinding",
     "RemoveEmailConnection",
-    "RemoveGatewayProfile",
     "RemoveGatewaySession",
     "SetEmailBinding",
     "UpdateGatewaySession",
@@ -487,7 +446,6 @@ __all__ = [
     "register_gateway_session",
     "remove_email_binding",
     "remove_email_connection",
-    "remove_gateway_profile",
     "remove_gateway_session",
     "set_email_binding",
     "update_gateway_session",

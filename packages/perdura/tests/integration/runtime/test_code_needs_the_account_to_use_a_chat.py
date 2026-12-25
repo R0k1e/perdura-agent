@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.attached_im_chat import attach_chat, chat_activation_turns, set_rules
+from helpers.context_view import ContextView
 from helpers.conversation_runs import post_directed_message
 from helpers.delivery_notice_inference import delivery_inputs
 from helpers.host_context_observation import wait_for_context_state
@@ -22,7 +23,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -63,12 +63,12 @@ def _use_the_chat(channel_id: str, *, ask: bool) -> str:
     )
 
 
-def _questions(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+def _questions(state: ContextView) -> tuple[PostedCommunicationMessage, ...]:
     """The questions the code posted; a refusal's own notice is not one."""
 
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and (
             not isinstance(message.content.request, ApprovalRequest)
@@ -179,10 +179,10 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                     server,
                     context_id=chat.context_id,
                     # The code that attached the chat ran first.
-                    predicate=lambda state: len(state.code_runs.settled) > 1,
+                    predicate=lambda state: len(state.code_run_ends) > 1,
                     what="the code to finish with the chat",
                 )
-                (_, run) = ended.code_runs.settled
+                (_, run) = ended.code_run_ends
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
                 assert run.value_excerpt is not None
                 assert literal_eval(run.value_excerpt) == expected
@@ -198,7 +198,7 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                     )
                     (posted,) = [
                         message
-                        for message in reported.communication.all_messages()
+                        for message in reported.messages
                         if isinstance(message.content, TextMessageContent)
                         and message.content.text == _FROM_CODE
                     ]

@@ -24,7 +24,7 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.instance.plugin_commands import ConfigureInstancePlugin
 from perdura.kernel.instance.plugins import InstancePluginState
@@ -106,7 +106,7 @@ def _plugin_use_cases(
         MagicMock(),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         MagicMock(spec=PluginAssetGrantAuthority),
         MagicMock(spec=PluginDependencyValidator),

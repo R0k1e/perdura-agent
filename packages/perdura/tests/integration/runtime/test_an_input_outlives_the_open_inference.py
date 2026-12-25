@@ -6,6 +6,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -20,8 +21,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.inputs import inbox_id
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -32,11 +31,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 
-def _idle(state: ContextState) -> bool:
-    return bool(state.code_runs.admissions) and all(
+def _idle(state: ContextView) -> bool:
+    return bool(state.inferences) and all(
         admission.lifecycle is not None
         and admission.lifecycle.phase is not InferencePhase.QUEUED
-        for admission in state.code_runs.admissions
+        for admission in state.inferences
     )
 
 
@@ -90,7 +89,7 @@ async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inferenc
             await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the workspace to work on the delegated item",
             )
             await wait_for_context_state(
@@ -115,17 +114,17 @@ async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inferenc
             assert not _idle(during)
             inference.release_first_response()
 
-            def result_answers(state: ContextState) -> int:
+            def result_answers(state: ContextView) -> int:
                 return sum(
                     admission.lifecycle is not None
                     and admission.lifecycle.phase is not InferencePhase.QUEUED
-                    and state.inbox.get(inbox_id(state, admission.request_message_id))
+                    and state.find_input(state.input_id(admission.request_message_id))
                     is not None
-                    and state.inbox.get(
-                        inbox_id(state, admission.request_message_id)
+                    and state.find_input(
+                        state.input_id(admission.request_message_id)
                     ).meta.name
                     == DELEGATION_SETTLED
-                    for admission in state.code_runs.admissions
+                    for admission in state.inferences
                 )
 
             ended = await wait_for_context_state(

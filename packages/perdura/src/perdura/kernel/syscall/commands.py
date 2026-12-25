@@ -16,6 +16,7 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationOrigin,
+    OperationOutcome,
     OperationRecord,
     OperationState,
     SyscallError,
@@ -42,16 +43,19 @@ from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import validate_native_source
 from perdura.kernel.operation.result_storage import result_value_ref
 from perdura.kernel.syscall.messages import (
+    MESSAGE_BY_SETTLEMENT_OUTCOME,
     SYSCALL_AUTHORIZATION_NOTED,
     SYSCALL_CANCELLED,
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     SyscallAuthorizationNoted,
     SyscallExecutionStarted,
+    SyscallQueued,
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
@@ -85,7 +89,7 @@ RECORD_SYSCALL_FAILURE = CommandName("syscall.record_failure")
 RECORD_SYSCALL_OUTCOME_UNKNOWN = CommandName("syscall.record_outcome_unknown")
 RECORD_SYSCALL_TIMED_OUT = CommandName("syscall.record_timed_out")
 RECORD_SYSCALL_CANCELLED = CommandName("syscall.record_cancelled")
-RECORD_SOURCE_READS = CommandName("syscall.record_source_reads")
+RECORD_OPERATION = CommandName("operation.record")
 
 
 class RecordSyscallRequest(BaseModel):
@@ -210,6 +214,16 @@ class RecordSyscallExecutionStarted(BaseModel):
     operation_id: OperationId
     message_id: MessageId
     occurred_at: OccurredAt
+    returned_handle: bool = False
+    deadline_at: OccurredAt | None = None
+
+
+class RecordSyscallQueued(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    message_id: MessageId
+    deadline_at: OccurredAt | None
 
 
 class RecordSyscallAuthorization(BaseModel):
@@ -223,15 +237,56 @@ class RecordSyscallAuthorization(BaseModel):
     occurred_at: OccurredAt
 
 
-class RecordSourceReads(BaseModel):
-    """Record reads a CodeRun already made, as one finished Operation."""
+class OperationEnd(BaseModel):
+    """How one Operation ended, whichever of the outcomes it is."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    request: RecordSyscallRequest
-    sources: tuple[SourceRead, ...] = Field(min_length=1)
-    started_message_id: MessageId
-    settled_message_id: MessageId
+    outcome: OperationOutcome
+    result: SyscallResult | None = None
+    error: SyscallError | None = None
+    sources: tuple[SourceRead, ...] = ()
+    shell_execution: ShellExecutionInterval | None = None
+
+    @model_validator(mode="after")
+    def _one_payload(self) -> OperationEnd:
+        succeeded = self.outcome is OperationOutcome.SUCCEEDED
+        if succeeded is (self.result is None) or succeeded is (self.error is not None):
+            raise ValueError("An Operation ends with its result or with its error")
+        return self
+
+
+class RecordOperation(BaseModel):
+    """Write one Operation's row: its request, its start and its end.
+
+    One commit carries every stage that is known by then, so a call that does
+    not stop for a person is requested and started together, and one that is
+    refused or already finished is a single commit.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    occurred_at: OccurredAt
+    request: RecordSyscallRequest | None = None
+    queued: RecordSyscallQueued | None = None
+    started: RecordSyscallExecutionStarted | None = None
+    end: OperationEnd | None = None
+    end_message_id: MessageId | None = None
+
+    @model_validator(mode="after")
+    def _one_operation(self) -> RecordOperation:
+        if (self.end is None) is not (self.end_message_id is None):
+            raise ValueError("An end requires its message id")
+        stages = (self.request, self.queued, self.started)
+        if self.end is None and not any(stages):
+            raise ValueError("An Operation write requires a stage")
+        if any(
+            stage is not None and stage.operation_id != self.operation_id
+            for stage in stages
+        ):
+            raise ValueError("An Operation write names one Operation")
+        return self
 
 
 class _RecordSyscallSettlementError(_VisibleSyscallTerminal):
@@ -315,37 +370,76 @@ def decide_record_success(
     return (message,) if visible is None else (message, visible)
 
 
-def decide_record_source_reads(
-    command: RecordSourceReads,
+def decide_record_operation(
+    command: RecordOperation,
     state: OperationState,
     *,
     origin_is_active: bool,
 ) -> tuple[Message, ...]:
-    """Request, start and settle one read Operation in a single commit."""
+    """The facts of every stage this commit writes, each decided on the last."""
 
-    request = command.request
-    requested = decide_record_request(request, origin_is_active=origin_is_active)
-    for message in requested:
-        state = reduce_syscall_message(state, message)
-    started = decide_record_execution_started(
-        RecordSyscallExecutionStarted(
-            operation_id=request.operation_id,
-            message_id=command.started_message_id,
-            occurred_at=request.occurred_at,
-        ),
-        state,
-    )
-    settled = decide_record_success(
-        RecordSyscallSuccess(
-            operation_id=request.operation_id,
-            message_id=command.settled_message_id,
-            occurred_at=request.occurred_at,
-            result=SyscallResult(value={}),
-            sources=command.sources,
-        ),
-        state,
-    )
-    return (*requested, *started, *settled)
+    messages: list[Message] = []
+
+    def decided(facts: tuple[Message, ...]) -> None:
+        nonlocal state
+        for message in facts:
+            state = reduce_syscall_message(state, message)
+        messages.extend(facts)
+
+    if command.request is not None:
+        decided(
+            decide_record_request(command.request, origin_is_active=origin_is_active)
+        )
+    if command.queued is not None:
+        decided(
+            (
+                _message(
+                    name=SYSCALL_QUEUED,
+                    message_id=command.queued.message_id,
+                    occurred_at=command.occurred_at,
+                    data=SyscallQueued(
+                        operation_id=command.operation_id,
+                        deadline_at=command.queued.deadline_at,
+                    ),
+                    caused_by=state.require(command.operation_id).request_message_id,
+                    content_authority=MessageAuthority.RUNTIME,
+                ),
+            )
+        )
+    if command.started is not None:
+        decided(decide_record_execution_started(command.started, state))
+    end, message_id = command.end, command.end_message_id
+    if end is not None and message_id is not None:
+        operation = state.require(command.operation_id)
+        decided(
+            (
+                _message(
+                    name=SYSCALL_SUCCEEDED
+                    if end.error is None
+                    else MESSAGE_BY_SETTLEMENT_OUTCOME[end.outcome],
+                    message_id=message_id,
+                    occurred_at=command.occurred_at,
+                    data=SyscallSettledInError(
+                        operation_id=command.operation_id,
+                        error=end.error,
+                        shell_execution=end.shell_execution,
+                    )
+                    if end.result is None
+                    else SyscallSucceeded(
+                        operation_id=command.operation_id,
+                        result=end.result,
+                        shell_execution=end.shell_execution,
+                        value_ref=result_value_ref(
+                            operation.request.name, end.result.value
+                        ),
+                        sources=end.sources,
+                    ),
+                    caused_by=operation.request_message_id,
+                    content_authority=MessageAuthority.RUNTIME,
+                ),
+            )
+        )
+    return tuple(messages)
 
 
 def decide_record_authorization(
@@ -376,7 +470,11 @@ def decide_record_execution_started(
         name=SYSCALL_EXECUTION_STARTED,
         message_id=command.message_id,
         occurred_at=command.occurred_at,
-        data=SyscallExecutionStarted(operation_id=command.operation_id),
+        data=SyscallExecutionStarted(
+            operation_id=command.operation_id,
+            returned_handle=command.returned_handle,
+            deadline_at=command.deadline_at,
+        ),
         caused_by=request_message_id,
         content_authority=MessageAuthority.RUNTIME,
     )
@@ -547,7 +645,7 @@ def _message(
 
 
 __all__ = [
-    "RECORD_SOURCE_READS",
+    "RECORD_OPERATION",
     "RECORD_SYSCALL_AUTHORIZATION",
     "RECORD_SYSCALL_CANCELLED",
     "RECORD_SYSCALL_EXECUTION_STARTED",
@@ -556,12 +654,14 @@ __all__ = [
     "RECORD_SYSCALL_REQUEST",
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
-    "RecordSourceReads",
+    "OperationEnd",
+    "RecordOperation",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",
     "RecordSyscallExecutionStarted",
     "RecordSyscallFailure",
     "RecordSyscallOutcomeUnknown",
+    "RecordSyscallQueued",
     "RecordSyscallRequest",
     "RecordSyscallSuccess",
     "RecordSyscallTimedOut",
@@ -569,9 +669,9 @@ __all__ = [
     "decide_record_cancelled",
     "decide_record_execution_started",
     "decide_record_failure",
+    "decide_record_operation",
     "decide_record_outcome_unknown",
     "decide_record_request",
-    "decide_record_source_reads",
     "decide_record_success",
     "decide_record_timed_out",
 ]

@@ -16,6 +16,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView
 from helpers.queued_inference import (
     NATIVE_REPORT_RETURN_MARKER,
     ExecutePythonTurn,
@@ -36,8 +37,6 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
     ApprovalDecision,
@@ -441,7 +440,7 @@ class _EscapeTargetServer:
         self._server.server_close()
 
 
-def _failed_code(state: ContextState) -> list[dict[str, str | None]]:
+def _failed_code(state: ContextView) -> list[dict[str, str | None]]:
     """Each CodeRun that did not succeed, with what it reported."""
 
     return [
@@ -450,7 +449,7 @@ def _failed_code(state: ContextState) -> list[dict[str, str | None]]:
             "outcome": item.outcome.value,
             "traceback": item.traceback or item.detail,
         }
-        for item in state.code_runs.settled
+        for item in state.code_run_ends
         if item.outcome is not CodeRunOutcome.SUCCEEDED
     ]
 
@@ -483,7 +482,7 @@ async def _contract_observation(
             raise AssertionError(
                 f"Callable execution failed: {run.error!r}; failed code={failed!r}"
             )
-        assert context_execution_status(run.state).value in {"idle", "waiting"}, run
+        assert run.state.status.value in {"idle", "waiting"}, run
         return await read_written_json_object(
             store_root,
             run.context_id,
@@ -619,19 +618,16 @@ async def _code_gate_observation(
         completed = completed_box["completed"]
         assert isinstance(completed, Success), completed
         gate = completed.unwrap()
-        if (
-            context_execution_status(gate.state).value not in {"idle", "waiting"}
-            or gate.error is not None
-        ):
+        if gate.state.status.value not in {"idle", "waiting"} or gate.error is not None:
             raise AssertionError(
                 "code gate did not finish after the outside write was denied; "
-                f"context_id={gate.context_id} status={context_execution_status(gate.state).value} "
+                f"context_id={gate.context_id} status={gate.state.status.value} "
                 f"error={gate.error!r} failed code={_failed_code(gate.state)!r}"
             )
 
         settlements = [
-            gate.state.code_runs.settlement(record.code_run_id)
-            for record in gate.state.code_runs.records
+            gate.state.code_run_end(record.code_run_id)
+            for record in gate.state.code_runs
         ]
         assert not _failed_code(gate.state), _failed_code(gate.state)
         # What the model read back after its first call: the syntax error.
@@ -841,7 +837,7 @@ async def test_code_gate_runs_a_syntax_warning_and_reports_it(
     ) as (client, _inference):
         result = await execute_agent_program(client, "run a syntax warning")
 
-        (settled,) = result.state.code_runs.settled
+        (settled,) = result.state.code_run_ends
         # A syntax warning does not refuse the code: it runs and delivers.
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         assert json_object(result.output, context="syntax warning run output") == {

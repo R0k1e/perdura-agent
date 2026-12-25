@@ -18,6 +18,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -36,8 +37,6 @@ from perdura.abi.execution.syscall import (
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId as CoreContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -104,19 +103,19 @@ def _configure(instance: Path) -> None:
     )
 
 
-def _cards(state: ContextState):
+def _cards(state: ContextView):
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     ]
 
 
-def _file_operations(state: ContextState):
+def _file_operations(state: ContextView):
     return [
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.request.name == "file.python_io"
     ]
 
@@ -180,19 +179,18 @@ async def test_a_decision_after_the_operation_timeout_finds_the_call_waiting(
                 what="the directory call awaiting its approval",
             )
             [card] = _cards(pending)
-            [blocked] = pending.code_runs.running
+            [blocked] = pending.running_code
             # Past the operation timeout the call still waits and nothing failed.
             await anyio.sleep(_COMPUTE_DEADLINE_SECONDS + _STOP_GRACE_SECONDS)
-            waiting = host_server_state(host.app).services.runtime.resident_state(
-                CoreContextId(context_id)
+            waiting = await view_context(
+                host_server_state(host.app).services.runtime, CoreContextId(context_id)
             )
-            assert [claim.claim_id for claim in waiting.code_runs.running] == [
+            assert [claim.claim_id for claim in waiting.running_code] == [
                 blocked.claim_id
             ]
             assert all(
-                fact.phase is not RunPhase.FAILED
-                for fact in inference_read_facts(waiting)
-            ), inference_read_facts(waiting)
+                fact.phase is not RunPhase.FAILED for fact in waiting.inference_facts
+            ), waiting.inference_facts
             [operation] = _file_operations(waiting)
             assert operation.phase is not OperationPhase.SETTLED
             assert not destination.exists()
@@ -203,7 +201,7 @@ async def test_a_decision_after_the_operation_timeout_finds_the_call_waiting(
                 context_id=context_id,
                 predicate=lambda state: run_outcome(state).status
                 is not RunOutcomeStatus.PENDING
-                and not state.code_runs.running,
+                and not state.running_code,
                 what="the waiting call to finish after the decision",
             )
             result = await wait_for_store_completion(
@@ -211,7 +209,7 @@ async def test_a_decision_after_the_operation_timeout_finds_the_call_waiting(
             )
             assert isinstance(result, Success), result
             assert len(_cards(final)) == 1
-            [only] = final.code_runs.settled
+            [only] = final.code_run_ends
             assert only.claim.claim_id == blocked.claim_id
             [operation] = _file_operations(final)
             if decision == "deny":
@@ -261,7 +259,7 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
                 what="the directory call awaiting its approval",
             )
             [card] = _cards(pending)
-            [blocked] = pending.code_runs.running
+            [blocked] = pending.running_code
             await _answer(host, context_id, card, "approve")
             final = await wait_for_context_state(
                 host_server_state(host.app),
@@ -275,7 +273,7 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
             )
             assert isinstance(result, Success), result
             assert result.unwrap().output == "made"
-            [only] = final.code_runs.settled
+            [only] = final.code_run_ends
             assert only.claim.claim_id == blocked.claim_id
             assert only.outcome is CodeRunOutcome.SUCCEEDED
             [operation] = _file_operations(final)

@@ -9,20 +9,22 @@ from contextlib import AsyncExitStack
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path, PurePath
+from typing import Protocol, TypedDict, runtime_checkable
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.scope_write import ScopeArgument, ScopeJudgement
+from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import (
+    KernelMethodBinding,
     KernelOperationRegistration,
     KernelPreparationBinding,
-    PluginKernelOpCallable,
     PreparedEffect,
     PreparedEffectPort,
     kernel_op,
@@ -31,10 +33,10 @@ from perdura.abi.plugin.memory_path import (
     MemoryOwnerRequired,
     MemoryPathKind,
     admit_memory_path,
-    document_name,
 )
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
+    MemoryFileEvidence,
     MemoryPermissionRuntime,
     MemoryRuntime,
 )
@@ -49,7 +51,10 @@ from perdura.abi.plugin.memory_records import (
     instant_text,
     memory_excerpt,
 )
-from perdura.abi.plugin.permission import PermissionUnavailableError
+from perdura.abi.plugin.permission import (
+    PermissionRequirement,
+    PermissionUnavailableError,
+)
 from perdura.abi.temporal import admit_instant_datetime
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.definition import (
@@ -104,16 +109,13 @@ _RENDERED_SCOPES = (
 )
 
 
-def _scoped_store(args: Mapping[str, object], ctx: StepKernelCtx) -> JsonObject:
-    """The arguments with the store a write's scope names as its context_id.
+def _scoped_store(stated: object, ctx: StepKernelCtx) -> ContextId:
+    """The store a write's scope names.
 
     The workspace store is the memory of the workspace root, which Personal
     is for itself; the personal store is the Personal Context's.
     """
 
-    stated = args.get("scope")
-    if stated is None:
-        return _JSON_OBJECT_ADAPTER.validate_python(dict(args))
     try:
         scope = MemoryScope(str(stated))
     except ValueError as error:
@@ -122,13 +124,9 @@ def _scoped_store(args: Mapping[str, object], ctx: StepKernelCtx) -> JsonObject:
         ) from error
     # The lineage is root first, so its first Context is Personal; the
     # workspace is the Context that recorded itself one.
-    workspace = ctx.workspace_context_id
-    owner = (
-        ctx.context_lineage[0]
-        if scope is MemoryScope.PERSONAL or workspace is None
-        else workspace
-    )
-    return _JSON_OBJECT_ADAPTER.validate_python({**args, "context_id": str(owner)})
+    if scope is MemoryScope.PERSONAL or ctx.workspace_context_id is None:
+        return ctx.context_lineage[0]
+    return ctx.workspace_context_id
 
 
 _RENDERED_CONCEPT_TYPES = (
@@ -341,27 +339,6 @@ class MemoryPagingInvalid(KernelError, ValueError):
         return f"{_PAGING_MEANING[self.parameter]}; nothing was searched."
 
 
-async def _require_concept(
-    runtime: MemoryRuntime,
-    path: str,
-    *,
-    operation: str,
-) -> MemoryRecord:
-    """Read one concept, or fail naming the path.
-
-    The store reports a missing concept with the absolute file it looked for.
-    That is the right message for the store and the wrong one for an Agent,
-    which knows a path and nothing about the filesystem.
-    """
-
-    try:
-        return await runtime.get(path)
-    except UnreadableMemoryDocument as error:
-        raise MemoryDocumentUnreadable(path=error.path, reason=error.reason) from error
-    except LookupError as error:
-        raise MemoryEntryNotFound(operation=operation, path=path) from error
-
-
 def _require_text(value: object, *, field_name: str, operation: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise OperationRefused(
@@ -479,39 +456,26 @@ def _validated_tags(
     return tuple(tags)
 
 
-def _validated_concept_type(
+def _validated_member[Member: StrEnum](
+    vocabulary: type[Member],
     value: object,
     *,
+    parameter: str,
     operation: str,
     path: str,
-) -> MemoryConceptType:
-    """The type perdura writes, which is one of the values perdura defines.
+) -> Member:
+    """A value perdura writes from a vocabulary perdura defines.
 
-    Reading accepts any type at all; only production is closed.
+    Reading accepts any value at all; only production is closed.
     """
 
-    text = value.value if isinstance(value, MemoryConceptType) else str(value).strip()
-    if text not in _CONCEPT_TYPE_MEMBERS:
+    try:
+        return vocabulary(str(value).strip())
+    except ValueError as error:
         raise OperationRefused(
-            f"{operation}: type must be one of {', '.join(_CONCEPT_TYPE_MEMBERS)}.",
+            f"{operation}: {parameter} must be one of {', '.join(vocabulary)}.",
             details={"path": path, "actual": str(value)},
-        )
-    return MemoryConceptType(text)
-
-
-def _validated_status(
-    value: object,
-    *,
-    operation: str,
-    path: str,
-) -> MemoryStatus:
-    text = value.value if isinstance(value, MemoryStatus) else str(value).strip()
-    if text not in _STATUS_MEMBERS:
-        raise OperationRefused(
-            f"{operation}: status must be one of {', '.join(_STATUS_MEMBERS)}.",
-            details={"path": path, "actual": str(value)},
-        )
-    return MemoryStatus(text)
+        ) from error
 
 
 def _validated_stale_after(
@@ -586,9 +550,7 @@ def _require_store(
     )
 
 
-def _run_actor(
-    ctx: StepKernelCtx, *, store: ContextId, operation: str
-) -> MemoryActorEvent:
+def _run_actor(ctx: StepKernelCtx) -> MemoryActorEvent:
     """The author every concept perdura writes records: the Task that wrote it.
 
     An instance concept is read by every Job, so it also names the Job.
@@ -646,22 +608,23 @@ def _read_value(value: object, *, operation: str) -> dict[str, object]:
 def _written_record(
     entry: Mapping[str, object],
     *,
+    path: str,
     ctx: StepKernelCtx,
-    store: ContextId,
     operation: str,
 ) -> MemoryRecord:
     """One concept as the Agent stated it, plus the author perdura knows."""
 
-    path = document_name(
-        _require_text(entry.get("path"), field_name="path", operation=operation)
-    )
     content = _optional_text(
         entry.get("content"), field_name="content", operation=operation
     )
     return MemoryRecord(
         path=path,
-        type=_validated_concept_type(
-            entry.get("type"), operation=operation, path=path
+        type=_validated_member(
+            MemoryConceptType,
+            entry.get("type"),
+            parameter="type",
+            operation=operation,
+            path=path,
         ).value,
         title=_require_text(
             entry.get("title"), field_name="title", operation=operation
@@ -683,15 +646,17 @@ def _written_record(
         sources=_validated_sources(
             entry.get("sources"), operation=operation, path=path
         ),
-        status=_validated_status(
+        status=_validated_member(
+            MemoryStatus,
             entry.get("status", MemoryStatus.STABLE.value),
+            parameter="status",
             operation=operation,
             path=path,
         ),
         stale_after=_validated_stale_after(
             entry.get("stale_after"), operation=operation, path=path
         ),
-        generated=_run_actor(ctx, store=store, operation=operation),
+        generated=_run_actor(ctx),
     )
 
 
@@ -715,44 +680,34 @@ def stale_after_wire(value: object) -> str | None:
     return instant_text(admit_instant_datetime(value, parameter="stale_after"))
 
 
-def _absolute_document_path(runtime: MemoryRuntime, document_path: str) -> Path:
-    """The markdown file that holds one concept in this runtime's store."""
+class _WrittenFile(TypedDict):
+    path: str
+    sha256: str
+    content_bytes: int
 
-    return (runtime.root / document_path).resolve()
+
+class _WrittenDocument(TypedDict):
+    """What `memory.write_entry` answers, which the grounded write gate reads too."""
+
+    path: str
+    document_file: str
+    sha256: str
+    content_bytes: int
+    index_files: list[_WrittenFile]
 
 
-async def _written_file_payload(
-    runtime: MemoryRuntime, document_path: str
-) -> JsonObject:
+_WRITTEN_ADAPTER = TypeAdapter(_WrittenDocument)
+
+
+async def _written_file(runtime: _BoundMemory, name: str) -> _WrittenFile:
     """Absolute path and after-content hash of one Host kernel write."""
 
-    file_path = _absolute_document_path(runtime, document_path)
-    if not isinstance(runtime, MemoryPermissionRuntime):
-        raise PermissionError("Memory evidence requires its bound filesystem authority")
-    text = await runtime.read_evidence(document_path)
-    encoded = text.encode("utf-8")
-    return _JSON_OBJECT_ADAPTER.validate_python(
-        {
-            "path": str(file_path),
-            "sha256": sha256_hex(text),
-            "content_bytes": len(encoded),
-        }
-    )
-
-
-def _name_from_write_result(result: object, *, operation: str) -> str:
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            f"memory_driver.py:{operation}: expected a mapping from the memory "
-            f"driver; actual_type={type(result).__name__!r}"
-        )
-    path = result.get("path")
-    if not isinstance(path, str) or not path:
-        raise RuntimeError(
-            f"memory_driver.py:{operation}: expected the document name from the "
-            f"memory driver; actual={path!r}"
-        )
-    return path
+    text = await runtime.read_evidence(name)
+    return {
+        "path": str((runtime.root / name).resolve()),
+        "sha256": sha256_hex(text),
+        "content_bytes": len(text.encode("utf-8")),
+    }
 
 
 def stated_path(value: object, *, parameter: str, operation: str) -> tuple[str, bool]:
@@ -877,45 +832,13 @@ class WriteMemoryTool(Tool):
             "memory.write_entry",
             {"scope": stated_scope.value, "entry": entry, "as_file": as_file},
         )
-        written = _name_from_write_result(result, operation="wiki.write")
-        if isinstance(result, dict):
-            document_file = result.get("document_file")
-            sha256 = result.get("sha256")
-            if isinstance(document_file, str) and isinstance(sha256, str) and sha256:
-                self._ctx.register_grounded_write_grant(
-                    path=document_file, sha256=sha256
-                )
-            granted: set[str] = set()
-            index_file = result.get("index_file")
-            index_sha256 = result.get("index_sha256")
-            if (
-                isinstance(index_file, str)
-                and isinstance(index_sha256, str)
-                and index_sha256
-            ):
-                self._ctx.register_grounded_write_grant(
-                    path=index_file, sha256=index_sha256
-                )
-                granted.add(index_file)
-            extra_indexes = result.get("index_files")
-            if isinstance(extra_indexes, list):
-                for item in extra_indexes:
-                    if not isinstance(item, dict):
-                        continue
-                    extra_path = item.get("path")
-                    extra_sha = item.get("sha256")
-                    if (
-                        isinstance(extra_path, str)
-                        and extra_path
-                        and extra_path not in granted
-                        and isinstance(extra_sha, str)
-                        and extra_sha
-                    ):
-                        self._ctx.register_grounded_write_grant(
-                            path=extra_path, sha256=extra_sha
-                        )
-                        granted.add(extra_path)
-        return written
+        written = _WRITTEN_ADAPTER.validate_python(result)
+        for path_written, sha256 in {
+            written["document_file"]: written["sha256"],
+            **{index["path"]: index["sha256"] for index in written["index_files"]},
+        }.items():
+            self._ctx.register_grounded_write_grant(path=path_written, sha256=sha256)
+        return written["path"]
 
 
 @builtin_tool(module="wiki")
@@ -1071,6 +994,11 @@ class MemoryAction(StrEnum):
     SEARCH = "memory.search_entries"
 
 
+@runtime_checkable
+class _BoundMemory(MemoryRuntime, MemoryPermissionRuntime, Protocol):
+    """A memory runtime that also carries its filesystem authority."""
+
+
 class PreparedMemoryStore(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     owner: ContextId
@@ -1079,12 +1007,37 @@ class PreparedMemoryStore(BaseModel):
 
 
 class PreparedMemoryCall(BaseModel):
+    """One call after admission: its stores and the name it gives inside them."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     action: MemoryAction
     arguments: JsonObject
     stores: tuple[PreparedMemoryStore, ...]
+    # A document name, or the prefix a search is narrowed to; empty for a
+    # search over whole stores.
+    name: str
+    names_an_index: bool
     context_id: ContextId
     operation_id: OperationId
+
+    @property
+    def access(self) -> FileAccess:
+        return (
+            FileAccess.READ_WRITE
+            if self.action is MemoryAction.WRITE
+            else FileAccess.READ_ONLY
+        )
+
+
+def _preparation(
+    action: MemoryAction,
+) -> Callable[[MemoryDriver, JsonObject, StepKernelCtx], Awaitable[PreparedEffectPort]]:
+    async def prepare(
+        driver: MemoryDriver, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return await driver.prepare(action, arguments, ctx)
+
+    return prepare
 
 
 class MemoryDriver:
@@ -1099,39 +1052,13 @@ class MemoryDriver:
 
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
-        providers: tuple[
-            tuple[
-                str,
-                str,
-                PluginKernelOpCallable,
-                Callable[
-                    [MemoryDriver, JsonObject, StepKernelCtx],
-                    Awaitable[PreparedEffectPort],
-                ],
-            ],
-            ...,
-        ] = (
-            (
-                "memory.write_entry",
-                "write",
-                cls._memory_write_entry,
-                cls._prepare_write,
-            ),
-            ("memory.read_entry", "read", cls._memory_read_entry, cls._prepare_read),
-            (
-                "memory.search_entries",
-                "search",
-                cls._memory_search_entries,
-                cls._prepare_search,
-            ),
-        )
         return [
             # Every memory call queues on one driver-wide lock, so a call waits
             # for the store access ahead of it as well as its own.
             kernel_op(
-                name,
-                provider,
-                prepare=KernelPreparationBinding(prepare, owner_type=cls),
+                action.value,
+                KernelMethodBinding(cls._call, action, cls),
+                prepare=KernelPreparationBinding(_preparation(action), owner_type=cls),
                 ceiling=SyscallCeiling.SETTLE,
                 # A memory store is a place: the call names which one, and the
                 # sandbox profile decides the access.
@@ -1139,7 +1066,11 @@ class MemoryDriver:
                     judged=ScopeJudgement.PLACE, tool=tool, argument="context_id"
                 ),
             )
-            for name, tool, provider, prepare in providers
+            for action, tool in (
+                (MemoryAction.WRITE, "write"),
+                (MemoryAction.READ, "read"),
+                (MemoryAction.SEARCH, "search"),
+            )
         ]
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
@@ -1150,87 +1081,71 @@ class MemoryDriver:
     async def shutdown(self) -> None:
         return None
 
-    async def _prepare_write(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare(MemoryAction.WRITE, arguments, ctx)
+    async def _call(
+        self, action: MemoryAction, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> SyscallResult | JsonValue:
+        return await (await self.prepare(action, arguments, ctx)).invoke(ctx)
 
-    async def _prepare_read(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare(MemoryAction.READ, arguments, ctx)
-
-    async def _prepare_search(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self._prepare(MemoryAction.SEARCH, arguments, ctx)
-
-    async def _prepare(
+    async def prepare(
         self, action: MemoryAction, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        if action is MemoryAction.WRITE:
-            arguments = _scoped_store(arguments, ctx)
-        frozen = dict(arguments)
-        stores: tuple[ContextId, ...]
+        """Name the stores and the document of one call, once."""
+
+        operation = action.value
+        source = arguments
+        path_member = "path"
+        stated_store = arguments.get("context_id")
         if action is MemoryAction.WRITE:
             entry = arguments.get("entry")
             if not isinstance(entry, dict):
                 raise ValueError("Memory write requires its entry mapping")
-            owner, _runtime, name, _kind = self._admit(
-                _require_text(
-                    entry.get("path"), field_name="path", operation=action.value
-                ),
-                arguments,
-                ctx,
-                operation=action.value,
-                as_file=arguments.get("as_file") is True,
+            source = entry
+            if arguments.get("scope") is not None:
+                stated_store = str(_scoped_store(arguments["scope"], ctx))
+        elif action is MemoryAction.SEARCH:
+            path_member = "path_prefix"
+        owner = (
+            None
+            if stated_store is None
+            else _require_store(
+                stated_store, operation=operation, offered=ctx.memory_context_ids()
             )
-            frozen["entry"] = {**entry, "path": name}
-            frozen["context_id"] = str(owner)
-            frozen["as_file"] = False
-            stores = (owner,)
-        elif action is MemoryAction.READ:
-            owner, _runtime, name, _kind = self._admit(
-                _require_text(
-                    arguments.get("path"), field_name="path", operation=action.value
-                ),
-                arguments,
-                ctx,
-                operation=action.value,
-                as_file=arguments.get("as_file") is True,
-            )
-            frozen.update(path=name, context_id=str(owner), as_file=False)
-            stores = (owner,)
+        )
+        name = ""
+        names_an_index = False
+        if action is MemoryAction.SEARCH and not source.get(path_member):
+            stores = self._bound_stores(ctx) if owner is None else (owner,)
         else:
-            prefix = arguments.get("path_prefix")
-            if isinstance(prefix, str) and prefix:
-                owner, _runtime, name, kind = self._admit(
-                    prefix,
-                    arguments,
-                    ctx,
-                    operation=action.value,
-                    as_file=arguments.get("path_prefix_as_file") is True,
+            try:
+                admitted = admit_memory_path(
+                    _require_text(
+                        source.get(path_member),
+                        field_name=path_member,
+                        operation=operation,
+                    ),
+                    owner=owner,
+                    roots={
+                        store: self._require_runtime(ctx, store).root
+                        for store in self._bound_stores(ctx)
+                    },
+                    as_file=arguments.get(
+                        "path_prefix_as_file"
+                        if action is MemoryAction.SEARCH
+                        else "as_file"
+                    )
+                    is True,
+                    operation=operation,
                 )
-                if kind is MemoryPathKind.INDEX:
-                    directory = directory_of(name)
-                    name = f"{directory}/" if directory else ""
-                frozen.update(
-                    path_prefix=name, path_prefix_as_file=False, context_id=str(owner)
-                )
-                stores = (owner,)
-            elif arguments.get("context_id") is not None:
-                owner = _require_store(
-                    arguments.get("context_id"),
-                    operation=action.value,
-                    offered=ctx.memory_context_ids(),
-                )
-                stores = (owner,)
-            else:
-                stores = tuple(
-                    store
-                    for store in ctx.memory_context_ids()
-                    if ctx.resolve_memory_runtime(store) is not None
-                )
+            except MemoryOwnerRequired as error:
+                raise MemoryOwnerUnknown(
+                    operation=operation, stated=stated_store, offered=error.offered
+                ) from error
+            stores = (admitted.context_id,)
+            name = admitted.name
+            names_an_index = admitted.kind is MemoryPathKind.INDEX
+            if action is MemoryAction.SEARCH and names_an_index:
+                directory = directory_of(name)
+                name = f"{directory}/" if directory else ""
         if not stores:
             raise MemoryBackendMissing("No admitted memory provider is available")
         access = (
@@ -1238,27 +1153,28 @@ class MemoryDriver:
             if action is MemoryAction.WRITE
             else FileAccess.READ_ONLY
         )
-        prepared_stores = []
-        for owner in stores:
-            runtime = self._require_runtime(ctx, owner)
-            if not isinstance(runtime, MemoryPermissionRuntime):
-                raise PermissionError(
-                    "Memory provider has no bound filesystem authority"
+        prepared = []
+        for store in stores:
+            runtime = self._require_runtime(ctx, store)
+            prepared.append(
+                PreparedMemoryStore(
+                    owner=store,
+                    root=runtime.root,
+                    access=await runtime.prepare_access(access),
                 )
-            target = await runtime.prepare_access(access)
-            prepared_stores.append(
-                PreparedMemoryStore(owner=owner, root=runtime.root, access=target)
             )
         command = PreparedMemoryCall(
             action=action,
-            arguments=_JSON_OBJECT_ADAPTER.validate_python(frozen),
-            stores=tuple(prepared_stores),
+            arguments=arguments,
+            stores=tuple(prepared),
+            name=name,
+            names_an_index=names_an_index,
             context_id=ctx.context_id,
             operation_id=ctx.operation_id,
         )
         return PreparedEffect(
             provider_input=command,
-            _execute=self._execute_prepared,
+            _execute=self._execute,
             requirements=tuple(
                 requirement
                 for store in command.stores
@@ -1267,12 +1183,10 @@ class MemoryDriver:
                     *store.access.additional_requirements,
                 )
             ),
-            ownership=tuple(
-                item for store in command.stores for item in store.access.ownership
-            ),
+            ownership=_ownership(command),
         )
 
-    async def _execute_prepared(
+    async def _execute(
         self, command: PreparedMemoryCall, ctx: StepKernelCtx
     ) -> JsonValue:
         while True:
@@ -1282,51 +1196,51 @@ class MemoryDriver:
                 await ctx.require_permissions(
                     error.requirements,
                     reason="Access the actual prepared memory filesystem targets",
-                    ownership=tuple(
-                        item
-                        for store in command.stores
-                        for item in store.access.ownership
-                    ),
+                    ownership=_ownership(command),
                 )
 
     async def _execute_with_access(
         self, command: PreparedMemoryCall, ctx: StepKernelCtx
     ) -> JsonValue:
-        if (
-            command.context_id,
-            command.operation_id,
-        ) != (ctx.context_id, ctx.operation_id):
+        if (command.context_id, command.operation_id) != (
+            ctx.context_id,
+            ctx.operation_id,
+        ):
             raise PermissionError("Prepared memory call belongs to another source")
-        access = (
-            FileAccess.READ_WRITE
-            if command.action is MemoryAction.WRITE
-            else FileAccess.READ_ONLY
-        )
         async with AsyncExitStack() as stack:
+            runtimes: list[_BoundMemory] = []
             for store in command.stores:
+                _require_store(
+                    str(store.owner),
+                    operation=command.action.value,
+                    offered=ctx.memory_context_ids(),
+                )
                 runtime = self._require_runtime(ctx, store.owner)
-                if runtime.root != store.root or not isinstance(
-                    runtime, MemoryPermissionRuntime
-                ):
+                if runtime.root != store.root:
                     raise PermissionError("Prepared memory resource changed")
                 await stack.enter_async_context(
-                    runtime.hold_access(access, store.access)
+                    runtime.hold_access(command.access, store.access)
                 )
-            arguments = dict(command.arguments)
-            result: object
-            if command.action is MemoryAction.WRITE:
-                result = await self._memory_write_entry(arguments, ctx)
-            elif command.action is MemoryAction.READ:
-                result = await self._memory_read_entry(arguments, ctx)
-            else:
-                if arguments.get("context_id") is None and tuple(
-                    ctx.memory_context_ids()
-                ) != tuple(store.owner for store in command.stores):
-                    raise PermissionError("Prepared memory search resources changed")
-                result = await self._memory_search_entries(arguments, ctx)
+                runtimes.append(runtime)
+            async with self._op_lock:
+                for store in command.stores:
+                    await ctx.authorize_memory(store.owner, command.access)
+                if command.action is MemoryAction.WRITE:
+                    result: object = await self._write(command, runtimes[0], ctx)
+                elif command.action is MemoryAction.READ:
+                    result = await self._read(command, runtimes[0])
+                else:
+                    result = await self._search(command, runtimes)
             return _JSON_VALUE_ADAPTER.validate_python(result)
 
-    def _require_runtime(self, ctx: StepKernelCtx, store: ContextId) -> MemoryRuntime:
+    def _bound_stores(self, ctx: StepKernelCtx) -> tuple[ContextId, ...]:
+        return tuple(
+            store
+            for store in ctx.memory_context_ids()
+            if ctx.resolve_memory_runtime(store) is not None
+        )
+
+    def _require_runtime(self, ctx: StepKernelCtx, store: ContextId) -> _BoundMemory:
         """The runtime of the named store, read from the Step context, never bound.
 
         Binding belongs to Job admission and to the Host's start, so a store
@@ -1344,246 +1258,117 @@ class MemoryDriver:
                 f"context_id={str(store)!r} run_id={ctx.run_id!r}",
                 store="workspace" if store == ctx.workspace_context_id else "personal",
             )
+        if not isinstance(runtime, _BoundMemory):
+            raise PermissionError("Memory provider has no bound filesystem authority")
         return runtime
 
-    def _bound_roots(self, ctx: StepKernelCtx) -> dict[ContextId, Path]:
+    async def _write(
+        self, command: PreparedMemoryCall, runtime: _BoundMemory, ctx: StepKernelCtx
+    ) -> _WrittenDocument:
+        if command.names_an_index:
+            raise MemoryIndexNotWritten(path=command.name)
+        entry = command.arguments["entry"]
+        if not isinstance(entry, dict):
+            raise ValueError("Memory write requires its entry mapping")
+        path = await runtime.upsert(
+            _written_record(
+                entry, path=command.name, ctx=ctx, operation=command.action.value
+            )
+        )
+        document = await _written_file(runtime, path)
+        indexes = [index_name_for(path)]
+        if isinstance(runtime, MemoryFileEvidence):
+            indexes.extend(runtime.mutated_index_names())
         return {
-            store: runtime.root
-            for store in ctx.memory_context_ids()
-            for runtime in (ctx.resolve_memory_runtime(store),)
-            if runtime is not None
+            "path": path,
+            "document_file": document["path"],
+            "sha256": document["sha256"],
+            "content_bytes": document["content_bytes"],
+            "index_files": [
+                await _written_file(runtime, name) for name in dict.fromkeys(indexes)
+            ],
         }
 
-    def _admit(
-        self,
-        path: str,
-        args: Mapping[str, object],
-        ctx: StepKernelCtx,
-        *,
-        operation: str,
-        as_file: bool,
-    ) -> tuple[ContextId, MemoryRuntime, str, MemoryPathKind]:
-        roots = self._bound_roots(ctx)
-        stated = args.get("context_id")
-        scope = (
-            None
-            if stated is None
-            else _require_store(
-                stated, operation=operation, offered=ctx.memory_context_ids()
-            )
-        )
+    async def _read(
+        self, command: PreparedMemoryCall, runtime: _BoundMemory
+    ) -> JsonObject:
+        """Read one concept, or fail naming the path.
+
+        The store reports a missing concept with the absolute file it looked for.
+        That is the right message for the store and the wrong one for an Agent,
+        which knows a path and nothing about the filesystem.
+        """
+
         try:
-            admitted = admit_memory_path(
-                path,
-                owner=scope,
-                roots=roots,
-                as_file=as_file,
-                operation=operation,
-            )
-        except MemoryOwnerRequired as error:
-            raise MemoryOwnerUnknown(
-                operation=operation,
-                stated=stated,
-                offered=error.offered,
+            return _data_from_record(await runtime.get(command.name))
+        except UnreadableMemoryDocument as error:
+            if command.names_an_index:
+                raise
+            raise MemoryDocumentUnreadable(
+                path=error.path, reason=error.reason
             ) from error
-        return (
-            admitted.context_id,
-            self._require_runtime(ctx, admitted.context_id),
-            admitted.name,
-            admitted.kind,
-        )
-
-    async def _memory_write_entry(
-        self,
-        args: Mapping[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        args = _scoped_store(args, ctx)
-        async with self._op_lock:
-            entry = args.get("entry")
-            if not isinstance(entry, dict):
-                raise OperationRefused(
-                    "memory.write_entry: an 'entry' mapping is required.",
-                    details={
-                        "actual_type": type(entry).__name__,
-                        "arguments": sorted(args),
-                    },
+        except LookupError as error:
+            if command.names_an_index:
+                # The file is absent. This record must not create it.
+                return _data_from_record(
+                    MemoryRecord(path=command.name, type="index", title="", content="")
                 )
-            as_file = args.get("as_file") is True
-            store, runtime, document_path, kind = self._admit(
-                _require_text(
-                    entry.get("path"), field_name="path", operation="memory.write_entry"
-                ),
-                args,
-                ctx,
-                operation="memory.write_entry",
-                as_file=as_file,
-            )
-            if kind is MemoryPathKind.INDEX:
-                raise MemoryIndexNotWritten(path=document_path)
-            record = _written_record(
-                _JSON_OBJECT_ADAPTER.validate_python({**entry, "path": document_path}),
-                ctx=ctx,
-                store=store,
-                operation="memory.write_entry",
-            )
-            await ctx.authorize_memory(store, FileAccess.READ_WRITE)
-            written_path = await runtime.upsert(record)
-            document = await _written_file_payload(runtime, written_path)
-            own_index_name = index_name_for(written_path)
-            index = await _written_file_payload(runtime, own_index_name)
-            mutated = getattr(runtime, "mutated_index_names", None)
-            names = mutated() if callable(mutated) else (own_index_name,)
-            seen: set[str] = set()
-            index_files: list[JsonObject] = []
-            for name in names:
-                if not isinstance(name, str) or not name or name in seen:
-                    continue
-                seen.add(name)
-                index_files.append(await _written_file_payload(runtime, name))
-            if own_index_name not in seen:
-                index_files.insert(0, index)
-            return _JSON_OBJECT_ADAPTER.validate_python(
-                {
-                    "path": written_path,
-                    "sha256": document["sha256"],
-                    "content_bytes": document["content_bytes"],
-                    "document_file": document["path"],
-                    "index_file": index["path"],
-                    "index_sha256": index["sha256"],
-                    "index_content_bytes": index["content_bytes"],
-                    "index_files": index_files,
-                }
-            )
+            raise MemoryEntryNotFound(
+                operation=command.action.value, path=command.name
+            ) from error
 
-    async def _memory_read_entry(
-        self,
-        args: Mapping[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        async with self._op_lock:
-            path = _require_text(
-                args.get("path"), field_name="path", operation="memory.read_entry"
-            )
-            _store, runtime, document_path, kind = self._admit(
-                path,
-                args,
-                ctx,
-                operation="memory.read_entry",
-                as_file=args.get("as_file") is True,
-            )
-            await ctx.authorize_memory(_store, FileAccess.READ_ONLY)
-            if kind is MemoryPathKind.INDEX:
-                try:
-                    record = await runtime.get(document_path)
-                except LookupError:
-                    # The file is absent. This record must not create it.
-                    record = MemoryRecord(
-                        path=document_path,
-                        type="index",
-                        title="",
-                        content="",
-                    )
-            else:
-                record = await _require_concept(
-                    runtime, document_path, operation="memory.read_entry"
-                )
-            return dict(_data_from_record(record))
+    async def _search(
+        self, command: PreparedMemoryCall, runtimes: Sequence[MemoryRuntime]
+    ) -> list[JsonObject]:
+        """Rank one store, or several, against the query; each hit names its file.
 
-    async def _memory_search_entries(
-        self,
-        args: Mapping[str, object],
-        ctx: StepKernelCtx,
-    ) -> list[dict[str, object]]:
-        """Rank one store, or both, against the query; each hit names its file.
-
-        An absolute `path_prefix` is a directory inside one store, so it names
-        that store as well as the prefix within it.
-
-        Both stores score on one relevance scale, so hits from both are merged
-        by score before the page is cut, and paging counts across both. Each
-        hit carries the document name of the ranked concept, its store, its
+        Every store scores on one relevance scale, so hits from all of them are
+        merged by score before the page is cut, and paging counts across them.
+        Each hit carries the document name of the ranked concept, its store, its
         title and the body lines the query matched.
         """
 
-        async with self._op_lock:
-            operation = "memory.search_entries"
-            stated_store = args.get("context_id")
-            stated_prefix = args.get("path_prefix")
-            prefix = stated_prefix if isinstance(stated_prefix, str) else ""
-            as_file = args.get("path_prefix_as_file") is True
-            runtimes: tuple[tuple[ContextId, MemoryRuntime], ...]
-            prefix_in_store = prefix
-            if prefix:
-                store, runtime, name, kind = self._admit(
-                    prefix,
-                    args,
-                    ctx,
-                    operation=operation,
-                    as_file=as_file,
-                )
-                runtimes = ((store, runtime),)
-                if kind is MemoryPathKind.INDEX:
-                    directory = directory_of(name)
-                    prefix_in_store = f"{directory}/" if directory else ""
-                else:
-                    prefix_in_store = name
-            elif stated_store is None:
-                runtimes = tuple(
-                    (store, runtime)
-                    for store in ctx.memory_context_ids()
-                    for runtime in (ctx.resolve_memory_runtime(store),)
-                    if runtime is not None
-                )
-                if not runtimes:
-                    self._require_runtime(ctx, ctx.context_id)
-            else:
-                named = _require_store(
-                    stated_store, operation=operation, offered=ctx.memory_context_ids()
-                )
-                runtimes = ((named, self._require_runtime(ctx, named)),)
-            raw_type = args.get("type")
-            filters = MemorySearchFilters(
-                type=str(raw_type) if isinstance(raw_type, str) and raw_type else None,
-                tags=_validated_tags(
-                    args.get("tags"),
-                    operation=operation,
-                    path=prefix_in_store,
-                ),
-                path_prefix=prefix_in_store or None,
+        operation = command.action.value
+        args = command.arguments
+        raw_type = args.get("type")
+        filters = MemorySearchFilters(
+            type=raw_type if isinstance(raw_type, str) and raw_type else None,
+            tags=_validated_tags(
+                args.get("tags"), operation=operation, path=command.name
+            ),
+            path_prefix=command.name or None,
+        )
+        query = _optional_text(
+            args.get("query"), field_name="query", operation=operation
+        )
+        limit = _paging_count(
+            args.get("limit"), parameter="limit", operation=operation, fallback=10
+        )
+        offset = _paging_count(
+            args.get("offset"), parameter="offset", operation=operation, fallback=0
+        )
+        ranked: list[tuple[ContextId, MemorySearchHit]] = []
+        for store, runtime in zip(command.stores, runtimes, strict=True):
+            found = await runtime.search(
+                query, filters=filters, limit=offset + limit, offset=0
             )
-            query = _optional_text(
-                args.get("query"), field_name="query", operation=operation
-            )
-            limit = _paging_count(
-                args.get("limit"), parameter="limit", operation=operation, fallback=10
-            )
-            offset = _paging_count(
-                args.get("offset"),
-                parameter="offset",
-                operation=operation,
-                fallback=0,
-            )
-            ranked: list[tuple[ContextId, MemorySearchHit]] = []
-            for store, runtime in runtimes:
-                await ctx.authorize_memory(store, FileAccess.READ_ONLY)
-                found = await runtime.search(
-                    query, filters=filters, limit=offset + limit, offset=0
-                )
-                ranked.extend((store, hit) for hit in found)
-            hits = sorted(
-                ranked,
-                key=lambda item: (-item[1].score, str(item[0]), item[1].record.path),
-            )
-            return [
-                WikiSearchHit(
-                    path=hit.record.path,
-                    context_id=store,
-                    title=hit.record.title,
-                    excerpt=memory_excerpt(hit.matched_lines),
-                ).model_dump(mode="json")
-                for store, hit in hits[offset : offset + limit]
-            ]
+            ranked.extend((store.owner, hit) for hit in found)
+        ranked.sort(
+            key=lambda item: (-item[1].score, str(item[0]), item[1].record.path)
+        )
+        return [
+            WikiSearchHit(
+                path=hit.record.path,
+                context_id=store,
+                title=hit.record.title,
+                excerpt=memory_excerpt(hit.matched_lines),
+            ).model_dump(mode="json")
+            for store, hit in ranked[offset : offset + limit]
+        ]
+
+
+def _ownership(command: PreparedMemoryCall) -> tuple[PermissionRequirement, ...]:
+    return tuple(item for store in command.stores for item in store.access.ownership)
 
 
 __all__ = [

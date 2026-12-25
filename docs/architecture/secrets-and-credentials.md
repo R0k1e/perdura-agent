@@ -230,7 +230,7 @@ after their specifications are approved and delivered.
 
 - `packages/perdura/tests/unit/app/`
 - `packages/perdura/tests/unit/infra/runtime/sandbox/test_shell_secret_injection.py`
-- `packages/perdura/tests/unit/infra/runtime/execution/test_mcp_secret_recording.py`
+- `packages/perdura/tests/unit/infra/runtime/effects/test_context_effects.py`
 - `packages/perdura/tests/integration/api/test_http_sdk_settings_secrets_setup.py`
 
 ## TLS trust follows the execution configuration

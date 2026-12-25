@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
@@ -149,11 +150,9 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
         body = resources / canonical_resource_locator(refs[0].blob.sha256)
         assert body.read_bytes() == canonical_json(fetched).encode("utf-8")
         assert body in tuple(resources.glob("sha256/*/*"))
-        state = await opened.contexts.snapshot(context_id)
+        state = await view_context(opened.contexts, context_id)
         assert tuple(
-            entry
-            for entry in state.value_index.entries
-            if isinstance(entry, ResultBodyValue)
+            entry for entry in state.values if isinstance(entry, ResultBodyValue)
         ) == (ResultBodyValue.of(refs[0].blob),)
 
         path = context_store_path(tmp_path, context_id)
@@ -173,10 +172,10 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
                 assert decoded.data.result.value == value
 
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        state = await reopened.contexts.snapshot(context_id)
+        state = await view_context(reopened.contexts, context_id)
         assert (
             tuple(
-                state.operations.require(operation).succeeded_result.value
+                state.operation(operation).succeeded_result.value
                 for operation, _ in recorded
             )
             == values

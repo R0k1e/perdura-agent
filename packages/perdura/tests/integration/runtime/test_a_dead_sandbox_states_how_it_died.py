@@ -73,9 +73,8 @@ def _code_runs(run: RecordedRun) -> tuple[CodeRunSettlement, ...]:
 
     return tuple(
         settlement
-        for record in run.state.code_runs.records
-        if (settlement := run.state.code_runs.settlement(record.code_run_id))
-        is not None
+        for record in run.state.code_runs
+        if (settlement := run.state.code_run_end(record.code_run_id)) is not None
     )
 
 

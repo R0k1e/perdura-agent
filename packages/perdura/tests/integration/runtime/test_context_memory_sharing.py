@@ -8,8 +8,9 @@ import pytest
 from anyio import Lock
 from helpers.authorized_memory_store import AuthorizedMemoryStore
 from helpers.builtin_plugins import builtin_implementations
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from helpers.instance_state import build_empty_instance_state
+from helpers.native_work import active_inference, with_inference
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_resources import (
     ContextResourceGrant,
@@ -17,12 +18,12 @@ from perdura.abi.context_resources import (
     SharedContextResource,
 )
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
@@ -30,17 +31,14 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     AuthorizedMemoryRuntime,
     SerializedMemoryRuntime,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
-    resolve_context,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
+from perdura.primitive.identities import ContextId, MessageId
 
 pytestmark = pytest.mark.contract_family("runtime.memory")
 ROOT = ContextId("personal")
@@ -72,24 +70,12 @@ class Snapshots:
             )
         )
         lineage = ContextLineage(nodes=(root, state.record))
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=CHILD,
-                run_id=RunId("report"),
-                operation_id=OperationId("admit"),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
-        run = state.runs[0].model_copy(update={"phase": RunPhase.RUNNING})
+        state = with_inference(state, lineage)
         self.states = {
             ROOT: ContextState(
                 record=root,
             ),
-            CHILD: state.model_copy(update={"runs": (run,)}),
+            CHILD: state,
         }
 
     async def read_resource_grants(
@@ -152,6 +138,20 @@ class Sharing:
     local: AuthorizedMemoryRuntime
 
 
+def _reader(state: ContextState) -> NativeMemoryCaller:
+    """The Context's Inference as the reader of a memory."""
+
+    inference = active_inference(state)
+    configuration = state.inference_configuration(inference.configuration_ref.sha256)
+    return NativeMemoryCaller(
+        context_id=state.record.context_id,
+        configuration=configuration,
+        permission_goal_epoch=state.record.permission_goal_epoch,
+        security=inference.request_flags,
+        inference=inference,
+    )
+
+
 @pytest.fixture
 async def sharing(tmp_path: Path) -> AsyncIterator[Sharing]:
     snapshots = Snapshots()
@@ -196,7 +196,7 @@ async def sharing(tmp_path: Path) -> AsyncIterator[Sharing]:
             description="Local research",
         )
     )
-    run = snapshots.states[CHILD].runs[0]
+    reader = _reader(snapshots.states[CHILD])
     root_resource = access.bind_resource(ROOT, root.root)
     child_resource = access.bind_resource(CHILD, child.root)
     try:
@@ -208,14 +208,14 @@ async def sharing(tmp_path: Path) -> AsyncIterator[Sharing]:
             AuthorizedMemoryRuntime(
                 SerializedMemoryRuntime(root, ROOT, Lock()),
                 ROOT,
-                run,
+                reader,
                 access,
                 root_resource,
             ),
             AuthorizedMemoryRuntime(
                 SerializedMemoryRuntime(child, CHILD, Lock()),
                 CHILD,
-                run,
+                reader,
                 access,
                 child_resource,
             ),
@@ -305,7 +305,7 @@ async def test_closed_sibling_source_refuses_retained_grant_without_closing_read
         borrowed = AuthorizedMemoryRuntime(
             SerializedMemoryRuntime(source, source_id, Lock()),
             source_id,
-            sharing.snapshots.states[CHILD].runs[0],
+            _reader(sharing.snapshots.states[CHILD]),
             sharing.access,
             resource,
         )

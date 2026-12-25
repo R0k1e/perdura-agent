@@ -14,6 +14,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     personal_context_id,
@@ -43,7 +44,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     inference_public_id,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from PIL import Image
 
@@ -252,11 +252,11 @@ async def test_a_refused_request_and_its_retry_each_have_a_record(
 
 
 async def _all_replies(
-    host: LaneHost, context: str, state: ContextState
+    host: LaneHost, context: str, state: ContextView
 ) -> list[dict[str, object]]:
     return [
         request
-        for admission in state.code_runs.admissions
+        for admission in state.inferences
         for request in await _replies(
             host, context, str(inference_public_id(admission.origin))
         )
@@ -270,22 +270,22 @@ def _ended_phase(admission: InferenceAdmission) -> bool:
     )
 
 
-def _all_ended(state: ContextState) -> bool:
-    return bool(state.code_runs.admissions) and all(
-        _ended_phase(admission) for admission in state.code_runs.admissions
+def _all_ended(state: ContextView) -> bool:
+    return bool(state.inferences) and all(
+        _ended_phase(admission) for admission in state.inferences
     )
 
 
-async def _ended(host: LaneHost, context: str) -> ContextState:
+async def _ended(host: LaneHost, context: str) -> ContextView:
     """The Context once every inference and the Maintenance it asks for ended."""
 
     server = host_server_state(host.app)
-    await server.services.runtime.snapshot(ContextId(context))
+    await view_context(server.services.runtime, ContextId(context))
     return await wait_for_context_state(
         server,
         context_id=context,
         predicate=lambda state: _all_ended(state)
-        and not any(item.urgent for item in state.context_sections.head.requests),
+        and not any(item.urgent for item in state.sections.head.requests),
         what="every inference to end",
     )
 
@@ -345,7 +345,7 @@ async def test_a_stopped_request_and_the_one_asked_again_each_have_a_record(
         async with open_lane_host(tmp_path) as host:
             state = await _ended(host, context)
             records = await _all_replies(host, context, state)
-    assert len(state.code_runs.admissions) == 1
+    assert len(state.inferences) == 1
     assert [_read(request) for request in records] == [
         _sent(payload) for payload in inference.received_payloads
     ]
@@ -402,14 +402,12 @@ async def test_a_maintenance_request_is_recorded_as_one(
                 context_id=context,
                 predicate=lambda snapshot: any(
                     admission.maintenance and _ended_phase(admission)
-                    for admission in snapshot.code_runs.admissions
+                    for admission in snapshot.inferences
                 ),
                 what="Maintenance to end",
             )
             (maintained,) = [
-                admission
-                for admission in state.code_runs.admissions
-                if admission.maintenance
+                admission for admission in state.inferences if admission.maintenance
             ]
             (request,) = await _requests(
                 host, context, str(inference_public_id(maintained.origin))
@@ -459,7 +457,7 @@ async def test_an_image_is_recorded_by_reference(
             (request,) = await _replies(
                 host,
                 context,
-                str(inference_public_id(state.code_runs.admissions[-1].origin)),
+                str(inference_public_id(state.inferences[-1].origin)),
             )
     encoded = base64.b64encode(image).decode("ascii")
     assert encoded in json.dumps(inference.received_payloads[0])
