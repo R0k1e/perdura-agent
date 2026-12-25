@@ -363,8 +363,9 @@ grants of every Context, and a Context and its creator read which delegated
 work is open. `other_store` reads them. A damaged one is logged with its reason
 and the upgrade goes on without it: its grants are asked for again, no block is
 lost because a block makes no Instance entry, and its creator records the work
-as open unless it was told a result. A failure that can pass, such as a locked
-store or too many open files, stops the upgrade of the reading store, which
+as open unless it was told a result. A disk read error is read again a few times
+within a second and then counts as damage. A failure that can pass, such as a
+locked store or too many open files, stops the upgrade of the reading store, which
 runs again at the next start.
 Earlier development revisions were
 never shipped and no step

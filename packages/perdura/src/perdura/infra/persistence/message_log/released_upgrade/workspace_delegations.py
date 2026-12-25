@@ -552,7 +552,8 @@ def _unread_hand_off(
     """The hand-off to a child whose store is damaged, as this side knows it.
 
     It is open unless this Context was told a result, so the child finds it
-    recorded once its store is restored.
+    recorded once its store is restored. Work asked for again after a told
+    result is not recorded: only the child's store says that it was.
     """
 
     if told or not intent.goal or intent.parent_context_id != own:

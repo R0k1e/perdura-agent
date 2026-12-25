@@ -8,6 +8,7 @@ Each test damages a store v0.1.4 left before anything was upgraded.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -142,6 +143,57 @@ async def test_a_child_opens_beside_its_damaged_creator(tmp_path: Path) -> None:
         assert row["availability"] == "available"
     child = context_store_path(root, ContextId(ids["workspace_id"]))
     assert _revision(child) == PERSISTENCE_FORMAT_REVISION
+
+
+class _UnreadableStore:
+    """A store the disk fails to give for its first `failures` connections.
+
+    No test can put a bad sector under a file, so the connection reports what
+    SQLite reports for one.
+    """
+
+    def __init__(self, store: Path, failures: float) -> None:
+        self.opened = 0
+        self._name = store.parent.name
+        self._failures = failures
+        self._connect = sqlite3.connect
+
+    def connect(self, database: object, **options: object) -> sqlite3.Connection:
+        if self._name not in str(database):
+            return self._connect(database, **options)
+        self.opened += 1
+        if self.opened > self._failures:
+            return self._connect(database, **options)
+        error = sqlite3.OperationalError("disk I/O error")
+        error.sqlite_errorcode = sqlite3.SQLITE_IOERR_READ
+        error.sqlite_errorname = "SQLITE_IOERR_READ"
+        raise error
+
+
+async def test_a_bad_sector_stops_only_its_context(
+    tmp_path: Path, warnings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, ids = _released(tmp_path, _GRANTS / "removed_grant")
+    store = context_store_path(root, ContextId(ids["archived_id"]))
+    unreadable = _UnreadableStore(store, failures=math.inf)
+    monkeypatch.setattr(sqlite3, "connect", unreadable.connect)
+    async with open_lane_host(root) as host:
+        assert await _status(host, ids["personal_id"]) == 200
+        assert await _status(host, ids["archived_id"]) == 503
+    assert any(store.parent.name in line for line in warnings)
+
+
+def test_a_disk_read_error_that_passes_loses_no_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, ids = _released(tmp_path, _GRANTS / "grants_and_blocks")
+    store = context_store_path(root, ContextId(ids["context_id"]))
+    instance = store_message_log_path(instance_private_root(root))
+    with closing(sqlite3.connect(instance)) as connection:
+        monkeypatch.setattr(
+            sqlite3, "connect", _UnreadableStore(store, failures=2).connect
+        )
+        assert _always_allowed(connection) == 1
 
 
 def _always_allowed(connection: sqlite3.Connection) -> int:
