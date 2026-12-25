@@ -84,7 +84,7 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 
 # Kinds with an end, and which rows of them have not reached it. A paused
 # subscription fires nothing until a commit resumes it.
-_UNFINISHED: dict[str, tuple[str, str]] = {
+UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
     INFERENCE.name: ("live", "1"),
     OPERATION.name: ("open", "1"),
     SCHEDULE.name: ("live", "1"),
@@ -95,7 +95,7 @@ _UNFINISHED: dict[str, tuple[str, str]] = {
 
 # Kinds that state what is, or what was: none of their rows waits for anything.
 # An input is judged by whether it wakes the Agent.
-_RECORDS = frozenset(
+RECORD_KINDS = frozenset(
     kind.name
     for kind in (
         CONTEXT,
@@ -161,8 +161,8 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if context.lifecycle is not ContextLifecycle.OPEN:
         return "closing"
     for kind in CONTEXT_KINDS:
-        if kind.name not in _RECORDS and rows.page(
-            kind, RowPage(lookup=_UNFINISHED.get(kind.name), limit=1)
+        if kind.name not in RECORD_KINDS and rows.page(
+            kind, RowPage(lookup=UNFINISHED_ROWS.get(kind.name), limit=1)
         ):
             return kind.name
     if context.paused:
@@ -189,7 +189,7 @@ def awaits_nothing(
 
     passed_over = {
         str(record.subscription.subscription_id)
-        for record in rows.where(SUBSCRIPTION, *_UNFINISHED[SUBSCRIPTION.name])
+        for record in rows.where(SUBSCRIPTION, *UNFINISHED_ROWS[SUBSCRIPTION.name])
         if waits_for is not None and not waits_for(record.subscription)
     }
     return not (
@@ -201,17 +201,17 @@ def awaits_nothing(
             for firing in rows.all(PENDING_FIRING)
         )
         or any(
-            rows.page(kind, RowPage(lookup=_UNFINISHED[kind.name], limit=1))
+            rows.page(kind, RowPage(lookup=UNFINISHED_ROWS[kind.name], limit=1))
             for kind in (OPERATION, DELEGATION)
         )
         or any(
             str(record.subscription.subscription_id) not in passed_over
-            for record in rows.where(SUBSCRIPTION, *_UNFINISHED[SUBSCRIPTION.name])
+            for record in rows.where(SUBSCRIPTION, *UNFINISHED_ROWS[SUBSCRIPTION.name])
         )
         or any(
             not isinstance(schedule.target, EventTimerTarget)
             or str(schedule.target.subscription_id) not in passed_over
-            for schedule in rows.where(SCHEDULE, *_UNFINISHED[SCHEDULE.name])
+            for schedule in rows.where(SCHEDULE, *UNFINISHED_ROWS[SCHEDULE.name])
         )
         or unanswered_requests(rows)
     )
@@ -315,6 +315,8 @@ def control_waits(rows: RowReader) -> bool:
 
 
 __all__ = [
+    "RECORD_KINDS",
+    "UNFINISHED_ROWS",
     "awaits_nothing",
     "control_waits",
     "has_not_begun",

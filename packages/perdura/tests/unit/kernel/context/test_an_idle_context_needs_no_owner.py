@@ -51,12 +51,23 @@ from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
     DelegationRecord,
 )
-from perdura.kernel.context.idle_rows import work_at_hand
+from perdura.kernel.context.idle_rows import (
+    RECORD_KINDS,
+    UNFINISHED_ROWS,
+    work_at_hand,
+)
 from perdura.kernel.context.maintenance_rows import (
     idle_maintenance,
     maintenance_to_start,
 )
-from perdura.kernel.context.rows import MESSAGE, context_of
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CONTEXT_KINDS,
+    MESSAGE,
+    PENDING_FIRING,
+    context_of,
+)
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     SchedulePhase,
@@ -222,6 +233,15 @@ async def test_what_has_not_ended_needs_an_owner(
     )
     assert await _work(store) is None
     await store.log.close()
+
+
+def test_every_kind_of_row_is_a_record_or_can_be_work() -> None:
+    """A kind named nowhere would keep each Context that holds one awake."""
+
+    # Any row of these is work: it is deleted once an owner has finished it.
+    always_work = {CODE_RUN.name, CODE_RUN_CLAIM.name, PENDING_FIRING.name}
+    named = [*RECORD_KINDS, *UNFINISHED_ROWS, *always_work]
+    assert sorted(named) == sorted(kind.name for kind in CONTEXT_KINDS)
 
 
 async def test_what_code_left_behind_needs_no_owner(tmp_path: Path) -> None:
