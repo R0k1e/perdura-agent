@@ -410,7 +410,12 @@ class RemoteLoginController:
                     detail=detail or None,
                 ),
             )
-        return RemoteLoginState(phase=RemoteLoginPhase.READY)
+        # The process states no account, and a read made while it ran may have
+        # found one already: ask, so that the end of a sign-in never hides it.
+        observation = await self._status_reader()
+        return RemoteLoginState(
+            phase=RemoteLoginPhase.READY, login_name=observation.login_name
+        )
 
 
 __all__ = [

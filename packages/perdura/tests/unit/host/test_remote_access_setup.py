@@ -118,6 +118,13 @@ def test_parse_tailscale_login_name(
     assert parse_tailscale_login_name(payload) == expected
 
 
+async def _signed_in() -> TailscaleAuthenticationObservation:
+    return TailscaleAuthenticationObservation(
+        state=TailscaleAuthenticationState.AUTHENTICATED,
+        login_name="alice@example.com",
+    )
+
+
 async def test_refresh_observes_external_tailscale_authentication() -> None:
     observed = TailscaleAuthenticationObservation(
         state=TailscaleAuthenticationState.NEEDS_LOGIN
@@ -169,12 +176,38 @@ async def test_login_completion_is_event_driven_and_returns_ready_state() -> Non
         controller = RemoteLoginController(
             task_group=task_group,
             process_factory=_factory(process),
+            status_reader=_signed_in,
         )
         waiting = await controller.start_login()
         terminal = await controller.wait_for_completion()
 
     assert waiting.phase is RemoteLoginPhase.WAITING
     assert terminal.phase is RemoteLoginPhase.READY
+    assert terminal.login_name == "alice@example.com"
+    assert process.closed is True
+
+
+async def test_the_end_of_a_sign_in_keeps_the_account_a_read_already_found() -> None:
+    authorized = anyio.Event()
+
+    class Waiting(_FakeProcess):
+        async def wait(self) -> int:
+            await authorized.wait()
+            return await super().wait()
+
+    process = Waiting(["To authenticate, visit https://login.tailscale.com/a/abc"], 0)
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=_factory(process),
+            status_reader=_signed_in,
+        )
+        await controller.start_login()
+        while_it_runs = await controller.refresh()
+        authorized.set()
+
+    assert while_it_runs.login_name == "alice@example.com"
+    assert controller.state() == while_it_runs
     assert process.closed is True
 
 
@@ -184,6 +217,7 @@ async def test_completed_login_does_not_report_a_private_ip() -> None:
         controller = RemoteLoginController(
             task_group=task_group,
             process_factory=_factory(process),
+            status_reader=_signed_in,
         )
         state = await controller.start_login()
     assert state.phase is RemoteLoginPhase.READY
