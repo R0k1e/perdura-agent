@@ -185,3 +185,9 @@ reason = "Enum _missing_ hooks Python's Enum lookup calls to read a retired stor
 names = [
   "packages/perdura-abi/src/perdura/abi/tool/search_plane.py:_missing_",
 ]
+
+[[group]]
+reason = "Source loader method the import system calls to compile a module"
+names = [
+  "packages/perdura/src/perdura/infra/plugin/module_loader.py:get_code",
+]

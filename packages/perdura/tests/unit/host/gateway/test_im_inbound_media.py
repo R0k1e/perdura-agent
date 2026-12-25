@@ -13,8 +13,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
 from perdura.plugins.builtin.telegram.adapter import (
     TelegramAdapter,
 )
@@ -29,8 +29,6 @@ from perdura.plugins.gateway.common.attachments import frame_inbound_attachment
 from packages.perdura.tests.unit.host.gateway.test_feishu_inbound_message import (
     receive_feishu_event,
 )
-
-P2ImMessageReceiveV1 = _feishu_attr("api.im.v1.P2ImMessageReceiveV1")
 
 
 async def _telegram_event(update: dict[str, object], *, refuse_file: bool = False):

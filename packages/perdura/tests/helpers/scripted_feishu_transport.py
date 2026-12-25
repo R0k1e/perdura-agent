@@ -7,12 +7,10 @@ import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
+from lark_oapi.api.im.v1 import CreateMessageResponse
+from lark_oapi.core.model import RawRequest
 
 from helpers.builtin_plugins import builtin_plugin_module
-
-CreateMessageResponse = _feishu_attr("api.im.v1.CreateMessageResponse")
-RawRequest = _feishu_attr("core.model.RawRequest")
 
 
 class _SDKConnection:

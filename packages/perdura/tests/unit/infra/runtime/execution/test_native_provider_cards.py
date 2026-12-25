@@ -21,6 +21,7 @@ from helpers.native_im_run import (
 )
 from helpers.outbound_sends import OnePolicy, no_secrets
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTrigger
 from loguru import logger
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.notice.message import (
@@ -109,7 +110,6 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.feishu import adapter as feishu_adapter
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
 from perdura.plugins.builtin.telegram.adapter import TelegramAdapter
 from perdura.plugins.builtin.telegram.provider import build_provider_declaration
 from perdura.primitive.idempotency import IdempotencyKey
@@ -122,10 +122,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
-
-P2CardActionTrigger = _feishu_attr(
-    "event.callback.model.p2_card_action_trigger.P2CardActionTrigger"
-)
 
 _PLATFORM = "telegram"
 _FEISHU = "feishu"

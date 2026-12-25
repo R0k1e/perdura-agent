@@ -16,23 +16,20 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import lark_oapi as lark
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from perdura.abi.plugin.gateway import IMChatType, IMEvent
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
 )
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
-from perdura.plugins.builtin.feishu.sdk_import import package as _feishu_package
 from perdura.plugins.gateway.common.attachments import (
     MAX_INGRESS_BYTES,
     IngressMediaLimitExceeded,
 )
-
-lark = _feishu_package()
-P2ImMessageReceiveV1 = _feishu_attr("api.im.v1.P2ImMessageReceiveV1")
 
 _AGENT_OPEN_ID = "ou_agent_bot"
 _HUMAN_OPEN_ID = "ou_someone_else"

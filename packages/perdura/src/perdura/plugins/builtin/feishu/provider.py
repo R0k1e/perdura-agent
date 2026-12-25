@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import anyio
+import anyio.to_thread
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     GatewayRestoredAdapterContext,
@@ -264,7 +265,10 @@ def build_provider_spec(
     async def verify_connectivity(
         fields: dict[str, object],
     ) -> Result[IMConnectivityProof, str]:
-        live_adapter = implementations.resolve(FEISHU_LIVE_ADAPTER)
+        # The first use imports the SDK, which takes seconds.
+        live_adapter = await anyio.to_thread.run_sync(
+            implementations.resolve, FEISHU_LIVE_ADAPTER
+        )
         return await live_adapter.verify_connectivity(fields)
 
     return replace(

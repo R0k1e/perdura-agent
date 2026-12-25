@@ -15,19 +15,17 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from loguru import logger
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
 from perdura.abi.plugin.gateway import IMDirectConversation
 from perdura.abi.plugin.im_presence import IMInboundActivityRecorder
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import FeiShuAdapter, FeishuDiscard
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
 
 from packages.perdura.tests.unit.host.gateway.test_feishu_interaction_postback import (
     dispatch_feishu_event,
 )
-
-P2ImMessageReceiveV1 = _feishu_attr("api.im.v1.P2ImMessageReceiveV1")
 
 _PRIVATE_TEXT = "the private words of a message"
 

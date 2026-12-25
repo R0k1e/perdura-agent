@@ -27,7 +27,6 @@ Type-boundary rationale: Any in send() response and lark-oapi SDK types.
 
 import asyncio
 import concurrent.futures
-import importlib.machinery
 import importlib.util
 import io
 import json
@@ -36,15 +35,54 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextvars import Context
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import partial
+from functools import cache, partial
 from hashlib import sha256
-from types import CodeType, ModuleType
-from typing import TYPE_CHECKING, Any
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from types import ModuleType
+from typing import Any
 from urllib.parse import quote
 
 import anyio
 import anyio.to_thread
 import httpx
+
+try:
+    import lark_oapi as lark
+except ModuleNotFoundError as error:
+    if error.name != "lark_oapi":
+        raise
+    raise ImportError(
+        "The Feishu SDK (lark-oapi) is not installed; install it with "
+        "`perdura plugin-deps install feishu` and restart the Host"
+    ) from error
+from lark_oapi.api.auth.v3 import (
+    InternalTenantAccessTokenRequest,
+    InternalTenantAccessTokenRequestBody,
+)
+from lark_oapi.api.contact.v3 import GetUserRequest
+from lark_oapi.api.im.v1 import (  # Type-boundary rationale: must import from the internal module path; not re-exported via lark.im.v1 namespace. Category (1): third-party SDK lacks top-level type export.
+    CreateFileRequest,
+    CreateFileRequestBody,
+    CreateImageRequest,
+    CreateImageRequestBody,
+    CreateMessageRequest,
+    CreateMessageRequestBody,
+    CreateMessageResponse,
+    GetChatRequest,
+    GetMessageResourceRequest,
+    ListChatRequest,
+    P2ImMessageReceiveV1,
+)
+from lark_oapi.channel.bot_identity import fetch_bot_identity
+from lark_oapi.core.model import RequestOption
+from lark_oapi.core.token import verify
+from lark_oapi.event.callback.model.p2_card_action_trigger import (  # Type-boundary rationale: P2CardActionTrigger/P2CardActionTriggerResponse are not re-exported via the top-level lark namespace; must import from the internal module path. Category (1): third-party SDK lacks top-level type export.
+    P2CardActionTrigger,
+    P2CardActionTriggerResponse,
+)
+from lark_oapi.ws.const import INTERNAL_ERROR, SYSTEM_BUSY
+from lark_oapi.ws.exception import ServerException
 from loguru import logger
 from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
@@ -75,9 +113,6 @@ from perdura.abi.plugin.interaction import (
 from perdura.plugins.builtin.feishu.permission_identity import (
     feishu_permission_identity,
 )
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
-from perdura.plugins.builtin.feishu.sdk_import import load_feishu_sdk
-from perdura.plugins.builtin.feishu.sdk_import import package as _feishu_package
 from perdura.plugins.gateway.common.attachments import (
     IngressMediaBudget,
     classify_media_kind,
@@ -97,87 +132,6 @@ from perdura.plugins.network_httpx import host_configured_client
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure, Result, Success
 
-# The SDK stays unloaded until the first call that needs it. The type checker
-# sees the SDK types; every runtime name is the same deferred binding, and
-# resolving one joins the single in-flight import. Constants used through
-# ``resolve()`` stay bindings in both views so construction does not import.
-if TYPE_CHECKING:
-    import lark_oapi as lark
-    from lark_oapi.api.auth.v3 import (
-        InternalTenantAccessTokenRequest,
-        InternalTenantAccessTokenRequestBody,
-    )
-    from lark_oapi.api.contact.v3 import GetUserRequest
-    from lark_oapi.api.im.v1 import (  # Type-boundary rationale: must import from the internal module path; not re-exported via lark.im.v1 namespace. Category (1): third-party SDK lacks top-level type export.
-        CreateFileRequest,
-        CreateFileRequestBody,
-        CreateImageRequest,
-        CreateImageRequestBody,
-        CreateMessageRequest,
-        CreateMessageRequestBody,
-        CreateMessageResponse,
-        GetChatRequest,
-        GetMessageRequest,
-        GetMessageResourceRequest,
-        ListChatRequest,
-        P2ImMessageReceiveV1,
-    )
-    from lark_oapi.channel.bot_identity import fetch_bot_identity
-    from lark_oapi.core.model import RequestOption
-    from lark_oapi.core.token import verify
-    from lark_oapi.event.callback.model.p2_card_action_trigger import (  # Type-boundary rationale: P2CardActionTrigger/P2CardActionTriggerResponse are not re-exported via the top-level lark namespace; must import from the internal module path. Category (1): third-party SDK lacks top-level type export.
-        P2CardActionTrigger,
-        P2CardActionTriggerResponse,
-    )
-else:
-    lark = _feishu_package()
-    InternalTenantAccessTokenRequest = _feishu_attr(
-        "api.auth.v3.InternalTenantAccessTokenRequest"
-    )
-    InternalTenantAccessTokenRequestBody = _feishu_attr(
-        "api.auth.v3.InternalTenantAccessTokenRequestBody"
-    )
-    GetUserRequest = _feishu_attr("api.contact.v3.GetUserRequest")
-    CreateFileRequest = _feishu_attr("api.im.v1.CreateFileRequest")
-    CreateFileRequestBody = _feishu_attr("api.im.v1.CreateFileRequestBody")
-    CreateImageRequest = _feishu_attr("api.im.v1.CreateImageRequest")
-    CreateImageRequestBody = _feishu_attr("api.im.v1.CreateImageRequestBody")
-    CreateMessageRequest = _feishu_attr("api.im.v1.CreateMessageRequest")
-    CreateMessageRequestBody = _feishu_attr("api.im.v1.CreateMessageRequestBody")
-    CreateMessageResponse = _feishu_attr("api.im.v1.CreateMessageResponse")
-    GetChatRequest = _feishu_attr("api.im.v1.GetChatRequest")
-    GetMessageRequest = _feishu_attr("api.im.v1.GetMessageRequest")
-    GetMessageResourceRequest = _feishu_attr("api.im.v1.GetMessageResourceRequest")
-    ListChatRequest = _feishu_attr("api.im.v1.ListChatRequest")
-    P2ImMessageReceiveV1 = _feishu_attr("api.im.v1.P2ImMessageReceiveV1")
-    fetch_bot_identity = _feishu_attr("channel.bot_identity.fetch_bot_identity")
-    RequestOption = _feishu_attr("core.model.RequestOption")
-    verify = _feishu_attr("core.token.verify")
-    P2CardActionTrigger = _feishu_attr(
-        "event.callback.model.p2_card_action_trigger.P2CardActionTrigger"
-    )
-    P2CardActionTriggerResponse = _feishu_attr(
-        "event.callback.model.p2_card_action_trigger.P2CardActionTriggerResponse"
-    )
-
-# Evaluated as an alias, so an annotation does not load ``lark.Client``.
-type _LarkClient = lark.Client
-
-INTERNAL_ERROR = _feishu_attr("ws.const.INTERNAL_ERROR")
-SYSTEM_BUSY = _feishu_attr("ws.const.SYSTEM_BUSY")
-ServerException = _feishu_attr("ws.exception.ServerException")
-
-
-def _feishu_exception_type(binding: object) -> type[BaseException]:
-    """Return the SDK exception class from its deferred binding."""
-
-    resolve = getattr(binding, "resolve", None)
-    resolved = resolve() if callable(resolve) else binding
-    if isinstance(resolved, type) and issubclass(resolved, BaseException):
-        return resolved
-    raise TypeError("Feishu SDK exception binding did not resolve to an exception type")
-
-
 # ── lark WSClient per-instance event-loop isolation ───────────────────────────
 #
 # lark_oapi.ws.client binds a single module-global event loop at import time
@@ -195,83 +149,24 @@ _WS_CLIENT_MODULE_NAME = "lark_oapi.ws.client"
 _CONVERSATION_IDENTITY_LOOKUP_TIMEOUT_SECONDS = 3.0
 
 
-def _load_ws_client_code() -> tuple[CodeType, str]:
+@cache
+def _websocket_client_spec() -> tuple[ModuleSpec, Loader]:
+    """Find the module once: a reconnect needs no new dependency lookup."""
+
     spec = importlib.util.find_spec(_WS_CLIENT_MODULE_NAME)
-    if spec is None or not isinstance(
-        spec.loader, importlib.machinery.SourceFileLoader
-    ):
-        raise ImportError(
-            "FeiShuAdapter: lark_oapi.ws.client requires a source module loader"
-        )
-    code = spec.loader.get_code(_WS_CLIENT_MODULE_NAME)
-    if code is None:
-        raise ImportError("FeiShuAdapter: lark_oapi.ws.client code is unavailable")
-    if spec.origin is None:
-        raise ImportError("FeiShuAdapter: lark_oapi.ws.client origin is unavailable")
-    return code, spec.origin
-
-
-_WS_CLIENT_CODE: CodeType | None = None
-_WS_CLIENT_ORIGIN: str | None = None
-_CACHED_WS_CLIENT_SPEC: importlib.machinery.ModuleSpec | None = None
-_ws_client_lock = threading.Lock()
-
-
-class _CachedWSClientLoader(importlib.machinery.SourceFileLoader):
-    def get_code(self, fullname: str) -> CodeType:
-        if fullname != _WS_CLIENT_MODULE_NAME:
-            raise ImportError(
-                "FeiShuAdapter: cached WebSocket loader received unexpected "
-                f"module={fullname!r}"
-            )
-        if _WS_CLIENT_CODE is None:
-            raise ImportError("FeiShuAdapter: lark_oapi.ws.client code is unavailable")
-        return _WS_CLIENT_CODE
-
-
-_CACHED_WS_CLIENT_LOADER: _CachedWSClientLoader | None = None
-
-
-def _ensure_ws_client() -> tuple[_CachedWSClientLoader, importlib.machinery.ModuleSpec]:
-    """Capture the SDK websocket source on first use, after the shared import.
-
-    The SDK import runs before this lock, so a caller already inside the
-    import does not wait on the loader that needs it.
-    """
-
-    global _WS_CLIENT_CODE, _WS_CLIENT_ORIGIN
-    global _CACHED_WS_CLIENT_LOADER, _CACHED_WS_CLIENT_SPEC
-    load_feishu_sdk()
-    with _ws_client_lock:
-        if _CACHED_WS_CLIENT_LOADER is not None and _CACHED_WS_CLIENT_SPEC is not None:
-            return _CACHED_WS_CLIENT_LOADER, _CACHED_WS_CLIENT_SPEC
-        code, origin = _load_ws_client_code()
-        _WS_CLIENT_CODE, _WS_CLIENT_ORIGIN = code, origin
-        loader = _CachedWSClientLoader(_WS_CLIENT_MODULE_NAME, origin)
-        spec = importlib.util.spec_from_file_location(
-            _WS_CLIENT_MODULE_NAME,
-            origin,
-            loader=loader,
-        )
-        if spec is None:
-            raise ImportError(
-                "FeiShuAdapter: cached lark_oapi.ws.client spec is unavailable"
-            )
-        _CACHED_WS_CLIENT_LOADER = loader
-        _CACHED_WS_CLIENT_SPEC = spec
-        return loader, spec
+    if spec is None or spec.loader is None:
+        raise ImportError("FeiShuAdapter: lark_oapi.ws.client is unavailable")
+    return spec, spec.loader
 
 
 def load_websocket_client_module() -> ModuleType:
     """Load an isolated SDK websocket runtime for one adapter connection."""
-    loader, spec = _ensure_ws_client()
+    spec, loader = _websocket_client_spec()
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
 
 
-# Cap reconnect-backfill paging so a very long outage cannot spin unbounded REST
-# calls; 10 pages x 50 = 500 most-recent-since-high-water messages per chat.
 _WEBSOCKET_READINESS_TIMEOUT_SECONDS = 15.0
 
 
@@ -369,7 +264,7 @@ _GROUP_SCOPE_NOTE = (
 
 def _lark_client(
     app_id: str, app_secret: str, *, timeout: float | None = None
-) -> _LarkClient:
+) -> lark.Client:
     builder = (
         lark.Client.builder()
         .app_id(app_id)
@@ -512,11 +407,10 @@ class FeiShuAdapter:
         self._bridge_future: concurrent.futures.Future[None] | None = None
         self._ingress_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        # The alias is not evaluated here, so construction does not import the SDK.
-        self._client: _LarkClient | None = None
+        self._client: lark.Client | None = None
         self._connection: _WebSocketConnection | None = None
         self._lifecycle_lock = asyncio.Lock()
-        self._ingress_client: _LarkClient | None = None
+        self._ingress_client: lark.Client | None = None
         self._media_client: httpx.AsyncClient | None = None
         self._send_lock = asyncio.Lock()
         self._stopped = False
@@ -779,7 +673,7 @@ class FeiShuAdapter:
 
     async def _upload_attachment(
         self,
-        client: _LarkClient,
+        client: lark.Client,
         attachment: ResolvedMessageAttachment,
     ) -> tuple[str, dict[str, object]]:
         """Upload one attachment and return its (msg_type, content) for a message."""
@@ -825,7 +719,7 @@ class FeiShuAdapter:
 
     async def _create_message(
         self,
-        client: _LarkClient,
+        client: lark.Client,
         chat_id: str,
         msg_type: str,
         content: dict[str, object],
@@ -867,7 +761,7 @@ class FeiShuAdapter:
             )
         return response
 
-    def _require_connected_client(self) -> _LarkClient:
+    def _require_connected_client(self) -> lark.Client:
         client = self._client
         if client is None:
             raise RuntimeError("[feishu] FeiShuAdapter.send() called before connect()")
@@ -1080,10 +974,9 @@ class FeiShuAdapter:
                     detail=str(exc),
                 )
             )
-            if isinstance(exc, _feishu_exception_type(ServerException))
+            if isinstance(exc, ServerException)
             and (
-                exc.code in {429, SYSTEM_BUSY.resolve(), INTERNAL_ERROR.resolve()}
-                or 500 <= exc.code < 600
+                exc.code in {429, SYSTEM_BUSY, INTERNAL_ERROR} or 500 <= exc.code < 600
             )
             else exc
         )
@@ -1184,7 +1077,7 @@ class FeiShuAdapter:
         await self._acceptance.submit(event, self._queue.put)
 
     async def _enrich_conversation_identity(
-        self, client: _LarkClient, message: "_FeishuMessage", event: IMEvent
+        self, client: lark.Client, message: "_FeishuMessage", event: IMEvent
     ) -> IMEvent:
         """Resolve the provider identity Feishu's event payload never carries.
 
@@ -1237,7 +1130,7 @@ class FeiShuAdapter:
         return None
 
     async def _download_resource(
-        self, client: _LarkClient, spec: "_FeishuMessage"
+        self, client: lark.Client, spec: "_FeishuMessage"
     ) -> InboundMessageAttachment:
         media_client = self._media_client
         if media_client is None:
@@ -1260,7 +1153,7 @@ class FeiShuAdapter:
         )
 
     @staticmethod
-    def _resource_token(client: _LarkClient, spec: "_FeishuMessage") -> str:
+    def _resource_token(client: lark.Client, spec: "_FeishuMessage") -> str:
         config = client.config
         if config is None:
             raise RuntimeError(

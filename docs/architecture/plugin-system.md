@@ -986,8 +986,8 @@ which never reads a private package manager credential from the manifest.
 A dependency Perdura does not ship (Playwright for `tool-browser`, `lark-oapi`
 for `feishu`) is declared `optional`: the Plugin registers and the Host starts
 without it, and the missing dependency is reported where it is needed. The
-browser module is withdrawn and named absent to the Agent; the Feishu adapter
-raises `FeishuSdkNotInstalledError`; admission warnings name the fix. One
+browser module is withdrawn and named absent to the Agent; loading the
+Feishu adapter fails and names the install command; admission warnings name the fix. One
 installer (`perdura.infra.plugin.python_dependencies`) serves both entrances:
 the Plugin's page in the Dashboard and `perdura plugin-deps install <plugin>`. It runs `uv pip install --target`
 into the Instance directory `_instance/plugin-python` with the Host's
