@@ -24,6 +24,26 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 // The docked chat column; jsdom has no media queries, so it reads as wide.
 const stubWideScreen = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 const inAgentEntry = (conversation: ReactNode) => { stubWideScreen(); return <AgentPanel inline={false} title="Agent" focusRequest={0} status={null} choices={null} onClose={() => undefined}>{conversation}</AgentPanel>; };
+/**
+ * The reader scrolls to where older pages start.
+ *
+ * The page watches that spot only once it knows that something older exists,
+ * which can be after the newest entries are shown. A browser reports a visible
+ * spot as soon as it is watched; this one is told by hand, so wait until
+ * somebody listens.
+ */
+async function readerReachesOlderPages(container: HTMLElement, observers: readonly { callback: IntersectionObserverCallback; targets: Set<Element> }[]) {
+  const watching = () => {
+    const target = container.querySelector(".agent-thread-older-sentinel");
+    return target === null ? [] : observers.filter((observer) => observer.targets.has(target)).map((observer) => ({ observer, target }));
+  };
+  await act(async () => { await vi.waitFor(() => expect(watching()).not.toHaveLength(0), untilObserved); });
+  await act(async () => {
+    for (const { observer, target } of watching()) {
+      observer.callback([{ isIntersecting: true, target } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  });
+}
 const historyButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`.personal-agent-actions [aria-label="${t("personal.conversationHistory")}"]`);
 async function openConversationHistory(container: HTMLElement) {
   await act(async () => { await vi.waitFor(() => expect(historyButton(container)).not.toBeNull(), untilObserved); });
@@ -868,17 +888,7 @@ it("pages older full-activity CodeRuns with equal timestamps in server order", a
     await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Latest reply"), untilObserved); });
     await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
-    await act(async () => {
-      await vi.waitFor(() => expect(container.querySelector(".agent-thread-older-sentinel")).not.toBeNull(), untilObserved);
-    });
-    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
-    await act(async () => {
-      for (const observer of intersectionObservers) {
-        if (observer.targets.has(sentinel)) {
-          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
-        }
-      }
-    });
+    await readerReachesOlderPages(container, intersectionObservers);
     await act(async () => {
       await vi.waitFor(() => expect(container.textContent).toContain("Older execution"), untilObserved);
     });
@@ -1015,14 +1025,7 @@ it("updates live when a CodeRun starts and settles without posting a message, an
     await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Initial check"), untilObserved); });
 
     // Load older page (contains m-1).
-    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
-    await act(async () => {
-      for (const observer of intersectionObservers) {
-        if (observer.targets.has(sentinel)) {
-          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
-        }
-      }
-    });
+    await readerReachesOlderPages(container, intersectionObservers);
     await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Start work"), untilObserved); });
 
     // 1) A silent-to-chat CodeRun starts (posts NO message); code_runs family refreshes full activity live.
@@ -1186,14 +1189,7 @@ it("continues automatically across empty has_more activity pages on open and whe
     expect(activityCursors).toEqual([null, "scan:1"]);
 
     // Trigger older history load: scan:2 is empty with has_more=true, so the reader must advance to scan:3 by itself.
-    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
-    await act(async () => {
-      for (const observer of intersectionObservers) {
-        if (observer.targets.has(sentinel)) {
-          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
-        }
-      }
-    });
+    await readerReachesOlderPages(container, intersectionObservers);
     await act(async () => {
       await vi.waitFor(() => expect(container.textContent).toContain("Earlier question"), untilObserved);
     });
@@ -1506,9 +1502,10 @@ it("stops auto-filling sparse activity pages when the page is hidden or the conv
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
       releasePageTwoVis?.();
-      await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    expect(container.textContent).toContain("Page two owner-vis");
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Page two owner-vis"), untilObserved);
+    });
     expect(cursorsByContext.get("owner-vis")).toEqual([null, "scan:1"]);
 
     visibilityState = "visible";
