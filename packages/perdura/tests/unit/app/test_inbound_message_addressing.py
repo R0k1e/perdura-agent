@@ -52,6 +52,12 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
 )
+from perdura.kernel.context.events.source_failure import (
+    RECORD_SOURCE_FAILURE,
+    RecordSourceFailure,
+    SourceHandling,
+    SourceKind,
+)
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.instance.gateways import GatewayProfile
@@ -356,3 +362,44 @@ async def test_existence_refusals_are_unchanged(tmp_path: Path, event: IMEvent) 
 
     assert runtime.submitted == []
     await runtime.aclose()
+
+
+async def test_a_refused_control_command_reply_to_agent_message_records_source_failure(
+    tmp_path: Path,
+) -> None:
+    """A refused /command replying to a delivered Agent message tells that Context."""
+
+    runtime = await _runtime(tmp_path)
+    parent = await agent_posts(runtime, _CONTEXT, _CHANNEL, "canonical-parent-1")
+    await agent_sent(runtime, _CONTEXT, _ENDPOINT, "provider-parent-99", parent)
+    try:
+        await _ingest(
+            runtime,
+            _event(text="/ignore", reply_to_message_id="provider-parent-99"),
+        )
+        assert len(runtime.submitted) == 1
+        context_id, command = runtime.submitted[0]
+        assert context_id == _CONTEXT
+        assert command.name == RECORD_SOURCE_FAILURE
+        payload = RecordSourceFailure.model_validate(command.data)
+        assert payload.owner_context_id == _CONTEXT
+        assert payload.source.kind is SourceKind.IM
+        assert payload.handling is SourceHandling.ITEM_REFUSED
+        assert str(parent) in payload.item
+    finally:
+        await runtime.aclose()
+
+
+async def test_an_unrelated_control_command_records_no_source_failure(
+    tmp_path: Path,
+) -> None:
+    """A /command not replying to a delivered Agent message records nothing."""
+
+    runtime = await _runtime(tmp_path)
+    parent = await agent_posts(runtime, _CONTEXT, _CHANNEL, "canonical-parent-1")
+    await agent_sent(runtime, _CONTEXT, _ENDPOINT, "provider-parent-99", parent)
+    try:
+        await _ingest(runtime, _event(text="/help"))
+        assert runtime.submitted == []
+    finally:
+        await runtime.aclose()
