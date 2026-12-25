@@ -483,7 +483,6 @@ def _admission(
     ending: _Ending,
     name: JsonObject | None,
     *,
-    asked_a_model: bool,
     goal_revision: int,
     configured: _Configured,
 ) -> InferenceAdmission | None:
@@ -523,7 +522,7 @@ def _admission(
             # upgrade ends it or it goes on.
             "owes_results": ending.settlement is not None
             or ending.lifecycle == InferenceLifecycle(),
-            "released_started_at": None if asked_a_model else run.started_at,
+            "released_started_at": run.started_at,
         }
     )
 
@@ -661,21 +660,23 @@ def _record(
 
     A Step began with its model call; its code began once the model answered.
     The CodeRun starts where its code did: the recorded execution time before
-    its end, or the answer of a Step killed while its code ran. A Step whose
-    model never answered ran no code.
+    its end, or the answer of a Step whose code recorded none. A Step that ran
+    no code has no start. The time its code took is what its archive states,
+    never the time between this start and its end.
     """
 
     title = None if step.execution is None else step.execution.intent_summary
     ended = step.terminal is not None
     settled_at = (step.terminal_at or at) if ended else at
     execution_ms = None if step.execution is None else step.execution.execution_ms
-    if ended and execution_ms is not None:
-        code_began = settled_at - execution_ms / 1000
-    elif answered_at is not None:
-        code_began = answered_at
-    else:
-        code_began = settled_at
-    started_at = min(settled_at, max(step.started_at, code_began))
+    code_began = (
+        answered_at if execution_ms is None else settled_at - execution_ms / 1000
+    )
+    started_at = (
+        None
+        if code_began is None
+        else OccurredAt(min(settled_at, max(step.started_at, code_began)))
+    )
     return CodeRunRecord(
         seq=seq,
         code_run_id=step.step_id,
@@ -688,7 +689,7 @@ def _record(
         inference_id=None if run is None else run.invocation.operation_id,
         run_id=step.run_id,
         claim_id=MessageId(step.started_message_id),
-        started_at=OccurredAt(started_at),
+        started_at=started_at,
         settled_message_id=(
             None
             if step.terminal_message_id is None
@@ -932,6 +933,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         and runs[run_id].invocation.operation_id not in admitted
     )
     completions: dict[str, _Completion] = {}
+    # When the model answered with code, for each Step whose code then ran.
     answered: dict[str, float] = {}
     turns: list[InferenceTurnRecord] = []
     per_run: dict[str, int] = {}
@@ -945,7 +947,11 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         )
         if completion is not None:
             completions[step.step_id] = completion
-            if operation.terminal_at is not None:
+            if (
+                operation.terminal_at is not None
+                and _submitted_code(completion) is not None
+                and not (step.terminal and step.terminal.interrupted_before_code)
+            ):
                 answered[step.step_id] = float(operation.terminal_at)
         turn = (
             None
@@ -1005,7 +1011,6 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                     runs,
                     endings[run_id],
                     names.get(run_id),
-                    asked_a_model=run_id in per_run,
                     goal_revision=revisions(run),
                     configured=configurations(run),
                 )

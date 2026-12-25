@@ -275,12 +275,9 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         assert [admission.origin.run_id for admission in after.inferences] == [
             run["invocation"]["run_id"] for run in before.runs
         ]
-        # A Run that asked no model keeps its own start, as its list showed it.
-        asked = {turn.run_id for turn in after.turns}
+        # A Run keeps its own start, as its list showed it.
         for run, admission in zip(before.runs, after.inferences, strict=True):
-            assert admission.released_started_at == (
-                None if run["invocation"]["run_id"] in asked else run["started_at"]
-            )
+            assert admission.released_started_at == run["started_at"]
         # A CodeRun counts the time its code ran, not its model call.
         for step, record in zip(steps, after.code_runs, strict=True):
             execution = step["execution"]

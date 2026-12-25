@@ -8,6 +8,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunOrigin,
     DashboardCodeRunStatus,
 )
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     CodeRunRecord,
@@ -16,6 +17,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     INFERENCE,
@@ -84,6 +86,22 @@ def code_run_operations(
     return rows.where(OPERATION, "claim", str(fact.claim_id))
 
 
+def code_ms(
+    record: CodeRunRecord | CodeRunFigures, archived: ArchivedCodeRun | None
+) -> int | None:
+    """How long a CodeRun's code took, or None when nothing measured it.
+
+    A CodeRun a released build ran states it in its archive: the start and end
+    the upgrade gave it are not a measurement.
+    """
+
+    if archived is not None:
+        return None if archived.execution_ms is None else round(archived.execution_ms)
+    if record.started_at is None or record.settled_at is None:
+        return None
+    return max(0, round((record.settled_at - record.started_at) * 1000))
+
+
 def code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
     settlement = rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
     if settlement is not None:
@@ -107,9 +125,9 @@ def code_run_fact(rows: RowReader, record: CodeRunRecord) -> CodeRunFact:
         settled_at=record.settled_at,
         work_item_ids=record.work_item_ids,
         error=None if settlement is None else _settlement_error(settlement),
-        execution_ms=None
-        if record.started_at is None or record.settled_at is None
-        else max(0, round((record.settled_at - record.started_at) * 1000)),
+        execution_ms=code_ms(
+            record, rows.get(CODE_RUN_ARCHIVE, str(record.code_run_id))
+        ),
         subscription_id=record.subscription_id,
         claim_id=record.claim_id,
         settlement=settlement,
@@ -129,6 +147,7 @@ def _settlement_error(settlement: CodeRunSettlement) -> str | None:
 
 
 __all__ = [
+    "code_ms",
     "code_run_fact",
     "code_run_figures",
     "code_run_operations",

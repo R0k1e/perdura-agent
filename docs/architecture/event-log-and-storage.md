@@ -322,7 +322,9 @@ it was, each Step into a CodeRun record numbered as the Step was and an
 archived CodeRun that keeps the code, its output, the calls it made and how
 it ended, without the prompt the Step was shown, and each model call into an
 Inference turn with the usage of every provider call. The converted model-call
-Operations, the Run and Step records and the conversation lineage go.
+Operations, the Run and Step records and the conversation lineage go. The time
+the code of such a CodeRun took is the execution time its archive states; a
+Step that recorded none states no time, whatever start and end it has.
 Every existing log row stays byte-identical at its position. Work that was
 open when the Host stopped is settled as recovery at open would have settled
 it, and only that work appends rows: the terminal facts recovery would have

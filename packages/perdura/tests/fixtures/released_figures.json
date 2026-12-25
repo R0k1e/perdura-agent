@@ -1,0 +1,466 @@
+{
+  "message_log_generation_1/instance": [
+    {
+      "steps": [],
+      "runs": [
+        ["queued", null, null, null, null, null, null, null, null]
+      ],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_commands_1/cancelled_command/instance": [
+    {
+      "steps": [
+        [1798171583.458231, 1798171588.47245, "completed", "fake-model", 73, 173, 10, null, null, 5, null],
+        [1798171590.648181, 1798171592.419459, "completed", "fake-model", 30, 158, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798171583.458231, 1798171588.47245, 246, 10, null, null, 5, null],
+        ["waiting", 1798171590.648181, 1798171592.419459, 188, 10, null, null, 5, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_commands_1/live_command/instance": [
+    {
+      "steps": [
+        [1798171168.46142, 1798171172.887585, "completed", "fake-model", 70, 332, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798171168.46142, 1798171172.887585, 402, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_commands_1/paused_trigger/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798168181.5304341, 1798168188.327668, "completed", "fake-model", 89, 223, 10, null, null, 5, null],
+        [1798168192.591542, 1798168205.556436, "completed", "fake-model", 56, 120, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798168181.5304341, 1798168188.327668, 312, 10, null, null, 5, null],
+        ["waiting", 1798168192.591542, 1798168205.556436, 176, 10, null, null, 5, null],
+        ["queued", null, null, null, null, null, null, null, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    }
+  ],
+  "released_commands_1/pending_command/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798171495.4081721, 1798171500.191871, "completed", "fake-model", 44, 179, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798171495.4081721, 1798171500.191871, 223, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_commands_1/used_up_command/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798171178.3135622, 1798171179.846206, "completed", "fake-model", 43, 146, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798171178.3135622, 1798171179.846206, 189, 10, null, null, 5, null],
+        ["queued", null, null, null, null, null, null, null, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_grants_1/grants_and_blocks/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_grants_1/removed_grant/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [],
+      "runs": [
+        ["failed", null, 1798177180.3560362, null, null, null, null, null, null]
+      ],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_secrets_1/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_step_work_1/awaiting_approval/instance": [
+    {
+      "steps": [
+        [1798090186.799783, null, null, "fake-model", 330, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798090186.799783, null, 330, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/card_held/instance": [
+    {
+      "steps": [
+        [1798131718.992116, 1798131724.292205, "completed", "fake-model", 70, 107, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798131718.992116, 1798131724.292205, 177, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/child_published/instance": [
+    {
+      "steps": [
+        [1798109649.44842, 1798109650.229635, "failed", "fake-model", 29, 185, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798109649.44842, null, 214, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798109646.623905, 1798109649.3755882, "completed", "fake-model", 213, 112, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798109646.623905, 1798109649.3755882, 325, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/child_unpublished/instance": [
+    {
+      "steps": [
+        [1798109663.469742, 1798109666.417995, "completed", "fake-model", 238, 108, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798109663.469742, 1798109666.417995, 346, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798109666.501529, null, null, "fake-model", 29, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798109666.501529, null, 29, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/children_told/instance": [
+    {
+      "steps": [
+        [1798128072.121684, 1798128073.499284, "completed", "fake-model", 33, 250, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798128072.121684, 1798128073.499284, 283, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798128064.3482099, 1798128065.6848269, "completed", "fake-model", 35, 263, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798128064.3482099, 1798128065.6848269, 298, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798128061.3095748, 1798128064.239923, "completed", "fake-model", 50, 134, 10, null, null, 5, null],
+        [1798128065.7299929, 1798128066.755797, "completed", "fake-model", 20, 31, 10, null, null, 5, null],
+        [1798128066.8048189, 1798128067.965615, "completed", "fake-model", 22, 141, 10, null, null, 5, null],
+        [1798128069.734207, 1798128070.781714, "completed", "fake-model", 22, 31, 10, null, null, 5, null],
+        [1798128070.840095, 1798128072.014912, "completed", "fake-model", 22, 146, 10, null, null, 5, null],
+        [1798128073.545287, 1798128074.627018, "completed", "fake-model", 23, 32, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798128061.3095748, 1798128064.239923, 184, 10, null, null, 5, null],
+        ["succeeded", 1798128065.7299929, 1798128066.755797, 51, 10, null, null, 5, null],
+        ["succeeded", 1798128066.8048189, 1798128067.965615, 163, 10, null, null, 5, null],
+        ["succeeded", 1798128069.734207, 1798128070.781714, 53, 10, null, null, 5, null],
+        ["succeeded", 1798128070.840095, 1798128072.014912, 168, 10, null, null, 5, null],
+        ["succeeded", 1798128073.545287, 1798128074.627018, 55, 10, null, null, 5, null]
+      ],
+      "spend": [60, null, null, 30, null]
+    },
+    {
+      "steps": [
+        [1798128068.062102, 1798128069.677022, "completed", "fake-model", 249, 288, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798128068.062102, 1798128069.677022, 537, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/delegated/instance": [
+    {
+      "steps": [
+        [1798090192.590603, 1798090194.211647, "completed", "fake-model", 42, 196, 10, null, null, 5, null],
+        [1798090195.980441, 1798090197.202759, "completed", "fake-model", 25, 97, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798090192.590603, 1798090194.211647, 238, 10, null, null, 5, null],
+        ["succeeded", 1798090195.980441, 1798090197.202759, 122, 10, null, null, 5, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    },
+    {
+      "steps": [
+        [1798090194.3253708, 1798090195.927994, "completed", "fake-model", 37, 36, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798090194.3253708, 1798090195.927994, 73, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/goal_revised/instance": [
+    {
+      "steps": [
+        [1798143416.0365272, null, null, "fake-model", 389, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798143416.0365272, null, 389, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/idle_maintenance/instance": [
+    {
+      "steps": [
+        [1798144544.673617, 1798144552.6163719, "completed", "fake-model", 436, 182, 10, null, null, 5, null],
+        [1798144552.6659808, null, null, "fake-model", 57, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798144544.673617, 1798144552.6163719, 618, 10, null, null, 5, null],
+        ["running", 1798144552.6659808, null, 57, 10, null, null, 5, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    }
+  ],
+  "released_step_work_1/instance_settings/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_step_work_1/killed_cancel/instance": [
+    {
+      "steps": [
+        [1798090173.986479, 1798090179.3855228, "failed", "fake-model", 403, 70, 10, null, null, 5, null],
+        [1798090179.3855228, null, null, null, null, null, null, null, null, null, null]
+      ],
+      "runs": [
+        ["cancelling", 1798090173.986479, null, 473, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/killed_effect/instance": [
+    {
+      "steps": [
+        [1798090145.402852, 1798090151.119288, "failed", "fake-model", 60, 231, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798090145.402852, null, 291, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/killed_last/instance": [
+    {
+      "steps": [
+        [1798092028.232691, null, null, "fake-model", 381, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798092028.232691, null, 381, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/killed_pause/instance": [
+    {
+      "steps": [
+        [1798090157.3626702, 1798090161.487051, "failed", "fake-model", 316, 242, 10, null, null, 5, null],
+        [1798090161.487051, null, null, null, null, null, null, null, null, null, null]
+      ],
+      "runs": [
+        ["pausing", 1798090157.3626702, null, 558, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/killed_python/instance": [
+    {
+      "steps": [
+        [1798090135.23364, null, null, "fake-model", 289, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798090135.23364, null, 289, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/model_never_answered/instance": [
+    {
+      "steps": [
+        [1798090198.4851441, null, null, null, null, null, null, null, null, null, null]
+      ],
+      "runs": [
+        ["running", 1798090198.4851441, null, null, null, null, null, null, null]
+      ],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_step_work_1/namespace_kinds/instance": [
+    {
+      "steps": [
+        [1798136410.1741319, 1798136411.792812, "completed", "fake-model", 44, 46, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798136410.1741319, 1798136411.792812, 90, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798136404.81887, 1798136406.429225, "completed", "fake-model", 47, 48, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798136404.81887, 1798136406.429225, 95, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [
+        [1798136398.4116411, 1798136404.674166, "completed", "fake-model", 63, 277, 10, null, null, 5, null],
+        [1798136406.500948, 1798136408.239543, "completed", "fake-model", 30, 130, 10, null, null, 5, null],
+        [1798136408.3047209, 1798136410.047939, "completed", "fake-model", 30, 186, 10, null, null, 5, null],
+        [1798136411.8535838, 1798136413.903281, "completed", "fake-model", 30, 136, 10, null, null, 5, null],
+        [1798136413.9787729, 1798136415.808513, "completed", "fake-model", 36, 172, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798136398.4116411, 1798136404.674166, 340, 10, null, null, 5, null],
+        ["succeeded", 1798136406.500948, 1798136408.239543, 160, 10, null, null, 5, null],
+        ["succeeded", 1798136408.3047209, 1798136410.047939, 216, 10, null, null, 5, null],
+        ["succeeded", 1798136411.8535838, 1798136413.903281, 166, 10, null, null, 5, null],
+        ["succeeded", 1798136413.9787729, 1798136415.808513, 208, 10, null, null, 5, null]
+      ],
+      "spend": [50, null, null, 25, null]
+    }
+  ],
+  "released_step_work_1/retired_subscriptions/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798109638.7639391, 1798109641.845451, "completed", "fake-model", 50, 379, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["waiting", 1798109638.7639391, 1798109641.845451, 429, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/stopped_between_steps/instance": [
+    {
+      "steps": [
+        [1798092016.616794, 1798092019.398603, "completed", "fake-model", 113, 131, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798092016.616794, null, 244, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
+  "released_step_work_1/three_steps/instance": [
+    {
+      "steps": [
+        [1798090123.4288971, 1798090127.956927, "completed", "fake-model", 65, 63, 10, null, null, 5, null],
+        [1798090127.956927, 1798090128.1904051, "failed", "fake-model", 28, 41, 10, null, null, 5, null],
+        [1798090128.1904051, 1798090128.464462, "completed", "fake-model", 27, 114, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798090123.4288971, 1798090128.464462, 338, 30, null, null, 15, null]
+      ],
+      "spend": [30, null, null, 15, null]
+    }
+  ],
+  "released_step_work_1/two_steps/instance": [
+    {
+      "steps": [
+        [1798092008.097962, 1798092014.3961668, "completed", "fake-model", 79, 77, 10, null, null, 5, null],
+        [1798092014.3961668, 1798092014.968114, "completed", "fake-model", 51, 251, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798092008.097962, 1798092014.968114, 458, 20, null, null, 10, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    }
+  ],
+  "released_step_work_1/work_fact_before_receipt/instance": [
+    {
+      "steps": [
+        [1798092044.04444, null, null, "fake-model", 70, null, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["running", 1798092044.04444, null, 70, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ]
+}

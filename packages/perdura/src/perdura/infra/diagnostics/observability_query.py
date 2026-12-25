@@ -43,7 +43,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import code_run_fact, require_code_run
+from perdura.app.code_run_facts import code_ms, code_run_fact, require_code_run
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.telemetry.resource_sampler import ResourceSample
@@ -51,7 +51,6 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileRea
 from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
-    CodeRunRecord,
     ContextInferenceOrigin,
     InferenceAdmission,
     InferencePhase,
@@ -568,7 +567,7 @@ def _inference_work(
     _add_turns(work, rows.where(TURN, "inference", identity))
     for record in rows.where(CODE_RUN_RECORD, "inference", identity):
         fact = code_run_fact(rows, record)
-        _add_code_run(work, record, failed=fact.failed)
+        _add_code_run(work, fact.execution_ms, failed=fact.failed)
         work.calls.extend(_stated_calls(rows, fact))
     return work
 
@@ -596,13 +595,17 @@ def _context_work(
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
     }
-    archived = {archive.code_run_id for archive in rows.all(CODE_RUN_ARCHIVE)}
+    archived = {archive.code_run_id: archive for archive in rows.all(CODE_RUN_ARCHIVE)}
     calls: dict[MessageId, list[OperationFigures]] = defaultdict(list)
     for call in rows.figures(OPERATION, OperationFigures):
         calls[call.claim_id].append(call)
     for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures):
         work = others if run.inference_id is None else works[run.inference_id]
-        _add_code_run(work, run, failed=str(run.code_run_id) in failed)
+        _add_code_run(
+            work,
+            code_ms(run, archived.get(run.code_run_id)),
+            failed=str(run.code_run_id) in failed,
+        )
         if run.code_run_id in archived:
             work.calls.extend(
                 _stated_calls(rows, require_code_run(rows, str(run.code_run_id)))
@@ -620,13 +623,11 @@ def _add_turns(
     )
 
 
-def _add_code_run(
-    work: _CodeWork, run: CodeRunRecord | CodeRunFigures, *, failed: bool
-) -> None:
+def _add_code_run(work: _CodeWork, spent: int | None, *, failed: bool) -> None:
     work.code_runs += 1
     work.failed += failed
-    if run.started_at is not None and run.settled_at is not None:
-        work.measured_ms.append(round((run.settled_at - run.started_at) * 1000))
+    if spent is not None:
+        work.measured_ms.append(spent)
 
 
 def _stated_calls(rows: RowReader, fact: CodeRunFact) -> Iterator[_Call]:

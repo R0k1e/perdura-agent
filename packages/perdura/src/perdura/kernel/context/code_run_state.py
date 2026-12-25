@@ -228,8 +228,8 @@ class InferenceAdmission(BaseModel):
     # The released Run this Inference was had not told the Agent that created
     # its Context what it delivered when its Host stopped.
     owes_results: bool = Field(default=False, exclude_if=lambda value: not value)
-    # When the released Run this Inference was started, kept for one that
-    # asked no model: an Inference otherwise starts at its first request.
+    # When the released Run this Inference was started: an Inference
+    # otherwise starts at its first request.
     released_started_at: OccurredAt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

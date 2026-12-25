@@ -155,7 +155,7 @@ def _summary(
         phase=DashboardInferencePhase(lifecycle.phase.value),
         admitted_at=admission.admitted_at,
         started_at=admission.released_started_at
-        if begun is None
+        if admission.released_started_at is not None or begun is None
         else begun.requested_at,
         settled_at=lifecycle.settled_at,
         failure=reason,

@@ -18,13 +18,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from math import inf
 
+from perdura.app.code_run_facts import code_ms
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     TurnFigures,
     code_run_public_execution_id,
     inference_turn_public_id,
 )
-from perdura.kernel.context.rows import CODE_RUN_RECORD, TURN
+from perdura.kernel.context.rows import CODE_RUN_ARCHIVE, CODE_RUN_RECORD, TURN
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelCall,
@@ -59,13 +61,13 @@ class WorkFact:
     calls: tuple[ModelCall, ...]
 
 
-def _of_code_run(record: CodeRunFigures, turn: TurnFigures | None) -> WorkFact:
+def _of_code_run(
+    record: CodeRunFigures,
+    turn: TurnFigures | None,
+    archived: ArchivedCodeRun | None,
+) -> WorkFact:
     began = None if turn is None else turn.requested_at
-    ran = (
-        0
-        if record.started_at is None or record.settled_at is None
-        else round((record.settled_at - record.started_at) * 1000)
-    )
+    ran = code_ms(record, archived) or 0
     return WorkFact(
         code_run_id=str(record.code_run_id),
         number=record.seq,
@@ -102,12 +104,14 @@ def work_facts(rows: RowReader) -> tuple[WorkFact, ...]:
     """All work of the Context in the order it ended, the running code last."""
 
     turns = {turn.message_id: turn for turn in rows.figures(TURN, TurnFigures)}
+    archived = {archive.code_run_id: archive for archive in rows.all(CODE_RUN_ARCHIVE)}
     facts = [
         _of_code_run(
             record,
             None
             if record.turn_message_id is None
             else turns.pop(record.turn_message_id, None),
+            archived.get(record.code_run_id),
         )
         for record in rows.figures(CODE_RUN_RECORD, CodeRunFigures)
     ]

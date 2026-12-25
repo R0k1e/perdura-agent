@@ -254,8 +254,13 @@ async def open_worked_context(
 async def open_released(scenario: str, directory: Path) -> Instance:
     """The Context stores of one captured v0.1.4 Instance, upgraded to rows."""
 
-    root = directory / scenario
-    shutil.copytree(RELEASED / scenario / "instance", root)
+    return await open_upgraded(RELEASED / scenario / "instance", directory / scenario)
+
+
+async def open_upgraded(source: Path, root: Path) -> Instance:
+    """A copy at `root` of a stored v0.1.4 Instance, upgraded to rows."""
+
+    shutil.copytree(source, root)
     paths = tuple(sorted((root / "contexts").glob("*/domain.db")))
     owners = [_owner(path) for path in paths]
     report = await run_message_log_generation_upgrades(
@@ -306,6 +311,7 @@ __all__ = [
     "Instance",
     "WorkedContext",
     "open_released",
+    "open_upgraded",
     "open_worked_context",
     "released_records",
     "upgraded_model_calls",
