@@ -77,12 +77,14 @@ let productUpdateSummary: ProductUpdateSummary = {
 };
 let productUpdateData: ProductUpdateSummary | null | undefined;
 let productUpdateError: unknown = null;
+let productUpdateFetching = false;
 
 vi.mock("@/app/useProductUpdateSummary", () => ({
   useProductUpdateSummary: () => ({
     data: productUpdateData === undefined ? productUpdateSummary : productUpdateData,
     error: productUpdateError,
-    isFetching: false,
+    isLoading: false,
+    isFetching: productUpdateFetching,
     refetch: refetchSummary,
   }),
 }));
@@ -100,12 +102,14 @@ function sectionWith(access: BackendAccessView): BackendSectionView {
 }
 
 let sectionObservation: "loaded" | "loading" | "failed" = "loaded";
+let sectionFetching = false;
 
 vi.mock("@/infra/query/backendSectionQuery", () => ({
   useBackendSectionQuery: () => ({
     data: sectionObservation === "loaded" ? sectionWith(accessView) : undefined,
     error: sectionObservation === "failed" ? new Error("Connection interrupted") : null,
     isLoading: sectionObservation === "loading",
+    isFetching: sectionFetching,
   }),
 }));
 
@@ -119,6 +123,7 @@ const disableRemoteAccess = vi.hoisted(() => vi.fn());
 const revokeDevice = vi.hoisted(() => vi.fn());
 const renameDevice = vi.hoisted(() => vi.fn());
 const enableRemoteAccess = vi.hoisted(() => vi.fn());
+const loginRemoteAccess = vi.hoisted(() => vi.fn());
 const pendingPairingRead = vi.hoisted(() => vi.fn());
 const allowPairing = vi.hoisted(() => vi.fn());
 const denyPairing = vi.hoisted(() => vi.fn());
@@ -130,6 +135,8 @@ vi.mock("@/generated/ui/client", async (importOriginal) => ({
     disableRemoteAccess,
   enableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessEnablePost:
     enableRemoteAccess,
+  loginBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessLoginPost:
+    loginRemoteAccess,
   backendPendingPairing: pendingPairingRead,
   allowBackendPairingEndpointUiApiV1BackendPairingPairingIdAllowPost: allowPairing,
   denyBackendPairingEndpointUiApiV1BackendPairingPairingIdDenyPost: denyPairing,
@@ -388,8 +395,12 @@ describe("BackendSection remote access phases", () => {
     runtimeMode = "web-browser";
     accessView = DEMO_BACKEND_SECTIONS.disabled.access;
     sectionObservation = "loaded";
+    sectionFetching = false;
+    productUpdateFetching = false;
     disableRemoteAccess.mockReset();
     enableRemoteAccess.mockReset();
+    loginRemoteAccess.mockReset();
+    refetchSummary.mockReset().mockResolvedValue(undefined);
     pendingPairingRead.mockReset().mockResolvedValue([]);
     qrToDataUrl.mockClear();
   });
@@ -621,6 +632,45 @@ describe("BackendSection remote access phases", () => {
     expect(options.local.getAttribute("aria-pressed")).toBe("true");
 
     await unmount();
+  });
+
+  it("does not swallow Start sign-in or update recheck clicks during a background refetch", async () => {
+    accessView = DEMO_BACKEND_SECTIONS["signed-out"].access;
+    sectionObservation = "loaded";
+    sectionFetching = true;
+    loginRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS["approval-required"].access);
+    const { container, unmount } = await mountConnections();
+
+    await chooseRemote(container);
+    const startButton = buttonWithText(
+      container,
+      t("settings.backendSection.access.actions.login"),
+    );
+    const recheckButton = buttonWithText(
+      container,
+      t("settings.backendSection.access.recheck"),
+    );
+    expect(startButton.disabled).toBe(false);
+    expect(recheckButton.disabled).toBe(false);
+    await act(async () => startButton.click());
+    expect(loginRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+
+    productUpdateFetching = true;
+    const updateContainer = document.createElement("div");
+    document.body.appendChild(updateContainer);
+    const updateRoot = createRoot(updateContainer);
+    await act(async () => {
+      updateRoot.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+    });
+    const updateRecheck = buttonWithText(
+      updateContainer,
+      t("settings.backendSection.updates.recheck"),
+    );
+    expect(updateRecheck.disabled).toBe(false);
+    await act(async () => updateRecheck.click());
+    expect(refetchSummary).toHaveBeenCalledTimes(1);
+    await unmountRoot(updateRoot);
   });
 });
 

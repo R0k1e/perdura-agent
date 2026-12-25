@@ -427,6 +427,7 @@ function DashboardAccessGroup({
   // holds, so the next step shows only once a person asks for it.
   const [choosingRemote, setChoosingRemote] = useState(false);
   const [chosenEarly, setChosenEarly] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const pairings = usePendingPairings();
   const accessMutation = useMutation({
     mutationFn: async (
@@ -538,7 +539,7 @@ function DashboardAccessGroup({
     (projectedAction === null || status.isFailure || localError !== null)
       ? guideCommand
       : null;
-  const loading = sectionQuery.isLoading || sectionQuery.isFetching;
+  const loading = sectionQuery.isLoading;
   const busy = accessMutation.isPending;
 
   return (
@@ -560,12 +561,16 @@ function DashboardAccessGroup({
       loading={loading}
       loginUrl={showsNextStep ? loginLink : null}
       pendingDevices={pairings}
+      rechecking={rechecking}
       remoteUrl={remoteEnabled ? liveAccess?.remote_url ?? null : null}
       showsNextStep={showsNextStep}
       onRecheck={() => {
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.backendSection(connectionId, runtime.mode),
-        });
+        setRechecking(true);
+        void queryClient
+          .invalidateQueries({
+            queryKey: queryKeys.backendSection(connectionId, runtime.mode),
+          })
+          .finally(() => setRechecking(false));
       }}
       onSelectLocal={() => {
         setChoosingRemote(false);
@@ -615,6 +620,7 @@ function DashboardAccessBlock({
   onSelectRemote,
   pendingDevices,
   qrUrl,
+  rechecking,
   remoteChosen,
   remoteUrl,
   setupCommand,
@@ -637,6 +643,7 @@ function DashboardAccessBlock({
   onSelectRemote: () => void;
   pendingDevices: ReturnType<typeof usePendingPairings>;
   qrUrl: string | null;
+  rechecking: boolean;
   remoteChosen: boolean;
   remoteUrl: string | null;
   setupCommand: string | null;
@@ -697,8 +704,8 @@ function DashboardAccessBlock({
           </Grid>
           <Row align="center" gap="loose" className="connection-row-controls">
             {showRecheck ? (
-              <Button className="settings-access-action" disabled={busy || loading} onClick={onRecheck} variant="secondary">
-                {loading ? t("settings.backendSection.access.checking") : t("settings.backendSection.access.recheck")}
+              <Button className="settings-access-action" disabled={busy || loading || rechecking} onClick={onRecheck} variant="secondary">
+                {rechecking ? t("settings.backendSection.access.checking") : t("settings.backendSection.access.recheck")}
               </Button>
             ) : null}
             {actionButton !== null ? (
@@ -880,6 +887,7 @@ export function ProductUpdatesGroup({
 }: SettingsGroupIdentity) {
   const shell = useWorkspaceShellStore();
   const summaryQuery = useProductUpdateSummary();
+  const [rechecking, setRechecking] = useState(false);
   const versions = resolveProductUpdateDisplay(summaryQuery.data);
   const display = resolveGuidedProductUpdatesDisplay(summaryQuery.data ?? null, versions);
   return (
@@ -893,10 +901,13 @@ export function ProductUpdatesGroup({
         </Button>
       }
       anchorId={anchorId}
-      checking={summaryQuery.isFetching}
+      checking={Boolean(summaryQuery.isLoading) || rechecking}
       failure={summaryQuery.error}
       onRecheck={() => {
-        void summaryQuery.refetch();
+        setRechecking(true);
+        void Promise.resolve(summaryQuery.refetch()).finally(() =>
+          setRechecking(false),
+        );
       }}
       statusDetail={display.detail}
       statusDiagnostic={display.diagnostic}
