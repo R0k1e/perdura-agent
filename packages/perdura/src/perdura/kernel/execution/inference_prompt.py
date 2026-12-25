@@ -216,6 +216,8 @@ class InferenceFacts(BaseModel):
     granted: tuple[str, ...] = ()
     # Each installed Skill that is not active, and when to use it.
     inactive_skills: tuple[str, ...] = ()
+    # Configured and package MCP servers, including those waiting for authorization.
+    mcp_servers: tuple[str, ...] = ()
     # Each MCP Handle the first code connects ahead, with its server and state.
     mcp_connected_ahead: tuple[str, ...] = ()
     # Bounded paths already in me.workspace when this Agent first runs.
@@ -299,6 +301,13 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
             "Before work that one of these covers, call "
             "`await skill.activate(name)` and read its instructions.\n"
             + "\n".join(facts.inactive_skills)
+        )
+    if facts.mcp_servers and (not facts.capabilities or "mcp.connect" in calls):
+        parts.append(
+            "[MCP servers]\n"
+            "Configured MCP servers (`await mcp.connect(connect_id)`). "
+            "A server marked waiting for authorization needs operator "
+            "authorization before it can be called.\n" + "\n".join(facts.mcp_servers)
         )
     if facts.mcp_connected_ahead:
         parts.append(

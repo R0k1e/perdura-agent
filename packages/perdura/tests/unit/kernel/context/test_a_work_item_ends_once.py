@@ -424,6 +424,40 @@ async def test_a_handle_shows_what_the_item_cites(tmp_path: Path) -> None:
     await store.log.close()
 
 
+async def test_a_handle_shows_opening_place_and_excerpt(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await store.step(
+        lambda tx: tx.put(
+            tx.context.model_copy(
+                update={
+                    "opened_message_id": MessageId("opened"),
+                    "instructions": "Summarize the quarterly report",
+                }
+            )
+        )
+    )
+    await store.run(
+        WORK_COMMANDS,
+        CREATE_WORK,
+        _creates("plan", "created", "opened"),
+        command_id="create",
+    )
+    plan = WorkItemId("plan")
+
+    own = await store.read(
+        lambda rows: work_item_handle_data(rows, require_item(rows, plan))
+    )
+    delegated = await store.read(
+        lambda rows: work_item_handle_data(
+            rows, require_item(rows, plan), delegated=True
+        )
+    )
+
+    assert own["ref_displays"] == ["ref@me.context Summarize the quarterly report"]
+    assert delegated["ref_displays"] == ["ref Summarize the quarterly report"]
+    await store.log.close()
+
+
 async def test_a_handle_shows_the_last_delivery(
     tmp_path: Path,
 ) -> None:

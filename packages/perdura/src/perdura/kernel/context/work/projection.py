@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from perdura.abi.json import JsonObject
-from perdura.kernel.context.rows import RESULT_PUBLICATION, context_of
+from perdura.kernel.context.rows import MESSAGE, RESULT_PUBLICATION, context_of
 from perdura.kernel.context.work.publications import ResultPublication
 from perdura.kernel.context.work.records import WorkItemRecord, WorkRef, WorkResultHead
 from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.text import clip_cell
 
 _REF_EXCERPT_CHARACTERS = 60
+_TEXT_FIELDS = ("text", "content", "body", "summary", "goal", "path", "filename")
 
 
 def work_item_handle_data(
@@ -101,13 +105,43 @@ def _recorded(head: WorkResultHead | None) -> JsonObject | None:
 
 
 def _ref_display(rows: RowReader, ref: WorkRef, *, delegated: bool) -> str:
-    """One line per citation: only the opening has a place code can read."""
+    """One line per citation: its place (when opening) and a short excerpt."""
 
     context = context_of(rows)
-    if delegated or ref.message_id != context.opened_message_id:
-        return "ref (no Mailbox coordinate)"
-    goal = clip_cell(" ".join(context.instructions.split()), _REF_EXCERPT_CHARACTERS)
-    return f"ref@me.context {goal or 'context.opened'}"
+    if ref.message_id == context.opened_message_id or is_opening_input(
+        rows, ref.message_id
+    ):
+        goal = clip_cell(
+            " ".join(context.instructions.split()), _REF_EXCERPT_CHARACTERS
+        )
+        if not delegated:
+            return f"ref@me.context {goal or 'context.opened'}"
+        return f"ref {goal or 'context.opened'}"
+    if (posted := rows.get(MESSAGE, str(ref.message_id))) is not None:
+        text = _first_text(posted.content.model_dump(mode="json"))
+        excerpt = clip_cell(" ".join(text.split()), _REF_EXCERPT_CHARACTERS)
+        return f"ref {excerpt or ref.message_id}".rstrip()
+    if (entry := find_input(rows, ref.message_id)) is not None:
+        text = _first_text(entry.body) or str(entry.name)
+        excerpt = clip_cell(" ".join(text.split()), _REF_EXCERPT_CHARACTERS)
+        return f"ref {excerpt}".rstrip()
+    return "ref (not in this Context)"
+
+
+def _first_text(data: object) -> str:
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, Mapping):
+        return ""
+    for field in _TEXT_FIELDS:
+        value = data.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    for value in data.values():
+        nested = _first_text(value) if isinstance(value, Mapping) else ""
+        if nested:
+            return nested
+    return ""
 
 
 __all__ = ["work_item_handle_data", "work_terminal_data"]

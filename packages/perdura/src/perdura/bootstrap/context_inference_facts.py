@@ -209,13 +209,15 @@ class ContextInferenceFacts:
             )
         registry = runtime.configurations.runtime_for(authority.configuration).registry
         tool_docs = code_run_tool_docs(registry, authority.configuration)
-        servers = mcp_servers_connected_ahead(
-            project_context_runtime_config(
-                PluginName("tool-mcp"),
-                configuration=authority.configuration,
-                registry=registry,
-                secret_backend=runtime.secret_backend,
-            )
+        mcp_config = project_context_runtime_config(
+            PluginName("tool-mcp"),
+            configuration=authority.configuration,
+            registry=registry,
+            secret_backend=runtime.secret_backend,
+        )
+        servers = mcp_servers_connected_ahead(mcp_config)
+        effective_mcp_servers = runtime.capabilities.mcp_server_lines(
+            authority.configuration, runtime_config=mcp_config
         )
         held = await runtime.contexts.read(
             context_id,
@@ -284,6 +286,7 @@ class ContextInferenceFacts:
             inactive_skills=runtime.capabilities.inactive_skill_lines(
                 inference.configuration, inference.admission.effective_skills
             ),
+            mcp_servers=effective_mcp_servers,
             mcp_connected_ahead=held.connected_ahead,
             initial_workspace=initial_workspace,
         )

@@ -1,6 +1,6 @@
 """Plugin capabilities from the exact canonical package and runtime view."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,8 +12,10 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.runtime_settings import (
     CodexAppPackageServer,
+    EffectiveMcpServer,
     McpPackageServer,
     PackageMcpServer,
+    ToolRuntimeConfigServicePort,
 )
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -29,6 +31,31 @@ from perdura.primitive.text import clip_cell
 # one line of at most this many characters. skill.list() has the rest.
 INACTIVE_SKILL_LIMIT = 24
 INACTIVE_SKILL_LINE_CHARS = 320
+# What the prompt names of effective MCP servers; mcp.list() has the rest.
+MCP_SERVER_LISTING_LIMIT = 24
+MCP_SERVER_LINE_CHARS = 320
+
+
+def format_mcp_server_lines(
+    servers: Sequence[EffectiveMcpServer],
+) -> tuple[str, ...]:
+    """Bounded prompt lines for effective MCP servers, marking unauthorized ones."""
+
+    lines: list[str] = []
+    for server in servers[:MCP_SERVER_LISTING_LIMIT]:
+        suffix = "" if server.can_be_called else " (waiting for authorization)"
+        description = " ".join(server.description.split())
+        if description:
+            limit = max(MCP_SERVER_LINE_CHARS - len(suffix), len(server.connect_id))
+            label = clip_cell(
+                f"{server.connect_id}: {description}", limit, at_word=True
+            )
+        else:
+            label = server.connect_id
+        lines.append(f"{label}{suffix}")
+    if left_out := len(servers) - len(lines):
+        lines.append(f"{left_out} more: await mcp.list()")
+    return tuple(lines)
 
 
 @dataclass(frozen=True)
@@ -104,6 +131,20 @@ class RunBoundCapabilities:
         if left_out := len(skills) - len(lines):
             lines.append(f"{left_out} more: await skill.list()")
         return tuple(lines)
+
+    def mcp_server_lines(
+        self,
+        configuration: BuiltContext,
+        *,
+        runtime_config: ToolRuntimeConfigServicePort,
+    ) -> tuple[str, ...]:
+        """Configured and package MCP servers, naming those waiting for authorization."""
+
+        registry = self.configurations.runtime_for(configuration).registry
+        servers = registry.read_mcp_effective_servers(
+            runtime_config, self.package_servers_for(configuration)
+        )
+        return format_mcp_server_lines(servers)
 
     def skills_for_configuration(
         self,
