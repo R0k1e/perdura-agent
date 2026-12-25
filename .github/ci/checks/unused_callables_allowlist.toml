@@ -75,6 +75,7 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:data_received",
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:pause_writing",
   "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py:resume_writing",
+  "packages/perdura/src/perdura/infra/telemetry/otel.py:on_start",
   "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_create_socket",
   "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_get_socket",
   "packages/perdura/src/perdura/plugins/builtin/mcp/transports.py:async_auth_flow",
