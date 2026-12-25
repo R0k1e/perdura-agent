@@ -5,11 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import context_commands, context_message_registry
-from helpers.context_execution import bind_responsible
 from helpers.context_store import SOURCE
-from helpers.lived_context import open_lived_context
-from perdura.abi.execution.sandbox_policy import RequestFlags
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -18,8 +15,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
@@ -30,16 +25,10 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
     context_changed_messages,
-    line_addresses_context,
 )
 from perdura.kernel.context.code_run_definitions import INFERENCE_REQUEST_RECORDED
-from perdura.kernel.context.code_run_state import (
-    ContextInferenceOrigin,
-    InferenceAdmission,
-    InferenceLifecycle,
-    InferencePhase,
-)
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.control_commands import change_metadata
 from perdura.kernel.context.inference_admission import INFERENCE_TERMINATED
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.metadata_commands import (
@@ -48,35 +37,34 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.rows import INFERENCE, INPUT, context_record
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    INPUT,
+    ContextTransaction,
+    context_record,
+)
+from perdura.kernel.context.work.commands import (
+    COMPLETE_WORK,
+    CREATE_WORK,
+    START_WORK,
+)
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
-    WORK_CREATED,
     WORK_STARTED,
 )
 from perdura.kernel.context.work.models import (
-    WorkCompleted,
-    WorkCreated,
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
     WorkStarted,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import (
-    WorkItemDefinition,
-    WorkItemRecord,
-    WorkPhase,
-)
-from perdura.kernel.context.work.state import WorkState
-from perdura.kernel.context.work.transform import work_change_lines
 from perdura.kernel.execution.provider_calls import InterruptedCall
-from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     PluginName,
     RuntimeComponentId,
     WorkItemId,
@@ -84,7 +72,6 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ValidationError
 
 _OWNER = ContextId("task-line-owner")
-_OTHER = ContextId("task-line-other")
 _ITEM = WorkItemId("work-line-item")
 _GOAL = "Draft the release note"
 
@@ -105,226 +92,183 @@ def _message(name: MessageName, data: BaseModel, *, message_id: str) -> Message:
     )
 
 
-def _active_work() -> WorkState:
-    return WorkState(
-        items=(
-            WorkItemRecord(
-                work_item_id=_ITEM,
-                context_id=_OWNER,
-                goal=_GOAL,
-                phase=WorkPhase.ACTIVE,
-                origin=WorkItemOrigin.AGENT,
-            ),
+async def _stated(context: LivedContext, after: LogPosition) -> list[Message]:
+    return [
+        message
+        for _position, _version, message in await context.store.log.read_after(
+            after, limit=100
         )
-    )
-
-
-def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> None:
-    definition = WorkItemDefinition(
-        work_item_id=_ITEM,
-        context_id=_OWNER,
-        goal=_GOAL,
-        origin=WorkItemOrigin.MAINTENANCE,
-    )
-    batch = (
-        _message(
-            WORK_CREATED,
-            WorkCreated(work_item=definition, initial_refs=()),
-            message_id="work-created-1",
-        ),
-        _message(
-            WORK_STARTED,
-            WorkStarted(work_item_id=_ITEM),
-            message_id="work-started-1",
-        ),
-    )
-
-    lines = work_change_lines(batch, WorkState())
-
-    assert all(isinstance(line, WorkChangeLine) for line in lines)
-    assert tuple(
-        (line.transition, line.goal, line.owner_context_id)
-        for line in lines
-        if isinstance(line, WorkChangeLine)
-    ) == (
-        (WorkChangeTransition.CREATED, _GOAL, _OWNER),
-        (WorkChangeTransition.STARTED, _GOAL, _OWNER),
-    )
-
-
-def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None:
-    state = _context_state()
-    definition = next(
-        item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
-    )
-    (canonical,) = definition.decision(
-        ChangeContextMetadata(
-            context_id=state.record.context_id,
-            expected_revision=state.record.revision,
-            title="Renamed",
-            message_id=MessageId("metadata-native"),
-            occurred_at=OccurredAt(3),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:context-change"),
-            ),
-        ),
-        state,
-    )
-    assert isinstance(canonical.data, ContextMetadataChanged)
-    assert canonical.data.title == "Renamed"
-    assert canonical.meta.name == CONTEXT_METADATA_CHANGED
-    # A goal revision also ends the active Inference and records the model
-    # request it had open; a rename does neither.
-    assert definition.emitted_message_names == (
-        CONTEXT_METADATA_CHANGED,
-        INFERENCE_REQUEST_RECORDED,
-        INFERENCE_TERMINATED,
-    )
-    changed = (
-        context_message_registry()
-        .resolve_current(canonical.meta.name)
-        .reducer(state, canonical)
-    )
-    assert isinstance(changed, ContextState)
-    assert changed.record.instructions == state.record.instructions
-
-
-def test_only_a_goal_revision_records_the_open_model_request() -> None:
-    state, request = _asking_state()
-    definition = _metadata_definition()
-    revision = _instructions_request(state, "Draft the announcement")
-
-    revised = definition.decision(revision, state, request)
-    renamed = definition.decision(
-        revision.model_copy(update={"title": "Renamed", "instructions": None}),
-        state,
-        request,
-    )
-
-    assert [message.meta.name for message in revised] == [
-        CONTEXT_METADATA_CHANGED,
-        INFERENCE_REQUEST_RECORDED,
-        INFERENCE_TERMINATED,
     ]
-    assert revised[1].data == request.record(_OWNER)
-    assert [message.meta.name for message in renamed] == [CONTEXT_METADATA_CHANGED]
 
 
-def _asking_state() -> tuple[ContextState, OpenModelRequest]:
-    """A Context whose active Inference waits for its first provider call."""
+async def _lines(context: LivedContext, message_id: str) -> list[WorkChangeLine]:
+    """The Work lines told with one fact of a Work Command."""
 
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=_OWNER,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                instructions=_GOAL,
-                opened_message_id=MessageId("opened"),
+    found = await context.store.log.get(MessageId(message_id))
+    assert found is not None
+    change = found[2].data.context_change
+    return [line for line in change.lines if isinstance(line, WorkChangeLine)]
+
+
+async def _creates(
+    context: LivedContext, origin: WorkItemOrigin = WorkItemOrigin.AGENT
+) -> None:
+    await context.happens(
+        CREATE_WORK,
+        CreateWorkItem(
+            work_item_id=_ITEM,
+            context_id=context.store.context_id,
+            goal=_GOAL,
+            initial_refs=(MessageId("instruction"),),
+            origin=origin,
+            message_id=MessageId("created"),
+            occurred_at=OccurredAt(context.time),
+        ),
+    )
+
+
+async def _completes(context: LivedContext) -> None:
+    await context.happens(
+        COMPLETE_WORK,
+        CompleteWorkItem(
+            work_item_id=_ITEM,
+            message_id=MessageId("completed"),
+            occurred_at=OccurredAt(context.time),
+        ),
+    )
+
+
+async def _reopens(context: LivedContext) -> None:
+    await context.happens(
+        START_WORK,
+        StartWorkItem(
+            work_item_id=_ITEM,
+            message_id=MessageId("started"),
+            occurred_at=OccurredAt(context.time),
+        ),
+    )
+
+
+async def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    await _creates(context, WorkItemOrigin.MAINTENANCE)
+    await _completes(context)
+    await _reopens(context)
+
+    told = [
+        (line.transition, line.goal, line.owner_context_id)
+        for name in ("created", "started")
+        for line in await _lines(context, name)
+    ]
+
+    owner = context.store.context_id
+    assert told == [
+        (WorkChangeTransition.CREATED, _GOAL, owner),
+        (WorkChangeTransition.STARTED, _GOAL, owner),
+    ]
+    await context.close()
+
+
+def _metadata(context_id: ContextId, revision: int, **changed: object):
+    return ChangeContextMetadata.model_validate(
+        {
+            "context_id": context_id,
+            "expected_revision": revision,
+            "message_id": MessageId("metadata-native"),
+            "occurred_at": OccurredAt(3),
+            "source": SOURCE,
+            **changed,
+        }
+    )
+
+
+async def test_only_a_goal_revision_records_the_open_model_request(
+    tmp_path: Path,
+) -> None:
+    stated: dict[str, list[str]] = {}
+    for label, changed in (
+        ("revised", {"instructions": "Draft the announcement"}),
+        ("renamed", {"title": "Renamed"}),
+    ):
+        context = await open_lived_context(tmp_path / f"{label}.db")
+        answering = await context.answers(await context.hears("Draft the note"))
+        record = await context.store.read(context_record)
+        before = await context.store.log.high_water()
+
+        def change(
+            tx: ContextTransaction,
+            data=changed,
+            record=record,
+            asked=answering,
+        ) -> None:
+            tx.open_request = OpenModelRequest(
+                origin=asked.origin,
+                turn=0,
+                requested_at=OccurredAt(3),
+                interrupted=InterruptedCall(usage=None),
+            )
+            change_metadata(tx, _metadata(record.context_id, record.revision, **data))
+
+        await context.store.step(change)
+        # The last fact is the one the test store states beside its writes.
+        *told, _ = await _stated(context, before)
+        stated[label] = [str(message.meta.name) for message in told]
+        await context.close()
+
+    assert stated["revised"] == [
+        str(CONTEXT_METADATA_CHANGED),
+        str(INFERENCE_REQUEST_RECORDED),
+        str(INFERENCE_TERMINATED),
+    ]
+    assert stated["renamed"] == [str(CONTEXT_METADATA_CHANGED)]
+
+
+async def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublished(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+
+    async def retitle(title: str, message_id: str) -> ContextMetadataChanged:
+        record = await context.store.read(context_record)
+        await context.happens(
+            CHANGE_CONTEXT_METADATA,
+            _metadata(
+                record.context_id,
+                record.revision,
+                title=title,
+                message_id=MessageId(message_id),
             ),
         )
-    )
-    origin = ContextInferenceOrigin(
-        operation_id=OperationId("asking"), input_message_id=MessageId("input")
-    )
-    admission = InferenceAdmission(
-        context_id=_OWNER,
-        origin=origin,
-        admission_message_id=MessageId("admitted"),
-        admitted_at=OccurredAt(2),
-        request_message_id=MessageId("input"),
-        configuration_ref=configuration_ref(
-            resolve_context(ContextLineage(nodes=(state.record,)))
-        ),
-        request_flags=RequestFlags(),
-        permission_goal_epoch=0,
-        goal_revision=0,
-        responsible_endpoint_id=context_endpoint_id(_OWNER),
-        lifecycle=InferenceLifecycle(phase=InferencePhase.QUEUED),
-    )
-    return state.model_copy(
-        update={"code_runs": state.code_runs.with_inference_admission(admission)}
-    ), OpenModelRequest(
-        origin=origin,
-        turn=0,
-        requested_at=OccurredAt(3),
-        interrupted=InterruptedCall(usage=None),
-    )
+        found = await context.store.log.get(MessageId(message_id))
+        assert found is not None
+        fact = found[2].data
+        assert isinstance(fact, ContextMetadataChanged)
+        return fact
 
+    async def instruct(instructions: str) -> None:
+        await context.store.step(
+            lambda tx: tx.put(
+                tx.context.model_copy(update={"instructions": instructions})
+            )
+        )
 
-def _metadata_definition():
-    return next(
-        item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
-    )
-
-
-def _instructions_request(
-    state: ContextState, instructions: str, *, title: str | None = None
-):
-    return ChangeContextMetadata(
-        context_id=state.record.context_id,
-        expected_revision=state.record.revision,
-        title=title,
-        instructions=instructions,
-        message_id=MessageId("instructions-revision"),
-        occurred_at=OccurredAt(4),
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test:context-change"),
-        ),
-    )
-
-
-def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublished() -> (
-    None
-):
-    state = _context_state()
-    definition = _metadata_definition()
+    await instruct(_GOAL)
+    record = await context.store.read(context_record)
     with pytest.raises(ContextCommandRefused, match="unchanged"):
-        definition.decision(_instructions_request(state, _GOAL), state)
-    (title_only,) = definition.decision(
-        ChangeContextMetadata(
-            context_id=state.record.context_id,
-            expected_revision=state.record.revision,
-            title="Renamed",
-            message_id=MessageId("title-only"),
-            occurred_at=OccurredAt(5),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:context-change"),
-            ),
-        ),
-        state,
-    )
-    assert isinstance(title_only.data, ContextMetadataChanged)
-    assert title_only.data.instructions == _GOAL
-    assert title_only.data.previous_instructions is None
-    empty_goal = state.model_copy(
-        update={"record": state.record.model_copy(update={"instructions": ""})}
-    )
-    (title_on_empty,) = definition.decision(
-        ChangeContextMetadata(
-            context_id=empty_goal.record.context_id,
-            expected_revision=empty_goal.record.revision,
-            title="My assistant",
-            message_id=MessageId("title-on-empty"),
-            occurred_at=OccurredAt(6),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:context-change"),
-            ),
-        ),
-        empty_goal,
-    )
-    assert isinstance(title_on_empty.data, ContextMetadataChanged)
-    assert title_on_empty.data.instructions == ""
-    assert title_on_empty.data.previous_instructions is None
+        await context.happens(
+            CHANGE_CONTEXT_METADATA,
+            _metadata(record.context_id, record.revision, instructions=_GOAL),
+        )
+    title_only = await retitle("Renamed", "title-only")
+    assert title_only.instructions == _GOAL
+    assert title_only.previous_instructions is None
+    await instruct("")
+    title_on_empty = await retitle("My assistant", "title-on-empty")
+    assert title_on_empty.instructions == ""
+    assert title_on_empty.previous_instructions is None
+    await context.close()
 
 
 async def test_a_new_title_alone_neither_stops_nor_wakes_the_agent(
@@ -354,17 +298,6 @@ async def test_a_new_title_alone_neither_stops_nor_wakes_the_agent(
     await lived.close()
 
 
-def test_an_addressed_plugin_line_reaches_only_its_context() -> None:
-    line = PluginChangeLine(
-        plugin=PluginName("im"),
-        scope=PluginChangeScope.TASK,
-        context_id=_OWNER,
-    )
-
-    assert line_addresses_context(line, _OWNER) is True
-    assert line_addresses_context(line, _OTHER) is False
-
-
 def test_lines_of_one_fact_must_address_the_same_audience() -> None:
     with pytest.raises(ValidationError, match="same audience"):
         ContextChanged(
@@ -385,7 +318,13 @@ def test_no_summarised_change_mints_no_fact_and_the_id_is_derived_once() -> None
         WorkStarted(work_item_id=_ITEM),
         message_id="work-started-idempotent",
     )
-    lines = work_change_lines((started,), _active_work())
+    lines = (
+        WorkChangeLine(
+            transition=WorkChangeTransition.STARTED,
+            goal=_GOAL,
+            owner_context_id=_OWNER,
+        ),
+    )
 
     assert context_changed_messages((started,), ()) == ()
     first = context_changed_messages((started,), lines)
@@ -397,15 +336,6 @@ def test_no_summarised_change_mints_no_fact_and_the_id_is_derived_once() -> None
     assert first[0].meta.name == CONTEXT_CHANGED
 
 
-def _definition(origin: WorkItemOrigin) -> WorkItemDefinition:
-    return WorkItemDefinition(
-        work_item_id=_ITEM,
-        context_id=_OWNER,
-        goal=_GOAL,
-        origin=origin,
-    )
-
-
 @pytest.mark.parametrize(
     ("origin", "expected"),
     [
@@ -414,98 +344,35 @@ def _definition(origin: WorkItemOrigin) -> WorkItemDefinition:
         (WorkItemOrigin.MAINTENANCE, WorkChangeCause.RUNTIME),
     ],
 )
-def test_a_create_line_is_caused_by_whoever_the_work_item_says_created_it(
-    origin: WorkItemOrigin,
-    expected: WorkChangeCause,
+async def test_a_create_line_is_caused_by_whoever_the_work_item_says_created_it(
+    tmp_path: Path, origin: WorkItemOrigin, expected: WorkChangeCause
 ) -> None:
-    created = _message(
-        WORK_CREATED,
-        WorkCreated(work_item=_definition(origin), initial_refs=()),
-        message_id="work-created-cause",
-    )
+    context = await open_lived_context(tmp_path / "domain.db")
 
-    (line,) = work_change_lines((created,), WorkState())
+    await _creates(context, origin)
 
-    assert isinstance(line, WorkChangeLine)
+    (line,) = await _lines(context, "created")
     assert line.cause is expected
+    await context.close()
 
 
-@pytest.mark.parametrize(
-    "name,payload", [(WORK_STARTED, WorkStarted), (WORK_COMPLETED, WorkCompleted)]
-)
-def test_a_start_or_completion_of_an_earlier_item_is_the_owners_own_call(
-    name: MessageName, payload: type[WorkStarted] | type[WorkCompleted]
+@pytest.mark.parametrize("name", [WORK_STARTED, WORK_COMPLETED])
+async def test_a_start_or_completion_of_an_earlier_item_is_the_owners_own_call(
+    tmp_path: Path, name: MessageName
 ) -> None:
-    lines = work_change_lines(
-        (
-            _message(
-                name,
-                payload(work_item_id=_ITEM),
-                message_id="work-started-cause",
-            ),
-        ),
-        WorkState(
-            items=(
-                WorkItemRecord(
-                    work_item_id=_ITEM,
-                    context_id=_OWNER,
-                    goal=_GOAL,
-                    phase=WorkPhase.ACTIVE,
-                    origin=WorkItemOrigin.RUNTIME,
-                ),
-            )
-        ),
-    )
+    context = await open_lived_context(tmp_path / "domain.db")
+    await _creates(context, WorkItemOrigin.RUNTIME)
+    await _completes(context)
+    if name == WORK_STARTED:
+        await _reopens(context)
 
-    assert [line.cause for line in lines if isinstance(line, WorkChangeLine)] == [
-        WorkChangeCause.OWNER_CALL
-    ]
+    lines = await _lines(context, "started" if name == WORK_STARTED else "completed")
+
+    assert [line.cause for line in lines] == [WorkChangeCause.OWNER_CALL]
+    await context.close()
 
 
-def test_a_batch_that_creates_and_starts_for_the_runtime_is_runtime_caused() -> None:
-    batch = (
-        _message(
-            WORK_CREATED,
-            WorkCreated(
-                work_item=_definition(WorkItemOrigin.MAINTENANCE), initial_refs=()
-            ),
-            message_id="work-created-maintenance",
-        ),
-        _message(
-            WORK_STARTED,
-            WorkStarted(work_item_id=_ITEM),
-            message_id="work-started-maintenance",
-        ),
-    )
-
-    lines = work_change_lines(batch, WorkState())
-
-    assert {line.cause for line in lines if isinstance(line, WorkChangeLine)} == {
-        WorkChangeCause.RUNTIME
-    }
-
-
-def test_an_owner_caused_line_addresses_no_context_and_a_runtime_line_its_owner() -> (
-    None
-):
-    for transition in WorkChangeTransition:
-        owner_caused = WorkChangeLine(
-            transition=transition,
-            goal=_GOAL,
-            owner_context_id=_OWNER,
-            cause=WorkChangeCause.OWNER_CALL,
-        )
-        runtime_caused = owner_caused.model_copy(
-            update={"cause": WorkChangeCause.RUNTIME}
-        )
-
-        assert line_addresses_context(owner_caused, _OWNER) is False
-        assert line_addresses_context(owner_caused, _OTHER) is False
-        assert line_addresses_context(runtime_caused, _OWNER) is True
-        assert line_addresses_context(runtime_caused, _OTHER) is False
-
-
-def test_a_native_line_without_cause_defaults_to_runtime_and_is_addressed() -> None:
+def test_a_native_line_without_cause_defaults_to_runtime() -> None:
     recorded = {
         "kind": "work",
         "transition": "started",
@@ -516,7 +383,6 @@ def test_a_native_line_without_cause_defaults_to_runtime_and_is_addressed() -> N
     line = WorkChangeLine.model_validate(recorded)
 
     assert line.cause is WorkChangeCause.RUNTIME
-    assert line_addresses_context(line, _OWNER) is True
 
 
 def test_lines_of_one_fact_must_share_one_cause() -> None:
@@ -537,18 +403,3 @@ def test_lines_of_one_fact_must_share_one_cause() -> None:
                 ),
             )
         )
-
-
-def _context_state() -> ContextState:
-    return bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=_OWNER,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                instructions=_GOAL,
-                opened_message_id=MessageId("opened"),
-            ),
-        )
-    )

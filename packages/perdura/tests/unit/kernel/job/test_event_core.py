@@ -1,102 +1,52 @@
+"""Subscriptions: what a firing carries, what it follows and how one decodes.
+
+Firing, arming, closing and filtering are proved on rows in
+`unit/kernel/context/test_a_subscription_fires_on_rows.py` and
+`unit/kernel/context/test_what_a_subscription_accepts_on_rows.py`.
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
-from helpers.file_watch_authority import prepared_host_watch_source
+from helpers.context_definitions import context_message_registry
+from helpers.context_store import ContextStore, open_context_store
+from helpers.conversation_rows import CONVERSATION_ROWS
+from helpers.event_rows import EVENT_COMMANDS, register
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.execution.done_when import CelCondition
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_transform import resolve_message_source_authority
+from perdura.abi.notice.message import Message
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.events import (
-    RECORD_EXTERNAL_EVENT_FIRE,
+    CANCEL_EVENT_SUBSCRIPTION,
+    FIRE_EVENT_TIMER,
     UPDATE_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
     EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    FileChangeKind,
-    FileEventSource,
-    FileEventValue,
     FireEventTimer,
     FireOrdinal,
-    RecordExternalEventFire,
-    RegisterEventSubscription,
-    ResumeEventSubscription,
     SubscriptionHoldReason,
     SubscriptionId,
-    TimerEventValue,
     TimerEverySource,
     UpdateEventSubscription,
-    WebhookEventSource,
-    WebhookEventValue,
 )
-from perdura.abi.plugin.webhook import WebhookHeader
-from perdura.kernel.context.events.commands import (
-    decide_cancel_event_subscription,
-    decide_fire_event_timer,
-    decide_record_external_event_fire,
-    decide_register_event_subscription,
-    decide_resume_event_subscription,
-    decide_update_event_subscription,
-    derive_event_schedule_id,
-)
-from perdura.kernel.context.events.definitions import (
-    EventCommandDependencies,
-    event_command_definitions,
-    event_message_definitions,
-)
-from perdura.kernel.context.events.messages import (
-    EVENT_FIRED,
-    EVENT_SOURCE_CONDITION_FAILED,
-    EVENT_SUBSCRIPTION_CANCELLED,
-    EVENT_SUBSCRIPTION_REGISTERED,
-    EVENT_SUBSCRIPTION_RESUMED,
-    EVENT_SUBSCRIPTION_UPDATED,
-    reduce_event_message,
-)
+from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.models import (
     EventFired,
-    EventState,
     EventSubscriptionRecord,
 )
-from perdura.kernel.context.events.timer_reduction import reduce_event_timer
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.scheduling.messages import (
-    SCHEDULE_CANCELLED,
-    SCHEDULE_REGISTERED,
-)
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePhase,
-    SchedulePurpose,
-    ScheduleRegistered,
-    ScheduleState,
-)
-from perdura.kernel.context.scheduling.reducer import reduce_schedule_registered
-from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    RunId,
-    RuntimeComponentId,
-    ScheduleId,
-)
-from pydantic import BaseModel
+from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
 _OWNER_CONTEXT_ID = ContextId("owner-context")
 _ACTION = EventFunctionAction(
     name="react", code="async def react(event):\n    return event\n"
 )
+_WATCH = SubscriptionId("watch")
 
 
 def _subscription(
@@ -114,240 +64,132 @@ def _subscription(
     )
 
 
-def _file_subscription(root: Path, text: str, *, changes=None) -> EventSubscription:
-    source = FileEventSource(
-        paths=("workspace/*.txt",), **({"changes": changes} if changes else {})
+async def _timer(tmp_path: Path) -> ContextStore:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await register(
+        store, "watch", TimerEverySource(seconds=5.0, max_fires=2), action=_ACTION
     )
-    return EventSubscription(
-        subscription_id=SubscriptionId("subscription-1"),
-        owner_context_id=_OWNER_CONTEXT_ID,
-        registered_by_run_id=RunId("file-registering-run"),
-        source=source,
-        filesystem_source=prepared_host_watch_source(root),
-        origin=EventSubscriptionOrigin.AGENT,
-    )
+    return store
 
 
-def test_timer_registration_arms_the_schedule_from_the_event_record() -> None:
-    messages = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=_subscription(),
-            event_message_id=MessageId("event-registered-1"),
-            schedule_message_id=MessageId("schedule-registered-1"),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_REGISTERED,
-    )
-    (schedule,) = reduce_event_timer(
-        ScheduleState(), EventState(), messages[0]
-    ).schedules
-    assert schedule.purpose is SchedulePurpose.EVENT_TIMER
-    assert schedule.due_at == OccurredAt(15.0)
-    assert isinstance(schedule.target, EventTimerTarget)
-    assert schedule.target.fire_ordinal == FireOrdinal(1)
+async def _record(store: ContextStore) -> EventSubscriptionRecord:
+    held = await store.read(lambda rows: rows.get(SUBSCRIPTION, str(_WATCH)))
+    assert held is not None
+    return held
 
 
-def test_recurring_timer_fire_snapshots_action_and_deterministically_rearms() -> None:
-    subscription = _subscription()
-    event_state = EventState().register(subscription, MessageId("registered"))
-    schedule_id = ScheduleId("event:subscription-1:1")
-    schedule_state = ScheduleState().model_validate(
-        {
-            "schedules": [
-                {
-                    "schedule_id": schedule_id,
-                    "purpose": "event_timer",
-                    "due_at": 15.0,
-                    "target": {
-                        "purpose": "event_timer",
-                        "subscription_id": "subscription-1",
-                        "fire_ordinal": 1,
-                    },
-                }
-            ]
-        }
-    )
+async def _stated(store: ContextStore, name: str) -> Message:
+    found = await store.log.get(MessageId(name))
+    assert found is not None
+    return found[2]
 
-    messages = decide_fire_event_timer(
+
+async def _fire(store: ContextStore) -> None:
+    await store.run(
+        EVENT_COMMANDS,
+        FIRE_EVENT_TIMER,
         FireEventTimer(
-            schedule_id=schedule_id,
+            schedule_id=derive_event_schedule_id(_WATCH, FireOrdinal(1)),
             fired_at=OccurredAt(16.0),
-            schedule_message_id=MessageId("schedule-fired-1"),
-            event_message_id=MessageId("event-fired-1"),
-            next_schedule_message_id=MessageId("schedule-registered-2"),
+            schedule_message_id=MessageId("schedule-fired"),
+            event_message_id=MessageId("fired"),
+            next_schedule_message_id=MessageId("next"),
         ),
-        event_state,
-        schedule_state,
+        command_id="fire",
     )
 
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    fired = EventFired.model_validate(messages[0].data)
-    assert fired.action == subscription.action
-    assert isinstance(fired.source, TimerEventValue)
-    rearmed = reduce_event_timer(schedule_state, event_state, messages[0])
-    assert rearmed.require(schedule_id).phase is SchedulePhase.FIRED
-    next_schedule = rearmed.require(
-        derive_event_schedule_id(subscription.subscription_id, FireOrdinal(2))
-    )
-    assert next_schedule.due_at == OccurredAt(20.0)
-    assert isinstance(next_schedule.target, EventTimerTarget)
-    assert next_schedule.target.fire_ordinal == FireOrdinal(2)
 
-
-def test_terminal_timer_fire_does_not_rearm_after_max_fires() -> None:
-    subscription = _subscription()
-    event_state = EventState().register(subscription, MessageId("registered"))
-    event_state = reduce_event_message(event_state, _event_fired_message(subscription))
-    schedule_id = derive_event_schedule_id(subscription.subscription_id, FireOrdinal(2))
-    schedule_state = _timer_schedule_state(
-        schedule_id=schedule_id,
-        subscription_id=subscription.subscription_id,
-        fire_ordinal=FireOrdinal(2),
-        due_at=OccurredAt(20.0),
+def _cancel() -> CancelEventSubscription:
+    return CancelEventSubscription(
+        subscription_id=_WATCH,
+        event_message_id=MessageId("cancelled"),
+        schedule_message_id=MessageId("schedule-cancelled"),
+        occurred_at=OccurredAt(17.0),
     )
 
-    messages = decide_fire_event_timer(
-        FireEventTimer(
-            schedule_id=schedule_id,
-            fired_at=OccurredAt(20.0),
-            schedule_message_id=MessageId("schedule-fired-2"),
-            event_message_id=MessageId("event-fired-2"),
-            next_schedule_message_id=None,
-        ),
-        event_state,
-        schedule_state,
+
+async def test_a_firing_carries_the_action_it_was_registered_with(
+    tmp_path: Path,
+) -> None:
+    store = await _timer(tmp_path)
+
+    await _fire(store)
+
+    fact = EventFired.model_validate((await _stated(store, "fired")).data)
+    assert fact.action == _ACTION
+    await store.log.close()
+
+
+async def test_a_cancelled_timer_states_both_ends_and_keeps_what_it_fired(
+    tmp_path: Path,
+) -> None:
+    store = await _timer(tmp_path)
+    await _fire(store)
+
+    committed = await store.run(
+        EVENT_COMMANDS, CANCEL_EVENT_SUBSCRIPTION, _cancel(), command_id="cancel"
     )
 
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    (schedule,) = reduce_event_timer(schedule_state, event_state, messages[0]).schedules
-    assert schedule.phase is SchedulePhase.FIRED
+    assert committed.transaction is not None
+    assert tuple(str(fact.meta.name) for fact in committed.transaction.facts) == (
+        "event.subscription_cancelled",
+        "schedule.cancelled",
+    )
+    record = await _record(store)
+    assert record.fire_count == 1
+    assert record.last_fired_message_id == MessageId("fired")
+    assert record.status is EventSubscriptionStatus.CANCELLED
+    await store.log.close()
 
 
-def test_timer_cancellation_appends_event_and_schedule_atomically() -> None:
-    subscription = _subscription()
-    events = EventState().register(subscription, MessageId("registered"))
-    schedule_id = derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))
-    schedules = _timer_schedule_state(
-        schedule_id=schedule_id,
-        subscription_id=subscription.subscription_id,
-        fire_ordinal=FireOrdinal(1),
-        due_at=OccurredAt(15.0),
+async def test_an_updated_timer_states_what_disarmed_the_old_time(
+    tmp_path: Path,
+) -> None:
+    store = await _timer(tmp_path)
+    updated = (await _record(store)).subscription.model_copy(
+        update={"source": TimerEverySource(seconds=60.0)}
     )
 
-    messages = decide_cancel_event_subscription(
-        CancelEventSubscription(
-            subscription_id=subscription.subscription_id,
-            event_message_id=MessageId("event-cancelled"),
-            schedule_message_id=MessageId("schedule-cancelled"),
+    await store.run(
+        EVENT_COMMANDS,
+        UPDATE_EVENT_SUBSCRIPTION,
+        UpdateEventSubscription(
+            subscription=updated,
+            event_message_id=MessageId("updated"),
+            cancel_schedule_message_id=MessageId("disarmed"),
+            register_schedule_message_id=MessageId("armed"),
             occurred_at=OccurredAt(12.0),
         ),
-        events,
-        schedules,
+        command_id="update",
     )
 
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_CANCELLED,
-        SCHEDULE_CANCELLED,
+    assert (await _stated(store, "disarmed")).meta.caused_by == MessageId("updated")
+    assert (await _record(store)).subscription == updated
+    await store.log.close()
+
+
+def test_event_messages_are_internal() -> None:
+    registry = context_message_registry()
+    names = tuple(
+        f"event.{kind}"
+        for kind in (
+            "subscription_registered",
+            "subscription_updated",
+            "subscription_cancelled",
+            "subscription_resumed",
+            "fired",
+            "source_condition_failed",
+            "timer_missed",
+            "source_item_refused",
+            "source_unavailable",
+            "source_restored",
+        )
     )
 
-
-def test_a_cancellation_prepared_before_the_last_firing_still_commits() -> None:
-    """The caller reads a pending timer; its last firing commits before the cancel.
-
-    The cancellation reserves the schedule cancellation's id as every caller
-    does, finds nothing pending when it is decided, and still cancels the
-    subscription instead of refusing the call.
-    """
-
-    subscription = _subscription()
-    events = reduce_event_message(
-        EventState().register(subscription, MessageId("registered")),
-        _event_fired_message(subscription),
-    )
-    schedule_id = derive_event_schedule_id(subscription.subscription_id, FireOrdinal(2))
-    schedules = _timer_schedule_state(
-        schedule_id=schedule_id,
-        subscription_id=subscription.subscription_id,
-        fire_ordinal=FireOrdinal(2),
-        due_at=OccurredAt(20.0),
-    )
-    (last_firing,) = decide_fire_event_timer(
-        FireEventTimer(
-            schedule_id=schedule_id,
-            fired_at=OccurredAt(20.0),
-            schedule_message_id=MessageId("schedule-fired-2"),
-            event_message_id=MessageId("event-fired-2"),
-            next_schedule_message_id=None,
-        ),
-        events,
-        schedules,
-    )
-    schedules = reduce_event_timer(schedules, events, last_firing)
-    events = reduce_event_message(events, last_firing)
-    assert (
-        events.require(subscription.subscription_id).status
-        is EventSubscriptionStatus.EXHAUSTED
-    )
-
-    messages = decide_cancel_event_subscription(
-        CancelEventSubscription(
-            subscription_id=subscription.subscription_id,
-            event_message_id=MessageId("event-cancelled"),
-            schedule_message_id=MessageId("schedule-cancelled"),
-            occurred_at=OccurredAt(20.5),
-        ),
-        events,
-        schedules,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_CANCELLED,
-    )
-    cancelled = reduce_event_message(events, messages[0])
-    assert (
-        cancelled.require(subscription.subscription_id).status
-        is EventSubscriptionStatus.CANCELLED
-    )
-
-
-def test_event_message_replay_reconstructs_fire_count_and_cancellation() -> None:
-    subscription = _subscription()
-    registered_message = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            event_message_id=MessageId("registered"),
-            schedule_message_id=MessageId("scheduled"),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )[0]
-    registered_state = reduce_event_message(EventState(), registered_message)
-    fired_message = _event_fired_message(subscription)
-    fired_state = reduce_event_message(registered_state, fired_message)
-    cancelled_message = decide_cancel_event_subscription(
-        CancelEventSubscription(
-            subscription_id=subscription.subscription_id,
-            event_message_id=MessageId("cancelled"),
-            schedule_message_id=None,
-            occurred_at=OccurredAt(20.0),
-        ),
-        fired_state,
-        ScheduleState(),
-    )[0]
-    cancelled_state = reduce_event_message(fired_state, cancelled_message)
-
-    record = cancelled_state.require(subscription.subscription_id)
-    assert record.fire_count == 1
-    assert record.last_fired_message_id == fired_message.meta.id
-    assert record.status is EventSubscriptionStatus.CANCELLED
+    for name in names:
+        definition = registry.resolve_current(parse_message_name(name))
+        assert str(definition.name) == name
+        assert not hasattr(definition, "transform")
 
 
 def test_every_subscription_status_is_reachable_from_one_record() -> None:
@@ -372,389 +214,6 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
     assert reported == frozenset(EventSubscriptionStatus)
 
 
-@pytest.mark.parametrize("file_source", (False, True), ids=("timer", "file"))
-def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
-    tmp_path: Path,
-    file_source: bool,
-) -> None:
-    """A registration that commits after its owner ended is not left active.
-
-    A Context that closes stops observing what it held, so a registration
-    landing afterwards is the decision's to close. It is still recorded -- what was asked for stays readable -- and a
-    timer gets no schedule that would come due against it.
-    """
-
-    subscription = (
-        _file_subscription(tmp_path, "wake up") if file_source else _subscription()
-    )
-    messages = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            event_message_id=MessageId("event-registered-1"),
-            schedule_message_id=(
-                MessageId("schedule-registered-1")
-                if subscription.source.kind.value == "timer"
-                else None
-            ),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=True,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_REGISTERED,
-        EVENT_SUBSCRIPTION_CANCELLED,
-    )
-    events = EventState()
-    for message in messages:
-        events = reduce_event_message(events, message)
-    assert (
-        events.require(subscription.subscription_id).status
-        is EventSubscriptionStatus.CANCELLED
-    )
-
-
-def _held_timer(*, fire_count: int, max_fires: int) -> tuple[EventState, ScheduleState]:
-    subscription = EventSubscription(
-        filesystem_source=None,
-        origin=EventSubscriptionOrigin.AGENT,
-        subscription_id=SubscriptionId("subscription-1"),
-        owner_context_id=_OWNER_CONTEXT_ID,
-        source=TimerEverySource(seconds=5.0, max_fires=max_fires),
-        action=_ACTION,
-    )
-    events = EventState(
-        subscriptions=(
-            EventSubscriptionRecord(
-                subscription=subscription,
-                registered_message_id=MessageId("registered"),
-                fire_count=fire_count,
-                hold=SubscriptionHoldReason.CONSECUTIVE_FAILURES,
-            ),
-        )
-    )
-    schedules = ScheduleState.model_validate(
-        {
-            "schedules": [
-                {
-                    "schedule_id": "paused-next",
-                    "purpose": "event_timer",
-                    "due_at": 20.0,
-                    "target": {
-                        "purpose": "event_timer",
-                        "subscription_id": "subscription-1",
-                        "fire_ordinal": fire_count + 1,
-                    },
-                    "phase": "cancelled",
-                    "cancel_reason": "owner_cancelled",
-                }
-            ]
-        }
-    )
-    return events, schedules
-
-
-def _resume(at: float, *, scheduled: bool) -> ResumeEventSubscription:
-    return ResumeEventSubscription(
-        subscription_id=SubscriptionId("subscription-1"),
-        event_message_id=MessageId("resumed"),
-        schedule_message_id=MessageId("resume-scheduled") if scheduled else None,
-        occurred_at=OccurredAt(at),
-    )
-
-
-def test_a_resumed_timer_fires_again_at_its_next_regular_time() -> None:
-    events, schedules = _held_timer(fire_count=3, max_fires=10)
-
-    messages = decide_resume_event_subscription(
-        _resume(33.0, scheduled=True), events, schedules
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_RESUMED,
-        SCHEDULE_REGISTERED,
-    )
-    resumed = reduce_event_message(events, messages[0]).require(
-        SubscriptionId("subscription-1")
-    )
-    assert resumed.status is EventSubscriptionStatus.ACTIVE
-    assert resumed.hold is None
-    armed = reduce_schedule_registered(schedules, messages[1].data).pending()
-    assert [schedule.due_at for schedule in armed] == [OccurredAt(35.0)]
-    assert [schedule.target.fire_ordinal for schedule in armed] == [FireOrdinal(4)]
-
-
-def test_a_resumed_timer_with_no_firing_left_arms_nothing_and_ends() -> None:
-    events, schedules = _held_timer(fire_count=3, max_fires=3)
-
-    messages = decide_resume_event_subscription(
-        _resume(33.0, scheduled=False), events, schedules
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_RESUMED,
-    )
-    record = reduce_event_message(events, messages[0]).require(
-        SubscriptionId("subscription-1")
-    )
-    assert record.status is EventSubscriptionStatus.EXHAUSTED
-
-
-def test_only_a_paused_subscription_resumes() -> None:
-    events, schedules = _held_timer(fire_count=3, max_fires=10)
-    active = reduce_event_message(
-        events,
-        decide_resume_event_subscription(
-            _resume(33.0, scheduled=True), events, schedules
-        )[0],
-    )
-
-    with pytest.raises(ValueError):
-        decide_resume_event_subscription(
-            _resume(40.0, scheduled=True), active, schedules
-        )
-
-
-def test_event_definitions_are_internal_and_closed() -> None:
-    message_definitions = event_message_definitions(_identity_reducer)
-    command_definitions = event_command_definitions(
-        EventCommandDependencies(state_selector=_empty_command_state)
-    )
-
-    assert all(
-        not hasattr(definition, "transform") for definition in message_definitions
-    )
-    assert tuple(str(definition.name) for definition in message_definitions) == (
-        "event.subscription_registered",
-        "event.subscription_updated",
-        "event.subscription_cancelled",
-        "event.subscription_resumed",
-        "event.fired",
-        "event.source_condition_failed",
-        "event.timer_missed",
-        "event.source_item_refused",
-        "event.source_unavailable",
-        "event.source_restored",
-    )
-    assert tuple(str(definition.name) for definition in command_definitions) == (
-        "event.register_subscription",
-        "event.update_subscription",
-        "event.cancel_subscription",
-        "event.resume_subscription",
-        "event.record_external_fire",
-        "event.record_source_failure",
-        "event.fire_timer",
-        "event.record_missed_timer",
-    )
-    assert UPDATE_EVENT_SUBSCRIPTION in {
-        definition.name for definition in command_definitions
-    }
-    assert RECORD_EXTERNAL_EVENT_FIRE in {
-        definition.name for definition in command_definitions
-    }
-
-
-def test_update_timer_subscription_atomically_replaces_pending_schedule() -> None:
-    original = _subscription()
-    updated = original.model_copy(update={"action": _ACTION})
-    old_schedule_id = derive_event_schedule_id(original.subscription_id, FireOrdinal(1))
-
-    messages = decide_update_event_subscription(
-        UpdateEventSubscription(
-            subscription=updated,
-            event_message_id=MessageId("event-updated"),
-            cancel_schedule_message_id=MessageId("schedule-cancelled"),
-            register_schedule_message_id=MessageId("schedule-replaced"),
-            occurred_at=OccurredAt(12.0),
-        ),
-        EventState().register(original, MessageId("event-registered")),
-        _timer_schedule_state(
-            schedule_id=old_schedule_id,
-            subscription_id=original.subscription_id,
-            fire_ordinal=FireOrdinal(1),
-            due_at=OccurredAt(15.0),
-        ),
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SUBSCRIPTION_UPDATED,
-        SCHEDULE_CANCELLED,
-        SCHEDULE_REGISTERED,
-    )
-    cancelled = messages[1]
-    replacement = ScheduleRegistered.model_validate(messages[2].data)
-    assert cancelled.meta.caused_by == MessageId("event-updated")
-    assert replacement.schedule_id != old_schedule_id
-    assert replacement.due_at == OccurredAt(17.0)
-
-    replayed = reduce_event_message(
-        EventState().register(original, MessageId("event-registered")), messages[0]
-    )
-    assert replayed.require(original.subscription_id).subscription == updated
-
-
-def test_file_ingress_is_a_closed_event_fire_without_schedule(tmp_path: Path) -> None:
-    subscription = _file_subscription(tmp_path, "file changed")
-    state = EventState().register(subscription, MessageId("registered"))
-    messages = decide_record_external_event_fire(
-        RecordExternalEventFire(
-            subscription_id=subscription.subscription_id,
-            source=FileEventValue(
-                path="workspace/a.txt",
-                change="modified",
-                occurred_at=OccurredAt(20.0),
-            ),
-            instance_delivery_message_id=MessageId("file-delivery"),
-            event_message_id=MessageId("file-fired"),
-            occurred_at=OccurredAt(20.0),
-        ),
-        state,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    assert messages[0].meta.caused_by == MessageId("file-delivery")
-
-
-def test_file_ingress_must_match_registered_path_and_change(tmp_path: Path) -> None:
-    subscription = _file_subscription(
-        tmp_path, "file changed", changes=(FileChangeKind.MODIFIED,)
-    )
-    state = EventState().register(subscription, MessageId("registered"))
-
-    with pytest.raises(ValueError, match="does not match"):
-        decide_record_external_event_fire(
-            RecordExternalEventFire(
-                subscription_id=subscription.subscription_id,
-                source=FileEventValue(
-                    path="workspace/a.json",
-                    change="modified",
-                    occurred_at=OccurredAt(20.0),
-                ),
-                instance_delivery_message_id=MessageId("file-delivery"),
-                event_message_id=MessageId("file-fired"),
-                occurred_at=OccurredAt(20.0),
-            ),
-            state,
-        )
-
-
-@pytest.mark.parametrize(
-    ("usd", "expected_name"),
-    (
-        (61_000, None),
-        (59_900, EVENT_FIRED),
-    ),
-)
-def test_webhook_condition_filters_before_event_fired(
-    usd: int,
-    expected_name: object,
-) -> None:
-    subscription = _subscription().model_copy(
-        update={
-            "source": WebhookEventSource(
-                endpoint_id="prices",
-                condition=CelCondition(
-                    expression=(
-                        'webhook.event_name == "price" && '
-                        'webhook.payload.symbol == "BTC" && '
-                        "webhook.payload.usd <= 60000"
-                    )
-                ),
-            )
-        }
-    )
-    state = EventState().register(subscription, MessageId("registered"))
-
-    messages = decide_record_external_event_fire(
-        RecordExternalEventFire(
-            subscription_id=subscription.subscription_id,
-            source=WebhookEventValue(
-                endpoint_id="prices",
-                event_name="price",
-                headers=(WebhookHeader(name="x-source", value="exchange"),),
-                payload={"symbol": "BTC", "usd": usd},
-                occurred_at=OccurredAt(20.0),
-            ),
-            instance_delivery_message_id=MessageId(f"delivery-{usd}"),
-            event_message_id=MessageId(f"fire-{usd}"),
-            occurred_at=OccurredAt(20.0),
-        ),
-        state,
-    )
-
-    if expected_name is None:
-        assert messages == ()
-        return
-    assert tuple(message.meta.name for message in messages) == (expected_name,)
-
-
-def test_webhook_condition_error_records_failure_without_firing() -> None:
-    subscription = _subscription().model_copy(
-        update={
-            "source": WebhookEventSource(
-                endpoint_id="prices",
-                condition=CelCondition(expression="webhook.payload.missing > 0"),
-            )
-        }
-    )
-    state = EventState().register(subscription, MessageId("registered"))
-
-    messages = decide_record_external_event_fire(
-        RecordExternalEventFire(
-            subscription_id=subscription.subscription_id,
-            source=WebhookEventValue(
-                endpoint_id="prices",
-                event_name="price",
-                headers=(),
-                payload={"symbol": "BTC"},
-                occurred_at=OccurredAt(20.0),
-            ),
-            instance_delivery_message_id=MessageId("delivery-error"),
-            event_message_id=MessageId("filter-error"),
-            occurred_at=OccurredAt(20.0),
-        ),
-        state,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (
-        EVENT_SOURCE_CONDITION_FAILED,
-    )
-    assert messages[0].meta.caused_by is None
-
-
-def test_webhook_ingress_fire_is_external_and_has_no_job_log_parent() -> None:
-    subscription = _subscription().model_copy(
-        update={"source": WebhookEventSource(endpoint_id="orders")}
-    )
-    state = EventState().register(subscription, MessageId("registered"))
-
-    messages = decide_record_external_event_fire(
-        RecordExternalEventFire(
-            subscription_id=subscription.subscription_id,
-            source=WebhookEventValue(
-                endpoint_id="orders",
-                event_name="hmac.webhook",
-                headers=(),
-                payload={"order": "42"},
-                occurred_at=OccurredAt(20.0),
-            ),
-            instance_delivery_message_id=MessageId("instance-delivery"),
-            event_message_id=MessageId("webhook-fired"),
-            occurred_at=OccurredAt(20.0),
-        ),
-        state,
-    )
-
-    assert tuple(message.meta.name for message in messages) == (EVENT_FIRED,)
-    assert messages[0].meta.caused_by is None
-    assert (
-        resolve_message_source_authority(messages[0].meta.source, ())
-        is MessageAuthority.EXTERNAL
-    )
-
-
 @given(
     subscription=st.text(alphabet="abc012-_", min_size=1, max_size=20),
     ordinal=st.integers(min_value=1, max_value=1000),
@@ -768,68 +227,6 @@ def test_event_schedule_identity_is_deterministic(
     )
 
     assert first == second
-
-
-def _event_fired_message(subscription: EventSubscription) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId("fired"),
-            name=EVENT_FIRED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:context:event"),
-            ),
-            at=OccurredAt(15.0),
-        ),
-        data=EventFired(
-            subscription_id=subscription.subscription_id,
-            source=TimerEventValue(
-                schedule_id=ScheduleId("schedule-1"),
-                fired_at=OccurredAt(15.0),
-                fire_ordinal=FireOrdinal(1),
-            ),
-            action=subscription.action,
-        ),
-    )
-
-
-def _timer_schedule_state(
-    *,
-    schedule_id: ScheduleId,
-    subscription_id: SubscriptionId,
-    fire_ordinal: FireOrdinal,
-    due_at: OccurredAt,
-) -> ScheduleState:
-    return ScheduleState.model_validate(
-        {
-            "schedules": [
-                {
-                    "schedule_id": schedule_id,
-                    "purpose": "event_timer",
-                    "due_at": due_at,
-                    "target": {
-                        "purpose": "event_timer",
-                        "subscription_id": subscription_id,
-                        "fire_ordinal": fire_ordinal,
-                    },
-                }
-            ]
-        }
-    )
-
-
-def _identity_reducer(state: BaseModel, message: Message) -> BaseModel:
-    del message
-    return state
-
-
-def _empty_command_state(
-    state: BaseModel,
-) -> tuple[EventState, ScheduleState, ContextRecord]:
-    if not isinstance(state, ContextState):
-        raise TypeError("Event command test requires a ContextState")
-    return state.events, state.schedules, state.record
 
 
 def _stored_without_origin(subscription_id: str) -> dict[str, object]:

@@ -22,9 +22,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
-)
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.messages import (
     SYSCALL_AUTHORIZATION_NOTED,
     SYSCALL_EXECUTION_STARTED,
@@ -36,7 +34,7 @@ from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
-    reduce_syscall_message,
+    operation_after,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -101,10 +99,10 @@ def _request_message() -> Message:
 
 
 def _executing(
-    state: OperationState,
+    state: NativeOperationRecord,
     operation_id: OperationId | None = None,
-) -> OperationState:
-    return reduce_syscall_message(
+) -> NativeOperationRecord:
+    return operation_after(
         state,
         _message(
             "execution-message",
@@ -119,8 +117,8 @@ def _executing(
 
 
 def test_reducer_records_one_request_and_one_success() -> None:
-    requested = reduce_syscall_message(OperationState(), _request_message())
-    succeeded = reduce_syscall_message(
+    requested = operation_after(None, _request_message())
+    succeeded = operation_after(
         _executing(requested),
         _message(
             "success-message",
@@ -133,18 +131,18 @@ def test_reducer_records_one_request_and_one_success() -> None:
         ),
     )
 
-    record = succeeded.require(OperationId("operation-1"))
+    record = succeeded
     assert record.outcome is OperationOutcome.SUCCEEDED
     assert record.request_message_id == MessageId("request-message")
     assert record.terminal_message_id == MessageId("success-message")
 
 
 def test_reducer_rejects_duplicate_request_and_multiple_terminal_results() -> None:
-    requested = reduce_syscall_message(OperationState(), _request_message())
+    requested = operation_after(None, _request_message())
     with pytest.raises(ValueError, match="duplicate request"):
-        reduce_syscall_message(requested, _request_message())
+        operation_after(requested, _request_message())
 
-    succeeded = reduce_syscall_message(
+    succeeded = operation_after(
         _executing(requested),
         _message(
             "success-message",
@@ -157,7 +155,7 @@ def test_reducer_rejects_duplicate_request_and_multiple_terminal_results() -> No
         ),
     )
     with pytest.raises(ValueError, match="conflicting settlement"):
-        reduce_syscall_message(
+        operation_after(
             succeeded,
             _message(
                 "failure-message",
@@ -181,10 +179,10 @@ def test_reducer_rejects_duplicate_request_and_multiple_terminal_results() -> No
 def test_terminal_requires_exact_request_causal_parent(
     caused_by: str | None,
 ) -> None:
-    requested = reduce_syscall_message(OperationState(), _request_message())
+    requested = operation_after(None, _request_message())
 
     with pytest.raises(ValueError, match="caused_by"):
-        reduce_syscall_message(
+        operation_after(
             _executing(requested),
             _message(
                 "success-message",
@@ -200,8 +198,8 @@ def test_terminal_requires_exact_request_causal_parent(
 
 def test_terminal_requires_a_prior_same_log_request() -> None:
     with pytest.raises(ValueError, match="no prior request"):
-        reduce_syscall_message(
-            OperationState(),
+        operation_after(
+            None,
             _message(
                 "success-message",
                 SYSCALL_SUCCEEDED,
@@ -223,8 +221,8 @@ def test_operation_carries_the_real_clock_of_both_messages() -> None:
             operation_ordinal=DECISION_OPERATION_ORDINAL,
         )
     )
-    requested = reduce_syscall_message(
-        OperationState(),
+    requested = operation_after(
+        None,
         _message(
             "request-message",
             SYSCALL_REQUESTED,
@@ -244,11 +242,11 @@ def test_operation_carries_the_real_clock_of_both_messages() -> None:
             at=10.0,
         ),
     )
-    pending = requested.require(decision_id)
+    pending = requested
     assert pending.requested_at == 10.0
     assert pending.terminal_at is None
 
-    succeeded = reduce_syscall_message(
+    succeeded = operation_after(
         _executing(requested, decision_id),
         _message(
             "success-message",
@@ -261,14 +259,14 @@ def test_operation_carries_the_real_clock_of_both_messages() -> None:
             at=12.5,
         ),
     )
-    record = succeeded.require(decision_id)
+    record = succeeded
     assert record.requested_at == 10.0
     assert record.terminal_at == 12.5
 
 
 def test_failed_operation_also_carries_its_terminal_clock() -> None:
-    requested = reduce_syscall_message(
-        OperationState(),
+    requested = operation_after(
+        None,
         _message(
             "request-message",
             SYSCALL_REQUESTED,
@@ -288,7 +286,7 @@ def test_failed_operation_also_carries_its_terminal_clock() -> None:
             at=3.0,
         ),
     )
-    failed = reduce_syscall_message(
+    failed = operation_after(
         _executing(requested),
         _message(
             "failure-message",
@@ -307,7 +305,7 @@ def test_failed_operation_also_carries_its_terminal_clock() -> None:
             at=4.25,
         ),
     )
-    record = failed.require(OperationId("operation-1"))
+    record = failed
     assert record.requested_at == 3.0
     assert record.terminal_at == 4.25
 
@@ -329,35 +327,35 @@ def _authorization(message_id: str, state: OperationAuthorizationState) -> Messa
 
 
 def test_a_later_card_replaces_a_grant_before_the_effect_starts() -> None:
-    requested = reduce_syscall_message(OperationState(), _request_message())
-    waiting = reduce_syscall_message(
+    requested = operation_after(None, _request_message())
+    waiting = operation_after(
         requested, _authorization("card-1", OperationAuthorizationState.AWAITING)
     )
-    granted = reduce_syscall_message(
+    granted = operation_after(
         waiting, _authorization("card-1", OperationAuthorizationState.GRANTED)
     )
-    replaced = reduce_syscall_message(
+    replaced = operation_after(
         granted, _authorization("card-2", OperationAuthorizationState.AWAITING)
     )
-    record = replaced.require(OperationId("operation-1"))
+    record = replaced
     assert record.phase is OperationPhase.REQUEST_COMMITTED
     assert record.authorization is not None
     assert record.authorization.state is OperationAuthorizationState.AWAITING
     assert record.authorization.request_message_ids == (MessageId("card-2"),)
 
     with pytest.raises(ValueError, match="authorization note conflicts"):
-        reduce_syscall_message(
+        operation_after(
             granted, _authorization("card-1", OperationAuthorizationState.AWAITING)
         )
     with pytest.raises(ValueError, match="pre-effect"):
-        reduce_syscall_message(
+        operation_after(
             _executing(requested),
             _authorization("card-1", OperationAuthorizationState.AWAITING),
         )
 
 
 def test_a_second_execution_start_is_an_illegal_transition() -> None:
-    requested = reduce_syscall_message(OperationState(), _request_message())
+    requested = operation_after(None, _request_message())
     started = _executing(requested)
     with pytest.raises(ValueError, match="illegal transition"):
         _executing(started)

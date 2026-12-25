@@ -1,7 +1,7 @@
 """COMMIT-COST-001: planning and validating a commit costs what it changed.
 
-Each case drives the public planner or the public replaced-node validator
-with a projection or a model whose own functions count their calls, and
+Each case drives the public replaced-node validator
+with a model whose own functions count their calls, and
 compares one append to a state of a few members with the same append to a
 state of thousands. The count is the work; nothing here times anything.
 
@@ -17,21 +17,8 @@ from typing import Self
 import pytest
 from perdura.abi.notice.message import (
     admit_unique_members,
+    revalidate_closed_frozen_model,
     revalidate_replaced_nodes,
-)
-from perdura.kernel.messaging.actor_state_contracts import (
-    KindedPartitionDeclaration,
-    keyed_partition_contract,
-)
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.kernel.messaging.actor_state_planning import (
-    ActorStatePartitionProjection,
-    plan_projected_partition_deltas,
-)
-from perdura.kernel.messaging.log_owner import (
-    ActorStateRecordKey,
-    actor_state_record_key,
-    forgetting_partition_kinds,
 )
 from perdura.primitive.identity_span import (
     CROSS_CHECK_INCREMENTAL_STATE_ENV,
@@ -135,75 +122,12 @@ def _entries(count: int) -> tuple[_Entry, ...]:
     return tuple(_Entry(identity=f"entry-{index}") for index in range(count))
 
 
-def _counted_key(entry: _Entry) -> ActorStateRecordKey:
-    _WORK.append("key")
-    return actor_state_record_key(entry.identity)
-
-
-_CONTRACT = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_OPERATION,
-    _Entry,
-    _counted_key,
-)
-_PROJECTIONS = (
-    ActorStatePartitionProjection[_State](
-        partition=ActorStatePartition.CONTEXT_OPERATION,
-        read_segments=lambda state: (_CONTRACT.segment(state.ledger.entries),),
-    ),
-)
-
-
 @pytest.fixture(autouse=True)
 def _without_cross_check(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, raising=False)
     _WORK.clear()
     yield
     _WORK.clear()
-
-
-def _appended(state: _State, identity: str) -> _State:
-    ledger = state.ledger
-    return state.model_copy(
-        update={
-            "ledger": ledger.model_copy(
-                update={"entries": (*ledger.entries, _Entry(identity=identity))}
-            )
-        }
-    )
-
-
-def _replaced_last(state: _State) -> _State:
-    entries = state.ledger.entries
-    replacement = entries[-1].model_copy(update={"value": 1})
-    return state.model_copy(
-        update={
-            "ledger": state.ledger.model_copy(
-                update={"entries": (*entries[:-1], replacement)}
-            )
-        }
-    )
-
-
-def _planning_work(size: int) -> list[str]:
-    """The key computations of an append and a replacement after a warm-up."""
-
-    installed = _State(ledger=_Ledger(entries=_entries(size)))
-    warmed = _appended(installed, "warm-up")
-    plan_projected_partition_deltas(_PROJECTIONS, previous=installed, resulting=warmed)
-    appended = _appended(warmed, "appended")
-    replaced = _replaced_last(appended)
-    _WORK.clear()
-    plan_projected_partition_deltas(_PROJECTIONS, previous=warmed, resulting=appended)
-    plan_projected_partition_deltas(_PROJECTIONS, previous=appended, resulting=replaced)
-    return list(_WORK)
-
-
-def test_planning_an_append_and_a_replacement_does_not_read_the_history() -> None:
-    small = _planning_work(_SMALL)
-    large = _planning_work(_LARGE)
-
-    assert small == large
-    assert large == ["key", "key", "key"]
 
 
 def _with_entry(state: _State, field: str, identity: str) -> _State:
@@ -345,113 +269,65 @@ def test_the_cross_check_refuses_an_admission_the_validators_refuse(
         )
 
 
-class _MarkedState(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+def _full_refusal(candidate: _State) -> str:
+    with pytest.raises(ValueError) as refused:
+        revalidate_closed_frozen_model(
+            candidate, model_type=_State, location="test.oracle"
+        )
+    return str(refused.value)
 
-    entries: tuple[_Entry, ...]
-    marker: int
+
+def _incremental_refusal(previous: _State, candidate: _State) -> str:
+    with pytest.raises(ValueError) as refused:
+        revalidate_replaced_nodes(
+            candidate, previous=previous, model_type=_State, location="test.delta"
+        )
+    return str(refused.value)
 
 
-def test_the_cross_check_refuses_a_projection_that_hides_a_change(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "appended",
+    [False, True],
+    ids=["replaced-node-built-by-model-copy", "new-element-built-by-model-construct"],
+)
+def test_an_invalid_node_is_refused_as_full_validation_refuses_it(
+    appended: bool,
 ) -> None:
-    """A record that reads state its segment does not name is caught.
-
-    The projection builds each payload from `marker` but leaves it out of the
-    segment's context, so a commit that changes only `marker` looks, member by
-    member, like no change at all.
-    """
-
-    monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
-    hidden = ActorStatePartitionProjection[_MarkedState](
-        partition=ActorStatePartition.CONTEXT_OPERATION,
-        read_segments=lambda state: (
-            _CONTRACT.derived_segment(
-                (),
-                state.entries,
-                lambda entry, marker=state.marker: entry.model_copy(
-                    update={"value": marker}
-                ),
-                key_of=_counted_key,
-            ),
-        ),
+    previous = _State(ledger=_Ledger(entries=_entries(_SMALL)))
+    entries = previous.ledger.entries
+    changed = (
+        (*entries, _Entry.model_construct(identity="new", value="not-a-number"))
+        if appended
+        else (*entries[:-1], entries[-1].model_copy(update={"value": "not-a-number"}))
     )
-    installed = _MarkedState(entries=_entries(_SMALL), marker=0)
-    resulting = installed.model_copy(update={"marker": 1})
-
-    with pytest.raises(IncrementalStateDiverged):
-        plan_projected_partition_deltas(
-            (hidden,), previous=installed, resulting=resulting
-        )
-
-
-class _TwoKinds(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    first: tuple[_Entry, ...]
-    second: tuple[_Entry, ...]
-
-
-@pytest.fixture
-def _own_kinds() -> Iterator[None]:
-    with forgetting_partition_kinds():
-        yield
-
-
-def _kinded_projection() -> ActorStatePartitionProjection[_TwoKinds]:
-    """A partition of two kinds, declared only for this test."""
-
-    partition = ActorStatePartition.CONTEXT_OPERATION
-    first = keyed_partition_contract(partition, _Entry, _counted_key, kind="first")
-    second = keyed_partition_contract(partition, _Entry, _counted_key, kind="second")
-    KindedPartitionDeclaration(partition, (first, second))
-    return ActorStatePartitionProjection[_TwoKinds](
-        partition=partition,
-        read_segments=lambda state: (
-            first.segment(state.first),
-            second.segment(state.second),
-        ),
+    candidate = previous.model_copy(
+        update={"ledger": previous.ledger.model_copy(update={"entries": changed})}
     )
 
-
-@pytest.mark.parametrize("cross_check", [False, True])
-@pytest.mark.usefixtures("_own_kinds")
-def test_a_kind_that_grows_writes_one_record_whatever_the_kinds_after_it_hold(
-    monkeypatch: pytest.MonkeyPatch, cross_check: bool
-) -> None:
-    if cross_check:
-        monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
-    projection = _kinded_projection()
-
-    def planned(size: int) -> tuple[int, int, int]:
-        installed = _TwoKinds(first=_entries(_SMALL), second=_entries(size))
-        grown = installed.model_copy(
-            update={"first": (*installed.first, _Entry(identity="grown"))}
-        )
-        (delta,) = plan_projected_partition_deltas(
-            (projection,), previous=installed, resulting=grown
-        )
-        return len(delta.upserts), len(delta.moves), len(delta.deletes)
-
-    assert planned(_SMALL) == planned(_LARGE) == (1, 0, 0)
+    assert "value" in _incremental_refusal(previous, candidate)
+    assert "value" in _full_refusal(candidate)
 
 
-@pytest.mark.usefixtures("_own_kinds")
-def test_records_of_two_kinds_keep_their_order_in_sparse_ordinals() -> None:
-    projection = _kinded_projection()
-    state = _TwoKinds(first=_entries(3), second=_entries(2))
-    (delta,) = plan_projected_partition_deltas(
-        (projection,),
-        previous=_TwoKinds(first=(), second=()),
-        resulting=state,
+def test_a_valid_replacement_is_accepted_and_keeps_every_untouched_node() -> None:
+    previous = _State(
+        ledger=_Ledger(entries=_entries(_SMALL)),
+        untouched=_Untouched(entries=_entries(_SMALL)),
     )
-    ordered = [
-        str(record.record_key).split("\0")[0]
-        for record in sorted(delta.upserts, key=lambda record: record.ordinal)
-    ]
+    appended = _Entry(identity="appended")
+    candidate = _with_entry(previous, "ledger", "appended")
 
-    assert ordered == ["first"] * 3 + ["second"] * 2
-    assert len({record.ordinal for record in delta.upserts}) == 5
+    installed = revalidate_replaced_nodes(
+        candidate, previous=previous, model_type=_State, location="test.delta"
+    )
+
+    assert installed.untouched is previous.untouched
+    assert all(
+        kept is original
+        for kept, original in zip(
+            installed.ledger.entries[:-1], previous.ledger.entries, strict=True
+        )
+    )
+    assert installed.ledger.entries[-1] == appended
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

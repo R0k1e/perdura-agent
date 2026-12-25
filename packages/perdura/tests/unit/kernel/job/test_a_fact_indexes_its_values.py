@@ -6,7 +6,6 @@ from perdura.abi.json import project_boundary_model
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.kernel.context.value_index import (
     StoredValue,
-    ValueIndex,
     ValueKind,
     message_values,
 )
@@ -44,5 +43,3 @@ def test_a_fact_indexes_the_values_it_names_with_their_kind() -> None:
             digest=ResourceDigest("f" * 64),
         ),
     )
-    index = ValueIndex().with_entries(found)
-    assert index.with_entries(found) is index

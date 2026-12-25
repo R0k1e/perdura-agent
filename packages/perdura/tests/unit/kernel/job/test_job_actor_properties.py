@@ -1,29 +1,21 @@
+"""A person's title change keeps who the Context is and what it was created for."""
+
 from __future__ import annotations
 
-from hypothesis import given
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from helpers.context_store import CONTEXT, SOURCE, open_context_store
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from perdura.abi.context import ContextTitleSource
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.context.control_commands import CONTROL_COMMANDS
 from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
-    metadata_command_definitions,
-    metadata_message_definitions,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    RuntimeComponentId,
-)
-
-_CONTEXT_ID = ContextId("context-1")
+from perdura.kernel.context.rows import context_of
+from perdura.primitive.identities import MessageId, OccurredAt
 
 _text = st.text(
     alphabet=st.characters(blacklist_categories=("Cs",)),
@@ -33,59 +25,47 @@ _text = st.text(
 _goal_text = st.one_of(st.just(""), _text)
 
 
-def _state(title: str, goal: str) -> ContextState:
-    return ContextState(
-        record=ContextRecord(
-            context_id=_CONTEXT_ID,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title=title,
-            instructions=goal,
-            opened_message_id=MessageId("context-opened"),
-            provisioning_message_id=MessageId("context-provisioned"),
-        ),
-    )
-
-
+@settings(deadline=None)
 @given(
     initial_title=_text,
     initial_goal=_goal_text,
     next_title=_text,
 )
-def test_metadata_change_updates_title_and_preserves_the_creation_goal(
+async def test_metadata_change_updates_title_and_preserves_the_creation_goal(
     initial_title: str,
     initial_goal: str,
     next_title: str,
 ) -> None:
-    opened_state = _state(initial_title, initial_goal)
-    request = ChangeContextMetadata(
-        context_id=_CONTEXT_ID,
-        expected_revision=0,
-        title=next_title,
-        message_id=MessageId("metadata-changed"),
-        occurred_at=OccurredAt(2.0),
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test.context-metadata"),
-        ),
-    )
-    messages = metadata_command_definitions()[0].decision(request, opened_state)
-    message = messages[0]
-    reducer = metadata_message_definitions()[0].reducer
+    with TemporaryDirectory() as directory:
+        store = await open_context_store(Path(directory) / "domain.db")
+        await store.step(
+            lambda tx: tx.put(
+                tx.context.model_copy(
+                    update={"title": initial_title, "instructions": initial_goal}
+                )
+            )
+        )
+        opened = await store.read(context_of)
 
-    changed_state = reducer(opened_state, message)
+        await store.run(
+            CONTROL_COMMANDS,
+            CHANGE_CONTEXT_METADATA,
+            ChangeContextMetadata(
+                context_id=CONTEXT,
+                expected_revision=opened.revision,
+                title=next_title,
+                message_id=MessageId("metadata-changed"),
+                occurred_at=OccurredAt(2.0),
+                source=SOURCE,
+            ),
+            command_id="retitle",
+        )
 
-    assert isinstance(changed_state, ContextState)
-    assert changed_state.record == opened_state.record.model_copy(
-        update={
-            "title": next_title.strip(),
-            "title_source": ContextTitleSource.MANUAL,
-            "revision": 1,
-        }
-    )
-    assert changed_state.record.context_id == _CONTEXT_ID
-    assert changed_state.record.opened_message_id == MessageId("context-opened")
-    assert changed_state.record.provisioning_message_id == MessageId(
-        "context-provisioned"
-    )
+        assert await store.read(context_of) == opened.model_copy(
+            update={
+                "title": next_title.strip(),
+                "title_source": ContextTitleSource.MANUAL,
+                "revision": opened.revision + 1,
+            }
+        )
+        await store.log.close()

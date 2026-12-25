@@ -3,11 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-from helpers.communication_state import (
-    channel_with_members,
-    context_endpoint,
-    dashboard_endpoint,
-)
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import IMAccountPermissionIdentity, gateway_profile_id
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -24,30 +19,18 @@ from perdura.app.prepared_communication_targets import (
     StepChannelTargetAuthority,
     channel_target_requirements,
 )
-from perdura.kernel.communication.message_commands import (
-    PostCommunicationMessage,
-    decide_post_message,
-)
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
-    MessageContentKind,
-    TextMessageContent,
-)
-from perdura.kernel.communication.policy import (
-    validate_registered_context_resources,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
     InstanceId,
-    MessageId,
-    OccurredAt,
 )
 
 
@@ -139,30 +122,3 @@ async def test_a_referenced_channel_uses_its_actual_bound_account_and_every_reci
     assert decision.missing == (second,)
     assert decision.denied == decision.asks == ()
     assert not decision.permits_effect
-
-
-def test_membership_changes_refuse_the_frozen_post_before_any_delivery() -> None:
-    state = channel_with_members(
-        ChannelId("channel"),
-        "Prepared conversation",
-        (context_endpoint("sender"), dashboard_endpoint("sender")),
-    )
-    command = PostCommunicationMessage(
-        channel_id=ChannelId("channel"),
-        sender_endpoint_id=EndpointId("context:sender"),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="Hello"),
-        attachments=(),
-        message_id=MessageId("message"),
-        occurred_at=OccurredAt(1),
-        reply_to=None,
-        origin=None,
-        expected_members=(EndpointId("context:previous-member"),),
-    )
-    with pytest.raises(ValueError):
-        decide_post_message(
-            command,
-            state,
-            resources=ResourceState(scope=ResourceScope.CONTEXT),
-            resource_validator=validate_registered_context_resources,
-        )
-    assert state.all_messages() == ()

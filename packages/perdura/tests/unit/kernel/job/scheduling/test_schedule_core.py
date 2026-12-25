@@ -1,126 +1,86 @@
+"""A schedule ends once, and its identity belongs to one schedule."""
+
 from __future__ import annotations
 
-import pytest
-from perdura.kernel.context.scheduling.definitions import (
-    CANCEL_SCHEDULE,
-    schedule_command_definitions,
+from pathlib import Path
+
+from helpers.context_store import open_context_store
+from helpers.conversation_rows import CONVERSATION_ROWS
+from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.row_commands import commit, refuse
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    FireEventTimer,
+    FireOrdinal,
+    SubscriptionId,
+    TimerEverySource,
 )
+from perdura.kernel.context.events.commands import derive_event_schedule_id
+from perdura.kernel.context.rows import SCHEDULE
+from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
 from perdura.kernel.context.scheduling.models import (
     CancelSchedule,
     EventTimerTarget,
-    FireOrdinal,
-    FireSchedule,
-    RegisterSchedule,
     ScheduleCancelReason,
-    ScheduleId,
-    SchedulePhase,
     SchedulePurpose,
-    ScheduleState,
-    SubscriptionId,
+    ScheduleRecord,
 )
-from perdura.kernel.context.scheduling.reducer import (
-    ScheduleTransitionError,
-    decide_cancel_schedule,
-    decide_fire_schedule,
-    decide_register_schedule,
-    reduce_schedule_cancelled,
-    reduce_schedule_fired,
-    reduce_schedule_registered,
-)
-from perdura.primitive.identities import (
-    MessageId,
-)
-from transitions import MachineError
+from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
+from perdura.primitive.identities import MessageId, OccurredAt
+
+_WATCH = SubscriptionId("watch")
+_FIRST = derive_event_schedule_id(_WATCH, FireOrdinal(1))
 
 
-def _registered_state() -> tuple[ScheduleState, ScheduleId]:
-    schedule_id = ScheduleId("schedule-1")
-    registration = decide_register_schedule(
-        RegisterSchedule(
-            schedule_id=schedule_id,
-            purpose=SchedulePurpose.EVENT_TIMER,
-            due_at=10.0,
-            target=EventTimerTarget(
-                subscription_id=SubscriptionId("subscription-1"),
-                fire_ordinal=FireOrdinal(1),
-            ),
-        ),
-        ScheduleState(),
-    )
-    return reduce_schedule_registered(ScheduleState(), registration), schedule_id
+async def test_a_cancelled_schedule_does_not_fire(tmp_path: Path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await register(store, "watch", TimerEverySource(seconds=10))
 
-
-def test_fire_transitions_pending_schedule_to_terminal_fired() -> None:
-    state, schedule_id = _registered_state()
-
-    fired = decide_fire_schedule(
-        FireSchedule(schedule_id=schedule_id, fired_at=10.0), state
-    )
-    reduced = reduce_schedule_fired(state, fired)
-
-    assert reduced.require(schedule_id).phase is SchedulePhase.FIRED
-    with pytest.raises(MachineError):
-        decide_cancel_schedule(
-            CancelSchedule(
-                schedule_id=schedule_id,
-                reason=ScheduleCancelReason.REQUESTED,
-                message_id=MessageId("cancel-after-fire"),
-                occurred_at=11.0,
-            ),
-            reduced,
-        )
-
-
-def test_cancel_transitions_pending_schedule_to_terminal_cancelled() -> None:
-    state, schedule_id = _registered_state()
-
-    cancelled = decide_cancel_schedule(
+    assert await commit(
+        store,
+        EVENT_COMMANDS,
+        CANCEL_SCHEDULE,
         CancelSchedule(
-            schedule_id=schedule_id,
+            schedule_id=_FIRST,
             reason=ScheduleCancelReason.OWNER_CANCELLED,
             message_id=MessageId("schedule-cancelled"),
-            occurred_at=10.0,
+            occurred_at=OccurredAt(11.0),
         ),
-        state,
+        command_id="cancel",
+    ) == ("schedule.cancelled",)
+    await refuse(
+        store,
+        EVENT_COMMANDS,
+        FIRE_EVENT_TIMER,
+        FireEventTimer(
+            schedule_id=_FIRST,
+            fired_at=OccurredAt(30.0),
+            schedule_message_id=MessageId("schedule-fired"),
+            event_message_id=MessageId("fired"),
+            next_schedule_message_id=MessageId("next"),
+        ),
+        error=CommandDecisionRefused,
+        match="pending schedule",
     )
-    reduced = reduce_schedule_cancelled(state, cancelled)
-
-    assert reduced.require(schedule_id).phase is SchedulePhase.CANCELLED
-    with pytest.raises(MachineError):
-        decide_fire_schedule(
-            FireSchedule(schedule_id=schedule_id, fired_at=11.0), reduced
-        )
+    await store.log.close()
 
 
-def test_schedule_cannot_fire_before_due_time() -> None:
-    state, schedule_id = _registered_state()
-
-    with pytest.raises(ScheduleTransitionError, match="not due"):
-        decide_fire_schedule(FireSchedule(schedule_id=schedule_id, fired_at=9.0), state)
-
-
-def test_schedule_id_cannot_be_registered_twice() -> None:
-    state, schedule_id = _registered_state()
-
-    with pytest.raises(ScheduleTransitionError, match="already exists"):
-        decide_register_schedule(
-            RegisterSchedule(
-                schedule_id=schedule_id,
-                purpose=SchedulePurpose.EVENT_TIMER,
-                due_at=20.0,
-                target=EventTimerTarget(
-                    subscription_id=SubscriptionId("subscription-2"),
-                    fire_ordinal=FireOrdinal(2),
-                ),
-            ),
-            state,
-        )
-
-
-def test_standalone_cancel_definition_uses_the_existing_schedule_decision() -> None:
-    (definition,) = schedule_command_definitions(ScheduleState.model_validate)
-
-    assert definition.name == CANCEL_SCHEDULE
-    assert tuple(str(name) for name in definition.emitted_message_names) == (
-        "schedule.cancelled",
+async def test_schedule_id_cannot_be_registered_twice(tmp_path: Path) -> None:
+    held = ScheduleRecord(
+        schedule_id=_FIRST,
+        purpose=SchedulePurpose.EVENT_TIMER,
+        due_at=OccurredAt(20.0),
+        target=EventTimerTarget(
+            subscription_id=SubscriptionId("another"), fire_ordinal=FireOrdinal(2)
+        ),
     )
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS, held)
+
+    try:
+        await register(store, "watch", TimerEverySource(seconds=10))
+    except CommandDecisionRefused as refused:
+        assert "already exists" in str(refused)
+    else:
+        raise AssertionError("The second registration of the identity committed")
+    assert await store.read(lambda rows: rows.all(SCHEDULE)) == (held,)
+    await store.log.close()

@@ -1,199 +1,140 @@
 """A failed send is its Context's notice, not the ended execution's.
 
-Each case commits `communication.delivery_abandoned` for a send an earlier,
-already ended execution made, through the real Context projection, and reads
-what the Dashboard lists for the person: the failure until an Inference or
-CodeRun of the Context claims the notice.
+Each case ends a send that an earlier, already ended execution made, through
+the Operation Command, and reads what the person's attention list holds: the
+failure until an Inference of the Context claims the notice.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
-from helpers.communication_state import with_messages
-from helpers.dashboard_queries import StateRows, dashboard_queries
-from helpers.long_context_reads import call_context
-from helpers.native_work import CONTEXT_ID, SOURCE, folded, opened_context
-from helpers.outbound_sends import outbound_send, outbound_sends
+from helpers.context_store import CONTEXT
+from helpers.outbound_sends import (
+    SENDING_CONTEXT,
+    SLACK_THREAD,
+    requested_send,
+    sending_context,
+    sending_contexts,
+)
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.execution.syscall import OperationPhase
-from perdura.abi.notice.message import Message, MessageMeta
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
-from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_result_queries import ContextResultQueries
-from perdura.kernel.communication.messages import (
-    DeliveryTargetKind,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
-)
-from perdura.kernel.communication.models import (
-    MessageContentKind,
-    PostedCommunicationMessage,
-    TextMessageContent,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.app.directory_rows import directory_facts
+from perdura.kernel.context.rows import INPUT
 from perdura.kernel.delivery.models import DeliveryError
-from perdura.kernel.delivery.notices import mark_failed_sends_read
-from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.syscall.messages import SYSCALL_FAILED, SyscallSettledInError
-from perdura.primitive.identities import (
-    ChannelId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
+from perdura.kernel.inbox.claims import claim_input
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+    RecordSyscallExecutionStarted,
 )
+from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
+from perdura.primitive.identities import MessageId, OccurredAt, RunId, StepId
 
-_SENT = MessageId("weekly-report")
-_NOTICE = MessageId("weekly-report-abandoned")
+_SENT = MessageId("message-report")
+_NOTICE = MessageId("report-abandoned")
 
 
-def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
-    """A workspace whose ended execution sent a Message that then failed.
+async def _failed_send(tmp_path: Path, *, native: bool):
+    """A send an ended execution made, which the provider then refused.
 
     A send recorded before native execution names its Run and Step; a native
     one is its CodeRun's.
     """
 
-    state = opened_context()
-    posted = PostedCommunicationMessage(
-        message_id=_SENT,
-        channel_id=ChannelId("im-chat"),
-        sender_endpoint_id=context_endpoint_id(CONTEXT_ID),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="Weekly report"),
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(1),
-        origin=CommunicationOrigin(
-            context_id=CONTEXT_ID, run_id=RunId("prior"), step_id=StepId("prior-step")
-        ),
-    )
-    send = outbound_send(
-        context_id=CONTEXT_ID,
-        message_id=_SENT,
-        endpoint_id=context_endpoint_id(CONTEXT_ID),
-        target=ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider="test-provider",
-            chat_id="im-chat",
-            profile_id=None,
-            profile_owner=None,
-            binding=HostControlDeliveryBinding(),
-        ),
-    ).model_copy(update={"phase": OperationPhase.EXECUTING})
-    if native:
-        # A native send is its CodeRun's, and its outcome the CodeRun's input.
-        posted = posted.model_copy(update={"code_run_id": "r_weekly", "origin": None})
-    # Its opening fact is in no log here, so the record names none.
-    record = state.record.model_copy(
-        update={"layer": AgentRole.WORKSPACE, "opened_message_id": None}
-    )
-    return state.model_copy(
-        update={
-            "record": record,
-            "communication": with_messages(
-                state.communication, (*state.communication.all_messages(), posted)
+    operation = requested_send("report", SENDING_CONTEXT, endpoint_id=SLACK_THREAD)
+    host = await sending_contexts(
+        tmp_path,
+        sending_context(
+            operation,
+            text="Weekly report",
+            code_run_id="r_weekly" if native else None,
+            origin=None
+            if native
+            else CommunicationOrigin(
+                context_id=CONTEXT, run_id=RunId("prior"), step_id=StepId("prior-step")
             ),
-            "operations": outbound_sends(*state.operations.operations, send),
-        }
-    )
-
-
-def _fail(state: ContextState) -> ContextState:
-    notice = Message(
-        meta=MessageMeta(
-            id=_NOTICE,
-            name=SYSCALL_FAILED,
-            source=SOURCE,
-            at=OccurredAt(7),
-            caused_by=MessageId("send-1-requested"),
-        ),
-        data=SyscallSettledInError(
-            operation_id=OperationId("send-1"),
-            error=DeliveryError(
-                category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="chat closed"
-            ).recorded(),
         ),
     )
-    return folded(state, (notice,))
-
-
-async def _alerts(state):
-    class Reads(StateRows):
-        async def directory(self, call):
-            return SimpleNamespace(
-                entries=(
-                    SimpleNamespace(
-                        intent=SimpleNamespace(context_id=state.record.context_id),
-                        phase=ContextProvisioningPhase.READY,
-                    ),
-                )
-            )
-
-        async def now(self, call, owner):
-            assert owner == state.record.context_id
-            return state
-
-        async def pending_requests(self, call, snapshot):
-            return ()
-
-    reads = Reads()
-    queries = dashboard_queries(
-        reads,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(10)),
+    store = host.stores[SENDING_CONTEXT]
+    await store.run(
+        OPERATION_COMMANDS,
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=operation.operation_id,
+            occurred_at=OccurredAt(7),
+            started=RecordSyscallExecutionStarted(
+                operation_id=operation.operation_id,
+                message_id=MessageId("report-started"),
+                occurred_at=OccurredAt(6),
+            ),
+            end=OperationEnd(
+                outcome=OperationOutcome.FAILED,
+                error=DeliveryError(
+                    category=DeliveryErrorCategory.PROVIDER_REJECTION,
+                    detail="chat closed",
+                ).recorded(),
+            ),
+            end_message_id=_NOTICE,
+        ),
+        command_id="end-report",
     )
-    return (await queries.attention(call_context())).alerts
+    return store
+
+
+async def _alerts(store):
+    return await store.read(
+        lambda rows: directory_facts(rows, redact=lambda value: value).alerts
+    )
+
+
+async def _inputs(store) -> tuple[tuple[MessageId, bool], ...]:
+    return tuple(
+        (item.source_message_id, item.claimed_by is not None)
+        for item in await store.read(lambda rows: rows.all(INPUT))
+    )
 
 
 @pytest.mark.anyio
-async def test_a_failed_send_of_a_recorded_run_is_shown_to_the_person() -> None:
+async def test_a_failed_send_of_a_recorded_run_is_shown_to_the_person(
+    tmp_path: Path,
+) -> None:
     """A send a Run recorded before native execution made is no input of the
     Context, so nothing reads its failure: the person sees it."""
 
-    failed = _fail(_sent_by_ended_execution())
-    assert state_inputs(failed) == ()
+    store = await _failed_send(tmp_path, native=False)
+    assert await _inputs(store) == ()
 
-    (alert,) = await _alerts(failed)
+    (alert,) = await _alerts(store)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
+    await store.log.close()
 
 
 @pytest.mark.anyio
-async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it() -> None:
+async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it(
+    tmp_path: Path,
+) -> None:
     """The notice of code's send is the Context's input until it is read."""
 
-    failed = _fail(_sent_by_ended_execution(native=True))
-    assert state_inputs(failed) == ((_NOTICE, False),)
+    store = await _failed_send(tmp_path, native=True)
+    assert await _inputs(store) == ((_NOTICE, False),)
 
-    (alert,) = await _alerts(failed)
+    (alert,) = await _alerts(store)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
 
-    notice = failed.inbox.live(_NOTICE)
-    assert notice is not None
-    claimed = mark_failed_sends_read(
-        failed.model_copy(
-            update={
-                "inbox": failed.inbox.replaced(
-                    {
-                        _NOTICE: notice.model_copy(
-                            update={
-                                "claimed_by": InputClaim(
-                                    kind=InputClaimKind.INFERENCE,
-                                    consumer_id="inference-reading-the-notice",
-                                )
-                            }
-                        )
-                    }
-                )
-            }
+    await store.step(
+        lambda tx: claim_input(
+            tx,
+            _NOTICE,
+            InputClaim(
+                kind=InputClaimKind.INFERENCE,
+                consumer_id="inference-reading-the-notice",
+            ),
         )
     )
-    assert await _alerts(claimed) == ()
-
-
-def state_inputs(state: ContextState) -> tuple[tuple[MessageId, bool], ...]:
-    return tuple((item.message_id, item.claimed) for item in state.inbox.all_entries())
+    assert await _alerts(store) == ()
+    await store.log.close()

@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_store import CONTEXT
+from helpers.lived_context import open_lived_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
@@ -32,6 +34,10 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.security import OpaqueSecretRef, SecretBindingMetadata
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
+from perdura.kernel.context.lifecycle_commands import (
+    FINALIZE_CONTEXT_CLOSE,
+    FinalizeContextClose,
+)
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
@@ -39,10 +45,9 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import context_record
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
-from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -239,7 +244,10 @@ def test_task_authority_follows_the_leaf_epoch_not_the_call_argument(
     assert decision.allowed == decision.denied == ()
 
 
-def test_goal_expiry_drops_task_rules_and_leaves_a_non_protected_read() -> None:
+@pytest.mark.anyio
+async def test_goal_expiry_drops_task_rules_and_leaves_a_non_protected_read(
+    tmp_path: Path,
+) -> None:
     lineage = _lineage(
         _rule(
             "child",
@@ -251,19 +259,51 @@ def test_goal_expiry_drops_task_rules_and_leaves_a_non_protected_read() -> None:
     )
     child = lineage.nodes[-1]
     assert _decide(lineage, (_WRITE, _FILE)).allowed == (_WRITE, _FILE)
-    expired = end_task_rules(ContextState(record=child))
-    current = ContextLineage(nodes=(*lineage.nodes[:-1], expired.record))
+    context = await open_lived_context(tmp_path / "context.db")
+    held = tuple(
+        rule.model_copy(update={"owner_context_id": CONTEXT})
+        for rule in child.declarations.permissions.rules
+    )
+    await context.store.step(lambda tx: tx.put(*held))
+    await context.asked_to_close()
+    await context.happens(
+        FINALIZE_CONTEXT_CLOSE, await context.changes(FinalizeContextClose)
+    )
+    closed = await context.read(context_record)
+    await context.close()
+    kept = {rule.id for rule in closed.declarations.permissions.rules}
+    current = ContextLineage(
+        nodes=(
+            *lineage.nodes[:-1],
+            child.model_copy(
+                update={
+                    "permission_goal_epoch": child.permission_goal_epoch
+                    + closed.permission_goal_epoch,
+                    "declarations": ContextDeclarations(
+                        permissions=PermissionConfiguration(
+                            rules=tuple(
+                                rule
+                                for rule in child.declarations.permissions.rules
+                                if rule.id in kept
+                            )
+                        )
+                    ),
+                }
+            ),
+        )
+    )
     decision = _decide(current, (_READ, _WRITE, _FILE))
     assert decision.allowed == (_READ, _FILE)
     # The continuing read does not cover a write, and the expired task grant
     # is gone. The write is missing, not an explicit revocation.
     assert decision.missing == (_WRITE,)
     assert decision.denied == decision.asks == ()
-    assert expired.record.permission_goal_epoch == child.permission_goal_epoch + 1
-    assert expired.record.revision == child.revision + 1
+    # The close and its end each advance the revision, so an earlier edit is stale.
+    assert closed.permission_goal_epoch == 1
+    assert closed.revision == 2
     assert all(
         rule.lifetime is PermissionRuleLifetime.CONTINUING
-        for rule in expired.record.declarations.permissions.rules
+        for rule in closed.declarations.permissions.rules
     )
 
 
