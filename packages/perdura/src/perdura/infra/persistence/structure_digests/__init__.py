@@ -1,22 +1,15 @@
-"""The reviewed native Context format's partition and core Message shapes.
+"""The reviewed shapes of the rows and core Messages a store holds.
 
-Keyed uniformly by `ActorStatePartition | MessageName` (message-log-payload-
-migration-authority): a persisted Actor-state partition and a persisted core
-`MessageDefinition` payload are the same kind of claim -- a reviewed digest of
-the shape currently written -- so they share one table instead of two parallel
-ones, and the walk covers core Message payloads as well as partitions. Each
-object's module declares its own partitions and Messages; this table joins them.
-
-These declarations describe the fresh Context/Run format. They do not admit
-retired Job stores or supply a migration reader for their payloads.
-The code-has-one-of-each decision requires explicit event origin, current
-observation pages, complete prompt capture, measured execution and current
-approval and compaction facts in that same fresh format.
+A row's body and the payload of a core `MessageDefinition` are the same kind of
+claim: a reviewed digest of the shape this build writes. Each object's module
+declares its own rows, by the name of their kind, and its Messages; this module
+joins them. The declarations describe the current form only, and supply no
+reader for what an earlier release wrote.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests import (
@@ -31,7 +24,6 @@ from perdura.infra.persistence.structure_digests import (
     context_metadata,
     context_namespace,
     context_operation,
-    context_operation_history,
     context_resource,
     context_section,
     context_subscription,
@@ -40,9 +32,8 @@ from perdura.infra.persistence.structure_digests import (
     instance,
 )
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-_OBJECTS: tuple[Mapping[ActorStatePartition | MessageName, PersistedStructure], ...] = (
+_OBJECTS: tuple[Mapping[MessageName, PersistedStructure], ...] = (
     context_metadata.STRUCTURES,
     context_declaration.STRUCTURES,
     context_section.STRUCTURES,
@@ -53,20 +44,20 @@ _OBJECTS: tuple[Mapping[ActorStatePartition | MessageName, PersistedStructure], 
     context_inference.STRUCTURES,
     context_code_run.STRUCTURES,
     context_operation.STRUCTURES,
-    context_operation_history.STRUCTURES,
     context_work.STRUCTURES,
     context_subscription.STRUCTURES,
     context_resource.STRUCTURES,
     context_value.STRUCTURES,
-    context_configuration.STRUCTURES,
     context_legacy_execution.STRUCTURES,
     instance.STRUCTURES,
 )
 
 
-def _joined() -> dict[ActorStatePartition | MessageName, PersistedStructure]:
-    joined: dict[ActorStatePartition | MessageName, PersistedStructure] = {}
-    for structures in _OBJECTS:
+def _joined[NameT: str](
+    declared: Iterable[Mapping[NameT, PersistedStructure]],
+) -> dict[NameT, PersistedStructure]:
+    joined: dict[NameT, PersistedStructure] = {}
+    for structures in declared:
         repeated = joined.keys() & structures.keys()
         if repeated:
             raise ValueError(
@@ -77,10 +68,31 @@ def _joined() -> dict[ActorStatePartition | MessageName, PersistedStructure]:
     return joined
 
 
-PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = (
-    _joined()
+PERSISTED_STRUCTURES = _joined(_OBJECTS)
+CONTEXT_ROW_STRUCTURES = _joined(
+    (
+        context_metadata.ROWS,
+        context_declaration.ROWS,
+        context_section.ROWS,
+        context_namespace.ROWS,
+        context_channel.ROWS,
+        context_message.ROWS,
+        context_inbox.ROWS,
+        context_inference.ROWS,
+        context_code_run.ROWS,
+        context_operation.ROWS,
+        context_work.ROWS,
+        context_subscription.ROWS,
+        context_resource.ROWS,
+        context_value.ROWS,
+        context_configuration.ROWS,
+    )
 )
-
 INSTANCE_ROW_STRUCTURES = instance.ROWS
 
-__all__ = ["INSTANCE_ROW_STRUCTURES", "PERSISTED_STRUCTURES", "PersistedStructure"]
+__all__ = [
+    "CONTEXT_ROW_STRUCTURES",
+    "INSTANCE_ROW_STRUCTURES",
+    "PERSISTED_STRUCTURES",
+    "PersistedStructure",
+]

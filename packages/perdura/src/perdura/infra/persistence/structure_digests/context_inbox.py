@@ -1,15 +1,17 @@
-"""Reviewed persisted shapes of the Context inbox partitions and Messages."""
+"""Reviewed persisted shapes of the Context inbox rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_INBOX: PersistedStructure(
-        digest="4d59370781024e2ae23ba3cfbc558597b9f66574700d45d2e5f0a3c37dd09ec3"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "input": PersistedStructure(
+        digest="28468842bde672732097786fea542cc23930c1a5f0b9f27b43a3493c2bee4b4c"  # pragma: allowlist secret
     ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.input_routed"): PersistedStructure(
         digest="67b4952175658e5b1f8195a0da268957585260d4ebd5870c367622b8e5f0f9de"  # pragma: allowlist secret
     ),

@@ -1,15 +1,11 @@
-"""Reviewed persisted shapes of the Context legacy execution partitions and Messages."""
+"""Reviewed persisted shapes of the Context legacy execution Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_LEGACY_EXECUTION: PersistedStructure(
-        digest="683a7a0afda6caa90527f141188e78d4fc4107a3ad6fe3e773263800f8e3f2d9"  # pragma: allowlist secret
-    ),
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.steps_carried"): PersistedStructure(
         digest="dcbe42412f3c5c84e41b25c53e3eb1d4abaa432f6259f16266abf799ced6f468"  # pragma: allowlist secret
     ),

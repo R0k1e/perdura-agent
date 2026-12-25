@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 # The body of each kind of row, by the kind's name.
 ROWS: dict[str, PersistedStructure] = {
@@ -73,7 +72,7 @@ ROWS: dict[str, PersistedStructure] = {
     ),
 }
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("instance.dashboard_seen_recorded"): PersistedStructure(
         digest="e1a9c321227dac163ec339d402bf43ed083ee5685ad86cd59abeb7d70ebf413f"  # pragma: allowlist secret
     ),

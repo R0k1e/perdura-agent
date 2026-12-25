@@ -1,15 +1,26 @@
-"""Reviewed persisted shapes of the Context work partitions and Messages."""
+"""Reviewed persisted shapes of the Context work rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_WORK: PersistedStructure(
-        digest="f27ddef559e8409550d140753f73f1e2eb625bf4eb4e1c97f8d87462042af4ed"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "work_item": PersistedStructure(
+        digest="e3a13ee7d3d5f5bc04a77ff43037e8eec87736f99ae71d2d40f257c5d76bb989"  # pragma: allowlist secret
     ),
+    "delegation": PersistedStructure(
+        digest="5691f7417dd4b8450202d65ebd88d3e37b5bc20be0b2e3e4efea843aa2dc4cc1"  # pragma: allowlist secret
+    ),
+    "result_version": PersistedStructure(
+        digest="f155a49f98f1717ef538013f3803f131467ac1969984b6ce221690c59dd7f8ca"  # pragma: allowlist secret
+    ),
+    "result_publication": PersistedStructure(
+        digest="9a0346ea5a159ba55e150db1d12369930266b2e4242c5806bfba44f790f6672d"  # pragma: allowlist secret
+    ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("work.delegated"): PersistedStructure(
         digest="b6eede1fc7b80eb9746932944d3263f3300afe95484eae525f5cd4f300805f91"  # pragma: allowlist secret
     ),

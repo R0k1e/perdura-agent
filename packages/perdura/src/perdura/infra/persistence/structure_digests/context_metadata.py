@@ -1,15 +1,23 @@
-"""Reviewed persisted shapes of the Context metadata partitions and Messages."""
+"""Reviewed persisted shapes of the Context metadata rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_METADATA: PersistedStructure(
-        digest="8424cc80ecbc24ee12f1e65ba8234dee90ee055ad53c677907cfaeb7468aba72"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "context": PersistedStructure(
+        digest="4d3a71d79ba2722f7f032029d72bdb203a2e04b2fe90edfcefc4647ea596cf9f"  # pragma: allowlist secret
     ),
+    "reclaim_archive": PersistedStructure(
+        digest="193853ad4855406537a1898d67e2801c0ef78c544018058a05b7b9bfd3bb32bb"  # pragma: allowlist secret
+    ),
+    "goal_revision": PersistedStructure(
+        digest="ee37472e22b01ae92ba8bb3932978bbf05ebb7c2cedd004bf65ac00f87fc034d"  # pragma: allowlist secret
+    ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.changed"): PersistedStructure(
         digest="030fc953bdd40d1a9a7eea3226cca3013407b2d3dbea641128a8241530438123"
     ),

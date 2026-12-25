@@ -1,15 +1,17 @@
-"""Reviewed persisted shapes of the Context operation partitions and Messages."""
+"""Reviewed persisted shapes of the Context operation rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_OPERATION: PersistedStructure(
+ROWS: dict[str, PersistedStructure] = {
+    "operation": PersistedStructure(
         digest="b2ff2718d119b92680ac9982408e860bab7b017f3abb54198002429eb41d5a8a"  # pragma: allowlist secret
     ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("handle.ready"): PersistedStructure(
         digest="530a0f118c53f04a1ecaeb7a08967fc610bc74d6156e4eb30f9aa5c3e0161b6c"
     ),

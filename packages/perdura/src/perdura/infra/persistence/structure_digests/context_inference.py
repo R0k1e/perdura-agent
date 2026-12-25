@@ -1,15 +1,23 @@
-"""Reviewed persisted shapes of the Context inference partitions and Messages."""
+"""Reviewed persisted shapes of the Context inference rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_INFERENCE: PersistedStructure(
-        digest="682219e6b550192b43185af672391aa65a571f73bca85d64583ab99f1e5b16a1"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "inference": PersistedStructure(
+        digest="18542b1fb2bd5e1b6c58eda7726a8bc5bcccd4f3b8ca033b31b3dea4def9a905"  # pragma: allowlist secret
     ),
+    "note": PersistedStructure(
+        digest="3b6c403807007cd880971f0d27729349c86af9ebffa7833aba18b9f4805bbbc5"  # pragma: allowlist secret
+    ),
+    "turn": PersistedStructure(
+        digest="f82b6f6b908e7438e50edfe474263ce07b78723cc14c13df81b7bff2bba4db0f"  # pragma: allowlist secret
+    ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("inference.admitted"): PersistedStructure(
         digest="18542b1fb2bd5e1b6c58eda7726a8bc5bcccd4f3b8ca033b31b3dea4def9a905"  # pragma: allowlist secret
     ),

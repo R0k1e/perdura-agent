@@ -26,12 +26,13 @@ from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
 from perdura.infra.persistence.structure_digests import (
+    CONTEXT_ROW_STRUCTURES,
     INSTANCE_ROW_STRUCTURES,
     PERSISTED_STRUCTURES,
     PersistedStructure,
 )
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
+from perdura.kernel.context.rows import CONTEXT_KINDS
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_ID,
     NAMESPACE_GENERATION_FORMAT_REVISION,
@@ -42,7 +43,6 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.rows import INSTANCE_KINDS
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.payload_digest import structure_digest
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS
 from perdura.primitive.identities import SchemaVersion
@@ -1208,12 +1208,11 @@ def validate_current_formats() -> None:
 
 
 def validate_persisted_structures(
-    structures: Mapping[ActorStatePartition | MessageName, PersistedStructure] = (
-        PERSISTED_STRUCTURES
-    ),
-    rows: Mapping[str, PersistedStructure] = INSTANCE_ROW_STRUCTURES,
+    structures: Mapping[MessageName, PersistedStructure] = (PERSISTED_STRUCTURES),
+    instance_rows: Mapping[str, PersistedStructure] = INSTANCE_ROW_STRUCTURES,
+    context_rows: Mapping[str, PersistedStructure] = CONTEXT_ROW_STRUCTURES,
 ) -> tuple[str, ...]:
-    """Require every partition's and core Message's declared shape to match the tree.
+    """Require every row's and core Message's declared shape to match the tree.
 
     A payload model that changes shape without a reviewed declaration keeps
     being written (or, for a Message, decoded) under a name whose meaning
@@ -1230,32 +1229,20 @@ def validate_persisted_structures(
     """
 
     errors: list[str] = []
-    for kind in INSTANCE_KINDS:
-        declared = rows.get(kind.name)
-        actual_digest = structure_digest(kind.body)
-        if declared is None or declared.digest != actual_digest:
-            errors.append(
-                "a stored row changed shape without a reviewed declaration; "
-                f"kind={kind.name!r} "
-                f"declared={None if declared is None else declared.digest} "
-                f"actual={actual_digest}"
-            )
-    for contract in CONTEXT_PARTITION_CONTRACTS:
-        declared = structures.get(contract.partition)
-        if declared is None:
-            errors.append(
-                "a persisted partition has no declared structure; "
-                f"partition={contract.partition.value!r}"
-            )
-            continue
-        actual_digest = contract.current_structure_digest()
-        if declared.digest != actual_digest:
-            errors.append(
-                "a persisted payload model changed shape without a reviewed "
-                "declaration; "
-                f"partition={contract.partition.value!r} "
-                f"declared={declared.digest} actual={actual_digest}"
-            )
+    for scope, kinds, declared_rows in (
+        ("instance", INSTANCE_KINDS, instance_rows),
+        ("context", CONTEXT_KINDS, context_rows),
+    ):
+        for kind in kinds:
+            declared = declared_rows.get(kind.name)
+            actual_digest = structure_digest(kind.body)
+            if declared is None or declared.digest != actual_digest:
+                errors.append(
+                    "a stored row changed shape without a reviewed declaration; "
+                    f"scope={scope} kind={kind.name!r} "
+                    f"declared={None if declared is None else declared.digest} "
+                    f"actual={actual_digest}"
+                )
     for definition in (
         *instance_message_definitions(),
         *context_message_definitions(),

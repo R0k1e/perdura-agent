@@ -1,15 +1,23 @@
-"""Reviewed persisted shapes of the Context subscription partitions and Messages."""
+"""Reviewed persisted shapes of the Context subscription rows and Messages."""
 
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_SUBSCRIPTION: PersistedStructure(
-        digest="30c6f20f1f2ad8c25ab09351b6a342e8bbd8beeea0f280b9a7c0824324f348a4"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "subscription": PersistedStructure(
+        digest="38effa4d12d4a45bd2c37b29b584114979c84014bf101c5f1f470c037b2b39c0"  # pragma: allowlist secret
     ),
+    "pending_firing": PersistedStructure(
+        digest="05862cef2f1619ff2b150228503dc38232b2e28e3c3e89c725d95d256ed3fbb7"  # pragma: allowlist secret
+    ),
+    "schedule": PersistedStructure(
+        digest="5b3de92da5f34befc3aa970015a8fd99adc2d3d1d58fa2f2251d96b785eccfeb"  # pragma: allowlist secret
+    ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("event.fired"): PersistedStructure(
         digest="656d3de959714fd1f0d0314ccfbbd96507b37e9d76953a9fc9b89818089fa82c"
     ),

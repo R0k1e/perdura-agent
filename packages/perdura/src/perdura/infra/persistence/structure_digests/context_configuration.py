@@ -1,13 +1,14 @@
-"""Reviewed persisted shapes of the Context configuration partitions and Messages."""
+"""Reviewed persisted shapes of the Context configuration rows."""
 
 from __future__ import annotations
 
-from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
-STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_CONFIGURATION: PersistedStructure(
-        digest="a14d96b8404faf9cb784ff3e9efee4eccb01cd64c686753fa0e7d28a41f0f94c"  # pragma: allowlist secret
+ROWS: dict[str, PersistedStructure] = {
+    "configuration": PersistedStructure(
+        digest="4a7ca6e5e8a5af288061e4a9f18a06268024b98c0f7db31293b3f920d4f05648"  # pragma: allowlist secret
+    ),
+    "configuration_part": PersistedStructure(
+        digest="dd1a8ddb88ad4a7ca9bc392292938772fd0aff56239c2553d81ff51db5dfb1c7"  # pragma: allowlist secret
     ),
 }
