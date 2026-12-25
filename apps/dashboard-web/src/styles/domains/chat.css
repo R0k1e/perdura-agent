@@ -1147,8 +1147,8 @@
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  background: var(--surface);
-  padding-bottom: var(--spacing-tight);
+  background: var(--paper);
+  padding-block: var(--spacing-tight);
 }
 .flow-density-switch {
   position: relative;
@@ -1162,6 +1162,9 @@
 }
 .flow-density-switch-track {
   position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
   min-height: var(--compact-control-height);
   border-radius: var(--capsule-radius);
   background: var(--paper-2);
@@ -1169,7 +1172,9 @@
 }
 .flow-density-switch-thumb {
   position: absolute;
-  inset: var(--space-1) 50% var(--space-1) var(--space-1);
+  inset-block: var(--spacing-tight);
+  inset-inline-start: var(--spacing-tight);
+  width: calc(50% - var(--spacing-tight));
   border-radius: var(--capsule-radius);
   background: var(--accent-soft);
   transition: transform var(--dur-fast) var(--ease);
@@ -1181,6 +1186,7 @@
 .flow-density-switch-label {
   position: relative;
   z-index: 1;
+  min-height: calc(var(--compact-control-height) - 2 * var(--spacing-tight));
   padding: 0 var(--compact-control-padding-inline);
   color: var(--text-tertiary);
   font-size: var(--role-control-size);

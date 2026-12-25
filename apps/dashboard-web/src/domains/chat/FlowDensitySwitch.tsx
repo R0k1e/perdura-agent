@@ -52,7 +52,7 @@ export function FlowDensitySwitch({
       role="switch"
       variant="row"
     >
-      <Inline as="span" align="center" className="flow-density-switch-track">
+      <span className="flow-density-switch-track">
         <span aria-hidden="true" className="flow-density-switch-thumb" />
         <Inline as="span" align="center" justify="center" className="flow-density-switch-label flow-density-switch-label--conversation">
           <ChatCircleText aria-hidden="true" className="flow-density-switch-mark" size={14} />
@@ -64,7 +64,7 @@ export function FlowDensitySwitch({
           <Rows aria-hidden="true" className="flow-density-switch-mark" size={14} />
           <span className="flow-density-switch-word">{t("chat.flow.density.fullActivity")}</span>
         </Inline>
-      </Inline>
+      </span>
     </Button>
   );
 }
