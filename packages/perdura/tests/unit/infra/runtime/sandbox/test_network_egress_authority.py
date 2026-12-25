@@ -1,10 +1,10 @@
 """Network on admits an addressable endpoint; network off refuses before connect."""
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import pytest
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.code_call_operations import open_code_call_context
+from helpers.context_store import SOURCE
 from helpers.streaming_origin import EchoOrigin
 from perdura.abi.execution.network import (
     DEFAULT_NETWORK_STREAM_POLICY,
@@ -14,6 +14,7 @@ from perdura.abi.execution.network import (
     TaskSessionNetworkRoutes,
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.host_egress import NetworkEgressDenied, http_destination
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import (
@@ -34,9 +35,18 @@ from perdura.infra.runtime.sandbox.network_egress import (
     bind_host_configured_egress,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
+from perdura.kernel.context.rows import MESSAGE, context_record
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_PERMISSIONS,
+    ChangeContextPermissions,
+)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.primitive.identities import OperationId
+from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.primitive.identities import MessageId, OccurredAt
 
 _API = NetworkDestinationRequirement(host="api.example.test", port=443)
 _MAIL = NetworkDestinationRequirement(host="mail.example.test", port=993)
@@ -56,18 +66,18 @@ def _requirement(
     )
 
 
-def _rules(
-    boundary, *requirements, refused=(), lifetime=PermissionRuleLifetime.CONTINUING
+async def _rules(
+    context, *requirements, refused=(), lifetime=PermissionRuleLifetime.CONTINUING
 ):
-    state = boundary.state
+    held = await context.rows(context_record)
     rules = tuple(
         ObjectPermissionRule(
             id=f"endpoint-{index}",
             object=requirement.object,
             level=level,
             lifetime=lifetime,
-            owner_context_id=state.record.context_id,
-            goal_epoch=state.record.permission_goal_epoch
+            owner_context_id=context.context_id,
+            goal_epoch=held.permission_goal_epoch
             if lifetime is PermissionRuleLifetime.TASK
             else None,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
@@ -79,43 +89,41 @@ def _rules(
             )
         )
     )
-    boundary.state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "declarations": state.record.declarations.model_copy(
-                        update={"permissions": PermissionConfiguration(rules=rules)}
-                    )
-                }
-            )
-        }
+    edit = f"rules-{len(context.commands)}-{held.revision}"
+    await context.held.happens(
+        CHANGE_CONTEXT_PERMISSIONS,
+        ChangeContextPermissions(
+            context_id=context.context_id,
+            expected_revision=held.revision,
+            permissions=PermissionConfiguration(rules=rules),
+            edit_intent_digest=derive_intent_digest(edit),
+            message_id=MessageId(edit),
+            occurred_at=OccurredAt(context.held.time),
+            source=SOURCE,
+        ),
     )
 
 
-def _authority(root):
-    boundary = NativeRunOperationBoundary(root)
-    executor = boundary.executor(
-        "network.transport", {}, operation_id=OperationId("selected-transport")
+@pytest.fixture
+async def opened(tmp_path):
+    """A Context whose code runs, and its call that carries the traffic."""
+
+    context = await open_code_call_context(tmp_path)
+    call = await context.records_call(
+        "network.transport", phase=OperationPhase.EXECUTING
     )
-    return boundary, TaskEgressAuthority(admission=executor)
+    try:
+        yield context, TaskEgressAuthority(admission=context.executor(call))
+    finally:
+        await context.held.close()
 
 
-def _set_run_policy(boundary, *, network: bool, approval: ApprovalPolicy) -> None:
-    """Copy sandbox network and approval onto the run the lineage resolver reads."""
+async def _messages(context):
+    return await context.rows(lambda rows: rows.all(MESSAGE))
 
-    run = run_by_id(boundary.state, boundary.template.run_id)
-    settings = run.configuration.settings.model_copy(
-        update={"network": network, "approval": approval}
-    )
-    boundary.state = boundary.state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={"settings": settings}
-                )
-            }
-        )
-    )
+
+def _set_policy(context, *, network: bool, approval: ApprovalPolicy) -> None:
+    context.network, context.approval = network, approval
 
 
 def _controlled_route(port=41234):
@@ -137,7 +145,7 @@ def test_task_session_egress_router_rejects_duplicate_destinations():
 
 
 async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_used(
-    tmp_path: Path,
+    opened,
     monkeypatch: pytest.MonkeyPatch,
 ):
     contacts = []
@@ -154,16 +162,16 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
     monkeypatch.setattr(network_egress, "connect_tcp", recording_connect)
     with EchoOrigin() as echo:
         route = _controlled_route(echo.port)
-        boundary, authority = _authority(tmp_path)
+        context, authority = opened
         router = TaskSessionEgressRouter(
             task_egress=authority, routes=TaskSessionNetworkRoutes(controlled=(route,))
         )
         # A stored Host rule does not admit the Task endpoint while network is off.
-        _rules(
-            boundary, _requirement(route.host_source, namespace=NetworkNamespace.HOST)
+        await _rules(
+            context, _requirement(route.host_source, namespace=NetworkNamespace.HOST)
         )
-        _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-        before = boundary.state.communication.all_messages()
+        _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
+        before = await _messages(context)
         with pytest.raises(NetworkEgressDenied) as captured:
             async with router.open_tcp(route.task_destination):
                 pytest.fail("Network off reached the Host route")
@@ -174,23 +182,21 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
         )
         assert contacts == []
         [explanation] = [
-            item
-            for item in boundary.state.communication.all_messages()
-            if item not in before
+            item for item in await _messages(context) if item not in before
         ]
         assert not explanation.content.request.waits_for_decision
         assert (
             explanation.content.request.permissions[0].requirements
             == captured.value.refusal.requirements
         )
-        _set_run_policy(boundary, network=True, approval=ApprovalPolicy.ON_REQUEST)
+        _set_policy(context, network=True, approval=ApprovalPolicy.ON_REQUEST)
         async with router.open_tcp(route.task_destination) as stream:
             await stream.send(b"controlled-route")
             await stream.send_eof()
             assert await stream.receive() == b"controlled-route"
         assert contacts == [(("127.0.0.1",), echo.port)]
-        _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-        before = boundary.state.communication.all_messages()
+        _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
+        before = await _messages(context)
         with pytest.raises(NetworkEgressDenied) as denied:
             async with router.open_tcp(route.task_destination):
                 pytest.fail("Network off contacted the route")
@@ -199,20 +205,20 @@ async def test_network_off_refuses_the_task_endpoint_before_the_host_route_is_us
         assert denied.value.refusal.requirements == (
             _requirement(route.task_destination),
         )
-        assert boundary.state.communication.all_messages() == before
+        assert await _messages(context) == before
         assert contacts == [(("127.0.0.1",), echo.port)]
 
 
 async def test_network_on_admits_every_addressable_endpoint_and_off_refuses_each(
-    tmp_path: Path,
+    opened,
 ):
     """A stored rule for one endpoint neither admits it nor excludes another."""
 
-    boundary, authority = _authority(tmp_path)
-    _rules(boundary, _requirement(_API), lifetime=PermissionRuleLifetime.TASK)
+    context, authority = opened
+    await _rules(context, _requirement(_API), lifetime=PermissionRuleLifetime.TASK)
     assert await authority.authorize(_API) is None
     assert await authority.authorize(_MAIL) is None
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(NetworkEgressDenied) as captured:
         await authority.authorize(_API)
     assert captured.value.refusal is not None
@@ -232,14 +238,14 @@ async def test_network_on_admits_every_addressable_endpoint_and_off_refuses_each
     ),
 )
 async def test_a_stored_namespace_or_level_does_not_decide_network(
-    tmp_path: Path, namespace, level
+    opened, namespace, level
 ):
     """Network on admits the write effect; network off refuses it. The rule does not."""
 
-    boundary, authority = _authority(tmp_path)
-    _rules(boundary, _requirement(_API, namespace=namespace, level=level))
+    context, authority = opened
+    await _rules(context, _requirement(_API, namespace=namespace, level=level))
     assert await authority.authorize(_API, level=PermissionLevel.READ_WRITE) is None
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(NetworkEgressDenied) as denied:
         await authority.authorize(_API, level=PermissionLevel.READ_WRITE)
     assert denied.value.refusal is not None
@@ -247,12 +253,12 @@ async def test_a_stored_namespace_or_level_does_not_decide_network(
 
 
 async def test_network_on_admits_read_and_write_and_network_off_refuses_both(
-    tmp_path: Path,
+    opened,
 ):
     """Read and write are not separate network authorities. The switch is."""
 
-    boundary, authority = _authority(tmp_path)
-    _rules(boundary, _requirement(_API, level=PermissionLevel.READ))
+    context, authority = opened
+    await _rules(context, _requirement(_API, level=PermissionLevel.READ))
     assert (
         await authority.authorize(
             http_destination("https://api.example.test/data"),
@@ -261,7 +267,7 @@ async def test_network_on_admits_read_and_write_and_network_off_refuses_both(
         is None
     )
     assert await authority.authorize(_API, level=PermissionLevel.READ_WRITE) is None
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(NetworkEgressDenied) as read_denied:
         await authority.authorize(_API, level=PermissionLevel.READ)
     with pytest.raises(NetworkEgressDenied) as write_denied:
@@ -272,52 +278,56 @@ async def test_network_on_admits_read_and_write_and_network_off_refuses_both(
     assert write_denied.value.refusal.kind.value == "denied"
 
 
-async def test_live_authority_reads_the_current_network_policy(tmp_path: Path):
+async def test_live_authority_reads_the_current_network_policy(opened):
     """A later rule, a goal epoch, and a stored NONE do not change the switch."""
 
-    boundary, authority = _authority(tmp_path)
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    context, authority = opened
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(NetworkEgressDenied) as closed:
         await authority.authorize(_API)
     assert closed.value.refusal is not None
     assert closed.value.refusal.kind.value == "denied"
-    _set_run_policy(boundary, network=True, approval=ApprovalPolicy.ON_REQUEST)
-    _rules(boundary, _requirement(_API), lifetime=PermissionRuleLifetime.TASK)
+    _set_policy(context, network=True, approval=ApprovalPolicy.ON_REQUEST)
+    await _rules(context, _requirement(_API), lifetime=PermissionRuleLifetime.TASK)
     assert await authority.authorize(_API) is None
-    state = boundary.state
-    boundary.state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"permission_goal_epoch": state.record.permission_goal_epoch + 1}
-            )
-        }
+    held = await context.rows(context_record)
+    await context.held.happens(
+        CHANGE_CONTEXT_METADATA,
+        ChangeContextMetadata(
+            context_id=context.context_id,
+            expected_revision=held.revision,
+            instructions="Another goal",
+            message_id=MessageId("new-goal"),
+            occurred_at=OccurredAt(context.held.time),
+            source=SOURCE,
+        ),
     )
     assert await authority.authorize(_API) is None
-    _rules(boundary, _requirement(_API), refused=(_requirement(_API),))
-    before = boundary.state.communication.all_messages()
+    await _rules(context, _requirement(_API), refused=(_requirement(_API),))
+    before = await _messages(context)
     assert await authority.authorize(_API) is None
-    assert boundary.state.communication.all_messages() == before
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
-    before = boundary.state.communication.all_messages()
+    assert await _messages(context) == before
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
+    before = await _messages(context)
     with pytest.raises(
         ContextCommandRefused, match="stopped or belongs to an unavailable goal"
     ):
         await authority.authorize(_API)
-    assert boundary.state.communication.all_messages() == before
+    assert await _messages(context) == before
 
 
 @pytest.mark.parametrize("host", ("169.254.169.254", "fe80::1", "169.254.0.1"))
 async def test_a_link_local_endpoint_is_denied_before_permission_or_connect(
-    tmp_path: Path, host: str
+    opened, host: str
 ):
     destination = NetworkDestinationRequirement(host=host, port=80)
     with pytest.raises(NetworkEgressDenied) as unoffered:
         _requirement(destination)
     assert unoffered.value.refusal is None
-    boundary, authority = _authority(tmp_path)
+    context, authority = opened
     # A stored rule naming the address still grants nothing.
-    _rules(
-        boundary,
+    await _rules(
+        context,
         PermissionRequirement(
             object=NetworkEndpointPermissionObject(
                 instance_id=LOCAL_INSTANCE_ID,
@@ -328,33 +338,33 @@ async def test_a_link_local_endpoint_is_denied_before_permission_or_connect(
             level=PermissionLevel.READ_WRITE,
         ),
     )
-    before = boundary.state.communication.all_messages()
+    before = await _messages(context)
     with pytest.raises(NetworkEgressDenied, match="cannot be reached") as denied:
         async with authority.open_tcp(destination):
             pytest.fail("A forbidden address reached connect")
     assert denied.value.refusal is None
-    assert boundary.state.communication.all_messages() == before
+    assert await _messages(context) == before
 
 
 @pytest.mark.parametrize("host", ("0.0.0.0", "::"))
 async def test_the_unspecified_address_does_not_borrow_task_local_ownership(
-    tmp_path: Path, host: str
+    opened, host: str
 ):
     """Task-local ownership does not admit an endpoint network off refuses."""
 
-    boundary, authority = _authority(tmp_path)
+    context, authority = opened
     local = NetworkDestinationRequirement(host="localhost", port=8080)
     unspecified = NetworkDestinationRequirement(host=host, port=8080)
     assert local.names_task_network_environment
     assert not unspecified.names_task_network_environment
     assert await authority.authorize(local) is None
     assert await authority.authorize(unspecified) is None
-    _set_run_policy(boundary, network=False, approval=ApprovalPolicy.NEVER)
+    _set_policy(context, network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(NetworkEgressDenied):
         await authority.authorize(local)
     with pytest.raises(NetworkEgressDenied):
         await authority.authorize(unspecified)
-    _rules(boundary, _requirement(unspecified))
+    await _rules(context, _requirement(unspecified))
     with pytest.raises(NetworkEgressDenied) as denied:
         await authority.authorize(unspecified)
     assert denied.value.refusal is not None
