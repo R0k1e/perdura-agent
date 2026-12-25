@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.run_owned_operations import (
+    InteractionOperation,
+    OperationOperation,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -46,7 +49,11 @@ from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_MESSAGE_NAMES,
     source_failure_owner,
 )
-from perdura.kernel.context.operation_source import calling_code, tells_its_own_end
+from perdura.kernel.context.operation_source import (
+    calling_code,
+    only_waits,
+    tells_its_own_end,
+)
 from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
@@ -235,6 +242,8 @@ def _ends_wait(
     if item.channel_id is None:
         return False
     reply = state.communication.posted_message(item.source_message_id)
+    if _answers_card_in_flight(state, reply, operation):
+        return True
     if operation.authorization is not None:
         return (
             reply.reply_to in operation.authorization.request_message_ids
@@ -253,6 +262,28 @@ def _ends_wait(
         # reply reaches this Agent as a received message that answers it.
         return isinstance(reply.content, TextMessageContent)
     return item.channel_id == request.channel_id and _answers_in_kind(request, reply)
+
+
+def _answers_card_in_flight(
+    state: ContextState, reply: PostedCommunicationMessage, operation: OperationRecord
+) -> bool:
+    """Whether this answers a card of the call itself, or of the call it reads.
+
+    A call in flight has no authorization note: its card names it instead.
+    """
+
+    if reply.reply_to is None or not isinstance(
+        reply.content, InteractionResponseContent
+    ):
+        return False
+    card = message_by_id(state.communication, reply.reply_to)
+    if card is None or not isinstance(card.content, InteractionRequestContent):
+        return False
+    called = operation.operation_id
+    if operation.request.name == OperationOperation.RESULT_READ.value:
+        arguments = operation.request.arguments
+        called = arguments.get("operation_id") if isinstance(arguments, dict) else None
+    return called is not None and card.content.in_flight_operation_id == called
 
 
 def _open_to_code(state: ContextState, item: InboxEntry) -> bool:
@@ -310,10 +341,8 @@ def settle_awaited_inputs(state: ContextState, message: Message) -> ContextState
 
     data = message.data
     if isinstance(data, SyscallSettledInError):
-        if (
-            message.meta.name == SYSCALL_OUTCOME_UNKNOWN
-            # An answer to a call's approval was for that call alone.
-            or state.operations.require(data.operation_id).authorization is not None
+        if message.meta.name == SYSCALL_OUTCOME_UNKNOWN or not only_waits(
+            state.operations.require(data.operation_id)
         ):
             return state
         claim = _code_claim(data.operation_id)
@@ -366,7 +395,7 @@ def _offer_to_code(state: ContextState, item: InboxEntry) -> ContextState:
             and _ends_wait(state, item, operation)
             # One call may wait for the answers to several approvals.
             and (
-                operation.authorization is not None
+                awaited_message_id(operation) is None
                 or claimed_answer(state, operation.operation_id) is None
             )
         ):

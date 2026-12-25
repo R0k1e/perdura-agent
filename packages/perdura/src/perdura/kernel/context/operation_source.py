@@ -151,6 +151,17 @@ def _stopped_since_request(state: ContextState, operation: OperationRecord) -> b
     )
 
 
+def only_waits(operation: OperationRecord) -> bool:
+    """Whether the call only waits, so an input it did not return is given back.
+
+    The answer to the approval of any other call was for that call alone.
+    """
+
+    return (
+        operation.request.name in WAIT_ONLY_SYSCALLS and operation.authorization is None
+    )
+
+
 def tells_its_own_end(state: ContextState, operation: OperationRecord) -> bool:
     """Whether the end of a call reaches the model as an input of its own.
 

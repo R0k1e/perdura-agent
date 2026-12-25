@@ -96,6 +96,7 @@ from perdura.kernel.context.maintenance_effect import (
     MaintenanceEffect,
     measure_maintenance,
 )
+from perdura.kernel.context.operation_source import only_waits
 from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -1587,9 +1588,7 @@ def _settlement_fact(
     lost_waits = {
         str(operation.operation_id)
         for operation in operations
-        if operation.outcome is not OperationOutcome.SUCCEEDED
-        # An answer to a call's approval was for that call alone.
-        and operation.authorization is None
+        if operation.outcome is not OperationOutcome.SUCCEEDED and only_waits(operation)
     }
     admission = (
         state.code_runs.inference_admission(submission.inference_origin.operation_id)
