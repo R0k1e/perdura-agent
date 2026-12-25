@@ -7,6 +7,7 @@ from helpers.conversation_rows import (
     CONVERSATION,
     CONVERSATION_ROWS,
     PERSON,
+    channel_rows,
     code_call,
     post,
     running_code,
@@ -86,6 +87,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
+    ChannelId,
     MessageId,
     OccurredAt,
     OperationId,
@@ -95,6 +97,7 @@ from perdura.primitive.identities import (
 )
 
 _CALL = OperationId("call-a")
+_ELSEWHERE = ChannelId("elsewhere")
 _FOLDER = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/data")
 
 
@@ -302,6 +305,43 @@ async def test_a_card_is_refused_when_its_call_cannot_ask(tmp_path) -> None:
     await store.step(lambda tx: tx.put(tx.context.model_copy(update={"paused": True})))
     await refused(_admit("paused", current), "unavailable goal")
     assert issubclass(DetachedCallCannotAsk, ContextCommandRefused)
+    await store.log.close()
+
+
+async def test_a_notice_belongs_to_a_new_card_and_never_asks(tmp_path) -> None:
+    store = await _store(tmp_path)
+    await store.step(lambda tx: tx.put(*channel_rows(_ELSEWHERE, AGENT, PERSON)))
+    asked = _asked("x", goal_epoch=await _goal(store))
+
+    def telling(card: str, notice: PostCommunicationMessage) -> AdmitPermissionApproval:
+        return _admit(card, asked).model_copy(update={"notices": (notice,)})
+
+    def says(name: str, **change) -> PostCommunicationMessage:
+        return post(
+            name,
+            sender=change.pop("sender", AGENT),
+            channel_id=change.pop("channel_id", _ELSEWHERE),
+            code_run_id="run-a",
+            **change,
+        )
+
+    for wrong in (
+        says("asks", content=asked),
+        says("same chat", channel_id=CONVERSATION),
+        says("another author", sender=PERSON),
+    ):
+        with pytest.raises(ContextCommandRefused):
+            await _ask(store, "refused", telling("card", wrong))
+    assert await store.read(lambda rows: rows.all(MESSAGE)) == ()
+
+    await _ask(store, "first", telling("card", says("told")))
+    # The card is there already: nobody is told of it a second time.
+    await _ask(store, "again", telling("card-2", says("told again")))
+    held = await store.read(lambda rows: rows.all(MESSAGE))
+    assert {(message.message_id, message.channel_id) for message in held} == {
+        ("card", CONVERSATION),
+        ("told", _ELSEWHERE),
+    }
     await store.log.close()
 
 

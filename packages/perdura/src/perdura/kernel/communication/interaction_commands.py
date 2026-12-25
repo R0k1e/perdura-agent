@@ -136,7 +136,7 @@ from perdura.primitive.identities import (
     SecretRevision,
     SubscriptionId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 ADMIT_PERMISSION_APPROVAL = CommandName("communication.admit_permission_approval")
 RESOLVE_INTERACTION = CommandName("communication.resolve_interaction")
@@ -529,6 +529,11 @@ class AdmitPermissionApproval(BaseModel):
     # without the operation, or the operation without the card.
     operation_id: OperationId | None = None
     authorization_message_id: MessageId | None = None
+    # What other Channels are told of the card. They commit with a new card and
+    # not at all when a pending one is kept, so each is told once.
+    notices: tuple[PostCommunicationMessage, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 def _require_code_call(

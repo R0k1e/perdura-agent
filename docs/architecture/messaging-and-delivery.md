@@ -226,6 +226,17 @@ Dashboard states an untitled approval from its permissions in its own locale,
 a provider uses its default title, and plain-text previews use the Agent's
 permission reasons.
 
+An approval is posted in the external conversation that asked for the work, so
+the person who wrote there answers it there; in every other case it is posted on
+the operator Channel alone. The messages the Inference read are what asked. A
+report of the Agent's own earlier work (settled or still running code, a full
+context) may lead to more of that work, so it counts as the messages that work
+began with; the notice that a delivery ended asks for nothing. Work that more
+than one conversation may have asked for belongs to the operator Channel, and
+each external chat among them gets a text without buttons that names the card
+and its address, not what it asks. `requester_conversation` and
+`chats_sharing_a_request` own this rule.
+
 ## Routing
 
 Routing is two separate decisions.

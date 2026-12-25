@@ -358,6 +358,9 @@ the Dashboard guide says so. A reconnect that becomes ready commits
 `event.source_restored` to the same Contexts. An explicit connect replaces the
 background reconnect, and an explicit disconnect, a profile disabled in its
 configuration, the release of its owning Context or a Host stop ends it. A
+visit that restores the saved accounts of a Context leaves an explicitly
+disconnected one alone until its saved settings change or its setup runs
+again, which connects it; the next Host start restores it. A
 connect requested by a person makes at most four attempts for
 transient network failures (refused/reset connections, DNS, timeouts,
 provider 5xx or 429), waiting by the shared source backoff between attempts

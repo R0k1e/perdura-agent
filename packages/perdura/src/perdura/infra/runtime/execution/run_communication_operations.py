@@ -543,7 +543,12 @@ class RunCommunicationOperations:
         return {
             "status": status.value,
             "channel_id": str(channel_id),
-            "owner_context_id": str(self.context.context_id),
+            # A detached session has no owner to state.
+            "owner_context_id": (
+                str(self.context.context_id)
+                if status is IMSessionBindingStatus.ATTACHED
+                else None
+            ),
             "session_id": intent.chat_id,
             "platform": intent.platform,
             "name": intent.name,

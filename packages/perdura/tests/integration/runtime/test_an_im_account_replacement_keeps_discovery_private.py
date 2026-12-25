@@ -62,7 +62,10 @@ _RECONNECT = execute_python_turn(
     "Reconnect the profile after replacing its authenticated account.",
     """assert (await replacement)["status"] == "completed"
 profile = next(p for p in await comms.list_configured() if p.name == "work")
-await profile.disconnect()""",
+await profile.disconnect()
+again = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_replacement", app_secret="test-only")
+assert again["status"] == "completed"
+""",
 )
 _ACTIVATE = execute_python_turn(
     "Bind only the replacement account's explicitly authorized conversation.",

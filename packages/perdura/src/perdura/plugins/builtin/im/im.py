@@ -212,7 +212,11 @@ class IMConfiguredProfileHandle(BaseHandle):
             ),
             handle_method_contract(
                 "disconnect",
-                description="Disconnect the runtime transport for this configured IM profile.",
+                description=(
+                    "Close the present connection of this configured IM profile. It stays "
+                    "closed until its setup runs again, its saved settings change or the "
+                    "Host restarts."
+                ),
                 signature="async def disconnect() -> ControlStatusDict",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.VALUE,

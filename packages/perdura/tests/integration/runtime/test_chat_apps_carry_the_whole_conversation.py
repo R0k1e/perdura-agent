@@ -13,11 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -28,8 +31,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
 _GREETING = "You can write to me here."
 
-# One program for the whole request, so that no notice of an earlier reply
-# reaches the Agent beside the request it answers.
 _WORK_IN_THE_CHAT = """from pathlib import Path
 
 message = me.get(message_id)
@@ -51,6 +52,16 @@ for word in ("one", "two"):
         await message.reply(f"It said {ran['stdout'].strip()}.")
     except (OperationFailed, PermissionError):
         await message.reply(f"I did not say {word}.")"""
+
+_SAY_ONE = """message = me.get(message_id)
+ran = await shell.external(["/bin/echo", "one"], justification="Say one.")"""
+
+_SAY_TWO = """ran = await shell.external(["/bin/echo", "two"], justification="Say two.")
+await message.reply(f"It said {ran['stdout'].strip()}.")"""
+
+_SAY_TWO_THERE = """message = me.get(message_id)
+ran = await shell.external(["/bin/echo", "two"], justification="Say two.")
+await message.reply(f"It said {ran['stdout'].strip()}.")"""
 
 _RUN_AND_ASK = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")
@@ -93,14 +104,48 @@ class _Chat:
             },
         )
 
+    async def tests_account(self, platform: str, token: str) -> tuple[object, str]:
+        """Test an account before it is saved: the verdict and its first words."""
+
+        tested = await self.person.change(
+            "POST",
+            f"/ui-api/v1/plugins/{platform}/im/test",
+            {
+                "platform": platform,
+                "name": "main",
+                "enabled": True,
+                "fields": {"token": token},
+            },
+        )
+        return tested["ok"], str(tested["message"]).partition(";")[0]
+
     async def ask(self, text: str, program: str) -> None:
         """Write to the Agent on the Dashboard; it answers with `program`."""
 
         self.script.when(text, program)
         await self.person.write(self.context, text)
 
+    async def holds(self, text: str) -> None:
+        """Wait until the Agent has this message among those it will read."""
+
+        async def held() -> bool | None:
+            state = await self.person.host.read(
+                read_test_context_state, ContextId(self.context)
+            )
+            for item in state.inputs:
+                posted = state.find_message(item.source_message_id)
+                if (
+                    posted is not None
+                    and isinstance(posted.content, TextMessageContent)
+                    and posted.content.text == text
+                ):
+                    return True
+            return None
+
+        await self.person.until(held, f"the message {text!r}", context=self.context)
+
     async def activate(self, platform: str, phone: Phone) -> None:
-        """Ask the Agent to use the chat that wrote, and allow it for good."""
+        """Let the Agent use the chat that wrote for good, and end that work."""
 
         await self.ask(f"Use my {platform}", _with_the_account(platform, _ACTIVATE))
 
@@ -110,8 +155,6 @@ class _Chat:
             return any(row["text"] == _GREETING for row in phone.received) or None
 
         await self.person.until(greeted, "the greeting", context=self.context)
-        # A request that the Agent reads together with the notice of an earlier
-        # delivery has its approval shown on the Dashboard alone.
         await self.person.rests(self.context)
 
 
@@ -138,6 +181,13 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
 ) -> None:
     phone = TelegramPhone()
     async with _chat(tmp_path, monkeypatch, phone) as chat:
+        assert await chat.tests_account("telegram", phone.token) == (
+            True,
+            "Telegram bot token valid (@perdura_test_bot)",
+        )
+        refused, reason = await chat.tests_account("telegram", "123456:wrong")
+        assert not refused
+        assert "Unauthorized" in reason
         connected = await chat.setup("telegram", {"token": phone.token})
         assert connected["state"] == "completed", connected
         phone.writes("Hello bot")
@@ -154,7 +204,7 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
 
         phone.presses(await phone.reads_text("Which color?"), "Blue")
         await phone.reads_text("Chosen: blue")
-        phone.presses(await phone.reads_text("The wall turns blue."), "Yes")
+        phone.presses(await phone.reads_text("Go ahead?\nThe wall turns blue."), "Yes")
         await phone.reads_text("Confirmed: True")
 
         first = await phone.reads_text("Say one.")
@@ -165,6 +215,78 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
         await phone.reads_text("I did not say two.")
 
         assert not chat.vendors.refused
+
+
+async def test_an_approval_that_dashboard_work_may_share_waits_on_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Agent reads the message together with the end of the Dashboard's work.
+
+    People in the chat cannot answer for the Dashboard, so they are told where
+    the approval waits.
+    """
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        # The Agent has been told that its code waits, and says nothing yet.
+        chat.script.pause_after("Say one here")
+        await chat.ask("Say one here", _SAY_ONE)
+        [card] = await chat.person.asked(chat.context)
+
+        async def told() -> bool | None:
+            shown = [
+                payload
+                for payload in chat.script.received_payloads
+                if "Say one here" in str(payload)
+            ]
+            return len(shown) >= 2 or None
+
+        await chat.person.until(told, "the request after the program")
+        await chat.person.approve(chat.context, card)
+
+        async def ended() -> bool | None:
+            runs = await chat.person.code_runs(chat.context)
+            return all(run["status"] == "succeeded" for run in runs) or None
+
+        await chat.person.until(ended, "the end of that work", context=chat.context)
+        chat.script.when("Say it there", _SAY_TWO_THERE)
+        phone.writes("Say it there")
+        await chat.holds("Say it there")
+        chat.script.go_on()
+        notice = await phone.reads_text("Review this request on its Dashboard card")
+        assert "reply_markup" not in notice
+        assert "/bin/echo" not in str(notice["text"])
+        [card] = await chat.person.asked(chat.context)
+        assert str(card["message_id"]) in str(notice["text"])
+        assert not [row for row in phone.received if "reply_markup" in row]
+        await chat.person.approve(chat.context, card)
+        await phone.reads_text("It said two.")
+
+
+async def test_every_approval_of_one_request_reaches_the_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Agent goes on with what its code brought back and asks once more."""
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        chat.script.when("Say both", _SAY_ONE)
+        chat.script.when("code_run_settled", _SAY_TWO)
+        phone.writes("Say both")
+        card = await phone.reads_text("Say one.")
+        # The inference ends while its code waits for the person.
+        await chat.person.rests(chat.context)
+        phone.presses(card, "Allow once")
+        phone.presses(await phone.reads_text("Say two."), "Allow once")
+        await phone.reads_text("It said two.")
 
 
 async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
@@ -213,12 +335,7 @@ async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
         assert not chat.vendors.refused
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Three defects: a confirmation shows no question, detach() raises after "
-    "it detached, and testing an account always fails.",
-)
-async def test_telegram_states_its_question_and_lets_the_chat_go(
+async def test_the_agent_leaves_a_telegram_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     phone = TelegramPhone()
@@ -226,39 +343,15 @@ async def test_telegram_states_its_question_and_lets_the_chat_go(
         await chat.setup("telegram", {"token": phone.token})
         phone.writes("Hello bot")
         await chat.activate("telegram", phone)
-
-        chat.script.when(
-            "Paint it",
-            "sure = await me.get(message_id).request_confirmation('Paint the wall?')",
-        )
-        phone.writes("Paint it")
-        card = await phone.reads(lambda item: "reply_markup" in item, "a request")
-        phone.presses(card, "Yes")
         await chat.ask(
             "Leave this chat",
             _with_the_account(
                 "telegram",
                 """[session] = await profile.sessions()
-try:
-    left = await session.detach()
-    await me.dashboard.send(f"Left: {left['attached']}")
-except RuntimeError as error:
-    await me.dashboard.send(f"Left: {error}")""",
+left = await session.detach()
+[session] = await profile.sessions()
+await me.dashboard.send(f"Left: {left['attached']}, {session.status}")""",
             ),
         )
         left = await chat.person.told(chat.context, "Left: ")
-        tested = await chat.person.change(
-            "POST",
-            "/ui-api/v1/plugins/telegram/im/test",
-            {
-                "platform": "telegram",
-                "name": "main",
-                "enabled": True,
-                "fields": {"token": phone.token},
-            },
-        )
-        assert ("Paint the wall?" in str(card["text"]), left, tested["ok"]) == (
-            True,
-            "Left: False",
-            True,
-        )
+        assert left == "Left: False, discovered"

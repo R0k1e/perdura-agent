@@ -122,7 +122,8 @@ def admit_permission_approval(
 ) -> None:
     """Post one card for what no open card asks yet, and note the wait on it."""
 
-    require_post_source(tx, data.post)
+    for post in (data.post, *data.notices):
+        require_post_source(tx, post)
     context, content = tx.context, data.post.content
     if (
         data.context_id != context.context_id
@@ -178,6 +179,8 @@ def admit_permission_approval(
                 update={"content": content.model_copy(update={"request": narrowed})}
             ),
         )
+        for notice in data.notices:
+            _post_notice(tx, data.post, notice)
     _note_wait(
         tx,
         data,
@@ -264,6 +267,24 @@ def _post_card(tx: ContextTransaction, post: PostCommunicationMessage) -> None:
             ),
         )
     write_post(tx, post)
+
+
+def _post_notice(
+    tx: ContextTransaction,
+    card: PostCommunicationMessage,
+    notice: PostCommunicationMessage,
+) -> None:
+    """Tell a Channel that shares the work of a card that the card waits."""
+
+    if (
+        notice.content.kind is not MessageContentKind.TEXT
+        or notice.sender_endpoint_id != card.sender_endpoint_id
+        or notice.channel_id == card.channel_id
+    ):
+        raise ContextCommandRefused(
+            "The notice of a card is its author's text to another Channel"
+        )
+    write_post(tx, notice)
 
 
 def _dashboard_reader(tx: ContextTransaction) -> EndpointId:

@@ -883,6 +883,44 @@ async def test_a_disconnect_during_startup_leaves_no_receiver_running() -> None:
     assert receivers.max_in_flight == 1
 
 
+class _SavedReceivers(_HeldReceivers):
+    """Receivers of an account whose saved settings a person can change."""
+
+    settings = "saved"
+
+    def saved_settings(self, profile: GatewayProfile) -> object:
+        del profile
+        return self.settings
+
+
+@pytest.mark.anyio
+async def test_a_restore_leaves_a_disconnected_account_alone() -> None:
+    receivers = _SavedReceivers(released_builds=frozenset(range(1, 5)))
+    runtime = _held_runtime(receivers)
+
+    async def disconnect() -> None:
+        await runtime.disconnect(platform="example", name="main")
+
+    async with runtime:
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.running == 1
+        # Its Context is visited while the disconnect holds the account.
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(disconnect)
+            await _settle_waiters()
+            tasks.start_soon(runtime.restore, _HELD_PROFILE)
+        assert receivers.running == 0
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.starts_entered == 1
+
+        await runtime.connect(_HELD_PROFILE)
+        assert receivers.running == 1
+        await disconnect()
+        receivers.settings = "changed"
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.running == 1
+
+
 @pytest.mark.anyio
 async def test_connect_failure_reports_sanitized_actionable_cause() -> None:
     adapter = _ConnectFailingAdapter()

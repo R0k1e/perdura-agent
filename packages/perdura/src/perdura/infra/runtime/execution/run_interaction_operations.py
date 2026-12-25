@@ -79,6 +79,7 @@ from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import agent_interaction_request_lifecycle
 from perdura.app.outside_conversations import (
     RequesterConversation,
+    chats_sharing_a_request,
     requester_conversation,
 )
 from perdura.app.prepared_communication_targets import RequesterApprovalTargets
@@ -124,6 +125,7 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
+    TextMessageContent,
     resolve_endpoint_authority,
 )
 from perdura.kernel.context.authorization import is_domain_authorization
@@ -456,6 +458,7 @@ class RunInteractionOperations:
         expected_members: tuple[EndpointId, ...] | None = None,
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         authorizes_call: bool = True,
+        shared_by: tuple[ContextNow, tuple[RequesterConversation, ...]] | None = None,
     ) -> JsonObject:
         await self.context.read(partial(_require_person, channel_id=channel_id))
         _operator_channel, reader = await self.context.read(_operator)
@@ -529,6 +532,9 @@ class RunInteractionOperations:
                         post=post,
                         operation_id=operation.operation_id,
                         authorization_message_id=authorization_message_id,
+                        notices=()
+                        if shared_by is None
+                        else await self._notices_of(*shared_by, post),
                     ),
                 )
             )
@@ -720,6 +726,7 @@ class RunInteractionOperations:
         blocks: tuple[AuthorizationBlock, ...] = (),
         waits_for_decision: bool = True,
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
+        shared_by: tuple[ContextNow, tuple[RequesterConversation, ...]] | None = None,
     ) -> MessageId:
         block_key = ",".join(block.rule_id for block in blocks)
         goal_epoch, (_flags, limit) = await self.context.read(
@@ -749,6 +756,7 @@ class RunInteractionOperations:
             delivery_targets=delivery_targets,
             expected_members=expected_members,
             disclosure=disclosure,
+            shared_by=shared_by,
         )
         return MessageId(str(result["request_message_id"]))
 
@@ -973,6 +981,39 @@ class RunInteractionOperations:
             rows, self._operation(rows), goal_epoch=self.source.goal_epoch
         )
 
+    async def _notices_of(
+        self,
+        now: ContextNow,
+        chats: tuple[RequesterConversation, ...],
+        card: PostCommunicationMessage,
+    ) -> tuple[PostCommunicationMessage, ...]:
+        """What the chats that share this work are told of its card."""
+
+        return tuple(
+            PostCommunicationMessage(
+                channel_id=notice.channel_id,
+                sender_endpoint_id=card.sender_endpoint_id,
+                content=TextMessageContent(
+                    kind=MessageContentKind.TEXT, text=notice.text
+                ),
+                attachments=(),
+                message_id=derive_message_id(
+                    self.context.command_id(
+                        f"approval.waits:{card.message_id}:{notice.channel_id}"
+                    ),
+                    0,
+                ),
+                occurred_at=self.context.clock(),
+                reply_to=None,
+                origin=None,
+                code_run_id=card.code_run_id,
+                delivery_targets=(notice.target,),
+            )
+            for notice in await self.requester_targets.notices(
+                now, chats, card.message_id
+            )
+        )
+
     async def _post_authorization(
         self,
         permission: PermissionRequest,
@@ -1004,6 +1045,7 @@ class RunInteractionOperations:
             ChannelId,
             CommunicationEndpoint,
             tuple[ContextNow, RequesterConversation] | None,
+            tuple[ContextNow, tuple[RequesterConversation, ...]] | None,
         ]:
             held = retained(rows)
             channel_id, reader = _operator(rows)
@@ -1013,15 +1055,24 @@ class RunInteractionOperations:
             )
             asker = None if submission is None else submission.inference_origin
             asked = None if asker is None else requester_conversation(rows, asker)
+            sharing = () if asker is None else chats_sharing_a_request(rows, asker)
             return (
                 held,
                 waits_for_decision and _note_missing(rows, self._operation(rows), held),
                 channel_id,
                 reader,
                 None if asked is None else (context_now(rows), asked),
+                (context_now(rows), sharing) if sharing else None,
             )
 
-        held, note_missing, channel_id, reader, proven = await self.context.read(before)
+        (
+            held,
+            note_missing,
+            channel_id,
+            reader,
+            proven,
+            shared,
+        ) = await self.context.read(before)
         if held and not note_missing:
             return held
         route = (
@@ -1039,6 +1090,7 @@ class RunInteractionOperations:
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             scope_options=scope_options,
+            shared_by=shared if waits_for_decision else None,
         )
         posted = await self.context.read(retained)
         if not posted:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlencode
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
@@ -48,6 +49,7 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     InstanceId,
+    MessageId,
     PluginName,
     SecretRevision,
 )
@@ -221,6 +223,15 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
+@dataclass(frozen=True)
+class RequesterNotice:
+    """What one chat is told of an approval that waits on the Dashboard."""
+
+    channel_id: ChannelId
+    target: DirectDeliveryTarget
+    text: str
+
+
 class RequesterApprovalTargets(Protocol):
     async def prepare(
         self,
@@ -228,6 +239,35 @@ class RequesterApprovalTargets(Protocol):
         asked: RequesterConversation,
         reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None: ...
+
+    async def notices(
+        self,
+        now: ContextNow,
+        chats: tuple[RequesterConversation, ...],
+        request_message_id: MessageId,
+    ) -> tuple[RequesterNotice, ...]: ...
+
+
+def approval_location(dashboard_base_url: str, context_id: ContextId) -> str:
+    """Where a person finds the cards of this Context."""
+
+    return (
+        f"{dashboard_base_url.rstrip('/')}/dashboard/ui?"
+        + urlencode(
+            {"center": "work", "connection": "local", "context": str(context_id)}
+        )
+        if dashboard_base_url
+        else f"Dashboard workspace {context_id}"
+    )
+
+
+def approval_review_notice(location: str, request_message_id: str) -> str:
+    """What a chat that cannot collect an approval is told of it."""
+
+    return (
+        f"Review this request on its Dashboard card: {location}\n"
+        f"Request: {request_message_id}\n"
+    )
 
 
 @dataclass(frozen=True)
@@ -237,14 +277,40 @@ class CurrentRequesterApprovalTargets:
     configurations: ContextRuntimeQueries
     operations: IMOperationPort
     secret_backend: SecretOperationPort
+    dashboard_base_url: str
 
-    async def prepare(
+    async def notices(
         self,
         now: ContextNow,
-        asked: RequesterConversation,
-        reader: CommunicationEndpoint,
-    ) -> PreparedRequesterApprovalRoute | None:
-        descriptor = asked.person.descriptor
+        chats: tuple[RequesterConversation, ...],
+        request_message_id: MessageId,
+    ) -> tuple[RequesterNotice, ...]:
+        """What each chat that shares this work is told of its approval."""
+
+        location = approval_location(self.dashboard_base_url, now.record.context_id)
+        notices = []
+        for chat in chats:
+            target = await self._target(now, chat.person)
+            if target is not None:
+                notices.append(
+                    RequesterNotice(
+                        channel_id=chat.channel_id,
+                        target=target,
+                        text=(
+                            "Approval needed\n\n"
+                            + approval_review_notice(location, request_message_id)
+                            + "A chat reply does not grant authority."
+                        ),
+                    )
+                )
+        return tuple(notices)
+
+    async def _target(
+        self, now: ContextNow, person: CommunicationEndpoint
+    ) -> DirectDeliveryTarget | None:
+        """The current, authenticated account that reaches this person."""
+
+        descriptor = person.descriptor
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
             or descriptor.profile_owner is None
@@ -292,6 +358,27 @@ class CurrentRequesterApprovalTargets:
             account_identity=identity.principal,
             service_identity=identity.service,
         )
+        return DirectDeliveryTarget(
+            endpoint_id=person.endpoint_id,
+            provider_target=ImDeliveryTarget(
+                kind=DeliveryTargetKind.IM,
+                provider=descriptor.platform,
+                chat_id=descriptor.session,
+                profile_id=descriptor.profile_id,
+                profile_owner=owner,
+                binding=PreparedAccountDeliveryBinding(account=account),
+            ),
+        )
+
+    async def prepare(
+        self,
+        now: ContextNow,
+        asked: RequesterConversation,
+        reader: CommunicationEndpoint,
+    ) -> PreparedRequesterApprovalRoute | None:
+        target = await self._target(now, asked.person)
+        if target is None:
+            return None
         if (
             not isinstance(reader.descriptor, ImEndpointDescriptor)
             or reader.descriptor.platform != DASHBOARD_PLATFORM
@@ -301,17 +388,7 @@ class CurrentRequesterApprovalTargets:
         return PreparedRequesterApprovalRoute(
             channel_id=asked.channel_id,
             targets=(
-                DirectDeliveryTarget(
-                    endpoint_id=asked.person.endpoint_id,
-                    provider_target=ImDeliveryTarget(
-                        kind=DeliveryTargetKind.IM,
-                        provider=descriptor.platform,
-                        chat_id=descriptor.session,
-                        profile_id=descriptor.profile_id,
-                        profile_owner=owner,
-                        binding=PreparedAccountDeliveryBinding(account=account),
-                    ),
-                ),
+                target,
                 DirectDeliveryTarget(
                     endpoint_id=reader.endpoint_id,
                     provider_target=ImDeliveryTarget(
