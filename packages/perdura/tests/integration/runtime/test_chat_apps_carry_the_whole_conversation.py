@@ -177,7 +177,7 @@ async def test_a_telegram_chat_carries_files_questions_and_approvals(
 
         phone.presses(await phone.reads_text("Which color?"), "Blue")
         await phone.reads_text("Chosen: blue")
-        phone.presses(await phone.reads_text("The wall turns blue."), "Yes")
+        phone.presses(await phone.reads_text("Go ahead?\nThe wall turns blue."), "Yes")
         await phone.reads_text("Confirmed: True")
 
         first = await phone.reads_text("Say one.")
@@ -302,23 +302,3 @@ await me.dashboard.send(f"Left: {left['attached']}, {session.status}")""",
         )
         left = await chat.person.told(chat.context, "Left: ")
         assert left == "Left: False, discovered"
-
-
-@pytest.mark.xfail(strict=True, reason="A confirmation shows no question.")
-async def test_telegram_states_the_question_of_a_confirmation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    phone = TelegramPhone()
-    async with _chat(tmp_path, monkeypatch, phone) as chat:
-        await chat.setup("telegram", {"token": phone.token})
-        phone.writes("Hello bot")
-        await chat.activate("telegram", phone)
-
-        chat.script.when(
-            "Paint it",
-            "sure = await me.get(message_id).request_confirmation('Paint the wall?')",
-        )
-        phone.writes("Paint it")
-        card = await phone.reads(lambda item: "reply_markup" in item, "a request")
-        phone.presses(card, "Yes")
-        assert "Paint the wall?" in str(card["text"])
