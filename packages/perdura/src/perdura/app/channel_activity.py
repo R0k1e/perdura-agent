@@ -48,6 +48,7 @@ from perdura.primitive.identities import (
     InferenceAddress,
     MessageId,
     OperationId,
+    SubscriptionId,
 )
 
 _ACTIVITY_CURSOR_PREFIX = "activity:v1:"
@@ -179,30 +180,49 @@ def _code_run_posted_to_channel(
     return False
 
 
+def _subscription_channel(
+    rows: RowReader,
+    subscription_id: SubscriptionId,
+    cache: dict[SubscriptionId, tuple[bool, ChannelId | None]],
+) -> tuple[bool, ChannelId | None]:
+    """Whether a subscription decides channel membership, and which channel."""
+
+    cached = cache.get(subscription_id)
+    if cached is not None:
+        return cached
+    subscription = rows.get(SUBSCRIPTION, str(subscription_id))
+    if subscription is None:
+        result = (False, None)
+    elif isinstance(subscription.subscription.source, MessageEventSource):
+        result = (True, ChannelId(subscription.subscription.source.channel))
+    else:
+        result = (True, None)
+    cache[subscription_id] = result
+    return result
+
+
 def _code_run_belongs_to_channel(
     rows: RowReader,
     record: CodeRunRecord,
     channel_id: ChannelId,
     inference_cache: dict[InferenceAddress, frozenset[ChannelId]],
+    subscription_cache: dict[SubscriptionId, tuple[bool, ChannelId | None]],
 ) -> bool:
     if record.origin is CodeRunOrigin.MAINTENANCE:
         return False
-    if _code_run_posted_to_channel(rows, record, channel_id):
-        return True
     if record.origin is CodeRunOrigin.SUBSCRIPTION:
-        subscription = (
-            None
-            if record.subscription_id is None
-            else rows.get(SUBSCRIPTION, str(record.subscription_id))
-        )
-        if subscription is not None and isinstance(
-            subscription.subscription.source, MessageEventSource
-        ):
-            return subscription.subscription.source.channel == str(channel_id)
-        return False
-    if record.inference_id is None:
-        return False
-    return channel_id in _inference_channels(rows, record.inference_id, inference_cache)
+        if record.subscription_id is not None:
+            decided, sub_channel = _subscription_channel(
+                rows, record.subscription_id, subscription_cache
+            )
+            if decided:
+                return sub_channel == channel_id
+        return _code_run_posted_to_channel(rows, record, channel_id)
+    if record.inference_id is not None:
+        channels = _inference_channels(rows, record.inference_id, inference_cache)
+        if channels:
+            return channel_id in channels
+    return _code_run_posted_to_channel(rows, record, channel_id)
 
 
 def _channel_code_runs(
@@ -215,13 +235,16 @@ def _channel_code_runs(
     found: list[_CodeRunEntry] = []
     scan_before = before
     inference_cache: dict[InferenceAddress, frozenset[ChannelId]] = {}
+    subscription_cache: dict[SubscriptionId, tuple[bool, ChannelId | None]] = {}
     while len(found) <= limit:
         batch = rows.page(
             CODE_RUN_RECORD,
             RowPage(before=scan_before, limit=limit + 1, newest_first=True),
         )
         for number, record in batch:
-            if _code_run_belongs_to_channel(rows, record, channel_id, inference_cache):
+            if _code_run_belongs_to_channel(
+                rows, record, channel_id, inference_cache, subscription_cache
+            ):
                 found.append(
                     _CodeRunEntry(
                         number=number,

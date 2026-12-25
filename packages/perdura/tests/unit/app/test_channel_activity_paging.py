@@ -14,6 +14,15 @@ from helpers.conversation_rows import AGENT, PERSON, channel_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.long_context_reads import call_context
 from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
@@ -21,6 +30,7 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     TimerEverySource,
 )
+from perdura.app.channel_activity import channel_activity_page
 from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.contracts.dashboard.channels import DashboardChannelActivityKind
 from perdura.contracts.dashboard.code_runs import (
@@ -47,7 +57,10 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
     EndpointId,
@@ -437,6 +450,155 @@ async def test_activity_scopes_code_runs_to_one_channel_and_excludes_other_chann
         ]
         assert runs_a == ["Work for channel A"]
         assert runs_b == ["Work for channel B"]
+
+
+async def test_activity_checks_operations_only_when_inference_or_subscription_did_not_decide(
+    tmp_path: Path,
+) -> None:
+    async with _opened(tmp_path) as (context, _channels):
+        timer_sub_id = SubscriptionId("sub-timer")
+        timer_sub = EventSubscriptionRecord(
+            subscription=EventSubscription(
+                subscription_id=timer_sub_id,
+                owner_context_id=CONTEXT,
+                source=TimerEverySource(seconds=60),
+                filesystem_source=None,
+                action=EventFunctionAction(
+                    name="on_tick", code="async def on_tick(event): return None"
+                ),
+                origin=EventSubscriptionOrigin.AGENT,
+            ),
+            registered_message_id=MessageId("sub-reg"),
+        )
+        opening_inf = InferenceAdmission(
+            context_id=CONTEXT,
+            origin=ContextInferenceOrigin(
+                operation_id=OperationId("inf-opening"),
+                input_message_id=MessageId("opening-input"),
+            ),
+            admission_message_id=MessageId("adm-opening"),
+            admitted_at=OccurredAt(1.0),
+            request_message_id=MessageId("opening-input"),
+            communication_origin=None,
+            configuration_ref=RunConfigurationRef(sha256="0" * 64, size=1),
+            request_flags=RequestFlags(),
+            permission_goal_epoch=0,
+            goal_revision=0,
+            responsible_endpoint_id=context_endpoint_id(CONTEXT),
+            lifecycle=InferenceLifecycle(),
+        )
+        opening_post_op = NativeOperationRecord(
+            operation_id=OperationId("op-opening-send"),
+            context_id=CONTEXT,
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=MessageId("claim-7")),
+            request=SyscallRequest(
+                name=SyscallName("communication.post_message"),
+                arguments={},
+                tool_name="me.dashboard.send",
+                result_authority=MessageAuthority.RUNTIME,
+            ),
+            request_message_id=MessageId("op-opening-req"),
+            requested_at=OccurredAt(18.0),
+            deadline_at=None,
+            phase=OperationPhase.SETTLED,
+            outcome=OperationOutcome.SUCCEEDED,
+            result=SyscallResult(
+                value={}, committed_message_ids=(MessageId("m-from-opening"),)
+            ),
+            error=None,
+            terminal_message_id=MessageId("op-opening-term"),
+            terminal_at=OccurredAt(18.1),
+            host_handle_source_operation_id=None,
+        )
+        rows: list[object] = [
+            *channel_rows(_SIDE_CHANNEL, AGENT, PERSON),
+            timer_sub,
+            opening_inf,
+            _channel_inference("inf-a", channel_id=_CHANNEL, input_message_id="m-a1"),
+            _channel_inference(
+                "inf-b", channel_id=_SIDE_CHANNEL, input_message_id="m-b1"
+            ),
+            _message(PERSON, "Ask A", at=10.0, message_id="m-a1", channel_id=_CHANNEL),
+            _message(
+                PERSON, "Ask B", at=10.5, message_id="m-b1", channel_id=_SIDE_CHANNEL
+            ),
+            *_code_run_rows(
+                seq=0,
+                submitted_at=11.0,
+                inference_id="inf-a",
+                title="Work for channel A",
+            ),
+            *(
+                row
+                for seq in range(1, 4)
+                for row in _code_run_rows(
+                    seq=seq,
+                    submitted_at=11.0 + seq,
+                    inference_id="inf-b",
+                    title=f"Work for channel B {seq}",
+                )
+            ),
+            *(
+                row
+                for seq in range(4, 7)
+                for row in _code_run_rows(
+                    seq=seq,
+                    submitted_at=11.0 + seq,
+                    inference_id=None,
+                    subscription_id=timer_sub_id,
+                    origin=CodeRunOrigin.SUBSCRIPTION,
+                    title=f"Timer tick {seq}",
+                )
+            ),
+            *_code_run_rows(
+                seq=7,
+                submitted_at=18.0,
+                inference_id="inf-opening",
+                title="Opening reply to channel A",
+            ),
+            opening_post_op,
+            _message(
+                AGENT,
+                "Hello from opening",
+                at=18.1,
+                message_id="m-from-opening",
+                channel_id=_CHANNEL,
+            ),
+        ]
+        await context.store.step(lambda tx: tx.put(*rows))
+
+        operation_claim_reads: list[str] = []
+
+        class CountingRows:
+            def __init__(self, inner: ContextRows) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def where(self, kind, lookup, value):
+                if kind is OPERATION and lookup == "claim":
+                    operation_claim_reads.append(value)
+                return self._inner.where(kind, lookup, value)
+
+        page = await context.read(
+            lambda r: channel_activity_page(
+                CountingRows(r),  # type: ignore[arg-type]
+                CONTEXT,
+                _CHANNEL,
+                limit=50,
+                cursor=None,
+            )
+        )
+        titles = [
+            item.code_run.title
+            for item in page.items
+            if item.kind is DashboardChannelActivityKind.CODE_RUN and item.code_run
+        ]
+        assert titles == ["Opening reply to channel A", "Work for channel A"]
+        excluded_claims = {f"claim-{seq}" for seq in range(1, 7)}
+        assert not (excluded_claims & set(operation_claim_reads))
 
 
 async def test_activity_rejects_malformed_cursor(tmp_path: Path) -> None:
