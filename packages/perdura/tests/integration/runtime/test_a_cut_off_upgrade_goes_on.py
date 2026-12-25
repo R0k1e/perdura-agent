@@ -37,7 +37,7 @@ from perdura.infra.persistence.message_log.format_identity import (
 from perdura.primitive.durable_io import PublicationMode
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+pytestmark = pytest.mark.anyio
 
 _PERSISTED = Path(__file__).parents[2] / "fixtures/persisted"
 _GRANTS = _PERSISTED / "released_grants_1/grants_and_blocks"

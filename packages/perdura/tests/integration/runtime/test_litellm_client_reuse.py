@@ -40,8 +40,6 @@ from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.litellm.service import LiteLLMService
 from returns.result import Result
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _MODEL_ID = "model"
 
 

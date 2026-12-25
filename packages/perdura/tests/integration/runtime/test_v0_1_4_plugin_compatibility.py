@@ -97,7 +97,7 @@ class _V014MemoryFactory(Protocol):
     def __call__(self, ctx: RuntimeCapabilities) -> _V014MemoryRuntime: ...
 
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _V014_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "v0_1_4_plugins"
 
