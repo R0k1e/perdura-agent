@@ -499,9 +499,11 @@ async def test_existing_approval_handle_retrieval_is_read_only(context):
     assert await messages(context) == before
 
 
-async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
+async def test_noninteractive_account_use_is_refused_without_a_card(
     unattended,
 ):
+    """A card that waits for a decision needs someone to be asked."""
+
     context = unattended
     target = MessagingAccountPermissionObject(
         instance_id=InstanceId("local"),
@@ -513,14 +515,8 @@ async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
     )
     requirement = PermissionRequirement(object=target, level=PermissionLevel.READ)
     call = await _call(context)
-    with pytest.raises(PermissionRequiredError) as pending:
+    before = await messages(context)
+    with pytest.raises(ContextCommandRefused, match="unavailable goal"):
         await _require(context, call, requirement, reason="Read the exact account")
-    [request_id] = pending.value.request_message_ids
+    assert await messages(context) == before
     assert await _rules(context) == ()
-    await _approval_answer(context, request_id, ApprovalDecision.ALWAYS)
-    await _require(
-        context, call, requirement, reason="Continue the same exact account use"
-    )
-    [rule] = await _rules(context)
-    assert rule.object == target
-    assert rule.level is PermissionLevel.READ
