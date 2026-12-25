@@ -8,16 +8,8 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _harness
-from helpers.native_run_communication import families, prepared_interaction
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
-from perdura.abi.plugin.interaction_protocol import (
-    ApprovalDecision,
-    ApprovalResponse,
-    InteractionIntent,
-)
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     ExecutionEnvironmentBoundary,
@@ -26,8 +18,6 @@ from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     NetworkNamespace,
     PermissionLevel,
-    PermissionRequest,
-    PermissionRequiredError,
     PermissionRequirement,
     PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
@@ -41,20 +31,10 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.infra.runtime.effects.outcomes import (
-    normalize_vfs_error,
-)
-from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.interaction_commands import (
-    RESOLVE_INTERACTION,
-    ResolveInteraction,
-)
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
+from perdura.primitive.identities import ContextId
 
 
 def _boundary(tmp_path, *, principal="operator"):
@@ -261,84 +241,6 @@ async def test_permission_authoring_cannot_forge_a_rule_owner_or_approval_origin
         )
     assert response.status_code == 422, response.text
     assert runtime.commands == []
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "decision",
-    (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS, ApprovalDecision.DENY),
-)
-async def test_a_refusal_and_its_answer_keep_the_exact_object_and_level(
-    tmp_path, decision
-):
-    family, _communication, interactions = families(tmp_path)
-    requirement = _binding_requirement(
-        owner=family.context_id, level=PermissionLevel.READ_WRITE
-    )
-    with pytest.raises(PermissionRequiredError) as missing:
-        await interactions.require_permissions(
-            (requirement,), reason="Use this exact binding"
-        )
-    refused = normalize_vfs_error(
-        missing.value, "native-catalog", operation_id=OperationId("refused")
-    )
-    raw = refused.details["requestable_permissions"]
-    assert isinstance(raw, list) and len(raw) == 1
-    request = PermissionRequest.model_validate(raw[0])
-    assert request.requirements == (requirement,)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_APPROVAL,
-        {
-            "channel_id": operator_channel_id(family.context_id),
-            "permissions": [request.model_dump(mode="json")],
-        },
-    )
-    assert (
-        MessageId(posted["request_message_id"]) == missing.value.request_message_ids[0]
-    )
-    command_id = CommandId("exact-object-answer")
-    await family.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=family.context_id,
-                run_id=family.run_id,
-                channel_id=operator_channel_id(family.context_id),
-                sender_endpoint_id=dashboard_endpoint_id(family.context_id),
-                request_message_id=MessageId(posted["request_message_id"]),
-                response_message_id=derive_message_id(command_id, 0),
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL, decision=decision
-                ),
-                policy_message_ids=()
-                if decision is ApprovalDecision.DENY
-                else (derive_message_id(command_id, 1),),
-                secret_bindings=(),
-                occurred_at=family.clock(),
-            ),
-        )
-    )
-    record = family.state.record
-    resolved = resolve_context_permissions(
-        ContextLineage(nodes=(record,)),
-        (requirement,),
-        goal_epoch=record.permission_goal_epoch,
-    )
-    assert record.declarations.permissions.rules == ()
-    assert not resolved.permits_effect
-    assert resolved.missing == (requirement,)
-    other = _binding_requirement(
-        package="another-package",
-        owner=family.context_id,
-        level=PermissionLevel.READ_WRITE,
-    )
-    assert resolve_context_permissions(
-        ContextLineage(nodes=(record,)),
-        (other,),
-        goal_epoch=record.permission_goal_epoch,
-    ).missing == (other,)
 
 
 @pytest.mark.anyio

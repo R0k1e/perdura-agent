@@ -24,6 +24,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequiredError,
     PermissionRequirement,
     PermissionUnavailableError,
+    PluginBindingPermissionObject,
 )
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.runtime.execution.run_interaction_operations import (
@@ -41,6 +42,7 @@ from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
     note_allow_once,
+    resolve_context_permissions,
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage
@@ -267,6 +269,45 @@ async def test_an_approval_admits_nothing_it_did_not_name(
 
     with pytest.raises(PermissionRequiredError):
         await _needs(context, call, _TWO)
+
+
+def _binding(owner: ContextId, package: str) -> PermissionRequirement:
+    return PermissionRequirement(
+        object=PluginBindingPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID, context_id=owner, package_name=package
+        ),
+        level=PermissionLevel.READ_WRITE,
+    )
+
+
+@pytest.mark.parametrize(
+    "decision",
+    (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS, ApprovalDecision.DENY),
+)
+async def test_an_answer_writes_no_rule_into_the_context(
+    context: LivedContext, decision: ApprovalDecision
+) -> None:
+    call = await _waiting_call(context)
+    asked, other = (
+        _binding(context.store.context_id, package) for package in ("email", "other")
+    )
+    (card,) = await _asks(context, call, asked)
+    (request,) = await _cards(context)
+    assert [
+        item for permission in request.permissions for item in permission.requirements
+    ] == [asked]
+
+    await _answers(context, card, decision)
+
+    record = await context.store.read(context_record)
+    assert record.declarations.permissions.rules == ()
+    resolved = resolve_context_permissions(
+        ContextLineage(nodes=(record,)),
+        (asked, other),
+        goal_epoch=record.permission_goal_epoch,
+    )
+    assert not resolved.permits_effect
+    assert resolved.missing == (asked, other)
 
 
 async def test_an_approval_admits_no_other_call(context: LivedContext) -> None:
