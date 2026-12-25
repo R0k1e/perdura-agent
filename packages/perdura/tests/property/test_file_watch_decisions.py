@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -103,16 +104,21 @@ async def _comparison(source: AuthorizedFileWatchSource, folder: str) -> _Read:
 
 
 async def _census(source: AuthorizedFileWatchSource, folder: str) -> _Read:
+    """Every page of a look: a page ends when its time does, not its folder."""
     try:
         page = await source.notification_page(folder, watch_directory=lambda _: None)
+        entries = list(page.entries)
+        while page.rest is not None:
+            page = await source.notification_page_after(page.rest)
+            assert page is not None, "The folder was not replaced"
+            entries.extend(page.entries)
     except (PermissionError, PermissionDeniedError, PermissionUnavailableError):
         return "refused"
     except OSError:
         return "link"
-    assert page.rest is None
     return {
         entry.name: FileWatchObservation(**entry.model_dump(exclude={"name"}))
-        for entry in page.entries
+        for entry in entries
     }
 
 
@@ -275,13 +281,20 @@ async def _compare(
                 return
             compared = await _comparison(source, folder)
             census = await _census(source, folder)
+            # A page whose time is over after one entry, as on a busy machine.
+            patch.setattr(
+                "perdura.infra.runtime.file_watch_authority.time",
+                SimpleNamespace(monotonic=count().__next__),
+            )
+            paged = await _census(source, folder)
             each_compared, each_census = _one_by_one(source, base, folder)
             try:
                 with source.borrow_directory(folder):
                     pass
             except (PermissionError, PermissionDeniedError, PermissionUnavailableError):
-                assert (compared, census) == ("refused", "refused")
+                assert (compared, census, paged) == ("refused",) * 3
             else:
                 assert compared == each_compared
                 assert census == each_census
+                assert paged == each_census
     authority.close_context(record.context_id)
