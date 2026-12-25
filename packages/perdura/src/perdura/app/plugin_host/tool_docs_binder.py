@@ -407,8 +407,10 @@ def build_tool_docs_snapshot(
         for item in surface.top_level_shape_docs
         if item.shapes
     }
-    for shapes in (*module_shapes.values(), *top_level_tool_shapes.values()):
-        shape_docs.update((shape.name, shape) for shape in shapes)
+    # Several plugins may document shapes of one module, so every surface is read.
+    for surface in surfaces:
+        for group in (*surface.module_shape_docs, *surface.top_level_shape_docs):
+            shape_docs.update((shape.name, shape) for shape in group.shapes)
     effective_tool_specs = (
         self.visible_tool_specs(excluded_plugins=excluded_plugins)
         if tool_specs is None
