@@ -199,7 +199,9 @@ def _sandbox_home(
         *,
         runtime_identity: str,
         process_home: SandboxProcessHome,
+        credential_files: tuple[Path, ...],
     ) -> TaskProcessHomeNamespace:
+        del credential_files
         descriptor = os.open(process_home.merged, os.O_RDONLY | os.O_DIRECTORY)
         try:
             anchor = HeldDirectoryAnchor(descriptor)

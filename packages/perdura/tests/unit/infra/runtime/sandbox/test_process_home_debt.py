@@ -402,6 +402,10 @@ pytestmark = [
 
 
 async def _create_fake_namespace(
-    *, runtime_identity: str, process_home: SandboxProcessHome
+    *,
+    runtime_identity: str,
+    process_home: SandboxProcessHome,
+    credential_files: tuple[Path, ...],
 ) -> TaskProcessHomeNamespace:
+    del credential_files
     return _fake_namespace(process_home, runtime_identity)

@@ -763,7 +763,18 @@ the owned upper receives fixed lexical mask entries through no-follow directory
 descriptors. A Host symlink retarget or a later Host directory cannot replace
 those destinations. The renderer also retains the canonical source mask.
 These trusted masking entries do not count as Agent-created upper data: typed
-protected reads still select their Host source and wait on the existing card.
+protected reads and writes still select their Host source and wait on the
+existing card.
+
+The credential files are hidden in a layer of their own between the Host home
+and the upper: an empty file for each one the Host has, an overlay whiteout for
+each one it lacks. The Task's upper therefore holds no trace of them, and a name
+the Task creates and removes there uncovers nothing. A Task that could change
+that layer would uncover Host files, so the layer lies directly in the
+Context's runtime root, is a hard exclusion of the profile, and is itself a
+mount point in the sandbox that no process can rename. Home construction refuses
+a profile that does not exclude it. It is built with each view and removed when
+the view is released.
 
 A private upper file and a miss inside an owned upper directory stay native.
 Neither an absent upper entry nor a private `/tmp` miss authorizes an arbitrary

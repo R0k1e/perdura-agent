@@ -392,14 +392,76 @@ def task_upper_entry(
     directory and must not be read as Host bytes.
     """
 
+    return _layer_entry(process_home, process_home.upper, path)
+
+
+def credential_mask_layer(process_home: SandboxProcessHome) -> str:
+    """Where the credential files of the Host home are hidden from the Task.
+
+    The layer lies between the Host home and the Task's upper. It holds an
+    empty file for each credential file the Host has and an overlay whiteout
+    where the Host has none, or for the first folder above it that is missing.
+    """
+
+    return os.path.join(_credential_masks_root(process_home), "layer")
+
+
+def masked_home_view(process_home: SandboxProcessHome) -> str:
+    """The mount point of the Host home with its credential files hidden."""
+
+    return f"{process_home.merged}-masked"
+
+
+def process_home_private_roots(process_home: SandboxProcessHome) -> tuple[str, ...]:
+    """What assembles the private home and no Task may reach.
+
+    A Task that could change the mask layer would uncover the Host's files, and
+    the mount points show the home without the masks a process gets over it.
+    The masks lie beside the private state, directly in the runtime root. Each
+    is a mount point in the sandbox, so neither can be renamed away.
+    """
+
+    return (
+        _credential_masks_root(process_home),
+        masked_home_view(process_home),
+        process_home.merged,
+    )
+
+
+def _credential_masks_root(process_home: SandboxProcessHome) -> str:
+    return f"{os.path.dirname(process_home.work)}-masks"
+
+
+def credential_mask_entry(
+    process_home: SandboxProcessHome, path: str
+) -> os.stat_result | None:
+    """What the mask layer holds for ``path``, without following links.
+
+    A whiteout or a link above ``path`` decides for it and is the answer.
+    ``None`` means that no mask was built for this name.
+    """
+
+    home = Path(process_home.host_home)
+    layer = credential_mask_layer(process_home)
+    entry: os.stat_result | None = None
+    for name in (*reversed(Path(path).parents), Path(path)):
+        if name == home or not name.is_relative_to(home):
+            continue
+        entry = _layer_entry(process_home, layer, str(name))
+        if entry is None or not stat.S_ISDIR(entry.st_mode):
+            return entry
+    return entry
+
+
+def _layer_entry(
+    process_home: SandboxProcessHome, layer: str, path: str
+) -> os.stat_result | None:
     relative = _upper_relative(process_home, path)
     if relative is None:
         return None
     descriptors: list[int] = []
     try:
-        descriptor = os.open(
-            process_home.upper, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        )
+        descriptor = os.open(layer, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         descriptors.append(descriptor)
         parts = tuple(part for part in relative.split(os.sep) if part)
         if not parts:
