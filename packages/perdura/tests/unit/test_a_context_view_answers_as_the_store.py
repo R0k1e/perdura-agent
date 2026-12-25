@@ -17,7 +17,6 @@ from perdura.primitive.identities import (
     InferenceAddress,
     MessageId,
     ResourceId,
-    ScheduleId,
     WorkItemId,
 )
 
@@ -132,8 +131,6 @@ async def test_only_what_exists_is_named(tmp_path: Path) -> None:
         view.input(MessageId("nobody"))
     with pytest.raises(LookupError):
         view.work_item(WorkItemId("nobody"))
-    with pytest.raises(LookupError):
-        view.schedule(ScheduleId("nobody"))
     with pytest.raises(LookupError):
         view.resource(ResourceId("nobody"))
     with pytest.raises(KeyError):

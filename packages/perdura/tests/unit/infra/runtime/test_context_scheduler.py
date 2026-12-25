@@ -116,7 +116,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.command_table import context_commands
 from perdura.kernel.context.commands import ADMIT_INFERENCE, AdmitInference
 from perdura.kernel.context.conversation import InferenceInvocation
-from perdura.kernel.context.events.commands import derive_event_schedule_id
+from perdura.kernel.context.events.models import derive_event_schedule_id
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
@@ -1418,9 +1418,6 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
                     origin=EventSubscriptionOrigin.AGENT,
                 ),
                 event_message_id=MessageId(f"{subscription_id}:registered"),
-                schedule_message_id=MessageId(f"{subscription_id}:timer")
-                if subscription_id == timer
-                else None,
                 occurred_at=OccurredAt(begun),
             ),
         )
@@ -1432,9 +1429,7 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
             FireEventTimer(
                 schedule_id=derive_event_schedule_id(timer, FireOrdinal(ordinal)),
                 fired_at=OccurredAt(begun + 60 * ordinal),
-                schedule_message_id=MessageId(f"schedule-{ordinal}"),
                 event_message_id=MessageId(f"fired-{ordinal}"),
-                next_schedule_message_id=MessageId("next") if ordinal == 1 else None,
             ),
         )
         for ordinal in (1, 2)

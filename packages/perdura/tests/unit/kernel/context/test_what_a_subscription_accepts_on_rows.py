@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import ContextStore, open_context_store
 from helpers.conversation_rows import CONVERSATION_ROWS
-from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.event_rows import EVENT_COMMANDS, register, waiting_timers
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.row_commands import refuse
 from perdura.abi.execution.done_when import CelCondition
@@ -33,18 +33,15 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.webhook import WebhookHeader
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.firing_rows import hold_subscription
 from perdura.kernel.context.events.models import (
     EventFired,
     EventSourceConditionFailed,
     EventSubscriptionRecord,
+    derive_event_schedule_id,
 )
 from perdura.kernel.context.models import ContextLifecycle
-from perdura.kernel.context.rows import INPUT, SCHEDULE, SUBSCRIPTION
-from perdura.kernel.context.scheduling.models import (
-    SchedulePhase,
-)
+from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _WATCH = SubscriptionId("watch")
@@ -67,10 +64,7 @@ async def _record(store: ContextStore) -> EventSubscriptionRecord:
 
 
 async def _waiting(store: ContextStore) -> list[float]:
-    return [
-        float(row.due_at)
-        for row in await store.read(lambda rows: rows.where(SCHEDULE, "live", "1"))
-    ]
+    return [float(row.due_at) for row in await store.read(waiting_timers)]
 
 
 async def _stated(store: ContextStore, name: str) -> Message:
@@ -234,9 +228,7 @@ async def test_a_cancel_prepared_before_the_last_firing_still_cancels(
         FireEventTimer(
             schedule_id=schedule_id,
             fired_at=OccurredAt(15.0),
-            schedule_message_id=MessageId("schedule-fired"),
             event_message_id=MessageId("fired"),
-            next_schedule_message_id=None,
         ),
         command_id="fire",
     )
@@ -249,17 +241,13 @@ async def test_a_cancel_prepared_before_the_last_firing_still_cancels(
         CancelEventSubscription(
             subscription_id=_WATCH,
             event_message_id=MessageId("cancelled"),
-            schedule_message_id=MessageId("schedule-cancelled"),
             occurred_at=OccurredAt(16.0),
         ),
         command_id="cancel",
     )
 
     assert (await _record(store)).status is EventSubscriptionStatus.CANCELLED
-    assert await store.log.get(MessageId("schedule-cancelled")) is None
-    held = await store.read(lambda rows: rows.get(SCHEDULE, str(schedule_id)))
-    assert held is not None
-    assert held.phase is SchedulePhase.FIRED
+    assert await _waiting(store) == []
     await store.log.close()
 
 
@@ -276,24 +264,15 @@ async def test_a_resumed_timer_without_a_firing_left_is_over(tmp_path: Path) -> 
 
     await store.step(spent)
 
-    def resume(schedule: str | None) -> ResumeEventSubscription:
-        return ResumeEventSubscription(
-            subscription_id=_WATCH,
-            event_message_id=MessageId("resumed"),
-            schedule_message_id=None if schedule is None else MessageId(schedule),
-            occurred_at=OccurredAt(33.0),
-        )
-
-    await refuse(
-        store,
+    await store.run(
         EVENT_COMMANDS,
         RESUME_EVENT_SUBSCRIPTION,
-        resume("rearmed"),
-        error=ContextCommandRefused,
-        match="must match its next time",
-    )
-    await store.run(
-        EVENT_COMMANDS, RESUME_EVENT_SUBSCRIPTION, resume(None), command_id="resume"
+        ResumeEventSubscription(
+            subscription_id=_WATCH,
+            event_message_id=MessageId("resumed"),
+            occurred_at=OccurredAt(33.0),
+        ),
+        command_id="resume",
     )
     assert (await _record(store)).status is EventSubscriptionStatus.EXHAUSTED
     assert await _waiting(store) == []
@@ -314,9 +293,7 @@ async def test_a_cron_timer_waits_for_the_next_time_of_its_pattern(
         FireEventTimer(
             schedule_id=derive_event_schedule_id(_WATCH, FireOrdinal(1)),
             fired_at=OccurredAt(nine + 40.0),
-            schedule_message_id=MessageId("schedule-fired"),
             event_message_id=MessageId("fired"),
-            next_schedule_message_id=MessageId("next"),
         ),
         command_id="fire",
     )

@@ -315,10 +315,25 @@ def _unreadable_operations(root: Path, context_id: str) -> None:
         assert damaged.rowcount
 
 
+def _subscriptions_without_their_registration(root: Path, context_id: str) -> None:
+    """The log lost the facts that say when each subscription began."""
+
+    store = context_store_path(root, ContextId(context_id))
+    with closing(sqlite3.connect(store)) as connection, connection:
+        lost = connection.execute(
+            "DELETE FROM message_log WHERE name = 'event.subscription_registered'"
+        )
+        assert lost.rowcount
+
+
+@pytest.mark.parametrize(
+    "damage", [_unreadable_operations, _subscriptions_without_their_registration]
+)
 async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     owner_faults: list[RuntimeDiagnosticDraft],
+    damage: Callable[[Path, str], None],
 ) -> None:
     """The other stores take the new format; that one keeps its own until it reads."""
 
@@ -333,7 +348,7 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
         )
         assert _store_format(root, workspace) == 1
         readable = _stored(root, workspace)
-        _unreadable_operations(root, workspace)
+        damage(root, workspace)
         damaged = _stored(root, workspace)
 
         async with open_lane_host(root) as host:

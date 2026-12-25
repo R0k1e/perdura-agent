@@ -93,7 +93,7 @@ async def test_a_wake_reads_the_firing_of_a_timer_handle(
                 predicate=ended("The timer is ready."),
                 what="the timer to be registered",
             )
-            (pending,) = state.pending_schedules
+            (pending,) = state.waiting_timers
             clock.move_to(float(pending.due_at))
             await wait_for_context_state(
                 server,

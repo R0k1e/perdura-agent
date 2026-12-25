@@ -86,11 +86,6 @@ from perdura.kernel.context.models import (
     ContextRecord,
 )
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePhase,
-    ScheduleRecord,
-)
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.context.value_index import (
     ContextValue,
@@ -587,6 +582,9 @@ SUBSCRIPTION = RowKind(
         "live": lambda row: _when(row.status is EventSubscriptionStatus.ACTIVE),
         "paused": lambda row: _when(row.status is EventSubscriptionStatus.PAUSED),
         "source": lambda row: row.subscription.source.kind.value,
+        "schedule": lambda row: (
+            None if row.waits_until is None else str(row.schedule_id)
+        ),
     },
 )
 UNAVAILABLE_SOURCE = RowKind(
@@ -595,20 +593,6 @@ UNAVAILABLE_SOURCE = RowKind(
 PENDING_FIRING = RowKind(
     "pending_firing", (PendingEventFiring,), lambda row: (str(row.message_id),)
 )
-SCHEDULE = RowKind(
-    "schedule",
-    (ScheduleRecord,),
-    lambda row: (str(row.schedule_id),),
-    lookups={
-        "live": lambda row: _when(row.phase is SchedulePhase.PENDING),
-        "subscription": lambda row: (
-            str(row.target.subscription_id)
-            if isinstance(row.target, EventTimerTarget)
-            else None
-        ),
-    },
-)
-
 RESOURCE = RowKind(
     "resource",
     (ResourceRecord,),
@@ -680,7 +664,6 @@ CONTEXT_KINDS = KindTable(
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
     PENDING_FIRING,
-    SCHEDULE,
     RESOURCE,
     RESOURCE_EXPORT,
     REFERENCE,
@@ -950,7 +933,6 @@ __all__ = [
     "RESOURCE_GRANT",
     "RESULT_PUBLICATION",
     "RESULT_VERSION",
-    "SCHEDULE",
     "SECRET_BINDING",
     "SECRET_DISABLED",
     "SECTIONS",

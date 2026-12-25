@@ -76,7 +76,6 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     RESULT_PUBLICATION,
     RESULT_VERSION,
-    SCHEDULE,
     SUBSCRIPTION,
     TURN,
     VALUE,
@@ -86,7 +85,6 @@ from perdura.kernel.context.rows import (
     addressed_inference,
     context_record,
 )
-from perdura.kernel.context.scheduling.models import ScheduleRecord
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.value_index import ContextValue
@@ -119,7 +117,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    ScheduleId,
     SubscriptionId,
     WorkItemId,
 )
@@ -682,15 +679,12 @@ class ContextView:
         return self._all(PENDING_FIRING)
 
     @property
-    def schedules(self) -> tuple[ScheduleRecord, ...]:
-        return self._all(SCHEDULE)
+    def waiting_timers(self) -> tuple[EventSubscriptionRecord, ...]:
+        """The subscriptions whose timer waits for a time."""
 
-    def schedule(self, schedule_id: ScheduleId) -> ScheduleRecord:
-        return _known(self._get(SCHEDULE, str(schedule_id)), schedule_id)
-
-    @property
-    def pending_schedules(self) -> tuple[ScheduleRecord, ...]:
-        return self._where(SCHEDULE, "live")
+        return tuple(
+            record for record in self.subscriptions if record.waits_until is not None
+        )
 
     @property
     def resources(self) -> tuple[ResourceRecord, ...]:

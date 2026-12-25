@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers.event_rows import waiting_timers
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -31,7 +32,7 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
     record_key,
 )
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import INPUT, OPERATION, SCHEDULE
+from perdura.kernel.context.rows import INPUT, OPERATION
 from perdura.kernel.delivery.send_rows import ended_send, open_sends
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.primitive.identities import (
@@ -290,7 +291,7 @@ async def test_only_what_certainly_was_not_sent_is_still_to_send(
     assert waiting["delivery-pending"].delivery.next_attempt_at is None
     pending = str(waiting["delivery-pending"].operation.operation_id)
     assert upgraded.read(lambda rows: rows.get(OPERATION, pending))
-    assert not upgraded.read(lambda rows: rows.all(SCHEDULE))
+    assert not upgraded.read(waiting_timers)
 
 
 async def test_the_requests_and_ends_name_the_messages_of_the_log(

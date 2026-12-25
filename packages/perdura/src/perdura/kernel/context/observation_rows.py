@@ -18,7 +18,6 @@ from perdura.abi.context_observation import (
 )
 from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.context.events.projections import next_fire_at_for_subscription
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.work.records import WorkResultHead
@@ -29,7 +28,6 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
-    OccurredAt,
     WorkItemId,
 )
 
@@ -146,7 +144,6 @@ def active_agent_subscriptions(
         subscription = record.subscription
         if subscription.origin is not EventSubscriptionOrigin.AGENT:
             continue
-        instant = next_fire_at_for_subscription(rows, subscription.subscription_id)
         observed.append(
             ContextSubscriptionObservation(
                 subscription_id=subscription.subscription_id,
@@ -156,7 +153,7 @@ def active_agent_subscriptions(
                 origin=subscription.origin,
                 fire_count=record.fire_count,
                 name=subscription.name,
-                next_fire_at=None if instant is None else OccurredAt(instant),
+                next_fire_at=record.waits_until,
             )
         )
     return tuple(observed)

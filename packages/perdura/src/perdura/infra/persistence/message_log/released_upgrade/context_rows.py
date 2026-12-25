@@ -79,7 +79,6 @@ _COPIED = {
     "code_run_archive": "context.code_run_archive",
     "subscription": "context.event_subscription",
     "pending_firing": "context.pending_event_firing",
-    "schedule": "context.schedule",
     "resource": "context.resource",
     "resource_export": "context.resource_export",
     "reference": "context.reference",
@@ -93,6 +92,9 @@ _OPERATIONS = "context.operation"
 _OPEN_OPERATIONS = "context.current_operation"
 # What a new Host reads from its installed definitions instead.
 _DEFINITION_PINS = "context.definition_pin"
+# Each subscription holds the time of its schedules, as
+# `retire_waits_and_event_actions` wrote it there.
+_SCHEDULES = "context.schedule"
 _WORK_ENDS: Mapping[MessageName, type[WorkCompleted | WorkCancelled]] = {
     WORK_COMPLETED: WorkCompleted,
     WORK_CANCELLED: WorkCancelled,
@@ -329,6 +331,7 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     if owner is None or owner.scope != "context":
         return
     drop_partition(connection, _DEFINITION_PINS)
+    drop_partition(connection, _SCHEDULES)
     _require_all_read(
         connection,
         frozenset(_COPIED.values())

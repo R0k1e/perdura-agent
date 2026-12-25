@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from hashlib import sha256
 
 from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.plugin.events import (
@@ -10,6 +11,7 @@ from perdura.abi.plugin.events import (
     EventSourceValue,
     EventSubscription,
     EventSubscriptionStatus,
+    FireOrdinal,
     RecurringTimerEventSource,
     SubscriptionHoldReason,
     SubscriptionId,
@@ -90,6 +92,10 @@ class EventSubscriptionRegistered(BaseModel):
 class EventSubscriptionUpdated(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription: EventSubscription
+    # The time a timer waits for now; facts of v0.1.4 have it in an entry of its own.
+    next_due_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventSubscriptionCancelled(BaseModel):
@@ -102,6 +108,10 @@ class EventSubscriptionResumed(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription_id: SubscriptionId
+    # The time a timer waits for now; facts of v0.1.4 have it in an entry of its own.
+    next_due_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventFired(BaseModel):
@@ -174,6 +184,9 @@ class EventSubscriptionRecord(BaseModel):
     registered_message_id: MessageId
     registered_at: OccurredAt
     last_fired_at: OccurredAt | None = None
+    # The next time of a timer. It stays through a pause, since a resumed
+    # interval counts on from it; whether the timer waits, `waits_until` says.
+    due_at: OccurredAt | None = None
     code_goal_revision: int | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
@@ -200,6 +213,29 @@ class EventSubscriptionRecord(BaseModel):
             f"cancelled={self.cancelled!r} fire_count={self.fire_count} "
             f"source={self.subscription.source.kind.value!r}"
         )
+
+    @property
+    def waits_until(self) -> OccurredAt | None:
+        """The time this timer fires at, None while it cannot fire."""
+
+        return self.due_at if self.status is EventSubscriptionStatus.ACTIVE else None
+
+    @property
+    def schedule_id(self) -> ScheduleId:
+        """The occurrence that comes next, by its subscription and ordinal."""
+
+        return derive_event_schedule_id(
+            self.subscription.subscription_id, FireOrdinal(self.fire_count + 1)
+        )
+
+
+def derive_event_schedule_id(
+    subscription_id: SubscriptionId, fire_ordinal: FireOrdinal
+) -> ScheduleId:
+    digest = sha256(
+        f"event-schedule\x00{subscription_id}\x00{fire_ordinal}".encode()
+    ).hexdigest()
+    return ScheduleId(digest[:32])
 
 
 def _is_cancelled(record: EventSubscriptionRecord) -> bool:

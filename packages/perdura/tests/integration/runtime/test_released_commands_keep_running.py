@@ -239,8 +239,8 @@ async def test_a_finished_command_never_runs_again(
     subscription_id = record.subscription.subscription_id
     assert not [
         schedule
-        for schedule in opened.pending_schedules
-        if getattr(schedule.target, "subscription_id", None) == subscription_id
+        for schedule in opened.waiting_timers
+        if schedule.subscription.subscription_id == subscription_id
     ]
     assert _all_ran(opened)
     assert not _runs(opened)
@@ -381,7 +381,7 @@ async def test_a_paused_command_stays_paused_until_it_is_resumed(
             record = _command(opened)
             assert record.status is EventSubscriptionStatus.PAUSED
             assert record.hold is not None
-            assert not opened.pending_schedules
+            assert not opened.waiting_timers
             subscription_id = SubscriptionId(record.subscription.subscription_id)
             resumed = await host.http.post(
                 f"/ui-api/v1/contexts/{context_id}/events/{subscription_id}/resume",

@@ -7,15 +7,25 @@ from perdura.abi.plugin.events import (
     RegisterEventSubscription,
     RuntimeEventSourceSpec,
     SubscriptionId,
-    TimerEventSource,
 )
 from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
+from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
 
 from helpers.context_store import CONTEXT, ContextStore
 
 EVENT_COMMANDS = {**FIRING_COMMANDS, **SUBSCRIPTION_COMMANDS}
+
+
+def waiting_timers(rows: RowReader) -> tuple[EventSubscriptionRecord, ...]:
+    """The subscriptions whose timer waits for a time."""
+
+    return tuple(
+        record for record in rows.all(SUBSCRIPTION) if record.waits_until is not None
+    )
 
 
 async def register(
@@ -45,9 +55,6 @@ async def register(
         RegisterEventSubscription(
             subscription=subscription,
             event_message_id=MessageId(f"{name}:registered"),
-            schedule_message_id=MessageId(f"{name}:timer")
-            if isinstance(source, TimerEventSource)
-            else None,
             occurred_at=OccurredAt(at),
         ),
         command_id=f"register-{name}",

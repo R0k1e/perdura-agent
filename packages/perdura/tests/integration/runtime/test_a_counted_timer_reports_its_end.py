@@ -107,8 +107,8 @@ def _next_firing_time(state: ContextView) -> float:
     )
     (pending,) = (
         schedule
-        for schedule in state.pending_schedules
-        if getattr(schedule.target, "subscription_id", None) == counted
+        for schedule in state.waiting_timers
+        if schedule.subscription.subscription_id == counted
     )
     return float(pending.due_at)
 

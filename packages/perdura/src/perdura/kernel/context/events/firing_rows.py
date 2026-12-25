@@ -49,7 +49,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
-    derive_event_schedule_id,
     next_recurring_due,
     within_max_fires,
 )
@@ -74,17 +73,9 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     INPUT,
     PENDING_FIRING,
-    SCHEDULE,
     SUBSCRIPTION,
     ContextTransaction,
     context_of,
-)
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    ScheduleCancelReason,
-    SchedulePhase,
-    SchedulePurpose,
-    ScheduleRecord,
 )
 from perdura.kernel.inbox.claims import (
     end_inputs,
@@ -130,78 +121,21 @@ def subscription_row(
     return record
 
 
-def pending_timers(
-    rows: RowReader, subscription_id: SubscriptionId
-) -> tuple[ScheduleRecord, ...]:
-    """The times a subscription still waits for: one, or none."""
-
-    pending = tuple(
-        schedule
-        for schedule in rows.where(SCHEDULE, "live", "1")
-        if isinstance(schedule.target, EventTimerTarget)
-        and schedule.target.subscription_id == subscription_id
-    )
-    if len(pending) > 1:
-        raise ValueError("event subscription has multiple pending timer schedules")
-    return pending
-
-
-def arm_timer(
-    tx: ContextTransaction,
-    schedule_id: ScheduleId,
-    due_at: OccurredAt,
-    target: EventTimerTarget,
-) -> ScheduleRecord:
-    """Wait for one time of a subscription's timer.
-
-    The ended times before it go. While none is armed the last one stays,
-    since a resumed interval counts on from it.
-    """
-
-    if tx.get(SCHEDULE, str(schedule_id)) is not None:
-        raise ValueError(
-            f"event timer schedule already exists; schedule_id={schedule_id!r}"
-        )
-    ended = [
-        held
-        for held in tx.where(SCHEDULE, "subscription", str(target.subscription_id))
-        if held.phase is not SchedulePhase.PENDING
-    ]
-    tx.delete(*ended)
-    schedule = ScheduleRecord(
-        schedule_id=schedule_id,
-        purpose=SchedulePurpose.EVENT_TIMER,
-        due_at=due_at,
-        target=target,
-    )
-    tx.put(schedule)
-    return schedule
-
-
-def disarm(
-    tx: ContextTransaction, schedule: ScheduleRecord, reason: ScheduleCancelReason
-) -> None:
-    tx.put(
-        schedule.model_copy(
-            update={"phase": SchedulePhase.CANCELLED, "cancel_reason": reason}
-        )
-    )
-
-
 def due_timer(
     rows: RowReader, schedule_id: ScheduleId, at: OccurredAt, *, needs: str
-) -> tuple[ScheduleRecord, EventTimerTarget, EventSubscriptionRecord]:
-    """A pending time that has come, and the subscription it is for."""
+) -> tuple[EventSubscriptionRecord, TimerEventSource, OccurredAt]:
+    """The subscription that waits for this occurrence, and its time, now past."""
 
-    schedule = rows.get(SCHEDULE, str(schedule_id))
-    # A time that ended is gone as soon as the next one is armed.
-    if schedule is None or schedule.phase is not SchedulePhase.PENDING:
-        raise ValueError(f"{needs} a pending schedule")
-    if not isinstance(target := schedule.target, EventTimerTarget):
-        raise ValueError(f"{needs} an event timer target")
-    if at < schedule.due_at:
+    waiting = rows.where(SUBSCRIPTION, "schedule", str(schedule_id))
+    if not waiting:
+        raise ValueError(f"{needs} a timer that waits for it")
+    (record,) = waiting
+    source, due = record.subscription.source, record.waits_until
+    if not isinstance(source, TimerEventSource) or due is None:
+        raise ValueError(f"{needs} a timer subscription")
+    if at < due:
         raise ValueError("event timer schedule is not due")
-    return schedule, target, subscription_row(rows, target.subscription_id)
+    return record, source, due
 
 
 def _fire(
@@ -245,52 +179,25 @@ def _fire(
 def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:
     """Fire a timer at its time, and wait for its next regular one."""
 
-    schedule, target, record = due_timer(
+    record, source, due = due_timer(
         tx, data.schedule_id, data.fired_at, needs="event timer fire requires"
     )
-    if record.status is not EventSubscriptionStatus.ACTIVE:
-        raise ValueError(
-            "event_commands.decide_fire_event_timer: subscription was cancelled; "
-            f"subscription_id={target.subscription_id!r} "
-            f"schedule_id={data.schedule_id!r}"
-        )
-    source = record.subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError("event timer target points to a non-timer subscription")
-    if target.fire_ordinal != record.fire_count + 1:
-        raise ValueError("event timer fire must use the next occurrence ordinal")
-    following = FireOrdinal(record.fire_count + 2)
+    ordinal = FireOrdinal(record.fire_count + 1)
     next_due = (
-        next_recurring_due(source, schedule.due_at)
+        next_recurring_due(source, due)
         if isinstance(source, RecurringTimerEventSource)
-        and within_max_fires(source, following)
+        and within_max_fires(source, FireOrdinal(ordinal + 1))
         else None
     )
-    if (next_due is None) != (data.next_schedule_message_id is None):
-        raise ValueError("event fire schedule reservation must match its renewal")
-    tx.put(
-        schedule.model_copy(
-            update={"phase": SchedulePhase.FIRED, "fired_at": data.fired_at}
-        )
-    )
-    if next_due is not None:
-        arm_timer(
-            tx,
-            derive_event_schedule_id(target.subscription_id, following),
-            next_due,
-            EventTimerTarget(
-                subscription_id=target.subscription_id, fire_ordinal=following
-            ),
-        )
     _fire(
         tx,
-        record,
+        record.model_copy(update={"due_at": next_due}),
         EventFired(
-            subscription_id=target.subscription_id,
+            subscription_id=record.subscription.subscription_id,
             source=TimerEventValue(
-                schedule_id=schedule.schedule_id,
+                schedule_id=data.schedule_id,
                 fired_at=data.fired_at,
-                fire_ordinal=target.fire_ordinal,
+                fire_ordinal=ordinal,
             ),
             action=record.subscription.action,
             timer_due_at=next_due if isinstance(source, TimerCronSource) else None,
@@ -518,7 +425,7 @@ def hold_subscription(
     *,
     reason: SubscriptionHoldReason,
 ) -> None:
-    """Pause a subscription. Resuming it arms its next regular time.
+    """Pause a subscription. Resuming it waits for its next regular time.
 
     An unknown effect replaces failures as the reason: a person checks it first.
     """
@@ -531,8 +438,6 @@ def hold_subscription(
     ):
         return
     tx.put(record.model_copy(update={"hold": reason}))
-    for schedule in pending_timers(tx, subscription_id):
-        disarm(tx, schedule, ScheduleCancelReason.OWNER_CANCELLED)
 
 
 def _condition_holds(
@@ -580,15 +485,12 @@ FIRING_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 
 __all__ = [
     "FIRING_COMMANDS",
-    "arm_timer",
-    "disarm",
     "dispatchable_firings",
     "drop_unowned_firings",
     "due_timer",
     "event_source",
     "fire_for_work",
     "hold_subscription",
-    "pending_timers",
     "subscription_row",
     "take_pending_firing",
 ]

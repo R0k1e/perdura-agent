@@ -213,8 +213,8 @@ async def test_only_what_is_woken_goes_on_after_a_restart(
             )
             (due,) = (
                 schedule.due_at
-                for schedule in opened.pending_schedules
-                if getattr(schedule.target, "subscription_id", None)
+                for schedule in opened.waiting_timers
+                if schedule.subscription.subscription_id
                 == subscription.subscription.subscription_id
             )
             inference.enqueue_response(_PARK_AGAIN)

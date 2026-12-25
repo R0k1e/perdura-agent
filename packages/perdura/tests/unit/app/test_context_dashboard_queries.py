@@ -37,7 +37,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    FireOrdinal,
     SubscriptionId,
     TimerAtSource,
     WebhookEventSource,
@@ -98,11 +97,6 @@ from perdura.kernel.context.rows import (
     ContextTransaction,
     context_record,
 )
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePurpose,
-    ScheduleRecord,
-)
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -145,7 +139,6 @@ from perdura.primitive.identities import (
     ResourceId,
     RunId,
     RuntimeComponentId,
-    ScheduleId,
     WorkItemId,
 )
 
@@ -979,6 +972,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 ),
                 registered_message_id=MessageId("watch-registered"),
                 registered_at=OccurredAt(1.0),
+                due_at=OccurredAt(50),
             )
             exhausted = EventSubscriptionRecord(
                 subscription=EventSubscription(
@@ -1026,6 +1020,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 ),
                 registered_message_id=MessageId("cancelled-registered"),
                 registered_at=OccurredAt(1.0),
+                due_at=OccurredAt(60),
                 cancelled=True,
             )
             tx.put(
@@ -1034,21 +1029,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                 webhook,
                 watched,
                 cancelled,
-                *(
-                    ScheduleRecord(
-                        schedule_id=ScheduleId(name),
-                        purpose=SchedulePurpose.EVENT_TIMER,
-                        due_at=OccurredAt(due),
-                        target=EventTimerTarget(
-                            subscription_id=SubscriptionId(subscription),
-                            fire_ordinal=FireOrdinal(1),
-                        ),
-                    )
-                    for name, due, subscription in (
-                        ("scheduled-review", 50, "watch"),
-                        ("cancelled-review", 60, "cancelled"),
-                    )
-                ),
             )
 
     port = EventPort()
@@ -1499,20 +1479,10 @@ async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_op
             ),
             registered_message_id=MessageId("closed-timer-registered"),
             registered_at=OccurredAt(1.0),
-        )
-        closed_schedule = ScheduleRecord(
-            schedule_id=ScheduleId("closed-schedule"),
-            purpose=SchedulePurpose.EVENT_TIMER,
             due_at=OccurredAt(900.0),
-            target=EventTimerTarget(
-                subscription_id=SubscriptionId("closed-timer"),
-                fire_ordinal=FireOrdinal(1),
-            ),
         )
         await workspace.store.step(lambda tx: tx.put(ws_item))
-        await child.store.step(
-            lambda tx: tx.put(child_item, closed_timer, closed_schedule)
-        )
+        await child.store.step(lambda tx: tx.put(child_item, closed_timer))
         closed_card = _card(
             "closed-req",
             child.store.context_id,

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
+    RESUME_EVENT_SUBSCRIPTION,
+    CancelEventSubscription,
     FireOrdinal,
     RecurringTimerEventSource,
+    ResumeEventSubscription,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
@@ -17,12 +20,16 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
 )
 from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
     timer_fires_once,
 )
 from perdura.kernel.context.scheduling.models import (
     ScheduleId,
 )
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
+    CommandId,
     CommandName,
     MessageId,
     OccurredAt,
@@ -38,7 +45,7 @@ class RecordMissedEventTimer(BaseModel):
 
     ``observed_at`` is when the schedule executor found it. Every occurrence
     due by then is missed, and a subscription with a next regular time is
-    re-armed for it with the occurrence ordinal it had.
+    left waiting for it with the occurrence ordinal it had.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -46,14 +53,6 @@ class RecordMissedEventTimer(BaseModel):
     schedule_id: ScheduleId
     observed_at: OccurredAt
     missed_message_id: MessageId
-    schedule_message_id: MessageId
-    next_schedule_message_id: MessageId | None
-
-
-def missed_timer_resumes(source: TimerEventSource) -> bool:
-    """Whether a timer whose time passed unfired has a next regular time."""
-
-    return not timer_fires_once(source)
 
 
 def _missed_occurrences(
@@ -93,15 +92,6 @@ def _missed_occurrences(
     return count, last, upcoming
 
 
-def derive_event_schedule_id(
-    subscription_id: SubscriptionId, fire_ordinal: FireOrdinal
-) -> ScheduleId:
-    digest = sha256(
-        f"event-schedule\x00{subscription_id}\x00{fire_ordinal}".encode()
-    ).hexdigest()
-    return ScheduleId(digest[:32])
-
-
 def first_event_timer_due(
     source: TimerEventSource, registered_at: OccurredAt
 ) -> OccurredAt:
@@ -119,6 +109,56 @@ def first_event_timer_due(
         # `TimerAfterSource`) and the recurring case with the one formula.
         return OccurredAt(float(registered_at) + source.seconds)
     return _next_cron_due(source, registered_at, first=True)
+
+
+def resumed_timer_due(
+    record: EventSubscriptionRecord, at: OccurredAt
+) -> OccurredAt | None:
+    """The next regular time of a resumed timer, None if it has none left.
+
+    An interval counts on from the last time it was scheduled for, so a pause
+    does not shift its rhythm.
+    """
+
+    source = record.subscription.source
+    if not isinstance(source, RecurringTimerEventSource) or not within_max_fires(
+        source, FireOrdinal(record.fire_count + 1)
+    ):
+        return None
+    if isinstance(source, TimerCronSource):
+        return next_recurring_due(source, at)
+    due = float(at if record.due_at is None else record.due_at)
+    while due <= float(at):
+        due += source.seconds
+    return OccurredAt(due)
+
+
+def cancel_subscription_command(
+    command_id: CommandId, subscription_id: SubscriptionId, at: OccurredAt
+) -> Command:
+    return Command(
+        command_id=command_id,
+        name=CANCEL_EVENT_SUBSCRIPTION,
+        data=CancelEventSubscription(
+            subscription_id=subscription_id,
+            event_message_id=derive_message_id(command_id, 0),
+            occurred_at=at,
+        ),
+    )
+
+
+def resume_subscription_command(
+    command_id: CommandId, subscription_id: SubscriptionId, at: OccurredAt
+) -> Command:
+    return Command(
+        command_id=command_id,
+        name=RESUME_EVENT_SUBSCRIPTION,
+        data=ResumeEventSubscription(
+            subscription_id=subscription_id,
+            event_message_id=derive_message_id(command_id, 0),
+            occurred_at=at,
+        ),
+    )
 
 
 def next_recurring_due(
@@ -156,9 +196,10 @@ def within_max_fires(
 __all__ = [
     "RECORD_MISSED_EVENT_TIMER",
     "RecordMissedEventTimer",
-    "derive_event_schedule_id",
+    "cancel_subscription_command",
     "first_event_timer_due",
-    "missed_timer_resumes",
     "next_recurring_due",
+    "resume_subscription_command",
+    "resumed_timer_due",
     "within_max_fires",
 ]

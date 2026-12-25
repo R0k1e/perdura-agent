@@ -20,7 +20,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.events.projections import next_fire_at_for_subscription
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import waits_only_for_reply
 from perdura.kernel.context.rows import (
@@ -125,14 +124,7 @@ def triggers(rows: RowReader) -> tuple[DashboardContextContinuationView, ...]:
             event_id=record.subscription.subscription_id,
             source_message_id=record.registered_message_id,
             source=record.subscription.source,
-            next_fire_at=None
-            if (
-                at := next_fire_at_for_subscription(
-                    rows, record.subscription.subscription_id
-                )
-            )
-            is None
-            else OccurredAt(at),
+            next_fire_at=record.waits_until,
         )
         for record in sorted(
             rows.where(SUBSCRIPTION, "live", "1"),

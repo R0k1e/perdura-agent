@@ -8,6 +8,7 @@ from helpers.conversation_rows import (
     post,
     state_facts,
 )
+from helpers.event_rows import waiting_timers
 from helpers.python_values import encoded_python_value
 from helpers.row_commands import commit, refuse
 from perdura.abi.context import ContextLifecycle
@@ -49,7 +50,6 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
     RECORD_MISSED_EVENT_TIMER,
     RecordMissedEventTimer,
-    derive_event_schedule_id,
 )
 from perdura.kernel.context.events.firing_rows import (
     FIRING_COMMANDS,
@@ -61,6 +61,7 @@ from perdura.kernel.context.events.firing_rows import (
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventTimerMissed,
+    derive_event_schedule_id,
 )
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
@@ -77,7 +78,6 @@ from perdura.kernel.context.routing import (
 from perdura.kernel.context.rows import (
     INPUT,
     PENDING_FIRING,
-    SCHEDULE,
     SUBSCRIPTION,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -109,12 +109,11 @@ def _subscription(
 
 
 def _registration(
-    source, *, timer: bool = False, name: str = "registered", **fields
+    source, *, name: str = "registered", **fields
 ) -> RegisterEventSubscription:
     return RegisterEventSubscription(
         subscription=_subscription(source, **fields),
         event_message_id=MessageId(name),
-        schedule_message_id=MessageId(f"{name}:timer") if timer else None,
         occurred_at=OccurredAt(100.0),
     )
 
@@ -123,12 +122,12 @@ async def _do(store: ContextStore, name, data, label: str) -> tuple[str, ...]:
     return await commit(store, _COMMANDS, name, data, command_id=label)
 
 
-async def _registered(tmp_path, source, *, timer: bool = False, **fields):
+async def _registered(tmp_path, source, **fields):
     store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
     await _do(
         store,
         REGISTER_EVENT_SUBSCRIPTION,
-        _registration(source, timer=timer, **fields),
+        _registration(source, **fields),
         "register",
     )
     return store
@@ -145,7 +144,7 @@ async def _times(store: ContextStore) -> dict[str, float]:
 
     return {
         str(row.schedule_id): float(row.due_at)
-        for row in await store.read(lambda rows: rows.where(SCHEDULE, "live", "1"))
+        for row in await store.read(waiting_timers)
     }
 
 
@@ -153,49 +152,39 @@ async def _inputs(store: ContextStore) -> list[str]:
     return [str(row.name) for row in await store.read(lambda rows: rows.all(INPUT))]
 
 
-def _fire(at: float, schedule: ScheduleId = _FIRST, *, renews: bool) -> FireEventTimer:
+def _fire(at: float, schedule: ScheduleId = _FIRST) -> FireEventTimer:
     return FireEventTimer(
         schedule_id=schedule,
         fired_at=OccurredAt(at),
-        schedule_message_id=MessageId(f"schedule-{at}"),
         event_message_id=MessageId(f"fired-{at}"),
-        next_schedule_message_id=MessageId(f"next-{at}") if renews else None,
     )
 
 
 async def test_a_timer_fires_at_its_time_and_keeps_its_rhythm(tmp_path) -> None:
-    store = await _registered(
-        tmp_path, TimerEverySource(seconds=10, max_fires=2), timer=True
-    )
+    store = await _registered(tmp_path, TimerEverySource(seconds=10, max_fires=2))
     assert await _times(store) == {_FIRST: 110.0}
-    for data, match in (
-        (_fire(109.0, renews=True), "is not due"),
-        (_fire(113.0, renews=False), "must match its renewal"),
-    ):
-        await refuse(
-            store,
-            _COMMANDS,
-            FIRE_EVENT_TIMER,
-            data,
-            error=ContextCommandRefused,
-            match=match,
-        )
-    assert await _do(store, FIRE_EVENT_TIMER, _fire(113.0, renews=True), "fire-1") == (
-        "event.fired",
-    )
-    # The next time counts from the time it was due, not from when it fired.
-    assert await _times(store) == {_SECOND: 120.0}
-    # A time that fired leaves no row once the next one is waited for.
-    assert len(await store.read(lambda rows: rows.all(SCHEDULE))) == 1
     await refuse(
         store,
         _COMMANDS,
         FIRE_EVENT_TIMER,
-        _fire(121.0, renews=True),
+        _fire(109.0),
         error=ContextCommandRefused,
-        match="requires a pending schedule",
+        match="is not due",
     )
-    await _do(store, FIRE_EVENT_TIMER, _fire(120.0, _SECOND, renews=False), "fire-2")
+    assert await _do(store, FIRE_EVENT_TIMER, _fire(113.0), "fire-1") == (
+        "event.fired",
+    )
+    # The next time counts from the time it was due, not from when it fired.
+    assert await _times(store) == {_SECOND: 120.0}
+    await refuse(
+        store,
+        _COMMANDS,
+        FIRE_EVENT_TIMER,
+        _fire(121.0),
+        error=ContextCommandRefused,
+        match="requires a timer that waits for it",
+    )
+    await _do(store, FIRE_EVENT_TIMER, _fire(120.0, _SECOND), "fire-2")
     assert await _times(store) == {}
     assert (await _record(store)).status is EventSubscriptionStatus.EXHAUSTED
     assert await _inputs(store) == ["event.fired", "event.fired"]
@@ -203,17 +192,13 @@ async def test_a_timer_fires_at_its_time_and_keeps_its_rhythm(tmp_path) -> None:
 
 
 async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> None:
-    store = await _registered(
-        tmp_path, TimerEverySource(seconds=10), timer=True, action=_ACTION
-    )
+    store = await _registered(tmp_path, TimerEverySource(seconds=10), action=_ACTION)
 
     def missed(at: float, schedule: ScheduleId = _FIRST) -> RecordMissedEventTimer:
         return RecordMissedEventTimer(
             schedule_id=schedule,
             observed_at=OccurredAt(at),
             missed_message_id=MessageId(f"missed-{at}"),
-            schedule_message_id=MessageId(f"cancelled-{at}"),
-            next_schedule_message_id=MessageId(f"next-{at}"),
         )
 
     await refuse(
@@ -226,8 +211,6 @@ async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> N
     )
     assert await _do(store, RECORD_MISSED_EVENT_TIMER, missed(135.0), "missed") == (
         "event.timer_missed",
-        "schedule.cancelled",
-        "schedule.registered",
     )
     record = await _record(store)
     assert (record.fire_count, record.missed_count) == (0, 3)
@@ -243,13 +226,13 @@ async def test_times_missed_while_the_host_was_down_are_told_once(tmp_path) -> N
         RECORD_MISSED_EVENT_TIMER,
         missed(136.0),
         error=ContextCommandRefused,
-        match="require a pending schedule",
+        match="is not due",
     )
     await store.log.close()
 
 
 async def test_a_one_time_timer_that_was_missed_is_over(tmp_path) -> None:
-    store = await _registered(tmp_path, TimerAtSource(fire_at=110.0), timer=True)
+    store = await _registered(tmp_path, TimerAtSource(fire_at=110.0))
     await _do(
         store,
         RECORD_MISSED_EVENT_TIMER,
@@ -257,8 +240,6 @@ async def test_a_one_time_timer_that_was_missed_is_over(tmp_path) -> None:
             schedule_id=_FIRST,
             observed_at=OccurredAt(500.0),
             missed_message_id=MessageId("missed"),
-            schedule_message_id=MessageId("cancelled"),
-            next_schedule_message_id=None,
         ),
         "missed",
     )
@@ -325,7 +306,6 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
     resume = ResumeEventSubscription(
         subscription_id=_WATCH,
         event_message_id=MessageId("resumed"),
-        schedule_message_id=None,
         occurred_at=OccurredAt(102.0),
     )
     await _do(store, RESUME_EVENT_SUBSCRIPTION, resume, "resume")
@@ -342,7 +322,6 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
     cancel = CancelEventSubscription(
         subscription_id=_WATCH,
         event_message_id=MessageId("cancelled"),
-        schedule_message_id=None,
         occurred_at=OccurredAt(103.0),
     )
     await _do(store, CANCEL_EVENT_SUBSCRIPTION, cancel, "cancel")
@@ -363,34 +342,17 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
 
 
 async def test_an_updated_timer_waits_for_its_new_time_only(tmp_path) -> None:
-    store = await _registered(tmp_path, TimerEverySource(seconds=10), timer=True)
+    store = await _registered(tmp_path, TimerEverySource(seconds=10))
 
-    def update(cancels: str | None) -> UpdateEventSubscription:
-        return UpdateEventSubscription(
-            subscription=_subscription(TimerEverySource(seconds=60)),
-            event_message_id=MessageId("updated"),
-            cancel_schedule_message_id=None if cancels is None else MessageId(cancels),
-            register_schedule_message_id=MessageId("armed"),
-            occurred_at=OccurredAt(105.0),
-        )
-
-    await refuse(
-        store,
-        _COMMANDS,
-        UPDATE_EVENT_SUBSCRIPTION,
-        update(None),
-        error=ContextCommandRefused,
-        match="requires pending timer cancellation",
+    update = UpdateEventSubscription(
+        subscription=_subscription(TimerEverySource(seconds=60)),
+        event_message_id=MessageId("updated"),
+        occurred_at=OccurredAt(105.0),
     )
-    assert await _do(
-        store, UPDATE_EVENT_SUBSCRIPTION, update("disarmed"), "update"
-    ) == (
+    assert await _do(store, UPDATE_EVENT_SUBSCRIPTION, update, "update") == (
         "event.subscription_updated",
-        "schedule.cancelled",
-        "schedule.registered",
     )
-    ((schedule_id, due),) = (await _times(store)).items()
-    assert due == 165.0
+    assert await _times(store) == {_FIRST: 165.0}
 
     # A pause does not shift the rhythm.
     await store.step(
@@ -405,24 +367,21 @@ async def test_an_updated_timer_waits_for_its_new_time_only(tmp_path) -> None:
         ResumeEventSubscription(
             subscription_id=_WATCH,
             event_message_id=MessageId("resumed"),
-            schedule_message_id=MessageId("rearmed"),
             occurred_at=OccurredAt(200.0),
         ),
         "resume",
     )
-    ((resumed_id, due),) = (await _times(store)).items()
-    assert due == 225.0
-    assert resumed_id != schedule_id
+    assert await _times(store) == {_FIRST: 225.0}
     await store.log.close()
 
 
 async def test_a_subscription_of_a_closed_context_is_closed_at_once(tmp_path) -> None:
-    store = await _registered(tmp_path, TimerAtSource(fire_at=110.0), timer=True)
+    store = await _registered(tmp_path, TimerAtSource(fire_at=110.0))
     await refuse(
         store,
         _COMMANDS,
         REGISTER_EVENT_SUBSCRIPTION,
-        _registration(TimerAtSource(fire_at=110.0), timer=True),
+        _registration(TimerAtSource(fire_at=110.0)),
         error=ContextCommandRefused,
         match="requires a unique subscription id",
     )
@@ -435,9 +394,7 @@ async def test_a_subscription_of_a_closed_context_is_closed_at_once(tmp_path) ->
     assert await _do(
         store,
         REGISTER_EVENT_SUBSCRIPTION,
-        _registration(
-            TimerAtSource(fire_at=300.0), timer=True, name="late", subscription_id=late
-        ),
+        _registration(TimerAtSource(fire_at=300.0), name="late", subscription_id=late),
         "late",
     ) == ("event.subscription_registered", "event.subscription_cancelled")
     assert (await _record(store, late)).cancelled

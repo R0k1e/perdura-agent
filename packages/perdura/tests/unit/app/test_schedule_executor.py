@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Generator
 from pathlib import Path
 from typing import cast
 
 import pytest
-from helpers.context_store import CONTEXT, open_context_store
-from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.event_rows import EVENT_COMMANDS, register, waiting_timers
 from helpers.stored_context import StoredContext
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -16,10 +17,13 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
     FIRE_EVENT_TIMER,
-    FireOrdinal,
-    SubscriptionId,
+    UPDATE_EVENT_SUBSCRIPTION,
+    CancelEventSubscription,
+    TimerAtSource,
     TimerEverySource,
+    UpdateEventSubscription,
 )
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -31,22 +35,14 @@ from perdura.app.schedule_executor import (
     DurableScheduleExecutor,
 )
 from perdura.kernel.context.events.commands import RECORD_MISSED_EVENT_TIMER
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    ScheduleCancelReason,
-    SchedulePhase,
-    SchedulePurpose,
-    ScheduleRecord,
-)
+from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    ScheduleId,
 )
-from pydantic import BaseModel
 
 
 class _StuckContext(StoredContext):
@@ -69,24 +65,13 @@ class _RecordingDiagnosticSink:
         self.published.append(diagnostic)
 
 
-_TIMER = ScheduleRecord(
-    schedule_id=ScheduleId("timer"),
-    purpose=SchedulePurpose.EVENT_TIMER,
-    due_at=OccurredAt(5.0),
-    target=EventTimerTarget(
-        subscription_id=SubscriptionId("gone"), fire_ordinal=FireOrdinal(1)
-    ),
-)
+async def _waiting(tmp_path: Path, *, timer_at: float) -> ContextStore:
+    """A Context with a timer first due then."""
 
-
-async def _waiting(tmp_path: Path, *rows: BaseModel, timer_at: float | None = None):
-    """A Context with these rows and, if asked, a timer first due then."""
-
-    store = await open_context_store(tmp_path / "domain.db", *rows)
-    if timer_at is not None:
-        await register(
-            store, "timer", TimerEverySource(seconds=5.0, max_fires=2), at=timer_at - 5
-        )
+    store = await open_context_store(tmp_path / "domain.db")
+    await register(
+        store, "timer", TimerEverySource(seconds=5.0, max_fires=2), at=timer_at - 5
+    )
     return store
 
 
@@ -131,17 +116,94 @@ async def test_a_missed_timer_is_recorded_once_instead_of_fired(
     await store.log.close()
 
 
+async def test_a_timer_goes_on_after_a_missed_time(tmp_path: Path) -> None:
+    """The time after a missed one is the same occurrence, and still fires."""
+
+    store = await _waiting(tmp_path, timer_at=5.0)
+    context = StoredContext(store, commands=EVENT_COMMANDS, time=8.0)
+    executor = DurableScheduleExecutor(runtime=context)
+
+    assert await executor.reconcile(CONTEXT) == OccurredAt(10.0)
+    context.time = 10.0
+    assert await executor.reconcile(CONTEXT) == OccurredAt(15.0)
+
+    missed, fired = context.submitted
+    assert (missed.name, fired.name) == (RECORD_MISSED_EVENT_TIMER, FIRE_EVENT_TIMER)
+    assert missed.data.schedule_id == fired.data.schedule_id
+    await store.log.close()
+
+
+@pytest.mark.parametrize("seed", range(8))
+async def test_each_time_of_an_interval_fires_or_is_told_missed_once(
+    tmp_path: Path, seed: int
+) -> None:
+    """Through waits, sleeps and Host restarts, no time is lost or used twice."""
+
+    chance = random.Random(seed)
+    seconds = chance.choice((7.0, 12.0, 45.0))
+    store = await open_context_store(tmp_path / "domain.db")
+    timer = await register(store, "timer", TimerEverySource(seconds=seconds), at=0.0)
+    context = StoredContext(store, commands=EVENT_COMMANDS, time=0.0)
+    executor = DurableScheduleExecutor(runtime=context)
+    for _ in range(40):
+        context.time += chance.choice((0.0, 1.0, seconds, 30.0, 61.0, 5_000.0))
+        if chance.random() < 0.25:
+            executor = DurableScheduleExecutor(runtime=context)
+        passed = int(context.time // seconds)
+        assert await executor.reconcile(CONTEXT) == (passed + 1) * seconds
+        record = await store.read(lambda rows: rows.get(SUBSCRIPTION, str(timer)))
+        assert record is not None
+        assert record.fire_count + record.missed_count == passed
+    assert record.fire_count and record.missed_count
+    await store.log.close()
+
+
+async def test_a_replacement_that_can_never_fire_waits_for_nothing(
+    tmp_path: Path,
+) -> None:
+    """A timer that fired and is replaced by a one-time one has used its firing."""
+
+    store = await _waiting(tmp_path, timer_at=5.0)
+    context = StoredContext(store, commands=EVENT_COMMANDS, time=1.0)
+    executor = DurableScheduleExecutor(runtime=context)
+    context.time = 5.0
+    await executor.reconcile(CONTEXT)
+    (timer,) = await store.read(waiting_timers)
+    await store.run(
+        EVENT_COMMANDS,
+        UPDATE_EVENT_SUBSCRIPTION,
+        UpdateEventSubscription(
+            subscription=timer.subscription.model_copy(
+                update={"source": TimerAtSource(fire_at=7.0)}
+            ),
+            event_message_id=MessageId("updated"),
+            occurred_at=OccurredAt(6.0),
+        ),
+        command_id="update",
+    )
+    context.time = 8.0
+
+    assert await executor.reconcile(CONTEXT) is None
+    assert len(context.submitted) == 1
+    await store.log.close()
+
+
 async def test_nothing_fires_before_the_nearest_time_that_is_still_waited_for(
     tmp_path: Path, recorded_schedule_spans: InMemorySpanExporter
 ) -> None:
-    cancelled = _TIMER.model_copy(
-        update={
-            "schedule_id": ScheduleId("schedule-cancelled"),
-            "phase": SchedulePhase.CANCELLED,
-            "cancel_reason": ScheduleCancelReason.REQUESTED,
-        }
+    store = await _waiting(tmp_path, timer_at=30.0)
+    # An earlier time, of a timer that was cancelled.
+    ended = await register(store, "ended", TimerEverySource(seconds=5.0), at=0.0)
+    await store.run(
+        EVENT_COMMANDS,
+        CANCEL_EVENT_SUBSCRIPTION,
+        CancelEventSubscription(
+            subscription_id=ended,
+            event_message_id=MessageId("cancelled"),
+            occurred_at=OccurredAt(1.0),
+        ),
+        command_id="cancel",
     )
-    store = await _waiting(tmp_path, cancelled, timer_at=30.0)
     context = StoredContext(store, commands=EVENT_COMMANDS, time=10.0)
     sink = _RecordingDiagnosticSink()
 
@@ -169,7 +231,7 @@ async def test_a_schedule_its_command_left_waiting_is_reported_and_raised(
             runtime=_StuckContext(store, time=10.0),
             diagnostic_sink=reports,
         )
-        with pytest.raises(ValueError, match="did not terminalize"):
+        with pytest.raises(ValueError, match="still waits"):
             await executor.reconcile(CONTEXT)
 
     (published,) = sink.published

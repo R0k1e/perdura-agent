@@ -35,7 +35,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntryRead,
     ContextSegmentEdit,
 )
-from perdura.kernel.context.events.commands import derive_event_schedule_id
+from perdura.kernel.context.events.models import derive_event_schedule_id
 from perdura.kernel.context.maintenance_report import (
     MaintenanceRun,
     maintenance_runs,
@@ -216,11 +216,7 @@ async def test_every_timer_that_wakes_an_agent_counts_as_a_timer(
                     SubscriptionId(name), FireOrdinal(1)
                 ),
                 fired_at=fired_at,
-                schedule_message_id=MessageId(f"{name}-schedule"),
                 event_message_id=MessageId(f"{name}-fired"),
-                next_schedule_message_id=None
-                if name == "at"
-                else MessageId(f"{name}-next"),
             ),
             command_id=f"fire-{name}",
         )

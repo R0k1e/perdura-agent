@@ -7,7 +7,6 @@ now, or removes them where nothing replaces them:
 - the admission-wait log index is dropped;
 - a WorkItem's registered wait, a Run wait's timeout and a Step failure's
   wait-boundary refusal are removed;
-- work and suspend deadline schedules are removed;
 - an Operation an event `spawn` action started is claimed by the firing it ran
   for, so the firing still states how its command ended. No CodeRun is made up
   for it, so it counts toward no failure limit;
@@ -22,9 +21,10 @@ now, or removes them where nothing replaces them:
   as a v0.1.4 restart ran it; one whose command had started is not run again,
   and the subscription is paused, as a v0.1.4 restart paused it;
 - a subscription takes the time it was registered and the time it last fired
-  from their facts;
+  from their facts, and from its schedules the time it waits for or, paused,
+  the time its rhythm counts on from. Schedules have no record of their own now;
 - a live subscription with a `code` action has no current form: no released
-  build ran one. It is cancelled with its pending timer, and its action becomes
+  build ran one. It is cancelled, and its action becomes
   a function that prints the original, from which the running Context tells the
   Agent once;
 - an inbox frame's payload takes the current shape of its Message. A frame
@@ -45,6 +45,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from functools import partial
 from hashlib import sha256
+from typing import NamedTuple
 
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.syscall import OperationOriginKind
@@ -59,7 +60,6 @@ from perdura.kernel.context.events.messages import (
 from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
-    RETIRED_SCHEDULE_PURPOSES,
     is_retired_wait_or_action,
     without_retired_boundary,
 )
@@ -102,19 +102,22 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
     if scope is not None and scope[0] == "context":
         # Read before the rewrite takes the actions away.
         started = _started_commands(connection)
-        cancelled = _cancelled_subscriptions(connection)
         _carry_selected_firings(connection, started)
         retired_frames, spawn_inputs = _retired_inputs(connection)
         rewrites: tuple[tuple[RetiredPartition, _Rewrite], ...] = (
             (
                 RetiredPartition.EVENT_SUBSCRIPTION,
-                partial(_dated_subscription, _event_times(connection), started),
+                partial(
+                    _dated_subscription,
+                    _event_times(connection),
+                    _timer_times(connection),
+                    started,
+                ),
             ),
             (RetiredPartition.WORK_ITEM, _work_item),
             (RetiredPartition.RUN, _run),
             (RetiredPartition.STEP, _step),
             (RetiredPartition.CURRENT_STEP, _step),
-            (RetiredPartition.SCHEDULE, partial(_schedule, cancelled | started)),
             (RetiredPartition.OPERATION, _operation),
             (RetiredPartition.CURRENT_OPERATION, _operation),
             (RetiredPartition.RUN_INBOX_FRAME, _inbox_frame),
@@ -148,16 +151,74 @@ def _event_times(connection: sqlite3.Connection) -> Mapping[str, _Payload]:
     return times
 
 
+class _ScheduleTarget(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    subscription_id: str
+
+
+class _TimerSchedule(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    phase: str
+    due_at: float
+    target: _ScheduleTarget
+
+
+class _TimerTimes(NamedTuple):
+    """What the schedules of one subscription say."""
+
+    pending: float | None
+    latest: float
+
+
+def _timer_times(connection: sqlite3.Connection) -> Mapping[str, _TimerTimes]:
+    """The time each timer waits for, and the latest it was ever set for."""
+
+    times: dict[str, _TimerTimes] = {}
+    for (payload_json,) in connection.execute(
+        "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+        (RetiredPartition.SCHEDULE.value,),
+    ):
+        stored = json.loads(unpack_record_payload(payload_json))
+        if stored["purpose"] != "event_timer":
+            continue
+        schedule = _TimerSchedule.model_validate(stored)
+        before = times.get(schedule.target.subscription_id)
+        times[schedule.target.subscription_id] = _TimerTimes(
+            pending=schedule.due_at
+            if schedule.phase == "pending"
+            else before and before.pending,
+            latest=max(schedule.due_at, before.latest if before else schedule.due_at),
+        )
+    return times
+
+
 def _dated_subscription(
-    times: Mapping[str, _Payload], started: frozenset[str], record: _Payload
+    events: Mapping[str, _Payload],
+    timers: Mapping[str, _TimerTimes],
+    started: frozenset[str],
+    record: _Payload,
 ) -> _Payload | None:
-    """The subscription, with the times only its facts said."""
+    """The subscription, with the times only its facts and schedules said."""
 
     current = _subscription(started, record)
     subscription = record.get("subscription")
     if current is None or not isinstance(subscription, dict):
         return current
-    return {**current, **times[str(subscription["subscription_id"])]}
+    identity = str(subscription["subscription_id"])
+    if (dates := events.get(identity)) is None:
+        raise ValueError(
+            "a stored event subscription requires its registration in the log; "
+            f"subscription_id={identity!r}"
+        )
+    dated = {**current, **dates}
+    if (timer := timers.get(identity)) is not None:
+        # A resumed interval counts on from the latest time.
+        due = timer.latest if dated.get("hold") else timer.pending
+        if due is not None:
+            dated["due_at"] = due
+    return dated
 
 
 def _subscription(started: frozenset[str], record: _Payload) -> _Payload | None:
@@ -431,16 +492,6 @@ def _started_commands(connection: sqlite3.Connection) -> frozenset[str]:
     return frozenset(started)
 
 
-def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
-    """Name the live subscriptions whose action has no current form."""
-
-    return frozenset(
-        _StoredSubscription.model_validate(record).subscription.subscription_id
-        for record in _subscription_records(connection)
-        if _loses_its_code(record)
-    )
-
-
 def _carry_selected_firings(
     connection: sqlite3.Connection, started: frozenset[str]
 ) -> None:
@@ -487,19 +538,6 @@ def carried_command_firings(connection: sqlite3.Connection) -> frozenset[str]:
     )
     connection.execute("DROP TABLE temp.released_command_firing")
     return carried
-
-
-def _schedule(stopped: frozenset[str], record: _Payload) -> _Payload | None:
-    if record.get("purpose") in RETIRED_SCHEDULE_PURPOSES:
-        return None
-    target = record.get("target")
-    if (
-        record.get("phase") == "pending"
-        and isinstance(target, dict)
-        and target.get("subscription_id") in stopped
-    ):
-        return {**record, "phase": "cancelled", "cancel_reason": "owner_cancelled"}
-    return record
 
 
 def _operation(record: _Payload) -> _Payload | None:

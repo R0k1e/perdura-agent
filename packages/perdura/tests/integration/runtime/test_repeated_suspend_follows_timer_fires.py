@@ -61,8 +61,8 @@ def _timer(state: ContextView):
 def _next_due(state: ContextView) -> float:
     (pending,) = [
         schedule
-        for schedule in state.pending_schedules
-        if getattr(schedule.target, "subscription_id", None)
+        for schedule in state.waiting_timers
+        if schedule.subscription.subscription_id
         == _timer(state).subscription.subscription_id
     ]
     return float(pending.due_at)

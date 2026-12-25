@@ -254,8 +254,8 @@ recorded, so a file still waiting when the Host stops is judged by the
 restart rules above.
 
 Interval and cron sources fire until cancelled; an optional positive integer
-`max_fires` bounds them. Each committed firing counts, and a bounded source's
-exhaustion removes its pending schedule; a restart resumes the same recorded
+`max_fires` bounds them. Each committed firing counts, and an
+exhausted source waits for no time; a restart resumes the same recorded
 count and bound. `timer.after` keeps its one-fire bound and `timer.at` remains
 one-shot. There is no expiry field.
 
@@ -268,14 +268,13 @@ subscription when that CodeRun settles. A subscription its owner cancels gives n
 notice.
 
 A timer occurrence whose time passed while the Host was stopped or the computer
-slept is not run late. The schedule executor finds an `EVENT_TIMER` schedule
-missed when it came due before that executor started, or more than
+slept is not run late. The schedule executor finds a time missed
+when it came due before that executor started, or more than
 `MISSED_FIRING_GRACE_SECONDS` (60, the bound within which the schedule clock
 notices a due time that passed during a sleep) before it was found. Instead of
 `event.fire_timer` it submits `event.record_missed_timer`, which commits one
-`event.timer_missed` fact, cancels the overdue schedule with reason `missed`
-and, for a subscription with a next regular time, arms that time with the same
-occurrence ordinal. The fact names the subscription, the count of missed
+`event.timer_missed` fact and, for a subscription with a next regular time, sets
+that time with the same occurrence ordinal. The fact names the subscription, the count of missed
 occurrences, the first and last missed instants and the next regular time. A
 counted subscription spends no count on them and counts at most the firings it
 had left. A timer with one firing -- `timer.at`, `timer.after` or a
@@ -290,11 +289,14 @@ the optional short name, committed fire count, and next scheduled instant. The
 name is the label recorded at registration. Retained Runtime-origin instruction
 watch records are excluded. WorkItem completion and cancellation do not unsubscribe.
 
-An Event timer owns an `EVENT_TIMER` schedule in the Context's Schedule
-service. Registration arms its schedule, and the `event.fired` record advances
-that schedule and arms any renewal in the same transaction. Intervals renew
-from their prior due time. Cron records the evaluated next due time as part of
-the arm. An absolute wall-clock occurrence is `events.source.timer.at`; a
+A timer's next time is `due_at` in the row of its subscription. The transaction
+that registers, fires, misses, resumes or changes the timer writes it there, and
+the timer waits for it while its subscription is active. A paused subscription
+keeps its last `due_at`, from which a resumed interval counts on. The schedule
+clock fires the earliest one; the identity of that Command holds the time, since
+a missed time and the one after it are the same occurrence of the subscription.
+Intervals renew from their prior due time. The fact of a cron firing states the
+evaluated next time. An absolute wall-clock occurrence is `events.source.timer.at`; a
 delay inside running code is `asyncio.sleep`. A subscription changes no
 WorkItem state, and subscription and WorkItem lifetimes are not coupled.
 
@@ -306,8 +308,8 @@ reads committed Event state, an id that names no subscription of the calling
 Context is refused as `EventSubscriptionNotOwned`, and a subscription that is
 already cancelled or exhausted commits
 nothing and answers `already_ended`. The cancellation decides against the
-committed schedules, not the caller's read: a timer whose last firing commits
-between the two is still cancelled, with no schedule left to cancel.
+committed row, not the caller's read: a timer whose last firing commits between
+the two is still cancelled.
 
 A subscription states who set it up: `EventSubscription.origin` is `agent` for
 one an Agent's `events.subscribe` registered and `runtime` for one the runtime
@@ -384,10 +386,10 @@ A paused subscription resumes by its owner's
 or by the person through the Dashboard's
 `POST /ui-api/v1/contexts/{context_id}/events/{event_id}/resume`, which submits
 the same Command. The Command commits `event.subscription_resumed`, which clears the hold
-and arms the next regular time in the same transaction: an
+and states the next regular time, set in the same transaction: an
 interval counts on from the last time it was scheduled for, a cron takes its
-next time after the resume. A subscription with no firing left arms nothing
-and reads as exhausted. Either way, a subscription that is not paused is
+next time after the resume. A subscription with no firing left waits for
+nothing and reads as exhausted. Either way, a subscription that is not paused is
 refused and nothing is committed. A Dashboard request replayed with the same
 Idempotency-Key answers what the first one answered.
 
@@ -438,14 +440,14 @@ subscriptions. Action time not attributed to a WorkItem is unattributed in the
 workspace receipt totals.
 
 The Public Context Event schedule read is a separate, read-only
-projection for future timeline shape. It starts at each active subscription's
-pending canonical `EVENT_TIMER` schedule, expands only within the requested
+projection for future timeline shape. It starts at the time each
+active subscription waits for, expands only within the requested
 half-open `[since, until)` window, and reuses the runtime interval and
 `CronTrigger` recurrence authority, including timezone and `max_fires`. Its
 `EventScheduleOccurrenceView` rows carry only subscription identity, owner
 Context identity, and `scheduled_at`; they have no activity identity, fire ordinal,
 outcome, or persistence lifecycle. The projection is calculated at read time
-from `ContextState.schedules` and is never appended to the MessageLog or stored
+from the active subscriptions and is never appended to the MessageLog or stored
 as a second Event record. It is a Public API read with no Dashboard consumer:
 the Workbench Timeline marks each active subscription's own single
 `next_fire_at` from the Context Event list and draws no expanded schedule.

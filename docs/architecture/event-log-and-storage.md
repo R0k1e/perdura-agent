@@ -303,12 +303,14 @@ digest check, so every record reads back byte-identical; the log is again
 untouched. The writer packs a payload as it stores it. The third
 (`retired_waits_and_actions_upgrade`) drops the admission-wait log
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
-timeouts and wait-boundary refusals lose those fields; work and suspend
-deadline schedules are removed. An Operation an event `spawn` action started
-stays and names the firing it ran for as its claim, and the firing's fact reads
-as one that selected a command or skipped it, so the Event pages state how each
-earlier command ended and which failure paused its subscription. No CodeRun is
-made for them, so none counts toward the failure limit. The `msg` action of an Agent's subscription becomes a function that
+timeouts and wait-boundary refusals lose those fields. An Operation an event
+`spawn` action started stays and names the firing it ran for as its claim, and
+the firing's fact reads as one that selected a command or skipped it, so the
+Event pages state how each earlier command ended and which failure paused its
+subscription. No CodeRun is made for them, so none counts toward the failure
+limit. A subscription takes the time it was registered and last fired from its
+facts and its next time from its schedules, which have no row of their own. The
+`msg` action of an Agent's subscription becomes a function that
 raises `NeedsDecision` with the text, and the Runtime's own watches lose
 theirs. A `spawn` action becomes a function that runs the same command, and its
 subscription goes on. A live subscription with a `code` action is cancelled with

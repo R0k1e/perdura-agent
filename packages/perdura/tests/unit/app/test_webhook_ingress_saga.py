@@ -299,7 +299,6 @@ async def _subscribe(runtime: _Runtime, target: WebhookEventTarget) -> None:
                 origin=EventSubscriptionOrigin.AGENT,
             ),
             event_message_id=MessageId(f"registered-{target.subscription_id}"),
-            schedule_message_id=None,
             occurred_at=OccurredAt(1.0),
         ),
         command_id=f"register-{target.subscription_id}",

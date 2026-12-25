@@ -10,11 +10,9 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
-    CancelEventSubscription,
     EventSourceKind,
     EventSourceRuntimeStatus,
     EventSubscriptionStatus,
-    ResumeEventSubscription,
     RuntimeEventSourceSpec,
     WebhookEventSource,
 )
@@ -46,6 +44,10 @@ from perdura.contracts.public.events.views import (
     EventWakeExecutionView,
     WebhookEventSourceView,
 )
+from perdura.kernel.context.events.commands import (
+    cancel_subscription_command,
+    resume_subscription_command,
+)
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionResumed,
@@ -55,7 +57,6 @@ from perdura.kernel.context.events.projections import (
     EventExecutionRecord,
     EventWakeExecutionRecord,
     build_context_event_activity,
-    next_fire_at_for_subscription,
     pause_error,
 )
 from perdura.kernel.context.events.schedule_projections import (
@@ -63,14 +64,12 @@ from perdura.kernel.context.events.schedule_projections import (
     build_context_event_schedule,
 )
 from perdura.kernel.context.events.source_failure import SourceKind
-from perdura.kernel.context.events.subscription_rows import resumed_timer_due
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import SUBSCRIPTION, UNAVAILABLE_SOURCE
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
-    derive_message_id,
     stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
@@ -196,9 +195,7 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
                 else EventSourceRuntimeStatus.UNAVAILABLE,
                 fire_count=record.fire_count,
                 registered_at=record.registered_at,
-                next_fire_at=next_fire_at_for_subscription(rows, identity)
-                if active
-                else None,
+                next_fire_at=record.waits_until,
                 last_fired_at=record.last_fired_at,
                 name=subscription.name,
                 pause_reason=record.hold,
@@ -345,15 +342,8 @@ class EventUseCases:
                     await self._runtime.submit(
                         call,
                         context_id,
-                        Command(
-                            command_id=command_id,
-                            name=CANCEL_EVENT_SUBSCRIPTION,
-                            data=CancelEventSubscription(
-                                subscription_id=event_id,
-                                event_message_id=derive_message_id(command_id, 0),
-                                schedule_message_id=derive_message_id(command_id, 1),
-                                occurred_at=self._runtime.command_time(),
-                            ),
+                        cancel_subscription_command(
+                            command_id, event_id, self._runtime.command_time()
                         ),
                     )
                 return EventCancellation(
@@ -406,28 +396,11 @@ class EventUseCases:
                             )
                         )
                     )
-                occurred_at = self._runtime.command_time()
-                has_next = await self._runtime.read(
-                    call.call,
-                    context_id,
-                    lambda rows: (
-                        resumed_timer_due(rows, record, occurred_at) is not None
-                    ),
-                )
                 await self._runtime.submit(
                     call,
                     context_id,
-                    Command(
-                        command_id=command_id,
-                        name=RESUME_EVENT_SUBSCRIPTION,
-                        data=ResumeEventSubscription(
-                            subscription_id=event_id,
-                            event_message_id=derive_message_id(command_id, 0),
-                            schedule_message_id=(
-                                derive_message_id(command_id, 1) if has_next else None
-                            ),
-                            occurred_at=occurred_at,
-                        ),
+                    resume_subscription_command(
+                        command_id, event_id, self._runtime.command_time()
                     ),
                 )
                 resumed = await self._owned(call.call, context_id, event_id)
@@ -450,8 +423,8 @@ class EventUseCases:
     ) -> Result[EventResumption, BoundaryError]:
         """The answer a committed resume gave, read from what it committed.
 
-        A resumed timer was active if the resume armed a next time. Another
-        source waits for no time: it was active unless it fires only once.
+        A resumed timer was active if it had a next time. Another source waits
+        for no time: it was active unless it fires only once.
         """
 
         event_id = record.subscription.subscription_id
@@ -460,11 +433,10 @@ class EventUseCases:
         if message_id is None:
             raise RuntimeError("Resume receipt does not identify its resumed fact")
         positioned = await self._runtime.get_message(context_id, message_id)
-        if positioned is None or not isinstance(
-            positioned[2].data, EventSubscriptionResumed
-        ):
+        fact = None if positioned is None else positioned[2].data
+        if not isinstance(fact, EventSubscriptionResumed):
             raise RuntimeError("Resume receipt does not identify its resumed fact")
-        if positioned[2].data.subscription_id != event_id:
+        if fact.subscription_id != event_id:
             return Failure(
                 IdempotencyConflictBoundaryError(
                     problem=BoundaryProblem(
@@ -474,7 +446,8 @@ class EventUseCases:
                 )
             )
         if record.subscription.source.kind is EventSourceKind.TIMER:
-            active = len(prior.receipt.message_ids) > 1
+            # A resume of v0.1.4 stated the next time in a second fact.
+            active = fact.next_due_at is not None or len(prior.receipt.message_ids) > 1
         else:
             running = record.model_copy(update={"cancelled": False, "hold": None})
             active = running.status is EventSubscriptionStatus.ACTIVE

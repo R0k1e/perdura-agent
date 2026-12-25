@@ -92,7 +92,6 @@ class DirectoryFacts(NamedTuple):
 def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
     last = latest(rows, INFERENCE)
     shown = None if last is None or last.lifecycle is None else last
-    fires_at = next_agent_timer_fire_at(rows)
     return DirectoryFacts(
         now=context_now(rows),
         responsible=responsible(rows),
@@ -105,7 +104,7 @@ def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
         needs_attention=failed_inference(rows) is not None,
         open_items=rows.count(WORK_ITEM, "live", "1"),
         delivered=delivered_results(rows),
-        next_timer_fire_at=None if fires_at is None else OccurredAt(fires_at),
+        next_timer_fire_at=next_agent_timer_fire_at(rows),
         latest_activity_at=_latest_activity_at(rows),
     )
 

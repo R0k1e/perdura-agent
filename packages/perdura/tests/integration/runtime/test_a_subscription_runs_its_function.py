@@ -27,7 +27,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.plugin.events import FIRE_EVENT_TIMER, FireEventTimer
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import CommandId, ContextId, MessageId
@@ -77,31 +76,23 @@ async def _subscribed(host, context: ContextId) -> ContextView:
         registration.detail,
         registration.traceback,
     )
-    assert opened.schedules
+    assert opened.waiting_timers
     return opened
 
 
 async def _fire(
     runtime: ContextHostRuntime, context: ContextId, ordinal: int, *, last: bool
 ) -> None:
-    (schedule,) = (
-        item
-        for item in (await view_context(runtime, context)).schedules
-        if item.phase is SchedulePhase.PENDING
-    )
+    (timer,) = (await view_context(runtime, context)).waiting_timers
     await runtime.commands.submit(
         context,
         Command(
             command_id=CommandId(f"fire-tick-{ordinal}"),
             name=FIRE_EVENT_TIMER,
             data=FireEventTimer(
-                schedule_id=schedule.schedule_id,
-                fired_at=schedule.due_at,
-                schedule_message_id=MessageId(f"tick-{ordinal}-schedule-fired"),
+                schedule_id=timer.schedule_id,
+                fired_at=timer.due_at,
                 event_message_id=MessageId(f"tick-{ordinal}-fired"),
-                next_schedule_message_id=None
-                if last
-                else MessageId(f"tick-{ordinal + 1}-scheduled"),
             ),
         ),
         deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),

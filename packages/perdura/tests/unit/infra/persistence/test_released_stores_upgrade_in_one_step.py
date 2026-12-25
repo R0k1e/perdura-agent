@@ -201,6 +201,24 @@ def _event_times(store: Path, name: str) -> dict[str, float]:
     return {fact.get("subscription", fact)["subscription_id"]: at for fact, at in facts}
 
 
+def _pending_times(store: Path) -> dict[str, float]:
+    """The times the released Host's timers waited for."""
+
+    with closing(sqlite3.connect(store)) as connection:
+        schedules = [
+            json.loads(unpack_record_payload(payload))
+            for (payload,) in connection.execute(
+                "SELECT payload_json FROM actor_state_record "
+                "WHERE partition = 'context.schedule'"
+            )
+        ]
+    return {
+        schedule["target"]["subscription_id"]: schedule["due_at"]
+        for schedule in schedules
+        if schedule["phase"] == "pending"
+    }
+
+
 @pytest.mark.parametrize(
     "scenario", sorted(path.name for path in _COMMANDS.iterdir() if path.is_dir())
 )
@@ -216,6 +234,7 @@ async def test_a_released_subscription_says_when_it_was_registered_and_fired(
     )
     registered = _event_times(store, "event.subscription_registered")
     fired = _event_times(store, "event.fired")
+    pending = _pending_times(store)
 
     await run_message_log_generation_upgrades(root, (store,))
 
@@ -229,6 +248,10 @@ async def test_a_released_subscription_says_when_it_was_registered_and_fired(
     assert {
         key: row.last_fired_at for key, row in held.items() if row.fire_count
     } == fired
+    # A timer waits for the time it waited for, and a paused one for none.
+    assert {
+        key: row.waits_until for key, row in held.items() if row.waits_until is not None
+    } == pending
 
 
 @pytest.mark.parametrize(

@@ -103,9 +103,8 @@ def _next_due(state: ContextView) -> float:
     ]
     (pending,) = [
         schedule
-        for schedule in state.pending_schedules
-        if getattr(schedule.target, "subscription_id", None)
-        == record.subscription.subscription_id
+        for schedule in state.waiting_timers
+        if schedule.subscription.subscription_id == record.subscription.subscription_id
     ]
     return float(pending.due_at)
 

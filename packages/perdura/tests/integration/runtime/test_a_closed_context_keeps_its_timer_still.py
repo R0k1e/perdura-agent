@@ -22,7 +22,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.context import ContextLifecycle
-from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -51,11 +50,7 @@ def _fired(state: ContextView) -> bool:
 
 
 def _pending(state: ContextView) -> tuple[float, ...]:
-    return tuple(
-        float(schedule.due_at)
-        for schedule in state.schedules
-        if schedule.phase is SchedulePhase.PENDING
-    )
+    return tuple(float(timer.due_at) for timer in state.waiting_timers)
 
 
 async def test_a_closed_context_fires_no_timer(

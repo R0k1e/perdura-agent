@@ -61,7 +61,6 @@ from perdura.kernel.context.rows import (
     RESOURCE_GRANT,
     RESULT_PUBLICATION,
     RESULT_VERSION,
-    SCHEDULE,
     SECRET_BINDING,
     SECRET_DISABLED,
     SECTION_ENTRY,
@@ -79,7 +78,6 @@ from perdura.kernel.context.rows import (
     context_of,
     latest,
 )
-from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
@@ -91,7 +89,6 @@ UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
     INFERENCE.name: ("live", "1"),
     CODE_RUN_RECORD.name: ("live", "1"),
     OPERATION.name: ("open", "1"),
-    SCHEDULE.name: ("live", "1"),
     SUBSCRIPTION.name: ("live", "1"),
     WORK_ITEM.name: ("live", "1"),
     DELEGATION.name: ("live", "1"),
@@ -218,11 +215,6 @@ def awaits_nothing(
         or any(
             str(record.subscription.subscription_id) not in passed_over
             for record in rows.where(SUBSCRIPTION, *UNFINISHED_ROWS[SUBSCRIPTION.name])
-        )
-        or any(
-            not isinstance(schedule.target, EventTimerTarget)
-            or str(schedule.target.subscription_id) not in passed_over
-            for schedule in rows.where(SCHEDULE, *UNFINISHED_ROWS[SCHEDULE.name])
         )
         or unanswered_requests(rows)
     )

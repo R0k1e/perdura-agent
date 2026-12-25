@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from datetime import UTC, datetime
-from functools import partial
 from typing import Protocol
 
 import anyio
@@ -30,12 +29,8 @@ from perdura.abi.json import JsonObject, JsonValue, validate_json_object_project
 from perdura.abi.notice.message import EndpointMessageSource, Message, MessageSourceKind
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
-    RESUME_EVENT_SUBSCRIPTION,
-    CancelEventSubscription,
     EventFunctionAction,
-    EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
@@ -104,7 +99,11 @@ from perdura.infra.runtime.file_watch_authority import (
 )
 from perdura.infra.transport.gateway.webhook.constants import _WEAK_SECRET_VALUES
 from perdura.infra.transport.gateway.webhook.schemes import webhook_scheme_row
-from perdura.kernel.context.events.commands import first_event_timer_due
+from perdura.kernel.context.events.commands import (
+    cancel_subscription_command,
+    first_event_timer_due,
+    resume_subscription_command,
+)
 from perdura.kernel.context.events.models import (
     EventSubscriptionNotOwned,
     EventSubscriptionRecord,
@@ -115,7 +114,6 @@ from perdura.kernel.context.events.registration import (
     subscription_list_row,
     subscription_row,
 )
-from perdura.kernel.context.events.subscription_rows import resumed_timer_due
 from perdura.kernel.context.flag_rows import code_run_flags
 from perdura.kernel.context.permissions import registration_allow_once
 from perdura.kernel.context.rows import (
@@ -466,7 +464,6 @@ class RunEventOperations:
                 (TimerAtSource, TimerEverySource, TimerCronSource),
             ):
                 first_event_timer_due(source_spec, occurred_at)
-            is_timer = source_spec.kind is EventSourceKind.TIMER
             goal_revision, flags = self.context.read_at_once(self._registering_code)
             data: object = RegisterEventSubscription(
                 subscription=EventSubscription(
@@ -482,9 +479,6 @@ class RunEventOperations:
                     request_flags=flags,
                 ),
                 event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=(
-                    derive_message_id(command_id, 1) if is_timer else None
-                ),
                 code_goal_revision=goal_revision,
                 occurred_at=occurred_at,
             )
@@ -494,33 +488,13 @@ class RunEventOperations:
                 _required_text(arguments, "subscription_id")
             )
             self._owned_subscription(subscription_id)
-            data = CancelEventSubscription(
-                subscription_id=subscription_id,
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=derive_message_id(command_id, 1),
-                occurred_at=occurred_at,
-            )
-            name = CANCEL_EVENT_SUBSCRIPTION
+            return cancel_subscription_command(command_id, subscription_id, occurred_at)
         elif operation is EventOperation.RESUME:
             subscription_id = SubscriptionId(
                 _required_text(arguments, "subscription_id")
             )
-            record = self._owned_subscription(subscription_id)
-            has_next = (
-                self.context.read_at_once(
-                    partial(resumed_timer_due, record=record, at=occurred_at)
-                )
-                is not None
-            )
-            data = ResumeEventSubscription(
-                subscription_id=subscription_id,
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=(
-                    derive_message_id(command_id, 1) if has_next else None
-                ),
-                occurred_at=occurred_at,
-            )
-            name = RESUME_EVENT_SUBSCRIPTION
+            self._owned_subscription(subscription_id)
+            return resume_subscription_command(command_id, subscription_id, occurred_at)
         else:
             raise ValueError(f"Unsupported Event operation: {operation.value!r}")
         return Command(

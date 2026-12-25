@@ -7,16 +7,13 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "subscription": PersistedStructure(
-        digest="08c2c033eaf8c29470da1ac66a9e38c3533cbd8b38f7da2a1a500440272615db"  # pragma: allowlist secret
+        digest="2a1228b869c6b9bc16388bf04e87da2a9040f3917ecaeaebaaf6d9627aeba6ac"  # pragma: allowlist secret
     ),
     "unavailable_source": PersistedStructure(
         digest="d60148b60e555a6e8219825587de2fd6f44dad486c2681083f93742e9b416ae1"  # pragma: allowlist secret
     ),
     "pending_firing": PersistedStructure(
         digest="ab2e2a620b024f3b4c9899e0b5b0ca023a1effd12c1408f397296bafa97b7d86"  # pragma: allowlist secret
-    ),
-    "schedule": PersistedStructure(
-        digest="5b3de92da5f34befc3aa970015a8fd99adc2d3d1d58fa2f2251d96b785eccfeb"  # pragma: allowlist secret
     ),
 }
 
@@ -46,10 +43,10 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="ed6d1ea94fdb91827cf111039922000a6e0745f600c1784d05bb414eb159226f"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_resumed"): PersistedStructure(
-        digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"  # pragma: allowlist secret
+        digest="39c1dbec30bd0e1a05a33db3bee3192a48444773f6894fe85ef59f9b1c93fc72"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_updated"): PersistedStructure(
-        digest="9ccea26c2730ef1323029bac9c9f002ced581e9f2692510fe5420f9f429e3665"  # pragma: allowlist secret
+        digest="d72b6e443b9290539d98cd5acbd5cf70f707a3b66748678ac4215d5cb62ebc7b"  # pragma: allowlist secret
     ),
     MessageName("schedule.cancelled"): PersistedStructure(
         digest="190b4cc397e19c24a3bd3014590975e6c3fabace88a4f57d8fc18e78e6494e5b"

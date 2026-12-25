@@ -60,7 +60,6 @@ class WatchedContext(LivedContext):
             RegisterEventSubscription(
                 subscription=subscription,
                 event_message_id=MessageId(f"{identity}:registered"),
-                schedule_message_id=None,
                 occurred_at=OccurredAt(at),
             ),
         )
@@ -77,7 +76,6 @@ class WatchedContext(LivedContext):
             CancelEventSubscription(
                 subscription_id=identity,
                 event_message_id=MessageId(f"{identity}:cancelled"),
-                schedule_message_id=None,
                 occurred_at=OccurredAt(self.time),
             ),
         )

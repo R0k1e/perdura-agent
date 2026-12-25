@@ -78,7 +78,6 @@ async def _register(context: LivedContext, directory: Path, label: str) -> None:
             ),
             code_goal_revision=0,
             event_message_id=MessageId(f"registered-{label}"),
-            schedule_message_id=None,
             occurred_at=OccurredAt(context.time),
         ),
     )
@@ -198,8 +197,6 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
                 UpdateEventSubscription(
                     subscription=original.model_copy(update={"action": action}),
                     event_message_id=MessageId(f"replacement-{index}"),
-                    cancel_schedule_message_id=None,
-                    register_schedule_message_id=None,
                     occurred_at=OccurredAt(context.time),
                 ),
             )
@@ -222,7 +219,6 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
             ResumeEventSubscription(
                 subscription_id=SubscriptionId("held"),
                 event_message_id=MessageId("resumed-held"),
-                schedule_message_id=None,
                 occurred_at=OccurredAt(context.time),
             ),
         )
@@ -238,7 +234,6 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
             CancelEventSubscription(
                 subscription_id=SubscriptionId("active"),
                 event_message_id=MessageId("cancelled-active"),
-                schedule_message_id=None,
                 occurred_at=OccurredAt(context.time),
             ),
         )

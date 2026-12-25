@@ -1,4 +1,7 @@
-"""Frozen typed domain models for Job-owned durable schedules."""
+"""The facts released builds wrote about the schedule of a timer.
+
+A timer's next time is in the row of its subscription now; these are only read.
+"""
 
 from __future__ import annotations
 
@@ -19,12 +22,6 @@ from pydantic import (
 
 class SchedulePurpose(StrEnum):
     EVENT_TIMER = "event_timer"
-
-
-class SchedulePhase(StrEnum):
-    PENDING = "pending"
-    FIRED = "fired"
-    CANCELLED = "cancelled"
 
 
 class ScheduleCancelReason(StrEnum):
@@ -80,36 +77,6 @@ class ScheduleCancelled(BaseModel):
     reason: ScheduleCancelReason
 
 
-class ScheduleRecord(BaseModel):
-    """Complete materialized state of one schedule."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schedule_id: ScheduleId
-    purpose: SchedulePurpose
-    due_at: OccurredAt
-    target: ScheduleTarget
-    phase: SchedulePhase = SchedulePhase.PENDING
-    fired_at: OccurredAt | None = None
-    cancel_reason: ScheduleCancelReason | None = None
-
-    @model_validator(mode="after")
-    def _validate_terminal_evidence(self) -> Self:
-        if self.target.purpose is not self.purpose:
-            raise ValueError("ScheduleRecord purpose and target purpose must match")
-        if self.phase is SchedulePhase.PENDING:
-            if self.fired_at is not None or self.cancel_reason is not None:
-                raise ValueError("pending ScheduleRecord cannot have terminal evidence")
-            return self
-        if self.phase is SchedulePhase.FIRED:
-            if self.fired_at is None or self.cancel_reason is not None:
-                raise ValueError("fired ScheduleRecord requires only fired_at")
-            return self
-        if self.fired_at is not None or self.cancel_reason is None:
-            raise ValueError("cancelled ScheduleRecord requires only cancel_reason")
-        return self
-
-
 __all__ = [
     "EventTimerTarget",
     "FireOrdinal",
@@ -117,9 +84,7 @@ __all__ = [
     "ScheduleCancelled",
     "ScheduleFired",
     "ScheduleId",
-    "SchedulePhase",
     "SchedulePurpose",
-    "ScheduleRecord",
     "ScheduleRegistered",
     "ScheduleTarget",
     "SubscriptionId",

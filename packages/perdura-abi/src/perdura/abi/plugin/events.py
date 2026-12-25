@@ -735,45 +735,37 @@ def event_firing_facts(source: EventSourceValue) -> JsonObject:
     return event_task_argument(source)
 
 
+# A subscription holds its next time, so no Command here causes a fact about a
+# schedule. The `*schedule_message_id` fields are accepted and not used.
 class RegisterEventSubscription(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription: EventSubscription
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
     code_goal_revision: int | None = Field(default=None, ge=0)
 
 
 class CancelEventSubscription(DeferredBoundaryModel):
-    """Cancel one subscription and whatever timer schedule it still holds.
-
-    ``schedule_message_id`` reserves the id of the schedule cancellation. The
-    decision reads the committed schedules: a timer whose last firing
-    committed after the caller prepared this command has nothing left to
-    cancel, and the reserved id then stays unused.
-    """
+    """Cancel one subscription, and the time its timer waits for."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
 class ResumeEventSubscription(DeferredBoundaryModel):
-    """Resume a paused subscription from its next regular time.
-
-    ``schedule_message_id`` reserves the timer schedule that time arms; it is
-    absent when no firing is left to arm.
-    """
+    """Resume a paused subscription from its next regular time."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
@@ -782,8 +774,8 @@ class UpdateEventSubscription(DeferredBoundaryModel):
 
     subscription: EventSubscription
     event_message_id: MessageId
-    cancel_schedule_message_id: MessageId | None
-    register_schedule_message_id: MessageId | None
+    cancel_schedule_message_id: MessageId | None = None
+    register_schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
@@ -792,9 +784,9 @@ class FireEventTimer(DeferredBoundaryModel):
 
     schedule_id: ScheduleId
     fired_at: OccurredAt
-    schedule_message_id: MessageId
+    schedule_message_id: MessageId | None = None
     event_message_id: MessageId
-    next_schedule_message_id: MessageId | None
+    next_schedule_message_id: MessageId | None = None
 
 
 class RecordExternalEventFire(DeferredBoundaryModel):

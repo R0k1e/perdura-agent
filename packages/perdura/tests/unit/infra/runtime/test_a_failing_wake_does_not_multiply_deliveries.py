@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import CONTEXT
+from helpers.event_rows import waiting_timers
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.plugin.events import (
@@ -28,8 +29,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.rows import INFERENCE, INPUT, SCHEDULE
-from perdura.kernel.context.scheduling.models import SchedulePhase
+from perdura.kernel.context.rows import INFERENCE, INPUT
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
@@ -67,23 +67,16 @@ async def _fire(context: LivedContext, label: str) -> MessageId:
                 source=TimerAtSource(fire_at=at + 1),
             ),
             event_message_id=MessageId(f"{label}-registered"),
-            schedule_message_id=MessageId(f"{label}-scheduled"),
             occurred_at=OccurredAt(at),
         ),
     )
-    (pending,) = (
-        schedule
-        for schedule in await context.read(lambda rows: rows.all(SCHEDULE))
-        if schedule.phase is SchedulePhase.PENDING
-    )
+    (pending,) = await context.read(waiting_timers)
     await context.happens(
         FIRE_EVENT_TIMER,
         FireEventTimer(
             schedule_id=pending.schedule_id,
             fired_at=OccurredAt(context.time + 2),
-            schedule_message_id=MessageId(f"{label}-fired"),
             event_message_id=_event(label),
-            next_schedule_message_id=None,
         ),
     )
     context.time += 2

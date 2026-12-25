@@ -4,6 +4,10 @@
   "producer_commit": "0000000000000000000000000000000000000000",
   "artifacts": [
     {
+      "path": "README.md",
+      "sha256": "50ec1bb22c28eebb512950e3147355f6c1ce110e41c48ab95cbcb0eec4de07ea"
+    },
+    {
       "path": "instance/_instance/db/domain.db",
       "sha256": "05bdc4e5a032497df4ce15ff981d029a81ade220c41733919021cb7c1ae89321"
     },

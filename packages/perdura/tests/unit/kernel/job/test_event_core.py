@@ -34,10 +34,11 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
     UpdateEventSubscription,
 )
-from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.models import (
     EventFired,
     EventSubscriptionRecord,
+    EventSubscriptionUpdated,
+    derive_event_schedule_id,
 )
 from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -91,9 +92,7 @@ async def _fire(store: ContextStore) -> None:
         FireEventTimer(
             schedule_id=derive_event_schedule_id(_WATCH, FireOrdinal(1)),
             fired_at=OccurredAt(16.0),
-            schedule_message_id=MessageId("schedule-fired"),
             event_message_id=MessageId("fired"),
-            next_schedule_message_id=MessageId("next"),
         ),
         command_id="fire",
     )
@@ -103,7 +102,6 @@ def _cancel() -> CancelEventSubscription:
     return CancelEventSubscription(
         subscription_id=_WATCH,
         event_message_id=MessageId("cancelled"),
-        schedule_message_id=MessageId("schedule-cancelled"),
         occurred_at=OccurredAt(17.0),
     )
 
@@ -120,7 +118,7 @@ async def test_a_firing_carries_the_action_it_was_registered_with(
     await store.log.close()
 
 
-async def test_a_cancelled_timer_states_both_ends_and_keeps_what_it_fired(
+async def test_a_cancelled_timer_states_its_end_and_keeps_what_it_fired(
     tmp_path: Path,
 ) -> None:
     store = await _timer(tmp_path)
@@ -133,7 +131,6 @@ async def test_a_cancelled_timer_states_both_ends_and_keeps_what_it_fired(
     assert committed.transaction is not None
     assert tuple(str(fact.meta.name) for fact in committed.transaction.facts) == (
         "event.subscription_cancelled",
-        "schedule.cancelled",
     )
     record = await _record(store)
     assert record.fire_count == 1
@@ -141,7 +138,7 @@ async def test_a_cancelled_timer_states_both_ends_and_keeps_what_it_fired(
     await store.log.close()
 
 
-async def test_an_updated_timer_states_what_disarmed_the_old_time(
+async def test_an_updated_timer_states_the_time_it_waits_for_now(
     tmp_path: Path,
 ) -> None:
     store = await _timer(tmp_path)
@@ -155,15 +152,17 @@ async def test_an_updated_timer_states_what_disarmed_the_old_time(
         UpdateEventSubscription(
             subscription=updated,
             event_message_id=MessageId("updated"),
-            cancel_schedule_message_id=MessageId("disarmed"),
-            register_schedule_message_id=MessageId("armed"),
             occurred_at=OccurredAt(12.0),
         ),
         command_id="update",
     )
 
-    assert (await _stated(store, "disarmed")).meta.caused_by == MessageId("updated")
-    assert (await _record(store)).subscription == updated
+    fact = EventSubscriptionUpdated.model_validate(
+        (await _stated(store, "updated")).data
+    )
+    record = await _record(store)
+    assert record.subscription == updated
+    assert record.waits_until == fact.next_due_at == OccurredAt(72.0)
     await store.log.close()
 
 

@@ -250,6 +250,8 @@ async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
     await states("lost", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
     await states("lost-again", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
     assert await runtime_of() == heard | {"files": "unavailable"}
-    await states("back", SourceKind.FILE_EVENTS, SourceHandling.RESTORED)
-    assert await runtime_of() == heard
+    # A restarted Host can say again that the source works.
+    for step in ("back", "back-again"):
+        await states(step, SourceKind.FILE_EVENTS, SourceHandling.RESTORED)
+        assert await runtime_of() == heard
     await store.log.close()

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from helpers.attached_im_chat import attach_chat, chat_activation_turns
 from helpers.conversation_runs import personal_context_id
+from helpers.event_rows import waiting_timers
 from helpers.held_schedule_clock import HeldScheduleClock
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -29,8 +30,7 @@ from helpers.resident_contexts import (
 )
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import INFERENCE, SCHEDULE, SUBSCRIPTION
-from perdura.kernel.context.scheduling.models import EventTimerTarget
+from perdura.kernel.context.rows import INFERENCE, SUBSCRIPTION
 from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
@@ -54,11 +54,8 @@ async def _answered_once_more(
 
 async def _next_firing(host: LaneHost, context_id: ContextId) -> OccurredAt:
     def due(rows: ContextRows) -> OccurredAt:
-        (timer,) = (
-            schedule
-            for schedule in rows.where(SCHEDULE, "live", "1")
-            if isinstance(schedule.target, EventTimerTarget)
-        )
+        (timer,) = waiting_timers(rows)
+        assert timer.due_at is not None
         return timer.due_at
 
     contexts = host_server_state(host.app).services.runtime.contexts

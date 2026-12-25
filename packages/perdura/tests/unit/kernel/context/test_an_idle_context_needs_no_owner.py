@@ -24,7 +24,6 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
-from perdura.abi.plugin.events import FireOrdinal
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.message_commands import (
@@ -67,12 +66,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     PENDING_FIRING,
     context_of,
-)
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePhase,
-    SchedulePurpose,
-    ScheduleRecord,
 )
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.value_index import StoredValue, ValueKind
@@ -136,23 +129,6 @@ def _settled_call(name: str) -> NativeOperationRecord:
     )
 
 
-def _timer(**fields: object) -> ScheduleRecord:
-    subscription = subscribes("rule", "item").subscription
-    return ScheduleRecord.model_validate(
-        {
-            "schedule_id": "timer",
-            "purpose": SchedulePurpose.EVENT_TIMER,
-            "due_at": OccurredAt(9.0),
-            "target": EventTimerTarget(
-                purpose=SchedulePurpose.EVENT_TIMER,
-                subscription_id=subscription.subscription_id,
-                fire_ordinal=FireOrdinal(1),
-            ),
-            **fields,
-        }
-    )
-
-
 def _delegation(outcome: DelegationOutcome | None = None) -> Delegation:
     return Delegation(
         delegation_id=MessageId("delegated"),
@@ -200,11 +176,6 @@ async def _work(store: ContextStore, *, wakes: bool = False) -> str | None:
             "operation",
             code_call("one", "web.fetch", {}),
             _settled_call("one"),
-        ),
-        (
-            "schedule",
-            _timer(),
-            _timer(phase=SchedulePhase.FIRED, fired_at=OccurredAt(9.0)),
         ),
         (
             "subscription",

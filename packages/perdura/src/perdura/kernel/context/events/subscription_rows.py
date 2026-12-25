@@ -1,10 +1,9 @@
 """Register, change, end and resume a subscription, and tell of its source.
 
-A timer subscription waits for one time, which is a schedule row of its own.
-The Command that changes the subscription replaces that row, so the Host never
-finds a time whose subscription no longer wants it. A time that passed while
-the Host was down is never fired late: it is reported once, and the timer
-waits for its next regular time.
+A timer subscription holds the one time it waits for, so the Host never finds a
+time whose subscription no longer wants it. A time that passed while the Host
+was down is never fired late: it is reported once, and the timer waits for its
+next regular time.
 """
 
 from __future__ import annotations
@@ -20,9 +19,7 @@ from perdura.abi.plugin.events import (
     UPDATE_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
     EventSubscriptionStatus,
-    FireOrdinal,
     MessageEventSource,
-    RecurringTimerEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
     TimerCronSource,
@@ -34,19 +31,13 @@ from perdura.kernel.context.events.commands import (
     RECORD_MISSED_EVENT_TIMER,
     RecordMissedEventTimer,
     _missed_occurrences,
-    derive_event_schedule_id,
     first_event_timer_due,
-    missed_timer_resumes,
-    next_recurring_due,
-    within_max_fires,
+    resumed_timer_due,
 )
 from perdura.kernel.context.events.firing_rows import (
-    arm_timer,
-    disarm,
     drop_unowned_firings,
     due_timer,
     event_source,
-    pending_timers,
     subscription_row,
 )
 from perdura.kernel.context.events.messages import (
@@ -75,30 +66,16 @@ from perdura.kernel.context.events.source_failure import (
 from perdura.kernel.context.inference_commands import next_number
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    SCHEDULE,
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
     ContextTransaction,
 )
-from perdura.kernel.context.scheduling.messages import (
-    SCHEDULE_CANCELLED,
-    SCHEDULE_REGISTERED,
-)
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    ScheduleCancelled,
-    ScheduleCancelReason,
-    ScheduleRecord,
-    ScheduleRegistered,
-)
 from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
-from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
     OccurredAt,
-    ScheduleId,
 )
 from pydantic import BaseModel
 
@@ -117,52 +94,6 @@ def _state(
 
 def _id(domain: str, *parts: str) -> str:
     return sha256("\x00".join((domain, *parts)).encode()).hexdigest()[:32]
-
-
-def _cancel_timer(
-    tx: ContextTransaction,
-    schedule: ScheduleRecord,
-    reason: ScheduleCancelReason,
-    message_id: MessageId,
-    *,
-    at: OccurredAt,
-    caused_by: MessageId,
-) -> None:
-    disarm(tx, schedule, reason)
-    _state(
-        tx,
-        message_id,
-        SCHEDULE_CANCELLED,
-        ScheduleCancelled(schedule_id=schedule.schedule_id, reason=reason),
-        at,
-        caused_by=caused_by,
-    )
-
-
-def _register_timer(
-    tx: ContextTransaction,
-    schedule_id: str,
-    due_at: OccurredAt,
-    target: EventTimerTarget,
-    message_id: MessageId,
-    *,
-    at: OccurredAt,
-    caused_by: MessageId,
-) -> None:
-    schedule = arm_timer(tx, ScheduleId(schedule_id), due_at, target)
-    _state(
-        tx,
-        message_id,
-        SCHEDULE_REGISTERED,
-        ScheduleRegistered(
-            schedule_id=schedule.schedule_id,
-            purpose=schedule.purpose,
-            due_at=due_at,
-            target=target,
-        ),
-        at,
-        caused_by=caused_by,
-    )
 
 
 def register_subscription(
@@ -190,25 +121,16 @@ def register_subscription(
         if not ended and isinstance(source, TimerEventSource)
         else None
     )
-    if not ended and (due is None) != (data.schedule_message_id is None):
-        raise ValueError("event registration schedule reservation must match its timer")
     tx.put(
         EventSubscriptionRecord(
             subscription=subscription,
             registered_message_id=data.event_message_id,
             registered_at=data.occurred_at,
+            due_at=due,
             code_goal_revision=data.code_goal_revision,
             cancelled=ended,
         )
     )
-    if due is not None:
-        first = FireOrdinal(1)
-        arm_timer(
-            tx,
-            derive_event_schedule_id(subscription_id, first),
-            due,
-            EventTimerTarget(subscription_id=subscription_id, fire_ordinal=first),
-        )
     _state(
         tx,
         data.event_message_id,
@@ -248,50 +170,27 @@ def update_subscription(tx: ContextTransaction, data: UpdateEventSubscription) -
             "event_commands.decide_update_event_subscription: subscription "
             f"was cancelled; subscription_id={subscription_id!r}"
         )
-    pending = pending_timers(tx, subscription_id)
-    tx.put(record.model_copy(update={"subscription": subscription}))
+    due = (
+        first_event_timer_due(source, data.occurred_at)
+        if isinstance(source, TimerEventSource)
+        else None
+    )
+    changed = record.model_copy(update={"subscription": subscription, "due_at": due})
+    tx.put(changed)
     _state(
         tx,
         data.event_message_id,
         EVENT_SUBSCRIPTION_UPDATED,
-        EventSubscriptionUpdated(subscription=subscription),
+        EventSubscriptionUpdated(
+            subscription=subscription, next_due_at=changed.waits_until
+        ),
         data.occurred_at,
     )
-    if pending:
-        if data.cancel_schedule_message_id is None:
-            raise ValueError("event update requires pending timer cancellation")
-        _cancel_timer(
-            tx,
-            pending[0],
-            ScheduleCancelReason.REPLACED,
-            data.cancel_schedule_message_id,
-            at=data.occurred_at,
-            caused_by=data.event_message_id,
-        )
-    elif data.cancel_schedule_message_id is not None:
-        raise ValueError("event update has no pending timer schedule to cancel")
-    if isinstance(source, TimerEventSource):
-        if data.register_schedule_message_id is None:
-            raise ValueError("timer event update requires schedule registration")
-        _register_timer(
-            tx,
-            _id("event-update-schedule", subscription_id, data.event_message_id),
-            first_event_timer_due(source, data.occurred_at),
-            EventTimerTarget(
-                subscription_id=subscription_id,
-                fire_ordinal=FireOrdinal(record.fire_count + 1),
-            ),
-            data.register_schedule_message_id,
-            at=data.occurred_at,
-            caused_by=data.event_message_id,
-        )
-    elif data.register_schedule_message_id is not None:
-        raise ValueError("non-timer event update cannot register a schedule")
     drop_unowned_firings(tx)
 
 
 def cancel_subscription(tx: ContextTransaction, data: CancelEventSubscription) -> None:
-    """End a subscription, the time it waits for, and its firings not yet run."""
+    """End a subscription and its firings not yet run."""
 
     record = subscription_row(tx, data.subscription_id)
     if record.cancelled:
@@ -299,7 +198,6 @@ def cancel_subscription(tx: ContextTransaction, data: CancelEventSubscription) -
             "event_commands.decide_cancel_event_subscription: subscription "
             f"was already cancelled; subscription_id={data.subscription_id!r}"
         )
-    pending = pending_timers(tx, data.subscription_id)
     tx.put(record.model_copy(update={"cancelled": True}))
     _state(
         tx,
@@ -308,19 +206,6 @@ def cancel_subscription(tx: ContextTransaction, data: CancelEventSubscription) -
         EventSubscriptionCancelled(subscription_id=data.subscription_id),
         data.occurred_at,
     )
-    # The last firing of a timer may have committed since the caller read it;
-    # then no time is left to cancel.
-    if pending:
-        if data.schedule_message_id is None:
-            raise ValueError("timer cancellation requires schedule_message_id")
-        _cancel_timer(
-            tx,
-            pending[0],
-            ScheduleCancelReason.OWNER_CANCELLED,
-            data.schedule_message_id,
-            at=data.occurred_at,
-            caused_by=data.event_message_id,
-        )
     drop_unowned_firings(tx)
 
 
@@ -334,58 +219,21 @@ def resume_subscription(tx: ContextTransaction, data: ResumeEventSubscription) -
             f"not paused; subscription_id={data.subscription_id!r} "
             f"status={record.status.value!r}"
         )
-    if pending_timers(tx, data.subscription_id):
-        raise ValueError("a paused subscription holds no pending timer schedule")
-    due = resumed_timer_due(tx, record, data.occurred_at)
-    if (due is None) != (data.schedule_message_id is None):
-        raise ValueError("resume schedule reservation must match its next time")
+    due = resumed_timer_due(record, data.occurred_at)
     counts_from = next_number(tx, CODE_RUN_RECORD, lambda row: row.seq)
-    tx.put(record.model_copy(update={"hold": None, "counts_from": counts_from}))
+    resumed = record.model_copy(
+        update={"hold": None, "due_at": due, "counts_from": counts_from}
+    )
+    tx.put(resumed)
     _state(
         tx,
         data.event_message_id,
         EVENT_SUBSCRIPTION_RESUMED,
-        EventSubscriptionResumed(subscription_id=data.subscription_id),
+        EventSubscriptionResumed(
+            subscription_id=data.subscription_id, next_due_at=resumed.waits_until
+        ),
         data.occurred_at,
     )
-    if due is not None and data.schedule_message_id is not None:
-        _register_timer(
-            tx,
-            _id("event-resume-schedule", data.subscription_id, data.event_message_id),
-            due,
-            EventTimerTarget(
-                subscription_id=data.subscription_id,
-                fire_ordinal=FireOrdinal(record.fire_count + 1),
-            ),
-            data.schedule_message_id,
-            at=data.occurred_at,
-            caused_by=data.event_message_id,
-        )
-
-
-def resumed_timer_due(
-    rows: RowReader, record: EventSubscriptionRecord, at: OccurredAt
-) -> OccurredAt | None:
-    """The next regular time of a resumed timer, None if it has none left.
-
-    An interval counts on from the last time it was scheduled for, so a pause
-    does not shift its rhythm.
-    """
-
-    source = record.subscription.source
-    if not isinstance(source, RecurringTimerEventSource) or not within_max_fires(
-        source, FireOrdinal(record.fire_count + 1)
-    ):
-        return None
-    if isinstance(source, TimerCronSource):
-        return next_recurring_due(source, at)
-    scheduled = rows.where(
-        SCHEDULE, "subscription", str(record.subscription.subscription_id)
-    )
-    due = max((float(item.due_at) for item in scheduled), default=float(at))
-    while due <= float(at):
-        due += source.seconds
-    return OccurredAt(due)
 
 
 def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) -> None:
@@ -395,36 +243,28 @@ def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) ->
     subscription does, since no code ran to report anything.
     """
 
-    schedule, target, record = due_timer(
+    record, source, due = due_timer(
         tx, data.schedule_id, data.observed_at, needs="missed timer firings require"
     )
-    if record.status is not EventSubscriptionStatus.ACTIVE:
-        raise ValueError(
-            "event_commands.decide_record_missed_event_timer: subscription is "
-            f"not active; subscription_id={target.subscription_id!r}"
-        )
-    source = record.subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError("event timer target points to a non-timer subscription")
-    if target.fire_ordinal != record.fire_count + 1:
-        raise ValueError("missed timer firings must hold the next ordinal")
-    if missed_timer_resumes(source) != (data.next_schedule_message_id is not None):
-        raise ValueError("missed timer reservation must match its next regular time")
     count, last, next_due = _missed_occurrences(
-        source, schedule.due_at, data.observed_at, record.fire_count
+        source, due, data.observed_at, record.fire_count
     )
     owner = record.subscription.owner_context_id
-    tx.put(record.model_copy(update={"missed_count": record.missed_count + count}))
+    tx.put(
+        record.model_copy(
+            update={"missed_count": record.missed_count + count, "due_at": next_due}
+        )
+    )
     _state(
         tx,
         data.missed_message_id,
         EVENT_TIMER_MISSED,
         EventTimerMissed(
-            subscription_id=target.subscription_id,
+            subscription_id=record.subscription.subscription_id,
             owner_context_id=owner,
-            schedule_id=schedule.schedule_id,
+            schedule_id=data.schedule_id,
             missed_count=count,
-            first_missed_at=schedule.due_at,
+            first_missed_at=due,
             last_missed_at=last,
             next_due_at=next_due,
         ),
@@ -432,26 +272,6 @@ def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) ->
     )
     if owner == tx.context.context_id:
         receive_own_fact(tx)
-    _cancel_timer(
-        tx,
-        schedule,
-        ScheduleCancelReason.MISSED,
-        data.schedule_message_id,
-        at=data.observed_at,
-        caused_by=data.missed_message_id,
-    )
-    if next_due is not None and data.next_schedule_message_id is not None:
-        _register_timer(
-            tx,
-            _id(
-                "event-missed-schedule", target.subscription_id, data.missed_message_id
-            ),
-            next_due,
-            target,
-            data.next_schedule_message_id,
-            at=data.observed_at,
-            caused_by=data.missed_message_id,
-        )
 
 
 def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> None:

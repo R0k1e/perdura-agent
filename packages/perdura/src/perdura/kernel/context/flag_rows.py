@@ -76,14 +76,12 @@ from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
     OPERATION,
-    SCHEDULE,
     SETTINGS,
     SUBSCRIPTION,
     WORK_ITEM,
     context_of,
     latest,
 )
-from perdura.kernel.context.scheduling.models import EventTimerTarget
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
@@ -158,11 +156,10 @@ def arriving_flags(
         case RecordExternalEventFire():
             sources = _arriving_event(rows, arriving.subscription_id)
         case FireEventTimer() | RecordMissedEventTimer():
-            schedule = rows.get(SCHEDULE, str(arriving.schedule_id))
+            waiting = rows.where(SUBSCRIPTION, "schedule", str(arriving.schedule_id))
             sources = (
-                _arriving_event(rows, schedule.target.subscription_id)
-                if schedule is not None
-                and isinstance(schedule.target, EventTimerTarget)
+                _arriving_event(rows, waiting[0].subscription.subscription_id)
+                if waiting
                 else None
             )
     if sources is None:

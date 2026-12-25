@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Runtime
+from helpers.event_rows import waiting_timers
 from helpers.file_watch_authority import file_watch_authority
 from helpers.instance_rows import after_commands, instance_rows
 from helpers.lived_context import LivedContext, open_lived_context
@@ -21,7 +22,6 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_operations import parse_work_request
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
-    FireOrdinal,
     RegisterEventSubscription,
     SubscriptionId,
     TimerEverySource,
@@ -66,7 +66,6 @@ from perdura.infra.runtime.execution.run_work_operations import RunWorkOperation
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
-    derive_event_schedule_id,
     first_event_timer_due,
 )
 from perdura.kernel.context.events.messages import (
@@ -77,10 +76,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRegistered,
     RuntimeSubscriptionNotCancellable,
 )
-from perdura.kernel.context.rows import SCHEDULE, SUBSCRIPTION, WORK_ITEM
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-)
+from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
@@ -349,18 +345,11 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert isinstance(registered.data, EventSubscriptionRegistered)
     assert registered.data.subscription.name == "Morning export"
     assert registered.data.subscription.action is None
-    scheduled = await context.read(
-        lambda rows: rows.get(
-            SCHEDULE,
-            str(derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))),
-        )
-    )
-    assert "name" not in scheduled.model_dump()
-    assert scheduled.due_at == first_event_timer_due(
+    (waiting,) = await context.read(waiting_timers)
+    assert waiting.subscription == subscription
+    assert waiting.due_at == first_event_timer_due(
         subscription.source, command.data.occurred_at
     )
-    assert isinstance(scheduled.target, EventTimerTarget)
-    assert scheduled.target.subscription_id == subscription.subscription_id
     listed = await event(family, EventOperation.LIST, {})
     assert isinstance(listed, list)
     row = listed[0]

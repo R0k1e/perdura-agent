@@ -11,7 +11,6 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     EventExecutionKind,
     EventFunctionAction,
-    EventSourceKind,
     EventSourceValue,
     EventSubscriptionOrigin,
 )
@@ -22,7 +21,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_id_of,
     event_code_command_id,
 )
-from perdura.kernel.context.events.firing_rows import last_judged_firing, pending_timers
+from perdura.kernel.context.events.firing_rows import last_judged_firing
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -44,7 +43,7 @@ from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import MessageLogPage, PositionedMessage
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, LogPosition, MessageId
+from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 from pydantic import BaseModel, Field
 
 
@@ -97,21 +96,7 @@ class EventQueryAccess(Protocol):
     ) -> MessageLogPage: ...
 
 
-def next_fire_at_for_subscription(
-    rows: RowReader, subscription_id: SubscriptionId
-) -> float | None:
-    """The time this subscription's timer waits for, or None.
-
-    Every view that shows a next time asks this. It does not look at the
-    status: an ended subscription can still have a time, so callers show it
-    only for an active one.
-    """
-
-    pending = pending_timers(rows, subscription_id)
-    return float(pending[0].due_at) if pending else None
-
-
-def next_agent_timer_fire_at(rows: RowReader) -> float | None:
+def next_agent_timer_fire_at(rows: RowReader) -> OccurredAt | None:
     """The earliest next time of the Context's active Agent timers.
 
     None when it has none: file and webhook sources, cancelled or exhausted
@@ -120,16 +105,10 @@ def next_agent_timer_fire_at(rows: RowReader) -> float | None:
 
     return min(
         (
-            instant
+            record.due_at
             for record in rows.where(SUBSCRIPTION, "live", "1")
             if record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.subscription.source.kind is EventSourceKind.TIMER
-            and (
-                instant := next_fire_at_for_subscription(
-                    rows, record.subscription.subscription_id
-                )
-            )
-            is not None
+            and record.due_at is not None
         ),
         default=None,
     )
@@ -431,6 +410,5 @@ __all__ = [
     "EventWakeExecutionRecord",
     "build_context_event_activity",
     "next_agent_timer_fire_at",
-    "next_fire_at_for_subscription",
     "pause_error",
 ]

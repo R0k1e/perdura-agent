@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.conversation_rows import CONVERSATION_ROWS
-from helpers.event_rows import EVENT_COMMANDS
+from helpers.event_rows import EVENT_COMMANDS, waiting_timers
 from helpers.held_contexts import HeldContext
 from helpers.row_commands import commit
 from perdura.abi.execution.driver_spec import LlmDriverSpec
@@ -38,7 +38,6 @@ from perdura.abi.plugin.events import (
     RegisterEventSubscription,
     RuntimeEventSourceSpec,
     SubscriptionId,
-    TimerEventSource,
     TimerEverySource,
     WebhookEventSource,
     WebhookEventValue,
@@ -76,16 +75,19 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SUBSCRIPTION_REGISTERED,
 )
-from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventFired,
+    EventSubscriptionRecord,
+    derive_event_schedule_id,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import INPUT, SCHEDULE, SUBSCRIPTION
+from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -381,9 +383,6 @@ async def _registered(
             RegisterEventSubscription(
                 subscription=_subscription(source),
                 event_message_id=MessageId("event-registered"),
-                schedule_message_id=MessageId("schedule-registered")
-                if isinstance(source, TimerEventSource)
-                else None,
                 occurred_at=_REGISTERED_AT,
             ),
             "register",
@@ -404,7 +403,7 @@ async def _times(store: ContextStore) -> dict[str, float]:
 
     return {
         str(row.schedule_id): float(row.due_at)
-        for row in await store.read(lambda rows: rows.where(SCHEDULE, "live", "1"))
+        for row in await store.read(waiting_timers)
     }
 
 
@@ -419,7 +418,6 @@ async def _told(store: ContextStore) -> EventFired:
 def _fire_command(
     schedule_id: ScheduleId,
     *,
-    next_schedule: MessageId | None,
     fired_at: OccurredAt | None = None,
 ) -> FireEventTimer:
     return FireEventTimer(
@@ -429,9 +427,7 @@ def _fire_command(
             if fired_at is not None
             else OccurredAt(float(_REGISTERED_AT) + 3600.0)
         ),
-        schedule_message_id=MessageId("schedule-fired"),
         event_message_id=MessageId("event-fired"),
-        next_schedule_message_id=next_schedule,
     )
 
 
@@ -576,7 +572,6 @@ async def test_a_firing_without_an_action_carries_none(tmp_path: Path) -> None:
             FIRE_EVENT_TIMER,
             _fire_command(
                 derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)),
-                next_schedule=None,
             ),
             "fire",
         )
@@ -596,7 +591,6 @@ async def test_exhausted_one_shot_source_releases_its_pending_schedule(
             FIRE_EVENT_TIMER,
             _fire_command(
                 derive_event_schedule_id(_SUBSCRIPTION, FireOrdinal(1)),
-                next_schedule=None,
             ),
             "fire",
         )
@@ -619,7 +613,6 @@ async def test_repeating_source_uses_its_documented_interval_schedule(
             FIRE_EVENT_TIMER,
             _fire_command(
                 schedule_id,
-                next_schedule=MessageId("schedule-registered-2"),
                 fired_at=OccurredAt(first_due),
             ),
             "fire",

@@ -123,13 +123,6 @@ def _upgraded(
             ),
         )
         retire_waits_and_event_actions(connection)
-        _UPGRADED_SCHEDULES[:] = [
-            json.loads(unpack_record_payload(payload))
-            for (payload,) in connection.execute(
-                "SELECT payload_json FROM actor_state_record "
-                "WHERE partition = 'context.schedule'"
-            )
-        ]
         ((payload,),) = connection.execute(
             "SELECT payload_json FROM actor_state_record "
             "WHERE partition = 'context.event_subscription'"
@@ -139,10 +132,6 @@ def _upgraded(
 
 def _payload(fact: dict[str, object]) -> bytes:
     return encode_payload_bytes(json.dumps(fact))
-
-
-# The schedules the last `_upgraded` call left.
-_UPGRADED_SCHEDULES: list[JsonObject] = []
 
 
 def _run(program: str, event: object = None) -> tuple[str, str, dict[str, object]]:
@@ -344,15 +333,15 @@ _NEXT_TIME: JsonObject = {
 
 
 @pytest.mark.parametrize(
-    ("phase", "status", "next_time"),
+    ("phase", "status", "waits"),
     [
-        ("executing", EventSubscriptionStatus.PAUSED, "cancelled"),
-        ("request_committed", EventSubscriptionStatus.ACTIVE, "pending"),
+        ("executing", EventSubscriptionStatus.PAUSED, False),
+        ("request_committed", EventSubscriptionStatus.ACTIVE, True),
     ],
     ids=["started", "not-started"],
 )
 def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
-    phase: str, status: EventSubscriptionStatus, next_time: str
+    phase: str, status: EventSubscriptionStatus, waits: bool
 ) -> None:
     """A started command is of unknown outcome; one not started never ran."""
 
@@ -375,7 +364,9 @@ def test_a_command_open_at_the_stop_goes_on_as_a_restart_left_it(
         schedules=(_NEXT_TIME,),
     )
     assert record.status is status
-    assert [item["phase"] for item in _UPGRADED_SCHEDULES] == [next_time]
+    # Paused, it keeps the time its rhythm counts on from.
+    assert record.due_at == _NEXT_TIME["due_at"]
+    assert (record.waits_until == record.due_at) is waits
 
 
 def test_a_subscription_takes_its_times_from_its_facts() -> None:
