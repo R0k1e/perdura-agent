@@ -350,6 +350,7 @@ async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
 ) -> None:
     """A restarted Host prepares a watching Context's Plugin view in its residency.
 
+    A person changes the Context meanwhile, without waiting for the view.
     A failed preparation is the Context's diagnostic: the Host and a sibling
     stay available.
     """
@@ -414,6 +415,8 @@ async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
                     await state.services.runtime.snapshot(target)
                 ).record.revision
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                    # The view is being built: a person's change is not held back.
                     changed = await host.http.patch(
                         f"/ui-api/v1/contexts/{target}",
                         headers=headers(
@@ -425,7 +428,8 @@ async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
                         },
                     )
                     assert changed.status_code == 200, changed.text
-                    await entered.wait()
+                    assert not prepared.is_set()
+                    assert not diagnosed.is_set()
                 release.set()
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     if outcome == "failed":

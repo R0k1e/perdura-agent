@@ -876,6 +876,23 @@ class SandboxProcess:
     def lifecycle_state(self) -> SandboxProcessState:
         return self._lifecycle.state
 
+    @property
+    def accepts_code(self) -> bool:
+        """Whether code sent now can run: nothing says this process has ended.
+
+        An exit the Host asked for leaves the lifecycle connected, and a dead
+        process loses its channel before its exit is confirmed.
+        """
+
+        return (
+            self._lifecycle.state is SandboxProcessState.CONNECTED
+            and self._expected_process_exit_reason is None
+            and self._channel is not None
+            and self._channel.is_open
+            and self._bootstrap is not None
+            and self._bootstrap.is_alive
+        )
+
     async def _build_subprocess_cmd(self) -> list[str]:
         process_boundary = self._process_boundary
         if process_boundary is None:

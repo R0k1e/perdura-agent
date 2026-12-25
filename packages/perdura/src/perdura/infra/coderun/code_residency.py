@@ -1752,6 +1752,10 @@ class _ResidentCodeRuns:
                     async with self._commit:
                         self._running -= 1
 
+    @property
+    def accepts_code(self) -> bool:
+        return self._process.accepts_code
+
     async def cancel(self, claim: CodeRunClaim) -> None:
         await self._process.cancel_code(str(claim.claim_id))
 

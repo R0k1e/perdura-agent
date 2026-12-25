@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-removed-permission-stays-removed-at-start"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: the start of a Host reads the stored rules of an archived Agent again and brings back an Always allow entry that was removed from Settings."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "75ef7738e0eafd048fa008033a29c343b926b4ae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The stored rules of an Agent become Always allow entries once; an entry removed since stays removed at every later start."
+acceptance = ["An archived Agent whose rule became an entry does not bring the entry back after it was removed and the Host started again.", "The same holds when version 0.1.4 stored the entry.", "A settings change of one field states that field only."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the start recognises what it already stored", "Update tests to the command that adds single entries"]
+requires_confirmation = ["A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the returning entry on a Host that starts again, then store the entries of the rules under one lasting identity, the one version 0.1.4 used."

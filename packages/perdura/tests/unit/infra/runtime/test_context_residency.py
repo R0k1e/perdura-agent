@@ -49,6 +49,7 @@ from perdura.kernel.context.lifecycle_commands import (
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
+    BuiltContext,
     ContextLineage,
     ResolvedContext,
     resolve_context,
@@ -195,7 +196,7 @@ class Ports:
         self.events.append(("lifecycle", owner))
         return self.states[owner].record.lifecycle
 
-    async def configuration_for(self, state: ContextState) -> ResolvedContext:
+    async def read_configuration(self, state: ContextState) -> ResolvedContext:
         if state.record.context_id == self.stale_configuration:
             self.stale_configuration = None
             self.states[state.record.context_id] = self.states[
@@ -209,8 +210,11 @@ class Ports:
         )
         return resolve_context(ContextLineage(nodes=nodes))
 
-    async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+    async def prepare_configuration(
+        self, configuration: ResolvedContext
+    ) -> BuiltContext:
         self.events.append(("prepare", configuration.lineage[-1].context_id))
+        return BuiltContext(configuration)
 
     async def release_views(self, context_id: ContextId) -> None:
         self.events.append(("views-release", context_id))
