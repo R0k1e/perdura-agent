@@ -832,6 +832,8 @@ class ContextLanes:
                             "Calls of ended code could not continue; context_id={}",
                             self.context_id,
                         )
+                # A wait keeps no history that the owner lets go of meanwhile.
+                del state
                 await subscription.receive()
         finally:
             with anyio.CancelScope(shield=True):
@@ -1151,6 +1153,9 @@ class ContextLanes:
                             if execute is not None and not self._code_running:
                                 await execute.reconcile_sessions()
                                 reclaim = self._code_capacity.idle(self.context_id)
+                                # A wait keeps no history that the owner lets
+                                # go of meanwhile.
+                                del state
                                 try:
                                     with anyio.move_on_after(idle_seconds) as idle:
                                         await _receive_unless(subscription, reclaim)
@@ -1172,6 +1177,7 @@ class ContextLanes:
                                     await residency.aclose()
                                     execute = None
                                 continue
+                            del state
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
@@ -1191,6 +1197,7 @@ class ContextLanes:
                             ):
                                 # The process is about to end: its last code
                                 # settled, or the Context lost its authority.
+                                del state
                                 await _receive_unless(subscription, self._code_ended)
                                 continue
                         control_revision = state.record.control_revision
