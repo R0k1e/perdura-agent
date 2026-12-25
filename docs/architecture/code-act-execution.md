@@ -1190,6 +1190,9 @@ rooted in an admitted HTTP(S) main page remain available; srcdoc inherits its
 parent's origin. Other in-memory
 documents that produce no request event are closed on their navigation event,
 after commitment, so this does not promise to prevent their momentary execution.
+From that event the page serves no call: the running call and every later one get
+the refusal without waiting for the close. A page close that does not end within
+its bound is logged and closes the whole browser session.
 WebSocket sessions are refused and Chromium disables non-proxied WebRTC UDP.
 Ordinary HTTP(S) requests retain their existing proxy route without a new
 Python interception hop. Playwright's existing Plugin UI route already uses
