@@ -1,17 +1,29 @@
 """Native interaction request admission normalizes user input at its boundary."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from helpers.communication_state import with_messages
-from helpers.long_context_history import long_context
-from helpers.native_run_communication import families, prepared_interaction
+from helpers.code_call_cards import (
+    answer,
+    call_of,
+    interact,
+    messages,
+    posted,
+    requests,
+    response,
+)
+from helpers.code_call_operations import (
+    CodeCallContext,
+    open_code_call_context,
+    open_code_call_context_in_mode,
+)
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
-    ApprovalRequest,
     ApprovalResponse,
     ChooseOneResponse,
     CollectInputResponse,
@@ -34,26 +46,46 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     interaction_request,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.interaction_commands import (
-    RESOLVE_INTERACTION,
-    ResolveInteraction,
-)
-from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.task_grants import end_task_rules
+from perdura.kernel.context.rows import OPERATION, context_of, context_record
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     InstanceId,
-    MessageId,
-    OperationId,
 )
+
+
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    opened = await open_code_call_context(tmp_path)
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+@pytest.fixture
+async def unattended(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    opened = await open_code_call_context_in_mode(
+        tmp_path, RunInteractionMode.NON_INTERACTIVE
+    )
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+def _channel(context: CodeCallContext) -> str:
+    return str(operator_channel_id(context.context_id))
+
+
+async def _confirmation(context: CodeCallContext):
+    return await interact(
+        context,
+        InteractionOperation.REQUEST_CONFIRMATION,
+        {"channel_id": _channel(context), "title": "Confirm report"},
+    )
 
 
 def test_confirmation_is_a_canonical_typed_request() -> None:
@@ -83,56 +115,28 @@ def test_secret_card_refuses_other_scope(scope: str) -> None:
 
 
 async def test_confirmation_is_posted_with_exact_owner_and_answered_at_mint(
-    tmp_path,
+    unattended,
 ) -> None:
-    context, _, interactions = families(tmp_path)
-    run = run_by_id(context.state, context.run_id)
-    settings = run.configuration.settings.model_copy(
-        update={"interaction_mode": RunInteractionMode.NON_INTERACTIVE}
-    )
-    context.state = context.state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={"settings": settings}
-                )
-            }
-        )
-    )
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_CONFIRMATION,
-        {
-            "channel_id": operator_channel_id(context.context_id),
-            "title": "Confirm report",
-        },
-    )
-    request = context.state.communication.posted_message(posted["request_message_id"])
+    context = unattended
+    descriptor = await _confirmation(context)
+    request = await posted(context, descriptor["request_message_id"])
     assert (request.content.context_id, request.content.run_id) == (
         context.context_id,
-        context.run_id,
+        None,
     )
-    assert request.origin == interactions.communication.origin
-    response = interaction_response_for(context.state.communication, request.message_id)
-    assert response.content.response.confirmed is True
-    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
-    assert answer["confirmed"] is True
+    assert request.origin is None
+    assert request.code_run_id == str(context.claim.code_run_id)
+    answered = await response(context, request.message_id)
+    assert answered.content.response.confirmed is True
+    result = await interact(context, InteractionOperation.GET, descriptor)
+    assert result["confirmed"] is True
 
 
 async def test_interaction_refuses_another_context_even_in_shared_channel(
-    tmp_path,
+    context,
 ) -> None:
-    context, _, interactions = families(tmp_path)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_CONFIRMATION,
-        {
-            "channel_id": operator_channel_id(context.context_id),
-            "title": "Confirm report",
-        },
-    )
-    communication = context.state.communication
-    request = communication.posted_message(posted["request_message_id"])
+    descriptor = await _confirmation(context)
+    request = await posted(context, descriptor["request_message_id"])
     alien = request.model_copy(
         update={
             "content": request.content.model_copy(
@@ -140,72 +144,34 @@ async def test_interaction_refuses_another_context_even_in_shared_channel(
             )
         }
     )
-    context.state = context.state.model_copy(
-        update={"communication": with_messages(communication, (alien,))}
-    )
+    await context.held.store.step(lambda tx: tx.put(alien))
     with pytest.raises(InteractionHandleError):
-        await prepared_interaction(interactions, InteractionOperation.GET, posted)
-    assert await prepared_interaction(
-        interactions, InteractionOperation.STATE, posted
-    ) == {"state": "invalid"}
+        await interact(context, InteractionOperation.GET, descriptor)
+    assert await interact(context, InteractionOperation.STATE, descriptor) == {
+        "state": "invalid"
+    }
 
 
 @pytest.mark.parametrize(
-    "phase", sorted(SETTLED_RUN_PHASES, key=lambda phase: phase.value)
+    "outcome",
+    [CodeRunOutcome.CANCELLED, CodeRunOutcome.FAILED, CodeRunOutcome.SUCCEEDED],
 )
 async def test_unanswered_interaction_remains_pending_when_requesting_run_settles(
-    tmp_path, phase
+    context, outcome
 ):
-    context, _, interactions = families(tmp_path)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_CONFIRMATION,
-        {
-            "channel_id": operator_channel_id(context.context_id),
-            "title": "Confirm report",
-        },
-    )
-    settled = long_context(runs=2, steps_per_run=1, messages_per_run=0).state.steps[0]
-    current_step = context.state.steps[-1].model_copy(
-        update={
-            "terminal": settled.terminal,
-            "terminal_message_id": MessageId("step-ended"),
-            "terminal_at": context.clock(),
-        }
-    )
-    context.state = context.state.with_execution(
-        run_by_id(context.state, context.run_id).model_copy(update={"phase": phase}),
-        step=current_step,
-    )
-    lifecycle = await prepared_interaction(
-        interactions, InteractionOperation.STATE, posted
-    )
+    descriptor = await _confirmation(context)
+    await context.held.ends(context.claim, outcome=outcome)
+    context.claim = await context.held.runs("later", context.inference)
+    lifecycle = await interact(context, InteractionOperation.STATE, descriptor)
     assert lifecycle["state"] == "awaiting_response"
 
 
-async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_path):
-    context, _, interactions = families(tmp_path)
-    run = run_by_id(context.state, context.run_id)
-    context.state = context.state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(
-                            update={
-                                "interaction_mode": RunInteractionMode.NON_INTERACTIVE
-                            }
-                        )
-                    }
-                )
-            }
-        )
-    )
-    posted = await prepared_interaction(
-        interactions,
+async def test_noninteractive_choice_still_requires_an_actual_user_answer(unattended):
+    descriptor = await interact(
+        unattended,
         InteractionOperation.CHOOSE_ONE,
         {
-            "channel_id": operator_channel_id(context.context_id),
+            "channel_id": _channel(unattended),
             "title": "Choose target",
             "question": "Where?",
             "options": [
@@ -214,12 +180,7 @@ async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_pa
             ],
         },
     )
-    assert (
-        interaction_response_for(
-            context.state.communication, posted["request_message_id"]
-        )
-        is None
-    )
+    assert await response(unattended, descriptor["request_message_id"]) is None
 
 
 @pytest.mark.parametrize(
@@ -264,57 +225,18 @@ async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_pa
     ],
 )
 async def test_get_preserves_typed_user_answer_without_writing(
-    tmp_path, operation, arguments, response, expected
+    context, operation, arguments, response, expected
 ):
-    context, _, interactions = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    posted = await prepared_interaction(
-        interactions, operation, {"channel_id": channel_id, **arguments}
+    descriptor = await interact(
+        context, operation, {"channel_id": _channel(context), **arguments}
     )
-    command_id = CommandId("typed-user-answer")
-    await context.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                channel_id=channel_id,
-                sender_endpoint_id=dashboard_endpoint_id(context.context_id),
-                request_message_id=posted["request_message_id"],
-                response_message_id=derive_message_id(command_id, 0),
-                response=response,
-                policy_message_ids=(),
-                secret_bindings=(),
-                occurred_at=context.clock(),
-            ),
-        )
-    )
+    await answer(context, descriptor["request_message_id"], response)
     command_count = len(context.commands)
-    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
-    assert {name: answer[name] for name in expected} == expected
+    before = await messages(context)
+    result = await interact(context, InteractionOperation.GET, descriptor)
+    assert {name: result[name] for name in expected} == expected
     assert len(context.commands) == command_count
-
-
-def _resolve(context, channel_id, request_message_id, command_id, response):
-    return context.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                channel_id=channel_id,
-                sender_endpoint_id=dashboard_endpoint_id(context.context_id),
-                request_message_id=request_message_id,
-                response_message_id=derive_message_id(command_id, 0),
-                response=response,
-                policy_message_ids=(),
-                secret_bindings=(),
-                occurred_at=context.clock(),
-            ),
-        )
-    )
+    assert await messages(context) == before
 
 
 _PREFILLED_INPUT = {
@@ -326,19 +248,19 @@ _PREFILLED_INPUT = {
 }
 
 
-async def test_declining_a_prefilled_input_returns_declined_without_values(tmp_path):
-    context, _, interactions = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.COLLECT_INPUT,
-        {"channel_id": channel_id, **_PREFILLED_INPUT},
-    )
-    await _resolve(
+async def _prefilled(context: CodeCallContext):
+    return await interact(
         context,
-        channel_id,
-        posted["request_message_id"],
-        CommandId("declined-input"),
+        InteractionOperation.COLLECT_INPUT,
+        {"channel_id": _channel(context), **_PREFILLED_INPUT},
+    )
+
+
+async def test_declining_a_prefilled_input_returns_declined_without_values(context):
+    descriptor = await _prefilled(context)
+    await answer(
+        context,
+        descriptor["request_message_id"],
         CollectInputResponse(
             intent=InteractionIntent.COLLECT_INPUT,
             rejected=True,
@@ -346,26 +268,18 @@ async def test_declining_a_prefilled_input_returns_declined_without_values(tmp_p
         ),
     )
 
-    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
+    result = await interact(context, InteractionOperation.GET, descriptor)
 
-    assert answer["status"] == "declined"
-    assert answer["comment"] == "Not this release"
-    assert "values" not in answer
+    assert result["status"] == "declined"
+    assert result["comment"] == "Not this release"
+    assert "values" not in result
 
 
-async def test_submitting_a_prefilled_input_returns_answered_with_the_values(tmp_path):
-    context, _, interactions = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.COLLECT_INPUT,
-        {"channel_id": channel_id, **_PREFILLED_INPUT},
-    )
-    await _resolve(
+async def test_submitting_a_prefilled_input_returns_answered_with_the_values(context):
+    descriptor = await _prefilled(context)
+    await answer(
         context,
-        channel_id,
-        posted["request_message_id"],
-        CommandId("submitted-input"),
+        descriptor["request_message_id"],
         CollectInputResponse(
             intent=InteractionIntent.COLLECT_INPUT,
             answers=(
@@ -375,27 +289,19 @@ async def test_submitting_a_prefilled_input_returns_answered_with_the_values(tmp
         ),
     )
 
-    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
+    result = await interact(context, InteractionOperation.GET, descriptor)
 
-    assert answer["status"] == "answered"
-    assert answer["values"] == {"version": "2.4.0", "channel": "stable"}
+    assert result["status"] == "answered"
+    assert result["values"] == {"version": "2.4.0", "channel": "stable"}
 
 
-async def test_a_decline_that_carries_the_prefilled_values_is_refused(tmp_path):
-    context, _, interactions = families(tmp_path)
-    channel_id = operator_channel_id(context.context_id)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.COLLECT_INPUT,
-        {"channel_id": channel_id, **_PREFILLED_INPUT},
-    )
+async def test_a_decline_that_carries_the_prefilled_values_is_refused(context):
+    descriptor = await _prefilled(context)
 
     with pytest.raises(ValueError):
-        await _resolve(
+        await answer(
             context,
-            channel_id,
-            posted["request_message_id"],
-            CommandId("declined-input-with-values"),
+            descriptor["request_message_id"],
             CollectInputResponse(
                 intent=InteractionIntent.COLLECT_INPUT,
                 answers=(InputAnswer(field_key="version", value="2.4.0"),),
@@ -403,12 +309,7 @@ async def test_a_decline_that_carries_the_prefilled_values_is_refused(tmp_path):
             ),
         )
 
-    assert (
-        interaction_response_for(
-            context.state.communication, posted["request_message_id"]
-        )
-        is None
-    )
+    assert await response(context, descriptor["request_message_id"]) is None
 
 
 def _missing_requirement(path: str = "/srv/external-target.txt"):
@@ -423,234 +324,169 @@ def _missing_requirement(path: str = "/srv/external-target.txt"):
     )
 
 
-def _remember_allow_once(context, request_id, grants):
-    card = next(
-        message
-        for message in context.state.communication.all_messages()
-        if message.message_id == request_id
-        and isinstance(message.content, InteractionRequestContent)
-        and isinstance(message.content.request, ApprovalRequest)
-    )
-    grants.grant(
-        str(context.context_id),
-        context.state.record.permission_goal_epoch,
-        card.content.request.always_allow,
-    )
+async def _call(context: CodeCallContext):
+    """One call of code, which asks for what it lacks as often as it tries."""
+
+    return await call_of(context, "deployment.start")
 
 
-async def _missing(interactions):
+async def _require(
+    context, call, *requirements, reason="Use the exact external target"
+):
+    async with context.coordinator.hold():
+        await call.require_permissions(requirements, reason=reason)
+
+
+async def _missing(context, call):
     with pytest.raises(PermissionRequiredError) as refused:
-        await interactions.require_permissions(
-            (_missing_requirement(),), reason="Use the exact external target"
-        )
+        await _require(context, call, _missing_requirement())
     return refused.value.request_message_ids[0]
 
 
+async def _epoch(context: CodeCallContext) -> int:
+    return await context.rows(lambda rows: context_of(rows).permission_goal_epoch)
+
+
+async def _rules(context: CodeCallContext):
+    return (await context.rows(context_record)).declarations.permissions.rules
+
+
 async def _approval_answer(context, request_id, decision):
-    command_id = CommandId(f"answer:{request_id}:{decision.value}")
-    await context.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                channel_id=operator_channel_id(context.context_id),
-                sender_endpoint_id=dashboard_endpoint_id(context.context_id),
-                request_message_id=request_id,
-                response_message_id=derive_message_id(command_id, 0),
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL, decision=decision
-                ),
-                policy_message_ids=(derive_message_id(command_id, 1),),
-                secret_bindings=(),
-                occurred_at=context.clock(),
-            ),
-        )
+    await answer(
+        context,
+        request_id,
+        ApprovalResponse(intent=InteractionIntent.APPROVAL, decision=decision),
     )
+
+
+async def _remember_allow_once(context, request_id, grants):
+    card = (await requests(context))[request_id]
+    grants.grant(str(context.context_id), await _epoch(context), card.always_allow)
+
+
+async def _new_goal(context: CodeCallContext) -> None:
+    """The Context closes and opens again, which ends what its goal asked for."""
+
+    epoch = await _epoch(context)
+    open_calls = await context.rows(lambda rows: rows.where(OPERATION, "open", "1"))
+    for call in open_calls:
+        await context.held.breaks(call)
+    await context.held.ends(context.claim)
+    await context.held.concludes(context.inference)
+    await context.held.closes()
+    await context.held.reopens()
+    assert await _epoch(context) != epoch
 
 
 async def test_missing_authority_fails_immediately_and_reuses_one_pending_request(
-    tmp_path,
+    context,
 ):
-    context, _, interactions = families(tmp_path)
-    before = tuple(
-        message.message_id
-        for message in context.state.communication.all_messages()
-        if isinstance(message.content, InteractionRequestContent)
-    )
-    first = await _missing(interactions)
-    context.operation_id = OperationId("second-effect")
-    second = await _missing(interactions)
+    before = set(await requests(context))
+    call = await _call(context)
+    first = await _missing(context, call)
+    second = await _missing(context, call)
     assert first == second
-    assert (
-        sum(
-            isinstance(message.content, InteractionRequestContent)
-            and message.message_id not in before
-            for message in context.state.communication.all_messages()
-        )
-        == 1
-    )
-    assert context.state.record.declarations.permissions.rules == ()
+    assert set(await requests(context)) - before == {first}
+    assert await _rules(context) == ()
 
 
 async def test_one_uncovered_vector_has_one_card_and_one_answer_grants_each_target(
-    tmp_path,
+    context,
 ):
-    context, _, interactions = families(tmp_path)
     first = _missing_requirement()
     second = _missing_requirement("/srv/other-target.txt")
+    call = await _call(context)
     with pytest.raises(PermissionRequiredError) as refused:
-        await interactions.require_permissions(
-            (first, second), reason="Send to both recipients"
-        )
+        await _require(context, call, first, second, reason="Send to both recipients")
     assert len(set(refused.value.request_message_ids)) == 1
     request_id = refused.value.request_message_ids[0]
     await _approval_answer(context, request_id, ApprovalDecision.APPROVE)
     grants = HostApprovalGrants()
-    with bind_approval_grants(
-        grants, str(context.context_id), context.state.record.permission_goal_epoch
-    ):
-        _remember_allow_once(context, request_id, grants)
-        context.operation_id = OperationId("retry-vector")
-        await interactions.require_permissions(
-            (first, second), reason="Send to both recipients"
-        )
-        assert context.state.record.declarations.permissions.rules == ()
-        cards = [
-            message
-            for message in context.state.communication.all_messages()
-            if isinstance(message.content, InteractionRequestContent)
-            and isinstance(message.content.request, ApprovalRequest)
-        ]
-        assert len(cards) == 1
+    with bind_approval_grants(grants, str(context.context_id), await _epoch(context)):
+        await _remember_allow_once(context, request_id, grants)
+        await _require(context, call, first, second, reason="Send to both recipients")
+        assert await _rules(context) == ()
+        assert len(await requests(context)) == 1
 
 
 async def test_overlapping_vectors_reuse_pending_pairs_without_duplicate_cards(
-    tmp_path,
+    context,
 ):
-    context, _, interactions = families(tmp_path)
-    retained = await _missing(interactions)
+    call = await _call(context)
+    retained = await _missing(context, call)
     first = _missing_requirement()
     second = _missing_requirement("/srv/other-target.txt")
-    context.operation_id = OperationId("overlapping-vector")
     with pytest.raises(PermissionRequiredError) as refused:
-        await interactions.require_permissions(
-            (first, second), reason="Use both targets"
-        )
+        await _require(context, call, first, second, reason="Use both targets")
     assert refused.value.request_message_ids[0] == retained
     assert refused.value.request_message_ids[1] != retained
-    cards = [
-        message.content.request
-        for message in context.state.communication.all_messages()
-        if isinstance(message.content, InteractionRequestContent)
-        and isinstance(message.content.request, ApprovalRequest)
-    ]
+    cards = tuple((await requests(context)).values())
     assert len(cards) == 2
-    assert (
-        sum(
-            first in permission.requirements
-            for card in cards
-            for permission in card.permissions
+    for requirement in (first, second):
+        assert (
+            sum(
+                requirement in permission.requirements
+                for card in cards
+                for permission in card.permissions
+            )
+            == 1
         )
-        == 1
-    )
-    assert (
-        sum(
-            second in permission.requirements
-            for card in cards
-            for permission in card.permissions
-        )
-        == 1
-    )
 
 
-async def test_never_refuses_without_a_pending_approval(tmp_path):
-    context, _, interactions = families(tmp_path)
-    run = run_by_id(context.state, context.run_id)
-    context.state = context.state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(
-                            update={
-                                "interaction_mode": RunInteractionMode.NON_INTERACTIVE,
-                                "approval": ApprovalPolicy.NEVER,
-                            }
-                        )
-                    }
-                )
-            }
-        )
-    )
-    before = context.state.communication.all_messages()
+async def test_never_refuses_without_a_pending_approval(unattended):
+    unattended.approval = ApprovalPolicy.NEVER
+    before = await messages(unattended)
+    call = await _call(unattended)
     with pytest.raises(PermissionDeniedError):
-        await interactions.require_permissions(
-            (_missing_requirement(),), reason="Use external target"
-        )
-    [card] = [
-        item
-        for item in context.state.communication.all_messages()
-        if item not in before and isinstance(item.content, InteractionRequestContent)
-    ]
-    assert isinstance(card.content.request, ApprovalRequest)
+        await _require(unattended, call, _missing_requirement())
+    [card] = [item for item in await messages(unattended) if item not in before]
     assert not card.content.request.waits_for_decision
-    assert context.state.record.declarations.permissions.rules == ()
+    assert await _rules(unattended) == ()
 
 
-async def test_declining_is_final_for_the_object_and_level_in_this_goal(tmp_path):
-    context, _, interactions = families(tmp_path)
-    first = await _missing(interactions)
+async def test_declining_is_final_for_the_object_and_level_in_this_goal(context):
+    first = await _missing(context, await _call(context))
     await _approval_answer(context, first, ApprovalDecision.DENY)
-    assert context.state.record.declarations.permissions.rules == ()
-    context.operation_id = OperationId("later-effect")
-    before = context.state.communication.all_messages()
+    assert await _rules(context) == ()
+    later = await _call(context)
+    before = await messages(context)
     with pytest.raises(PermissionDeniedError):
-        await interactions.require_permissions(
-            (_missing_requirement(),), reason="Use the exact external target"
-        )
-    assert context.state.communication.all_messages() == before
-    context.state = end_task_rules(context.state)
-    assert await _missing(interactions) != first
+        await _require(context, later, _missing_requirement())
+    assert await messages(context) == before
+    await _new_goal(context)
+    context.inference = await context.held.answers(await context.held.hears("Go"))
+    context.claim = await context.held.runs("again", context.inference)
+    assert await _missing(context, await _call(context)) != first
 
 
-async def test_allow_once_permits_a_repeat_without_a_stored_rule(tmp_path):
-    context, _, interactions = families(tmp_path)
-    request = await _missing(interactions)
+async def test_allow_once_permits_a_repeat_without_a_stored_rule(context):
+    call = await _call(context)
+    request = await _missing(context, call)
     await _approval_answer(context, request, ApprovalDecision.APPROVE)
     grants = HostApprovalGrants()
-    with bind_approval_grants(
-        grants, str(context.context_id), context.state.record.permission_goal_epoch
-    ):
-        _remember_allow_once(context, request, grants)
-        await interactions.require_permissions(
-            (_missing_requirement(),), reason="Use it again"
-        )
-        await interactions.require_permissions(
-            (_missing_requirement(),), reason="Use it again"
-        )
-        assert context.state.record.declarations.permissions.rules == ()
+    with bind_approval_grants(grants, str(context.context_id), await _epoch(context)):
+        await _remember_allow_once(context, request, grants)
+        for _ in range(2):
+            await _require(context, call, _missing_requirement(), reason="Use it again")
+        assert await _rules(context) == ()
 
 
-async def test_stale_goal_approval_cannot_create_current_authority(tmp_path):
-    context, _, interactions = families(tmp_path)
-    request = await _missing(interactions)
-    context.state = end_task_rules(context.state)
+async def test_stale_goal_approval_cannot_create_current_authority(context):
+    request = await _missing(context, await _call(context))
+    await _new_goal(context)
     with pytest.raises(ContextCommandRefused):
         await _approval_answer(context, request, ApprovalDecision.APPROVE)
-    assert context.state.record.declarations.permissions.rules == ()
+    assert await _rules(context) == ()
 
 
-async def test_existing_approval_handle_retrieval_is_read_only(tmp_path):
-    context, _, interactions = families(tmp_path)
-    request = await _missing(interactions)
-    before = tuple(context.commands)
-    result = await prepared_interaction(
-        interactions,
+async def test_existing_approval_handle_retrieval_is_read_only(context):
+    request = await _missing(context, await _call(context))
+    before = await messages(context)
+    result = await interact(
+        context,
         InteractionOperation.REQUEST_APPROVAL,
         {
-            "channel_id": operator_channel_id(context.context_id),
+            "channel_id": _channel(context),
             "permissions": [
                 PermissionRequest(
                     requirements=(_missing_requirement(),),
@@ -660,29 +496,13 @@ async def test_existing_approval_handle_retrieval_is_read_only(tmp_path):
         },
     )
     assert result["request_message_id"] == request
-    assert tuple(context.commands) == before
+    assert await messages(context) == before
 
 
 async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
-    tmp_path,
+    unattended,
 ):
-    context, _, interactions = families(tmp_path)
-    run = run_by_id(context.state, context.run_id)
-    context.state = context.state.with_execution(
-        run.model_copy(
-            update={
-                "configuration": run.configuration.model_copy(
-                    update={
-                        "settings": run.configuration.settings.model_copy(
-                            update={
-                                "interaction_mode": RunInteractionMode.NON_INTERACTIVE
-                            }
-                        )
-                    }
-                )
-            }
-        )
-    )
+    context = unattended
     target = MessagingAccountPermissionObject(
         instance_id=InstanceId("local"),
         owner=IMProfileOwner.context(context.context_id),
@@ -692,16 +512,15 @@ async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
         service_identity="mail.example.test",
     )
     requirement = PermissionRequirement(object=target, level=PermissionLevel.READ)
+    call = await _call(context)
     with pytest.raises(PermissionRequiredError) as pending:
-        await interactions.require_permissions(
-            (requirement,), reason="Read the exact account"
-        )
+        await _require(context, call, requirement, reason="Read the exact account")
     [request_id] = pending.value.request_message_ids
-    assert context.state.record.declarations.permissions.rules == ()
+    assert await _rules(context) == ()
     await _approval_answer(context, request_id, ApprovalDecision.ALWAYS)
-    await interactions.require_permissions(
-        (requirement,), reason="Continue the same exact account use"
+    await _require(
+        context, call, requirement, reason="Continue the same exact account use"
     )
-    [rule] = context.state.record.declarations.permissions.rules
+    [rule] = await _rules(context)
     assert rule.object == target
     assert rule.level is PermissionLevel.READ
