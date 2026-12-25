@@ -1,144 +1,100 @@
-"""Work ``done_when`` declarations on the Context-owned command boundary."""
+"""Work ``done_when`` declarations on the rows of their Context."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from helpers.work_item_grounding import grounding_refs
+from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.conversation_rows import CONVERSATION_ROWS, post
+from helpers.row_commands import commit, refuse
+from helpers.work_rows import completes, held_item
 from perdura.abi.execution.done_when import DoneWhenDeclaration
 from perdura.abi.execution.work_claim import (
     validate_claim,
 )
-from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.context.change import CONTEXT_CHANGED
-from perdura.kernel.context.scheduling.models import ScheduleState
+from perdura.kernel.communication.message_rows import write_post
 from perdura.kernel.context.work.commands import (
-    decide_complete,
-    decide_create,
-    decide_update,
+    COMPLETE_WORK,
+    CREATE_WORK,
+    UPDATE_WORK,
 )
+from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
     WORK_UPDATED,
-    reduce_work_message,
 )
-from perdura.kernel.context.work.models import (
-    CompleteWorkItem,
-    CreateWorkItem,
-    UpdateWorkItem,
-    WorkCreated,
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-)
+from perdura.kernel.context.work.models import CreateWorkItem, UpdateWorkItem
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.projection import project_work_item_handle_data
+from perdura.kernel.context.work.projection import work_item_handle_data
+from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.plugins.builtin.work.tools.work_tool_defs import work_item_handle_from_data
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    WorkItemId,
-)
+from perdura.primitive.identities import MessageId, OccurredAt, WorkItemId
 
-_CONTEXT = ContextId("context-done-when")
 _ITEM = WorkItemId("work-done-when")
 _CLAIM = "the produced report cites a source URL for every claim it makes"
 
 
-class _WorkJournal:
-    """Canonical committed Work Messages and the derived WorkState."""
+class _Work:
+    """The stored Context of one item, and the Work facts committed to it."""
 
-    def __init__(self) -> None:
-        self.messages: list[Message] = []
-        self.work = WorkState()
+    def __init__(self, store: ContextStore) -> None:
+        self.store = store
+        self.committed: list[MessageName] = []
 
-    def commit(self, batch: tuple[Message, ...]) -> tuple[Message, ...]:
-        # `context.changed` rides in the same batch and states what moved for the
-        # Agent's mailbox; it does not reduce Work state.
-        for message in batch:
-            if message.meta.name != CONTEXT_CHANGED:
-                self.work = reduce_work_message(self.work, message)
-            self.messages.append(message)
-        return batch
-
-    def names(self) -> tuple[MessageName, ...]:
-        """The canonical Work facts committed, in order.
-
-        The `job.changed` riding beside each of them is the Agent's mailbox
-        projection of the same transition, not a Work fact, and this journal
-        is the Work-state authority's own record.
-        """
-
-        return tuple(
-            message.meta.name
-            for message in self.messages
-            if message.meta.name != CONTEXT_CHANGED
-        )
-
-    def view(self) -> dict[str, object]:
-        return dict(
-            project_work_item_handle_data(
-                self.work,
-                _ITEM,
-                user_timezone=None,
-                ref_locations={},
+    async def commit(self, name, data) -> None:
+        self.committed.extend(
+            await commit(
+                self.store,
+                WORK_COMMANDS,
+                name,
+                data,
+                command_id=str(data.message_id),
             )
         )
 
+    def names(self) -> tuple[MessageName, ...]:
+        return tuple(self.committed)
 
-def _created_journal(
-    done_when: str | list[str] | None,
-    *,
-    work_item_id: WorkItemId = _ITEM,
-    goal: str = "Ship the report",
-) -> _WorkJournal:
-    journal = _WorkJournal()
-    journal.commit(
-        decide_create(
-            CreateWorkItem(
-                work_item_id=work_item_id,
-                context_id=_CONTEXT,
-                goal=goal,
-                done_when=validate_claim(done_when),
-                initial_refs=grounding_refs(),
-                origin=WorkItemOrigin.AGENT,
-                message_id=MessageId(f"{work_item_id}-created"),
-                occurred_at=OccurredAt(1.0),
-            ),
-            journal.work,
-            ScheduleState(),
+    async def item(self) -> WorkItemRecord:
+        return await held_item(self.store, str(_ITEM))
+
+    async def view(self) -> dict[str, object]:
+        item = await self.item()
+        return dict(
+            await self.store.read(lambda rows: work_item_handle_data(rows, item))
         )
+
+
+@pytest.fixture
+async def stored(tmp_path: Path) -> AsyncIterator[_Work]:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await store.step(lambda tx: write_post(tx, post("asked")))
+    try:
+        yield _Work(store)
+    finally:
+        await store.log.close()
+
+
+async def _created(work: _Work, done_when: str | list[str] | None) -> _Work:
+    await work.commit(
+        CREATE_WORK,
+        CreateWorkItem(
+            work_item_id=_ITEM,
+            context_id=CONTEXT,
+            goal="Ship the report",
+            done_when=validate_claim(done_when),
+            initial_refs=(MessageId("asked"),),
+            origin=WorkItemOrigin.AGENT,
+            message_id=MessageId("work-created"),
+            occurred_at=OccurredAt(1.0),
+        ),
     )
-    return journal
-
-
-def _active_journal(done_when: str | None) -> _WorkJournal:
-    return _created_journal(done_when)
-
-
-def _complete(journal: _WorkJournal, *, message_id: str = "work-completed") -> None:
-    """Complete the item through the canonical Work command boundary."""
-
-    journal.commit(
-        decide_complete(
-            CompleteWorkItem(
-                work_item_id=_ITEM,
-                message_id=MessageId(message_id),
-                occurred_at=OccurredAt(9.0),
-            ),
-            journal.work,
-            ScheduleState(),
-        )
-    )
-
-
-def _created_payload(journal: _WorkJournal) -> WorkCreated:
-    payload = journal.messages[0].data
-    assert isinstance(payload, WorkCreated)
-    return payload
+    return work
 
 
 # --- CLAIM-EVIDENCE-JUDGE-001: a claim is prose, never parsed -----------------
@@ -151,10 +107,10 @@ def test_declared_claim_is_normalized_before_persistence() -> None:
     assert claim == (_CLAIM,)
     command = CreateWorkItem(
         work_item_id=_ITEM,
-        context_id=_CONTEXT,
+        context_id=CONTEXT,
         goal="Ship the report",
         done_when=claim,
-        initial_refs=grounding_refs(),
+        initial_refs=(MessageId("asked"),),
         origin=WorkItemOrigin.AGENT,
         message_id=MessageId("work-created"),
         occurred_at=OccurredAt(1.0),
@@ -163,46 +119,51 @@ def test_declared_claim_is_normalized_before_persistence() -> None:
     assert command.done_when == (_CLAIM,)
 
 
-def test_created_work_item_view_exposes_the_normalized_claim() -> None:
-    journal = _created_journal([f"   {_CLAIM}  "])
+async def test_created_work_item_view_exposes_the_normalized_claim(
+    stored: _Work,
+) -> None:
+    work = await _created(stored, [f"   {_CLAIM}  "])
 
-    assert journal.view()["done_when"] == [_CLAIM]
-    assert work_item_handle_from_data(journal.view()).done_when == (_CLAIM,)
+    assert (await work.view())["done_when"] == [_CLAIM]
+    assert work_item_handle_from_data(await work.view()).done_when == (_CLAIM,)
 
 
-def test_a_claim_containing_python_looking_syntax_is_accepted_as_prose() -> None:
+async def test_a_claim_containing_python_looking_syntax_is_accepted_as_prose(
+    stored: _Work,
+) -> None:
     """A claim mentioning 'return True' in prose is never parsed as code."""
 
     prose = "the check should end with something like 'return True' when done"
-    journal = _created_journal(prose)
+    work = await _created(stored, prose)
 
-    assert journal.view()["done_when"] == [prose]
-    assert journal.names() == (WORK_CREATED,)
+    assert (await work.view())["done_when"] == [prose]
+    assert work.names() == (WORK_CREATED,)
 
 
-def test_canonical_creation_message_records_the_normalized_claim() -> None:
-    journal = _created_journal(f"   {_CLAIM}  ")
+async def test_canonical_creation_records_the_normalized_claim(stored: _Work) -> None:
+    work = await _created(stored, f"   {_CLAIM}  ")
 
-    assert journal.names() == (WORK_CREATED,)
-    assert _created_payload(journal).work_item.done_when == (_CLAIM,)
+    assert work.names() == (WORK_CREATED,)
+    assert (await work.item()).done_when == (_CLAIM,)
 
 
 # --- CLAIM-EVIDENCE-JUDGE-001: declaration-time validation is shape-only ------
 
 
-def test_absent_claim_view_is_an_empty_list() -> None:
-    omitted = _created_journal(None)
-    blank = _created_journal("   ")
+@pytest.mark.parametrize("done_when", (None, "   "))
+async def test_absent_claim_view_is_an_empty_list(
+    stored: _Work, done_when: str | None
+) -> None:
+    work = await _created(stored, done_when)
 
-    assert omitted.view()["done_when"] == []
-    assert blank.view()["done_when"] == []
+    assert (await work.view())["done_when"] == []
 
 
 def test_historical_string_claim_still_decodes() -> None:
     item = WorkItemRecord.model_validate(
         {
             "work_item_id": str(_ITEM),
-            "context_id": str(_CONTEXT),
+            "context_id": str(CONTEXT),
             "goal": "Ship the report",
             "done_when": _CLAIM,
             "phase": "active",
@@ -213,47 +174,47 @@ def test_historical_string_claim_still_decodes() -> None:
     assert item.done_when == (_CLAIM,)
 
 
-def test_absent_claim_leaves_the_completion_transition_unchanged() -> None:
-    journal = _active_journal(None)
+async def test_absent_claim_leaves_the_completion_transition_unchanged(
+    stored: _Work,
+) -> None:
+    work = await _created(stored, None)
 
-    _complete(journal)
+    await work.commit(COMPLETE_WORK, completes(str(_ITEM), "work-completed", at=9.0))
 
-    assert journal.work.require(_ITEM).phase is WorkPhase.COMPLETED
-    assert journal.names()[0] == WORK_CREATED
-    assert journal.names()[-1] == WORK_COMPLETED
-    with pytest.raises(WorkTransitionError, match="illegal WorkItem transition"):
-        decide_complete(
-            CompleteWorkItem(
-                work_item_id=_ITEM,
-                message_id=MessageId("second-completion"),
-                occurred_at=OccurredAt(10.0),
-            ),
-            journal.work,
-            ScheduleState(),
-        )
+    assert (await work.item()).phase is WorkPhase.COMPLETED
+    assert work.names()[0] == WORK_CREATED
+    assert work.names()[-1] == WORK_COMPLETED
+    await refuse(
+        work.store,
+        WORK_COMMANDS,
+        COMPLETE_WORK,
+        completes(str(_ITEM), "second-completion", at=10.0),
+        error=WorkTransitionError,
+        match="illegal WorkItem transition",
+    )
 
 
 # --- Revision ---------------------------------------------------------------
 
 
-def test_valid_revision_atomically_replaces_the_persisted_claim() -> None:
-    journal = _active_journal(_CLAIM)
+async def test_valid_revision_atomically_replaces_the_persisted_claim(
+    stored: _Work,
+) -> None:
+    work = await _created(stored, _CLAIM)
     new_claim = "the migration script runs against staging without raising"
 
-    journal.commit(
-        decide_update(
-            UpdateWorkItem(
-                work_item_id=_ITEM,
-                done_when=validate_claim(f" {new_claim} "),
-                message_id=MessageId("work-revised"),
-                occurred_at=OccurredAt(3.0),
-            ),
-            journal.work,
-            ScheduleState(),
-        )
+    await work.commit(
+        UPDATE_WORK,
+        UpdateWorkItem(
+            work_item_id=_ITEM,
+            done_when=validate_claim(f" {new_claim} "),
+            message_id=MessageId("work-revised"),
+            occurred_at=OccurredAt(3.0),
+        ),
     )
 
-    assert journal.names()[-1] == WORK_UPDATED
-    assert journal.view()["done_when"] == [new_claim]
-    assert journal.view()["goal"] == "Ship the report"
-    assert work_item_handle_from_data(journal.view()).done_when == (new_claim,)
+    assert work.names()[-1] == WORK_UPDATED
+    view = await work.view()
+    assert view["done_when"] == [new_claim]
+    assert view["goal"] == "Ship the report"
+    assert work_item_handle_from_data(view).done_when == (new_claim,)
