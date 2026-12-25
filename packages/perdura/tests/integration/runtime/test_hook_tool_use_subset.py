@@ -8,7 +8,7 @@ syscall dispatcher.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -17,10 +17,9 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.python_values import InMemoryPythonValueRepository
 from loguru import logger
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.syscall import (
@@ -29,6 +28,7 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
+    SandboxSyscallReply,
     SandboxSyscallRequest,
     SyscallError,
     SyscallErrorCategory,
@@ -37,8 +37,6 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
     PluginHookDocument,
@@ -59,46 +57,19 @@ from perdura.abi.plugin.module_reference import (
     PluginModulePackage,
 )
 from perdura.abi.plugin.surfaces import PluginSurface
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.effects.hooks import ToolPostUseHookContractViolation
 from perdura.infra.runtime.effects.runner import CarryOut, ContextEffects
 from perdura.infra.runtime.effects.running import RunningEffects
-from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.code_run_state import (
-    CodeGoalRevision,
     CodeRunClaim,
-    CodeRunId,
-    CodeRunState,
 )
-from perdura.kernel.context.current_state import (
-    plan_context_state_commit,
-    plan_initial_context_state,
-)
-from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import Command, CommandFingerprint
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.log_owner import LogOwnerId
-from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.syscall.commands import (
-    RECORD_OPERATION,
-    RecordOperation,
-    operation_stages,
-)
-from perdura.kernel.syscall.definitions import syscall_message_definitions
-from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -127,104 +98,21 @@ def _bind_process_registry(process_registry: ProcessRegistry) -> Iterator[None]:
         _PROCESS_REGISTRY = None
 
 
-_CLAIM = CodeRunClaim(
-    code_run_id=CodeRunId("r_code"),
-    context_id=_CONTEXT_ID,
-    claim_id=MessageId("m_claim"),
-    goal_revision=1,
-)
 _WRITE_TOOL = "file.replace"
 _OTHER_TOOL = "file.show"
 
 
-def _message_definitions() -> EffectiveMessageDefinitionRegistry:
-    bootstrap = MessageDefinitionRegistry()
-    for definition in syscall_message_definitions(reduce_syscall_message):
-        bootstrap.register(definition)
-    bootstrap.close()
-    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
-    return definitions
+@dataclass(frozen=True)
+class _Running:
+    """A stored Context whose code is running."""
 
+    held: LivedContext
+    claim: CodeRunClaim
+    # The last position written before the call under test.
+    since: LogPosition
 
-def _initial_state() -> ContextState:
-    record = ContextRecord(
-        context_id=_CONTEXT_ID,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        title="Hook integration Context",
-        instructions="Exercise recorded tool hooks",
-        lifecycle=ContextLifecycle.OPEN,
-        opened_message_id=MessageId("context-opened"),
-    )
-    return ContextState(
-        record=record,
-        code_runs=CodeRunState(
-            running=(_CLAIM,), goal_revision=CodeGoalRevision(value=1)
-        ),
-    )
-
-
-@dataclass
-class _MessageLogAccess:
-    """Real reducers over one real Context message log."""
-
-    log: MessageLog
-    state: ContextState = field(default_factory=_initial_state)
-    commit_lock: anyio.Lock = field(default_factory=anyio.Lock)
-
-    async def load_history(self, context_id: ContextId) -> None:
-        """This Context always holds its history."""
-
-    def now_at_once(self, context_id: ContextId) -> ContextState:
-        if context_id != _CONTEXT_ID:
-            raise ValueError(f"Unexpected Context: {context_id!r}")
-        call = unrecorded_call()
-        return self.state if call is None else call.view(self.state)
-
-    async def submit(
-        self,
-        context_id: ContextId,
-        command: Command,
-        *,
-        deadline: LocalDeadline,
-    ) -> AppendReceipt:
-        if context_id != _CONTEXT_ID:
-            raise ValueError(f"Unexpected Context: {context_id!r}")
-        del deadline
-        async with self.commit_lock:
-            messages = _decide(command, self.state)
-            operations = self.state.operations
-            for message in messages:
-                operations = reduce_syscall_message(operations, message)
-            resulting_position = LogPosition(self.state.log_position + len(messages))
-            resulting_state = self.state.model_copy(
-                update={
-                    "operations": operations,
-                    "log_position": resulting_position,
-                }
-            )
-            receipt = await self.log.commit_batch(
-                command_id=command.command_id,
-                command_name=command.name,
-                command_fingerprint=CommandFingerprint("a" * 64),
-                messages=messages,
-                state_plan=plan_context_state_commit(
-                    self.state,
-                    resulting_state,
-                    resulting_position=resulting_position,
-                    owner_id=LogOwnerId(str(_CONTEXT_ID)),
-                ),
-            )
-            self.state = resulting_state
-            return receipt
-
-
-def _decide(command: Command, state: ContextState) -> tuple[Message, ...]:
-    assert command.name == RECORD_OPERATION
-    data = RecordOperation.model_validate(command.data)
-    held = state.operations.get(data.operation_id)
-    assert held is None or isinstance(held, NativeOperationRecord)
-    return tuple(message for message, _ in operation_stages(data, held))
+    async def close(self) -> None:
+        await self.held.close()
 
 
 @dataclass
@@ -394,7 +282,7 @@ async def test_failing_hook_preserves_the_tool_outcome(
     )
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         with _hook_diagnostics() as diagnostics:
             reply = await _dispatcher(access, executor, registry.hook_registry)(
@@ -408,9 +296,8 @@ async def test_failing_hook_preserves_the_tool_outcome(
         assert isinstance(reply.outcome, RecordedSyscallSuccess)
         assert (workspace / "target.txt").read_text() == "alpha"
         assert (
-            access.state.operations.require(reply.operation_id).outcome
-            is OperationOutcome.SUCCEEDED
-        )
+            await access.held.call(reply.operation_id)
+        ).outcome is OperationOutcome.SUCCEEDED
         assert executor.executed == [reply.operation_id]
         assert continuation_states == [True]
         assert len(later_hook.entries) == 1
@@ -424,7 +311,7 @@ async def test_failing_hook_preserves_the_tool_outcome(
             "phase": phase.value,
             "tool_name": _WRITE_TOOL,
             "context_id": str(_CONTEXT_ID),
-            "code_run_id": str(_CLAIM.code_run_id),
+            "code_run_id": str(access.claim.code_run_id),
             "operation_id": "op-failing-hook",
             "reason": "timeout" if never_returns else "exception",
             "exception_type": None if never_returns else "RuntimeError",
@@ -455,7 +342,7 @@ async def test_caller_cancellation_stops_hook_without_a_hook_error(
     returned: list[object] = []
     try:
         dispatcher = _dispatcher(
-            _MessageLogAccess(log), _FileWriteExecutor(tmp_path), registry.hook_registry
+            log, _FileWriteExecutor(tmp_path), registry.hook_registry
         )
 
         async def dispatch() -> None:
@@ -582,10 +469,13 @@ def _write_request(
     path: str,
     text: str,
 ) -> SandboxSyscallRequest:
+    """One write; `_dispatcher` names the code that makes it."""
+
+    unbound = MessageId("unbound")
     return SandboxSyscallRequest(
         operation_id=OperationId(operation_id),
-        step_id=StepId(str(_CLAIM.claim_id)),
-        code_run_origin=CodeRunOperationOrigin(claim_message_id=_CLAIM.claim_id),
+        step_id=StepId(str(unbound)),
+        code_run_origin=CodeRunOperationOrigin(claim_message_id=unbound),
         deadline_at=None,
         name=SyscallName("file.replace"),
         tool_name=tool_name,
@@ -594,13 +484,13 @@ def _write_request(
 
 
 def _dispatcher(
-    access: _MessageLogAccess,
+    running: _Running,
     executor: CarryOut,
     hook_registry: RuntimeHookRegistry,
-) -> ContextEffects:
-    return ContextEffects(
+) -> Callable[[SandboxSyscallRequest], Awaitable[SandboxSyscallReply]]:
+    effects = ContextEffects(
         context_id=_CONTEXT_ID,
-        contexts=access,
+        contexts=running.held,
         running=RunningEffects(),
         carry_out=executor,
         registry=PluginRegistry(hook_registry=hook_registry),
@@ -608,34 +498,44 @@ def _dispatcher(
         values=InMemoryPythonValueRepository(),
         clock=lambda: OccurredAt(1.0),
     )
+    claim = running.claim
+
+    async def dispatch(request: SandboxSyscallRequest) -> SandboxSyscallReply:
+        return await effects(
+            request.model_copy(
+                update={
+                    "step_id": StepId(str(claim.claim_id)),
+                    "code_run_origin": CodeRunOperationOrigin(
+                        claim_message_id=claim.claim_id
+                    ),
+                }
+            )
+        )
+
+    return dispatch
 
 
-async def _open_log(tmp_path: Path, name: str = "context.db") -> MessageLog:
-    initial = _initial_state()
-    return await SQLiteMessageLog.create_exclusive(
-        tmp_path / name,
-        definitions=_message_definitions(),
-        scope=MessageScope.CONTEXT,
-        owner_id=LogOwnerId(str(_CONTEXT_ID)),
-        initial_plan=plan_initial_context_state(initial),
-    )
+async def _open_log(tmp_path: Path, name: str = "context.db") -> _Running:
+    held = await open_lived_context(tmp_path / name)
+    claim = await held.runs("code")
+    return _Running(held, claim, await held.store.log.high_water())
 
 
-async def _committed_json(log: MessageLog) -> str:
-    committed = await log.read_after(LogPosition(0), limit=200)
+async def _committed_json(log: _Running) -> str:
+    committed = await log.held.store.log.read_after(LogPosition(0), limit=200)
     return json.dumps(
         [message.model_dump(mode="json") for _, _, message in committed],
         sort_keys=True,
     )
 
 
-async def _committed_message_names(log: MessageLog) -> tuple[str, ...]:
-    committed = await log.read_after(LogPosition(0), limit=200)
+async def _committed_message_names(log: _Running) -> tuple[str, ...]:
+    committed = await log.held.store.log.read_after(log.since, limit=200)
     return tuple(str(message.meta.name) for _, _, message in committed)
 
 
-async def _recorded_failures(log: MessageLog) -> dict[str, dict[str, object]]:
-    committed = await log.read_after(LogPosition(0), limit=200)
+async def _recorded_failures(log: _Running) -> dict[str, dict[str, object]]:
+    committed = await log.held.store.log.read_after(LogPosition(0), limit=200)
     failures: dict[str, dict[str, object]] = {}
     for _, _, message in committed:
         if str(message.meta.name) != "syscall.failed":
@@ -667,7 +567,7 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
     )
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         reply = await _dispatcher(access, executor, registry.hook_registry)(
             _write_request(
@@ -679,6 +579,7 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
         )
         serialized = await _committed_json(log)
         failures = await _recorded_failures(log)
+        operation = await access.held.call(OperationId("op-refused"))
     finally:
         await log.close()
 
@@ -707,7 +608,6 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
     assert executor.executed == []
     assert not (workspace / "target.txt").exists()
 
-    operation = access.state.operations.require(OperationId("op-refused"))
     assert operation.outcome is OperationOutcome.FAILED
     assert serialized.count('"syscall.failed"') == 1
     assert serialized.count('"syscall.succeeded"') == 0
@@ -716,7 +616,7 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
     entry = hook.entries[0]
     assert isinstance(entry, ToolPreUseHookInput)
     assert entry.context_id == str(_CONTEXT_ID)
-    assert entry.code_run_id == str(_CLAIM.code_run_id)
+    assert entry.code_run_id == str(access.claim.code_run_id)
     assert entry.tool_name == _WRITE_TOOL
     assert entry.args == {"path": "target.txt", "text": "alpha"}
 
@@ -734,7 +634,7 @@ async def test_refusal_uses_the_ordinary_syscall_failure_path(tmp_path: Path) ->
     )
     executor_log = await _open_log(tmp_path, "executor.db")
     try:
-        executor_access = _MessageLogAccess(executor_log)
+        executor_access = executor_log
         await _dispatcher(
             executor_access,
             _FailingExecutor(executor_error),
@@ -764,7 +664,7 @@ async def test_refusal_uses_the_ordinary_syscall_failure_path(tmp_path: Path) ->
     )
     hook_log = await _open_log(tmp_path, "hook.db")
     try:
-        hook_access = _MessageLogAccess(hook_log)
+        hook_access = hook_log
         await _dispatcher(
             hook_access,
             _FileWriteExecutor(workspace),
@@ -798,7 +698,7 @@ async def test_no_refusal_allows_the_call_and_matches_the_no_hook_baseline(
     baseline_workspace.mkdir()
     baseline_log = await _open_log(tmp_path, "baseline.db")
     try:
-        baseline_access = _MessageLogAccess(baseline_log)
+        baseline_access = baseline_log
         baseline_executor = _FileWriteExecutor(baseline_workspace)
         baseline_reply = await _dispatcher(
             baseline_access, baseline_executor, RuntimeHookRegistry()
@@ -824,7 +724,7 @@ async def test_no_refusal_allows_the_call_and_matches_the_no_hook_baseline(
     )
     hooked_log = await _open_log(tmp_path, "hooked.db")
     try:
-        hooked_access = _MessageLogAccess(hooked_log)
+        hooked_access = hooked_log
         hooked_executor = _FileWriteExecutor(hooked_workspace)
         hooked_reply = await _dispatcher(
             hooked_access, hooked_executor, registry.hook_registry
@@ -869,7 +769,7 @@ async def test_repeated_requests_reuse_both_outcomes_without_re_entering_the_hoo
     )
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         dispatch = _dispatcher(access, executor, registry.hook_registry)
         refused_reply = await dispatch(
@@ -891,8 +791,7 @@ async def test_repeated_requests_reuse_both_outcomes_without_re_entering_the_hoo
         entries_after_live_run = len(hook.entries)
         committed_before_repeat = await _committed_json(log)
 
-        current_state = access.state
-        repeated_access = _MessageLogAccess(log, state=current_state)
+        repeated_access = log
         repeated_executor = _FileWriteExecutor(workspace)
         repeated_dispatch = _dispatcher(
             repeated_access, repeated_executor, registry.hook_registry
@@ -946,7 +845,7 @@ async def test_recorded_outcome_is_unchanged_when_the_plugin_is_removed(
     )
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         original = await _dispatcher(access, executor, registry.hook_registry)(
             _write_request(
@@ -958,8 +857,7 @@ async def test_recorded_outcome_is_unchanged_when_the_plugin_is_removed(
         )
 
         registry.unregister_owner("gate-plugin")
-        current_state = access.state
-        repeated_access = _MessageLogAccess(log, state=current_state)
+        repeated_access = log
         repeated_executor = _FileWriteExecutor(workspace)
         repeated = await _dispatcher(
             repeated_access, repeated_executor, registry.hook_registry
@@ -1020,7 +918,7 @@ async def test_tool_names_selects_which_calls_enter_the_hook(tmp_path: Path) -> 
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         dispatch = _dispatcher(access, executor, hook_registry)
         await dispatch(
@@ -1095,7 +993,7 @@ async def test_refusal_order_is_by_plugin_then_hook_name(
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         dispatch = _dispatcher(access, executor, hook_registry)
         write_reply = await dispatch(
@@ -1168,7 +1066,7 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         dispatch = _dispatcher(access, executor, hook_registry)
         with pytest.raises(ToolPostUseHookContractViolation) as raised:
@@ -1180,11 +1078,10 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
                     text="alpha",
                 )
             )
-        operation = access.state.operations.require(OperationId("op-write"))
+        operation = await access.held.call(OperationId("op-write"))
         serialized = await _committed_json(log)
 
-        current_state = access.state
-        repeated_access = _MessageLogAccess(log, state=current_state)
+        repeated_access = log
         repeated_executor = _FileWriteExecutor(workspace)
         repeated = await _dispatcher(repeated_access, repeated_executor, hook_registry)(
             _write_request(
@@ -1215,7 +1112,7 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
     assert isinstance(observed, ToolPostUseHookInput)
     assert observed.ok is True
     assert observed.tool_name == _WRITE_TOOL
-    assert observed.code_run_id == str(_CLAIM.code_run_id)
+    assert observed.code_run_id == str(access.claim.code_run_id)
     assert observed.result == {
         "value": {"written": 5},
         "committed_message_ids": [],
@@ -1237,7 +1134,7 @@ async def test_post_use_hook_that_allows_changes_nothing(tmp_path: Path) -> None
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         reply = await _dispatcher(access, executor, hook_registry)(
             _write_request(
@@ -1277,7 +1174,7 @@ async def test_pre_use_refusal_skips_the_post_use_phase(tmp_path: Path) -> None:
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         reply = await _dispatcher(access, executor, hook_registry)(
             _write_request(
@@ -1316,7 +1213,7 @@ async def test_kernel_syscall_without_tool_name_enters_no_hook(tmp_path: Path) -
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         reply = await _dispatcher(access, executor, hook_registry)(
             _write_request(
@@ -1357,7 +1254,7 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
 
     log = await _open_log(tmp_path)
     try:
-        access = _MessageLogAccess(log)
+        access = log
         executor = _FileWriteExecutor(workspace)
         reply = await _dispatcher(access, executor, hook_registry)(
             _write_request(

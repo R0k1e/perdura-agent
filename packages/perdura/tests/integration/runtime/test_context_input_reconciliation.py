@@ -26,8 +26,8 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, RunId
 
 pytestmark = [
@@ -295,7 +295,7 @@ async def test_an_inspection_survives_a_concurrent_context_control(
 
             async def configuration_after_control(
                 queries: ContextRuntimeQueries,
-                state: ContextState,
+                state: ContextNow,
                 run_id: RunId | None = None,
             ) -> ResolvedContext:
                 nonlocal held

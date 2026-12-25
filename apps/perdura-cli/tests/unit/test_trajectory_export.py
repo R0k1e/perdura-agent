@@ -1,46 +1,21 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from zipfile import ZipFile
 
+import anyio
 import pytest
-from helpers.context_execution import responsible_descriptor
-from helpers.history_rows import HeldRows
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.upgraded_history import upgraded_state, with_released_run
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.python_value import PythonValueRef
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
-    SyscallName,
-    SyscallRequest,
-    SyscallResult,
-)
-from perdura.abi.notice.message import (
-    EndpointMessageSource,
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.channel import CommunicationOrigin
-from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
-    dashboard_endpoint_id,
-)
+from helpers.context_store import CONTEXT
+from helpers.conversation_rows import post
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -56,132 +31,161 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.abi.plugin.provider import (
-    ProviderAttempt,
-    ProviderErrorCode,
-    UsageMetrics,
-)
-from perdura.abi.tool.availability import AgentRole
 from perdura.cli.composition import trajectory
+from perdura.cli.composition.trajectory_inferences import (
+    NativeMessages,
+    NativeWork,
+    read_native_messages,
+)
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.instance.generation_upgrade_runner import (
+    run_message_log_generation_upgrades,
+)
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
-from perdura.kernel.communication.channel_records import (
-    CommunicationState,
-    reduce_communication,
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_owner,
+    released_records,
+    rewrite_record,
 )
-from perdura.kernel.communication.context_opening import (
-    opening_communication_facts,
-    operator_channel_id,
-)
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    EndpointRegistered,
-    MemberAdded,
-    MessagePosted,
-)
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    CommunicationEndpoint,
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
+from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    RuntimeComponentId,
-    StepId,
-    StepSeq,
+from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+
+_RELEASED = (
+    Path(__file__).parents[4]
+    / "packages/perdura/tests/fixtures/persisted/released_step_work_1"
 )
 
-CONTEXT = ContextId("context-1")
+
+async def _native_messages(store: Path, context_id: ContextId) -> NativeMessages:
+    """The bodies of the model requests and CodeRuns the rows name."""
+
+    log = await SQLiteMessageLog.open_read_only(
+        store,
+        definitions=build_context_message_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=LogOwnerId(str(context_id)),
+        validate_history=False,
+        owner_database=store,
+    )
+    try:
+        work = read_context_rows(store, context_id, NativeWork.of)
+        return await read_native_messages(log, work)
+    finally:
+        await log.close()
 
 
 def _exported(
-    state: ContextState,
+    instance: Path,
     *,
-    context_id: str = "context-1",
+    context_id: ContextId = CONTEXT,
     run_manifests: tuple[trajectory.RecordedRunManifest, ...] = (),
-    context_root: Path | None = None,
 ) -> tuple[dict[str, bytes], dict[str, object]]:
-    """What the export writes of a Context that holds this history."""
+    """What the export writes of one Context of this Instance."""
 
-    return HeldRows.of(state).ask(
+    store = context_store_path(instance, context_id)
+    native = anyio.run(_native_messages, store, context_id)
+    return read_context_rows(
+        store,
+        context_id,
         partial(
             trajectory.build_trajectory_files,
-            context_id=context_id,
+            context_id=str(context_id),
             run_manifests=run_manifests,
-            context_root=context_root,
-        )
-    )
-
-
-def _released_state(run_id: str) -> ContextState:
-    """A Context one Run of a released build ended in, as that build stored it."""
-
-    communication = CommunicationState()
-    descriptor = responsible_descriptor(CONTEXT)
-    for message in opening_communication_facts(
-        responsible=descriptor,
-        parent_endpoint=None,
-        opening_message_id=MessageId("opened"),
-        occurred_at=OccurredAt(1),
-        communication=communication,
-    ):
-        communication = reduce_communication(communication, message)
-    record = ContextRecord(
-        context_id=CONTEXT,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        title="Trajectory",
-        instructions="Test",
-        opened_message_id=MessageId("opened"),
-        responsible_endpoint_id=context_endpoint_id(CONTEXT),
-        declarations=ContextDeclarations(
-            settings=ExecutionSettings(default_model_id="test-model")
+            native=native,
         ),
     )
-    initial = ContextState(
-        record=record,
-        communication=communication,
+
+
+def _new_store(instance: Path) -> Path:
+    store = context_store_path(instance, CONTEXT)
+    store.parent.mkdir(parents=True)
+    return store
+
+
+async def _coded(path: Path, *names: str) -> None:
+    """A Context whose code ran under these names."""
+
+    context = await open_lived_context(path)
+    try:
+        for name in names:
+            await context.ends(await context.runs(name))
+    finally:
+        await context.close()
+
+
+async def _upgraded(
+    tmp_path: Path,
+    scenario: str,
+    edit: Callable[[sqlite3.Connection], None],
+) -> tuple[Path, ContextId]:
+    """A store a v0.1.4 Host left, changed by `edit`, after its upgrade."""
+
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    (store,) = root.glob("contexts/*/domain.db")
+    with closing(sqlite3.connect(store)) as connection, connection:
+        owner = released_owner(connection)
+        assert owner is not None
+        edit(connection)
+    await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", store)
     )
-    state = with_released_run(initial, RunId(run_id))
-    return state
+    return root, ContextId(owner.owner_id)
 
 
-def _state(run_id: str) -> ContextState:
-    return upgraded_state(_released_state(run_id))
+def _exported_released(instance: Path, context_id: ContextId) -> dict[str, bytes]:
+    files, _manifest = _exported(instance, context_id=context_id)
+    return files
+
+
+def _rewrite_model_calls(
+    connection: sqlite3.Connection, *changes: dict[str, object]
+) -> None:
+    """Change the recorded model calls, in the order they were made."""
+
+    calls = [
+        record
+        for record in released_records(connection, "context.operation")
+        if record.fields["request"]["name"] == "model.infer"
+    ]
+    assert len(calls) == len(changes)
+    for record, change in zip(calls, changes, strict=True):
+        rewrite_record(
+            connection, "context.operation", record.key, {**record.fields, **change}
+        )
 
 
 def test_trajectory_export_writes_canonical_members_and_manifest(
     tmp_path: Path,
 ) -> None:
+    store = _new_store(tmp_path)
+
+    async def settled() -> None:
+        context = await open_lived_context(store)
+        try:
+            inference = await context.answers(await context.hears("Summarize."))
+            await context.concludes(inference)
+        finally:
+            await context.close()
+
+    anyio.run(settled)
     output = tmp_path / "result" / "perdura-trajectory.zip"
-    files, manifest = _exported(
-        _state("run-1"),
-    )
+    files, manifest = _exported(tmp_path)
     trajectory.write_zip_exclusive(output, files)
     with ZipFile(output) as archive:
         names = set(archive.namelist())
@@ -201,7 +205,7 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
         "canonical/chat.jsonl",
         "canonical/python_value_bodies.jsonl",
     } == names
-    assert manifest["context_id"] == "context-1"
+    assert manifest["context_id"] == str(CONTEXT)
     # The fixture's one Inference settled, so its trajectory is complete.
     assert manifest["complete"] is True
     assert manifest["schema_version"] == 3
@@ -215,9 +219,15 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
             .decode("utf-8")
             .splitlines()
         ]
-    assert len(chat_entries) == 1
-    assert chat_entries[0]["source"] == "context"
-    assert chat_entries[0]["instructions"] == "Test"
+    assert [entry["source"] for entry in chat_entries] == [
+        "context",
+        "channel",
+        "assistant",
+    ]
+    instructions = read_context_rows(
+        store, CONTEXT, lambda rows: rows.context.instructions
+    )
+    assert chat_entries[0]["instructions"] == instructions
 
     output.write_bytes(b"sentinel")
     with pytest.raises(FileExistsError):
@@ -225,8 +235,6 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     assert output.read_bytes() == b"sentinel"
 
 
-_CHAT_RUN_ID = "run-chat"
-_CHAT_CHANNEL_ID = operator_channel_id(CONTEXT)
 _CHAT_APPROVAL_REQUEST_ID = MessageId("chat-approval-request")
 _CHAT_APPROVAL_RESPONSE_ID = MessageId("chat-approval-response")
 _CHAT_FORM_REQUEST_ID = MessageId("chat-form-request")
@@ -260,28 +268,7 @@ _CHAT_FORM = CollectInputRequest(
 )
 
 
-def _chat_fact(
-    message_id: str,
-    name: MessageName,
-    payload: object,
-    *,
-    at: float,
-    source: object,
-    reply_to: str | None = None,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=source,
-            at=OccurredAt(at),
-            reply_to=MessageId(reply_to) if reply_to is not None else None,
-        ),
-        data=payload,
-    )
-
-
-def _state_with_channel_history(run_id: str) -> ContextState:
+async def _channel_history(path: Path) -> str:
     """A Context whose operator Channel has chat and answered/unanswered requests.
 
     Oldest to newest: a plain user text message, an assistant text reply, an
@@ -289,187 +276,68 @@ def _state_with_channel_history(run_id: str) -> ContextState:
     response, and a later interaction request (a form) still awaiting a reply.
     """
 
-    task_endpoint = context_endpoint_id(CONTEXT)
-    dashboard_endpoint = dashboard_endpoint_id(CONTEXT)
-    typed_run_id = RunId(run_id)
-    runtime_source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("test-trajectory-chat"),
-    )
-    facts = [
-        _chat_fact(
-            "endpoint-task",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=task_endpoint,
-                    descriptor=responsible_descriptor(CONTEXT),
-                )
-            ),
-            at=1.0,
-            source=runtime_source,
-        ),
-        _chat_fact(
-            "endpoint-dashboard",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=dashboard_endpoint,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform="dashboard",
-                        profile_id=None,
-                        profile_owner=None,
-                        connection="default",
-                        session=str(CONTEXT),
-                        name="Dashboard",
-                        owner_context_id=CONTEXT,
-                    ),
-                )
-            ),
-            at=2.0,
-            source=runtime_source,
-        ),
-        _chat_fact(
-            "channel",
-            CHANNEL_CREATED,
-            ChannelCreated(
-                channel=ChannelDefinition(channel_id=_CHAT_CHANNEL_ID, name="Primary")
-            ),
-            at=3.0,
-            source=runtime_source,
-        ),
-        _chat_fact(
-            "member-task",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=_CHAT_CHANNEL_ID, endpoint_id=task_endpoint),
-            at=4.0,
-            source=runtime_source,
-        ),
-        _chat_fact(
-            "member-dashboard",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=_CHAT_CHANNEL_ID, endpoint_id=dashboard_endpoint),
-            at=5.0,
-            source=runtime_source,
-        ),
-        _chat_fact(
-            "msg-user-text",
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHAT_CHANNEL_ID,
-                sender_endpoint_id=dashboard_endpoint,
-                origin=None,
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text="Please summarize this."
+    context: LivedContext = await open_lived_context(path)
+    try:
+        heard = await context.hears("Please summarize this.")
+        claim = await context.runs("chat")
+
+        async def says(name: str, content: object, **fields: object) -> None:
+            await context.happens(
+                POST_MESSAGE,
+                post(
+                    name,
+                    at=context.time,
+                    channel_id=operator_channel_id(CONTEXT),
+                    content=content,
+                    **fields,
                 ),
-                attachments=(),
-            ),
-            at=6.0,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=dashboard_endpoint
-            ),
-        ),
-        _chat_fact(
-            "msg-assistant-reply",
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHAT_CHANNEL_ID,
-                sender_endpoint_id=task_endpoint,
-                origin=CommunicationOrigin(
-                    context_id=CONTEXT, run_id=typed_run_id, step_id=StepId("step-1")
-                ),
-                content=TextMessageContent(
-                    kind=MessageContentKind.TEXT, text="Here is the summary."
-                ),
-                attachments=(),
-            ),
-            at=7.0,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=task_endpoint
-            ),
-        ),
-        _chat_fact(
-            str(_CHAT_APPROVAL_REQUEST_ID),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHAT_CHANNEL_ID,
-                sender_endpoint_id=task_endpoint,
-                origin=None,
-                content=InteractionRequestContent(
+            )
+
+        async def asks(name: str, request: object) -> None:
+            await says(
+                name,
+                InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=CONTEXT,
-                    run_id=typed_run_id,
-                    request=_CHAT_APPROVAL,
+                    run_id=None,
+                    request=request,
                 ),
-                attachments=(),
+                sender=context_endpoint_id(CONTEXT),
+                code_run_id=str(claim.code_run_id),
+            )
+
+        await says(
+            "msg-assistant-reply",
+            TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Here is the summary."
             ),
-            at=8.0,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=task_endpoint
-            ),
-        ),
-        _chat_fact(
+            sender=context_endpoint_id(CONTEXT),
+            code_run_id=str(claim.code_run_id),
+        )
+        await asks(str(_CHAT_APPROVAL_REQUEST_ID), _CHAT_APPROVAL)
+        await says(
             str(_CHAT_APPROVAL_RESPONSE_ID),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHAT_CHANNEL_ID,
-                sender_endpoint_id=dashboard_endpoint,
-                origin=None,
-                content=InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=ApprovalResponse(
-                        intent=InteractionIntent.APPROVAL,
-                        decision=ApprovalDecision.APPROVE,
-                    ),
+            InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ApprovalResponse(
+                    intent=InteractionIntent.APPROVAL,
+                    decision=ApprovalDecision.APPROVE,
                 ),
-                attachments=(),
-            ),
-            at=9.0,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=dashboard_endpoint
             ),
             reply_to=str(_CHAT_APPROVAL_REQUEST_ID),
-        ),
-        _chat_fact(
-            str(_CHAT_FORM_REQUEST_ID),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=_CHAT_CHANNEL_ID,
-                sender_endpoint_id=task_endpoint,
-                origin=None,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=CONTEXT,
-                    run_id=typed_run_id,
-                    request=_CHAT_FORM,
-                ),
-                attachments=(),
-            ),
-            at=10.0,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=task_endpoint
-            ),
-        ),
-    ]
-    communication = CommunicationState()
-    for fact in facts:
-        communication = reduce_communication(communication, fact)
-
-    state = _released_state(run_id)
-    run = run_by_id(state, typed_run_id).model_copy(
-        update={"phase": RunPhase.RUNNING, "settled_at": None}
-    )
-    return upgraded_state(
-        state.model_copy(update={"communication": communication, "runs": (run,)})
-    )
+        )
+        await asks(str(_CHAT_FORM_REQUEST_ID), _CHAT_FORM)
+    finally:
+        await context.close()
+    return str(heard)
 
 
-def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> None:
-    files, _manifest = _exported(
-        _state_with_channel_history(_CHAT_RUN_ID),
-    )
+def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order(
+    tmp_path: Path,
+) -> None:
+    store = _new_store(tmp_path)
+    heard = anyio.run(_channel_history, store)
+    files, _manifest = _exported(tmp_path)
     lines = files["canonical/chat.jsonl"].decode("utf-8").splitlines()
     all_entries = [json.loads(line) for line in lines]
 
@@ -479,7 +347,7 @@ def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> 
     assert len(entries) == 5
     assert all(entry["source"] == "channel" for entry in entries)
     assert [entry["message_id"] for entry in entries] == [
-        "msg-user-text",
+        heard,
         "msg-assistant-reply",
         str(_CHAT_APPROVAL_REQUEST_ID),
         str(_CHAT_APPROVAL_RESPONSE_ID),
@@ -509,214 +377,94 @@ def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> 
     assert awaiting_request["data"]["lifecycle"]["state"] == "awaiting_response"
 
 
-def _succeeded_operation(
-    *,
-    operation_id: OperationId,
-    run_id: str,
-    name: str,
-    arguments: object,
-    result_value: object,
-    requested_at: float,
-    terminal_at: float,
-    step_id: str,
-) -> NativeOperationRecord:
-    return NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=operation_id,
-        context_id=CONTEXT,
-        run_id=RunId(run_id),
-        origin=StepOperationOrigin(step_id=StepId(step_id)),
-        request=SyscallRequest(
-            name=SyscallName(name),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments=arguments,
-        ),
-        request_message_id=MessageId(f"{operation_id}-request"),
-        deadline_at=None,
-        requested_at=OccurredAt(requested_at),
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        terminal_message_id=MessageId(f"{operation_id}-terminal"),
-        terminal_at=OccurredAt(terminal_at),
-        result=SyscallResult(value=result_value),
-        error=None,
-    )
-
-
-def _released_operations(
-    run_id: str,
-    operations: tuple[NativeOperationRecord, ...],
-    *,
-    steps: tuple[StepProjection, ...] = (),
-) -> ContextState:
-    state = _released_state(run_id)
-    run = run_by_id(state, RunId(run_id))
-    run = run.model_copy(update={"step_ids": tuple(step.step_id for step in steps)})
-    return state.model_copy(
-        update={
-            "runs": (run,),
-            "steps": steps,
-            "operations": NativeOperationState(operations=operations),
+def test_a_trajectory_shows_where_its_context_could_not_be_compacted(
+    tmp_path: Path,
+) -> None:
+    def crossed(connection: sqlite3.Connection) -> None:
+        (lineage,) = released_records(connection, "context.conversation")
+        crossing = {
+            "step_index": 1,
+            "projected_tokens": 9000,
+            "context_window": 8000,
         }
-    )
+        rewrite_record(
+            connection,
+            "context.conversation",
+            lineage.key,
+            {**lineage.fields, "context_budget_crossings": [crossing]},
+        )
 
-
-def _settled_step(*, step_id: str, run_id: str, index: int) -> StepProjection:
-    return _step(step_id=step_id, run_id=run_id, index=index).model_copy(
-        update={
-            "terminal_message_id": MessageId(f"{step_id}-terminal"),
-            "terminal_at": OccurredAt(2.0),
-            "terminal": StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=PythonValueRef(python_value_id="a" * 64)),
-                error=None,
-            ),
-        }
-    )
-
-
-def _step(*, step_id: str, run_id: str, index: int) -> StepProjection:
-    return StepProjection(
-        context_id=CONTEXT,
-        step_id=StepId(step_id),
-        run_id=RunId(run_id),
-        seq=index,
-        attempt=1,
-        started_message_id=MessageId(f"{step_id}-started"),
-        started_at=OccurredAt(1.0),
-        inbox_message_ids=(),
-        execution=None,
-        terminal_message_id=None,
-        terminal_at=None,
-        terminal=None,
-    )
-
-
-def test_a_trajectory_shows_where_its_context_could_not_be_compacted() -> None:
-    run_id = "run-compacted"
-    steps = tuple(
-        _step(step_id=f"step-{index}", run_id=run_id, index=index) for index in range(2)
-    )
-    state = _released_operations(run_id, (), steps=steps)
-    crossing = ContextBudgetCrossing(
-        step_index=StepSeq(1), projected_tokens=9000, context_window=8000
-    )
-    state = state.model_copy(
-        update={
-            "conversation": state.conversation.model_copy(
-                update={"context_budget_crossings": (crossing,)}
-            )
-        }
-    )
-
-    files, _manifest = _exported(
-        upgraded_state(state),
-    )
+    files = _exported_released(*anyio.run(_upgraded, tmp_path, "three_steps", crossed))
 
     assert _jsonl_rows(files, "canonical/context_budget_crossings.jsonl") == [
         {"step_index": 1, "projected_tokens": 9000, "context_window": 8000}
     ]
 
 
-def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channel_is_empty() -> (
-    None
-):
-    run_id = "run-merge"
-    tool_operation = _succeeded_operation(
-        operation_id=OperationId("op-tool-call"),
-        run_id=run_id,
-        name="shell.run",
-        arguments={"command": "echo hi"},
-        result_value={"stdout": "hi\n", "exit_code": 0},
-        requested_at=10.0,
-        terminal_at=10.5,
-        step_id="step-1",
-    )
-    infer_operation = _succeeded_operation(
-        operation_id=OperationId("op-model-infer"),
-        run_id=run_id,
-        name="model.infer",
-        arguments={"driver": {}, "parser_version": 1},
-        result_value={
-            "content": "Running the command now.",
-            "reasoning_content": None,
-            "finish_reason": "stop",
-            "usage": {},
-        },
-        requested_at=11.0,
-        terminal_at=11.5,
-        step_id="step-1",
-    )
-    state = upgraded_state(
-        _released_operations(
-            run_id,
-            (tool_operation, infer_operation),
-            steps=(_settled_step(step_id="step-1", run_id=run_id, index=0),),
+def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channel_is_empty(
+    tmp_path: Path,
+) -> None:
+    def unsaid(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "DELETE FROM actor_state_record "
+            "WHERE partition = 'context.communication_message'"
         )
-    )
-    files, _manifest = _exported(
-        state,
-    )
-    chat_entries = [
-        json.loads(line)
-        for line in files["canonical/chat.jsonl"].decode("utf-8").splitlines()
-    ]
-    inference_entries = _jsonl_rows(files, "canonical/inferences.jsonl")
-    operation_entries = [
-        json.loads(line)
-        for line in files["canonical/operations.jsonl"].decode("utf-8").splitlines()
-    ]
+        connection.execute(
+            "DELETE FROM actor_state_partition "
+            "WHERE partition = 'context.communication_message'"
+        )
 
-    assert len(chat_entries) == 3
-    assert [entry["source"] for entry in chat_entries] == [
-        "context",
+    files = _exported_released(*anyio.run(_upgraded, tmp_path, "two_steps", unsaid))
+    chat_entries = _jsonl_rows(files, "canonical/chat.jsonl")
+    inference_entries = _jsonl_rows(files, "canonical/inferences.jsonl")
+    operation_entries = _jsonl_rows(files, "canonical/operations.jsonl")
+
+    assert len(inference_entries) == 2
+    assert len(chat_entries) == 1 + len(inference_entries) + len(operation_entries)
+    assert chat_entries[0]["source"] == "context"
+    assert {entry["source"] for entry in chat_entries[1:]} == {
         "tool_call",
         "assistant",
-    ]
-    description_entry, tool_call_entry, assistant_entry = chat_entries
+    }
     assert not any(
         entry["source"] == "tool_call" and entry["request"]["name"] == "model.infer"
         for entry in chat_entries
     )
 
-    assert len(inference_entries) == 1
-    assert assistant_entry["assistant_text"] == inference_entries[0]["assistant_text"]
-    assert assistant_entry["finish_reason"] == inference_entries[0]["finish_reason"]
-    assert assistant_entry["requested_at"] == inference_entries[0]["requested_at"]
+    assistants = [item for item in chat_entries if item["source"] == "assistant"]
+    for assistant_entry, inference in zip(assistants, inference_entries, strict=True):
+        assert assistant_entry["assistant_text"] == inference["assistant_text"]
+        assert assistant_entry["finish_reason"] == inference["finish_reason"]
+        assert assistant_entry["requested_at"] == inference["requested_at"]
 
-    tool_operation_entry = next(
-        entry
-        for entry in operation_entries
-        if entry["operation_id"] == str(tool_operation.operation_id)
-    )
-    assert tool_call_entry["request"] == tool_operation_entry["request"]
-    assert tool_call_entry["result"] == tool_operation_entry["result"]
+    calls = {entry["operation_id"]: entry for entry in operation_entries}
+    for entry in chat_entries:
+        if entry["source"] == "tool_call":
+            assert entry["request"] == calls[entry["operation_id"]]["request"]
+            assert entry["result"] == calls[entry["operation_id"]]["result"]
 
 
-def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> None:
-    run_id = "run-workspace-changed"
-    step_count = 5
-    steps = tuple(
-        _step(step_id=f"step-{index}", run_id=run_id, index=index)
-        for index in range(step_count)
-    )
-    write_operation = _succeeded_operation(
-        operation_id=OperationId("op-file-write"),
-        run_id=run_id,
-        name="file.write",
-        arguments={"path": "workspace/changed.txt"},
-        result_value={"ok": True},
-        requested_at=5.0,
-        terminal_at=5.5,
-        step_id="step-2",
-    )
-    state = upgraded_state(
-        _released_operations(run_id, (write_operation,), steps=steps)
-    )
+def test_trajectory_export_names_the_execution_that_changed_the_workspace(
+    tmp_path: Path,
+) -> None:
+    store = _new_store(tmp_path)
 
-    files, _manifest = _exported(
-        state,
-    )
+    async def worked() -> None:
+        context = await open_lived_context(store)
+        try:
+            for index in range(5):
+                claim = await context.runs(f"step-{index}")
+                if index == 2:
+                    call = await context.calls(
+                        claim, "file.write", {"path": "workspace/changed.txt"}
+                    )
+                    await context.returns(call, {"ok": True})
+                await context.ends(claim)
+        finally:
+            await context.close()
+
+    anyio.run(worked)
+    files, _manifest = _exported(tmp_path)
 
     assert {
         row["code_run_id"]: row["workspace_changed"]
@@ -729,10 +477,7 @@ def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> N
         "step-4": False,
     }
 
-    file_events = [
-        json.loads(line)
-        for line in files["canonical/file_events.jsonl"].decode("utf-8").splitlines()
-    ]
+    file_events = _jsonl_rows(files, "canonical/file_events.jsonl")
     assert len(file_events) == 1
     assert file_events[0]["code_run_id"] == "step-2"
     assert file_events[0]["path"] == "workspace/changed.txt"
@@ -746,70 +491,32 @@ def _jsonl_rows(files: dict[str, bytes], path: str) -> list[dict[str, object]]:
     ]
 
 
-def _text_count(content: bytes, text: str) -> int:
-    """How often one recorded text occurs in a JSON member."""
-
-    return content.count(json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8"))
-
-
-def test_trajectory_export_counts_every_provider_call_of_released_work() -> None:
-    run_id = "run-billed"
+def test_trajectory_export_counts_every_provider_call_of_released_work(
+    tmp_path: Path,
+) -> None:
     billed = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
-    succeeded = _succeeded_operation(
-        operation_id=OperationId("op-succeeded"),
-        run_id=run_id,
-        name="model.infer",
-        arguments={},
-        result_value={
-            "content": "hello",
-            "finish_reason": "stop",
+    failed = {
+        "outcome": "failed",
+        "result": None,
+        "error": {
+            "category": "external",
+            "code": "empty_completion",
+            "developer": {
+                "summary": "Model inference failed after provider reliability processing"
+            },
+            "agent_sentence": "Model inference failed after provider reliability processing",
+            "details": {},
             "usage": billed,
+            "prior_attempts": [{"code": "empty_completion", "usage": billed}],
+            "provider_called": True,
         },
-        requested_at=10.0,
-        terminal_at=10.5,
-        step_id="step-1",
-    )
-    failed = succeeded.model_copy(
-        update={
-            "operation_id": OperationId("op-failed"),
-            "terminal_message_id": MessageId("op-failed-terminal"),
-            "origin": StepOperationOrigin(step_id=StepId("step-2")),
-            "requested_at": OccurredAt(20.0),
-            "terminal_at": OccurredAt(20.5),
-            "outcome": OperationOutcome.FAILED,
-            "result": None,
-            "error": SyscallError(
-                category=SyscallErrorCategory.EXTERNAL,
-                code=SyscallErrorCode("empty_completion"),
-                developer=DeveloperDiagnostic(
-                    summary="Model inference failed after provider reliability processing"
-                ),
-                agent_sentence="Model inference failed after provider reliability processing",
-                details={},
-                usage=UsageMetrics.model_validate(billed),
-                prior_attempts=(
-                    ProviderAttempt(
-                        code=ProviderErrorCode.EMPTY_COMPLETION,
-                        usage=UsageMetrics.model_validate(billed),
-                    ),
-                ),
-                provider_called=True,
-            ),
-        }
-    )
-    state = upgraded_state(
-        _released_operations(
-            run_id,
-            (succeeded, failed),
-            steps=tuple(
-                _settled_step(step_id=f"step-{index}", run_id=run_id, index=index - 1)
-                for index in (1, 2)
-            ),
-        )
-    )
+    }
 
-    files, _manifest = _exported(
-        state,
+    def billed_calls(connection: sqlite3.Connection) -> None:
+        _rewrite_model_calls(connection, {}, failed)
+
+    files = _exported_released(
+        *anyio.run(_upgraded, tmp_path, "two_steps", billed_calls)
     )
 
     usage = json.loads(files["canonical/usage.json"])
@@ -818,69 +525,43 @@ def test_trajectory_export_counts_every_provider_call_of_released_work() -> None
     assert usage["request_count"] == 3
 
 
-def test_trajectory_export_context_usage_covers_every_context_inference() -> None:
+def test_trajectory_export_context_usage_covers_every_context_inference(
+    tmp_path: Path,
+) -> None:
     """Every Inference of one Context contributes to the usage and CodeRuns."""
 
-    parent_id = "run-parent"
-    child_id = "run-child"
-    parent_op = _succeeded_operation(
-        operation_id=OperationId("op-parent"),
-        run_id=parent_id,
-        name="model.infer",
-        arguments={},
-        result_value={
-            "content": "parent",
-            "finish_reason": "stop",
-            "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
-        },
-        requested_at=10.0,
-        terminal_at=10.5,
-        step_id="step-parent",
-    )
-    child_op = _succeeded_operation(
-        operation_id=OperationId("op-child"),
-        run_id=child_id,
-        name="model.infer",
-        arguments={},
-        result_value={
-            "content": "child",
-            "finish_reason": "stop",
-            "usage": {"input_tokens": 20, "output_tokens": 4, "total_tokens": 24},
-        },
-        requested_at=11.0,
-        terminal_at=11.5,
-        step_id="step-child",
-    )
-    parent = _released_operations(
-        parent_id,
-        (parent_op,),
-        steps=(_settled_step(step_id="step-parent", run_id=parent_id, index=0),),
-    )
-    child = _released_operations(
-        child_id,
-        (child_op,),
-        steps=(_settled_step(step_id="step-child", run_id=child_id, index=1),),
-    )
-    state = upgraded_state(
-        parent.model_copy(
-            update={
-                "runs": parent.runs + child.runs,
-                "steps": parent.steps + child.steps,
-                "operations": NativeOperationState(operations=(parent_op, child_op)),
-            }
-        )
-    )
+    # Two calls of 10 tokens in; the conversation's one reads 20 here.
+    usage_of_conversation = {
+        "input_tokens": 20,
+        "output_tokens": 4,
+        "total_tokens": 24,
+    }
 
-    files, _manifest = _exported(
-        state,
+    def two_billed(connection: sqlite3.Connection) -> None:
+        value = {
+            "content": "conversation",
+            "finish_reason": "stop",
+            "usage": usage_of_conversation,
+        }
+        _rewrite_model_calls(connection, {"result": {"value": value}}, {})
+
+    instance, context_id = anyio.run(
+        _upgraded, tmp_path, "idle_maintenance", two_billed
     )
+    files = _exported_released(instance, context_id)
 
     usage = json.loads(files["canonical/usage.json"])
     assert usage["input_tokens"] == 30
     assert usage["request_count"] == 2
+    steps = read_context_rows(
+        context_store_path(instance, context_id),
+        context_id,
+        lambda rows: [str(item.code_run_id) for item in rows.all(CODE_RUN_RECORD)],
+    )
+    assert len(steps) == 2
     assert [
         row["code_run_id"] for row in _jsonl_rows(files, "canonical/code_runs.jsonl")
-    ] == ["step-parent", "step-child"]
+    ] == steps
 
 
 def _recorded_manifest(
@@ -901,11 +582,19 @@ _WIDER = RunContextBounds(
 )
 
 
-def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
-    state = upgraded_state(
-        long_context(runs=1, steps_per_run=3, messages_per_run=0).state
+def test_the_manifest_names_every_set_of_bounds_the_context_ran_under(
+    tmp_path: Path,
+) -> None:
+    store = _new_store(tmp_path)
+    anyio.run(_coded, store, "first", "second", "third")
+    starts = read_context_rows(
+        store,
+        CONTEXT,
+        lambda rows: sorted(
+            float(record.submitted_at) for record in rows.all(CODE_RUN_RECORD)
+        ),
     )
-    starts = sorted(float(record.submitted_at) for record in state.code_runs.records)
+    # The first CodeRun starts after the Context was made.
     assert len(starts) == 3
     superseded = _recorded_manifest("superseded", at=0.0, bounds=_BOUNDS)
     first = _recorded_manifest("first", at=starts[0] - 1.0, bounds=_BOUNDS)
@@ -913,9 +602,7 @@ def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
     later = _recorded_manifest("later", at=starts[-1] + 1.0, bounds=_BOUNDS)
 
     _files, manifest = _exported(
-        state,
-        context_id=str(LONG_CONTEXT_ID),
-        run_manifests=(later, restarted, superseded, first),
+        tmp_path, run_manifests=(later, restarted, superseded, first)
     )
 
     assert manifest["run_manifests"] == [
@@ -934,10 +621,12 @@ def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
     ]
 
 
-def test_a_context_with_no_recorded_manifest_names_no_configuration() -> None:
-    _files, manifest = _exported(
-        _state("run-1"),
-    )
+def test_a_context_with_no_recorded_manifest_names_no_configuration(
+    tmp_path: Path,
+) -> None:
+    store = _new_store(tmp_path)
+    anyio.run(_coded, store, "only")
+    _files, manifest = _exported(tmp_path)
 
     assert manifest["run_manifests"] == []
 

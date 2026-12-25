@@ -21,6 +21,8 @@ from helpers.config_service import (
     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS,
     build_test_config_service,
 )
+from helpers.context_store import CONTEXT, open_context_store
+from helpers.conversation_rows import AGENT, CONVERSATION_ROWS, post, running_code
 from helpers.gateway_plugins import register_builtin_gateway_plugins_for_tests
 from helpers.instance_actor import running_instance
 from helpers.instance_rows import (
@@ -29,13 +31,13 @@ from helpers.instance_rows import (
     run_command,
 )
 from helpers.instance_state import build_empty_instance_state
+from helpers.row_commands import commit, refuse
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.runtime_registries import probe_builtin_plugin_registry
 from helpers.setup_service import (
     DeterministicSetupCommandFactory,
     FakeInstanceActorRef,
 )
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.workdir import PRIVATE_SETUP_ROOT_RELATIVE
 from perdura.abi.notice.message import (
     Message,
@@ -44,11 +46,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.gateway import (
@@ -126,33 +124,21 @@ from perdura.infra.setup.service import SetupService
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.kernel.communication.channel_records import (
-    CommunicationState,
     CommunicationTransitionError,
-    reduce_communication,
 )
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    EndpointRegistered,
-    MemberAdded,
-    MessagePosted,
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
 )
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
-    CommunicationEndpoint,
-    ContextEndpointDescriptor,
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageAddressing,
     MessageContentKind,
-    PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
     RegisterWebhookEndpoint,
@@ -173,7 +159,6 @@ from perdura.plugins.builtin.telegram.committed_webhook import (
 from perdura.plugins.gateway.common.rest_support import EventQueueAdapterMixin
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     LogPosition,
     MessageId,
@@ -786,203 +771,80 @@ async def test_email_agent_setup_rejects_incomplete_fields_before_secret_write(
     assert harness.actor.read_state().settings.secret_bindings == ()
 
 
-def test_an_interaction_takes_one_answer() -> None:
-    request_message = MessageId("request-1")
-    posted = PostedCommunicationMessage(
-        message_id=request_message,
-        channel_id=ChannelId("channel-1"),
-        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        content=InteractionRequestContent(
-            kind=MessageContentKind.INTERACTION_REQUEST,
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            request=ApprovalRequest(
-                goal_epoch=0,
-                intent=InteractionIntent.APPROVAL,
-                title="Update Context",
-                permissions=(
-                    PermissionRequest(
-                        requirements=(
-                            PermissionRequirement(
-                                object=ContextPermissionObject(
-                                    instance_id=LOCAL_INSTANCE_ID,
-                                    context_id=_CONTEXT_ID,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
+async def test_an_interaction_takes_one_answer(tmp_path: Path) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", *CONVERSATION_ROWS, *running_code("a")
+    )
+    goal = (await store.read(context_of)).permission_goal_epoch
+    card = InteractionRequestContent(
+        kind=MessageContentKind.INTERACTION_REQUEST,
+        context_id=CONTEXT,
+        run_id=None,
+        request=ApprovalRequest(
+            goal_epoch=goal,
+            intent=InteractionIntent.APPROVAL,
+            title="Update Context",
+            permissions=(
+                PermissionRequest(
+                    requirements=(
+                        PermissionRequirement(
+                            object=ContextPermissionObject(
+                                instance_id=LOCAL_INSTANCE_ID,
+                                context_id=CONTEXT,
                             ),
+                            level=PermissionLevel.READ_WRITE,
                         ),
-                        reason="Update the selected Context",
                     ),
+                    reason="Update the selected Context",
                 ),
             ),
         ),
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(1.0),
-        origin=None,
     )
-    responded = reduce_communication(
-        _interaction_channel_state(posted),
-        _interaction_response_message("response-1", request_message, 2.0),
+    await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        post("request-1", sender=AGENT, content=card, code_run_id="run-a"),
+        command_id="request-1",
     )
-    assert interaction_response_for(responded, request_message) is not None
-    with pytest.raises(CommunicationTransitionError, match="already resolved"):
-        reduce_communication(
-            responded,
-            _interaction_response_message("response-2", request_message, 3.0),
-        )
-    with pytest.raises(CommunicationTransitionError, match="intent mismatch"):
-        reduce_communication(
-            _interaction_channel_state(posted),
-            _interaction_response_message(
-                "response-3", request_message, 4.0, mismatched=True
-            ),
-        )
 
-
-def _interaction_channel_state(
-    posted: PostedCommunicationMessage,
-) -> CommunicationState:
-    endpoint_id = im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT)
-    channel_id = ChannelId("channel-1")
-    state = CommunicationState()
-    for message in (
-        _instance_message(
-            "endpoint-context",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=context_endpoint_id(_CONTEXT_ID),
-                    descriptor=ContextEndpointDescriptor(
-                        kind=EndpointKind.CONTEXT,
-                        context_id=_CONTEXT_ID,
-                        display_name="Agent",
-                        role="assistant",
-                        driver=LlmDriverSpec(description="delivery test"),
-                    ),
-                )
-            ),
-            0.1,
-        ),
-        _instance_message(
-            "endpoint-im",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=endpoint_id,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform=_PLATFORM,
-                        connection=_CONNECTION,
-                        session=_CHAT,
-                        name="Session",
-                        owner_context_id=_CONTEXT_ID,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                )
-            ),
-            0.2,
-        ),
-        _instance_message(
-            "channel",
-            CHANNEL_CREATED,
-            ChannelCreated(
-                channel=ChannelDefinition(
-                    channel_id=channel_id,
-                    name=ChannelName("Task UI"),
-                )
-            ),
-            0.3,
-        ),
-        _instance_message(
-            "member-context",
-            MEMBER_ADDED,
-            MemberAdded(
-                channel_id=channel_id, endpoint_id=context_endpoint_id(_CONTEXT_ID)
-            ),
-            0.4,
-        ),
-        _instance_message(
-            "member-im",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=endpoint_id),
-            0.5,
-        ),
-        _instance_message(
-            str(posted.message_id),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=posted.sender_endpoint_id,
-                content=posted.content,
-                attachments=(),
-                origin=None,
-            ),
-            1.0,
-        ),
-    ):
-        state = reduce_communication(state, message)
-    return state
-
-
-def _interaction_response_message(
-    message_id: str,
-    request_message: MessageId,
-    at: float,
-    *,
-    mismatched: bool = False,
-) -> Message:
-    response = (
-        CollectInputResponse(
-            intent=InteractionIntent.COLLECT_INPUT,
-            answers=(InputAnswer(field_key="ticket", value="OPS-1"),),
-        )
-        if mismatched
-        else ApprovalResponse(
-            intent=InteractionIntent.APPROVAL, decision=ApprovalDecision.APPROVE
-        )
+    approval = ApprovalResponse(
+        intent=InteractionIntent.APPROVAL, decision=ApprovalDecision.APPROVE
     )
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("recovered-gateway-setup"),
-            ),
-            at=OccurredAt(at),
-            reply_to=request_message,
-        ),
-        data=MessagePosted(
-            channel_id=ChannelId("channel-1"),
-            sender_endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
+    mismatched = CollectInputResponse(
+        intent=InteractionIntent.COLLECT_INPUT,
+        answers=(InputAnswer(field_key="ticket", value="OPS-1"),),
+    )
+
+    def answer(name: str, response: object) -> PostCommunicationMessage:
+        return post(
+            name,
+            reply_to="request-1",
             content=InteractionResponseContent(
                 kind=MessageContentKind.INTERACTION_RESPONSE, response=response
             ),
-            attachments=(),
-            origin=None,
-        ),
-    )
+        )
 
+    async def refused(name: str, response: object, match: str) -> None:
+        await refuse(
+            store,
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            answer(name, response),
+            error=CommunicationTransitionError,
+            match=match,
+        )
 
-def _instance_message(
-    message_id: str, name: MessageName, payload: BaseModel, at: float
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("recovered-gateway-setup"),
-            ),
-            at=OccurredAt(at),
-        ),
-        data=payload,
+    await refused("response-3", mismatched, "intent mismatch")
+    await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        answer("response-1", approval),
+        command_id="response-1",
     )
+    await refused("response-2", approval, "already resolved")
+    await store.log.close()
 
 
 @pytest.mark.anyio

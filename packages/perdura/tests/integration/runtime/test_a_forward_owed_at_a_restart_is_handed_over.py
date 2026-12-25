@@ -1,9 +1,9 @@
 """A Message another Context is still owed survives a restart, however old.
 
-A helper posts more Messages to its parent than a current view holds of one
-Channel, and the Host stops before any of them is handed over. After the
-restart the helper opens with its bounded current view and is settled, yet
-its parent receives every one of them before the helper is reclaimed.
+A helper posts a long log to its parent, and the Host stops before any of it
+is handed over. After the restart the helper is finished, yet its parent
+receives every Message of it, and while the hand-over cannot happen the helper
+stays open.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -21,9 +21,7 @@ from helpers.queued_inference import configure_local_provider, execute_python_tu
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.received_message import ReceiveContextMessage
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -36,7 +34,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
 
-_LOGGED = RECENT_MESSAGES_PER_CHANNEL + 10
+_LOGGED = 30
 _DELEGATES = (
     "helper = await agents.create('Keep the log')\n"
     "await helper.delegate('log-' + 'the-entries')"
@@ -81,13 +79,6 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             return AppendReceipt.model_construct(message_ids=())
         return await submit(self, context_id, command, deadline=deadline)
 
-    forward = ContextConversationDispatcher.forward_held
-
-    async def unavailable(
-        self: ContextConversationDispatcher, context_id: ContextId
-    ) -> None:
-        raise RuntimeError("forwarding is unavailable")
-
     with DelegatedWorkInference(
         *("Noted.",) * 12, tasks={"log-the-entries": _LOGS}
     ) as inference:
@@ -96,9 +87,6 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             "Log the entries", execute_python_turn("Hand it over.", _DELEGATES)
         )
         monkeypatch.setattr(ContextCommandAdmission, "submit_held", withheld)
-        # Reclaiming the settled helper hands its log over first; while that
-        # cannot happen, the helper stays open to hand it over later.
-        monkeypatch.setattr(ContextConversationDispatcher, "forward_held", unavailable)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             workspace_id = await permitted_workspace_context(host)
@@ -129,25 +117,22 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
                 what="the helper to post its whole log",
             )
             logged = _logged(helper)
-            workspace = await runtime.now(ContextId(workspace_id))
-            assert not any(
-                workspace.communication.stores_message(identity) for identity in logged
-            )
-        monkeypatch.setattr(ContextCommandAdmission, "submit_held", submit)
-        if not forward_fails:
-            monkeypatch.setattr(ContextConversationDispatcher, "forward_held", forward)
+            workspace = await view_context(runtime.contexts, workspace_id)
+            assert not any(workspace.has_message(identity) for identity in logged)
 
+        if forward_fails:
+            # The hand-over still cannot happen: the finished helper stays open.
+            async with open_lane_host(root) as host:
+                runtime = host_server_state(host.app).services.runtime
+                await runtime.now(ContextId(workspace_id))
+                helper_now = await view_context(runtime.contexts, helper_id)
+                assert helper_now.record.lifecycle is ContextLifecycle.OPEN
+                workspace = await view_context(runtime.contexts, workspace_id)
+                assert not any(workspace.has_message(identity) for identity in logged)
+
+        monkeypatch.setattr(ContextCommandAdmission, "submit_held", submit)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            runtime = server.services.runtime
-            await runtime.now(ContextId(workspace_id))
-            opened = await runtime.now(helper_id)
-            # The helper opens holding a bounded few of its log.
-            assert not opened.communication.is_complete
-            assert (
-                sum(message.message_id in logged for message in opened.messages)
-                < _LOGGED
-            )
             received = await wait_for_context_state(
                 server,
                 context_id=workspace_id,
@@ -156,7 +141,4 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
                 ),
                 what="the workspace to receive the helper's whole log",
             )
-            if forward_fails:
-                helper = await runtime.now(helper_id)
-                assert helper.record.lifecycle is ContextLifecycle.OPEN
     assert all(received.has_message(identity) for identity in logged)

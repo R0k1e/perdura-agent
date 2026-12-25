@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import open_test_http_client, read_test_context_state
@@ -37,9 +38,6 @@ from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
 )
 from perdura.infra.persistence.message_log import generation_upgrade, schema
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_on,
-)
 from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
 )
@@ -58,12 +56,10 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.context.current_state import (
-    assemble_context_state,
-    plan_initial_context_state,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -226,8 +222,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
                     host_timezone=None,
                 )
             else:
-                materialization = read_current_state_on(
-                    connection, path=path, scope=scope
+                state = ContextView.of(
+                    ContextRows(SQLiteRows(connection, LogPosition(0)), LogPosition(0))
                 )
         if scope is MessageScope.INSTANCE:
             resources = stored.resources.records
@@ -238,8 +234,7 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
             )
             content = ContentAddressedResourceStore(instance_resources_root(root))
         else:
-            state = assemble_context_state(materialization)
-            resources = state.resources.records
+            resources = state.resources
             content = ContentAddressedResourceStore(
                 context_resources_root(root, state.record.context_id)
             )
@@ -248,8 +243,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
                 == "Retain the current Context conversation shape"
             ):
                 created_context_id = state.record.context_id
-                assert [note.text for note in state.code_runs.notes] == [turn]
-                assert not state.code_runs.pending
+                assert [note.text for note in state.notes] == [turn]
+                assert not state.open_code_runs
         assert all(content.verify(record) for record in resources)
     assert created_context_id is not None
     assert {path: (root / path).read_bytes() for path in before} == before
@@ -347,15 +342,15 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
         definitions=_definitions(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId(context_id),
-        initial_plan=plan_initial_context_state(
-            ContextState(
-                record=ContextRecord(
-                    context_id=context_id,
-                    parent_context_id=None,
-                    layer=AgentRole.PERSONAL,
-                    instructions="Fresh store",
-                ),
-            )
+        first_rows=lambda rows: write_first_rows(
+            ContextTransaction(rows, LogPosition(0)),
+            ContextMetadata(
+                context_id=context_id,
+                parent_context_id=None,
+                layer=AgentRole.PERSONAL,
+                instructions="Fresh store",
+            ),
+            ContextDeclarations(),
         ),
     )
     await context.close()
@@ -481,7 +476,7 @@ async def test_runner_never_publishes_an_invalid_upgrade(
 def _target_structure(
     monkeypatch: pytest.MonkeyPatch,
     target: int,
-    expected: tuple[str, ...] = schema.ROW_TABLES,
+    expected: tuple[str, ...] = schema.CURRENT_EXPECTED_TABLES,
 ) -> None:
     tables = schema.generation_tables
 

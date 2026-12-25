@@ -18,46 +18,25 @@ from contextlib import contextmanager
 
 import anyio
 import pytest
-from helpers.conversation_state import conversation_of
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.tool_outcome import (
     ToolOutcomeReport,
     ToolRaised,
     ToolReturned,
 )
 from perdura.abi.json import JsonValue
-from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.definition import ToolCallOutcome
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.specification import ToolEffect, ToolGist, ToolReturnKind
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.projections import StepProjection
 from perdura.plugins.builtin.im.im import IMConfiguredProfileHandle
 from perdura.primitive.identities import (
     ContextId,
-    EndpointId,
-    MessageId,
-    OccurredAt,
-    OperationId,
-    RunId,
-    StepId,
-    StepSeq,
 )
 
 _CONTEXT_ID = ContextId("context-1")
-_RUN_ID = RunId("run-1")
 _PROCESS_REGISTRY: ProcessRegistry | None = None
 
 
@@ -74,10 +53,6 @@ def _bind_process_registry(process_registry: ProcessRegistry) -> Iterator[None]:
         _PROCESS_REGISTRY = None
 
 
-_STEP_ID = StepId("step-1")
-_STEP_INDEX = StepSeq(0)
-# The Step that returns what the Step above observed. It raises no syscall of
-# its own, so it needs no StepProjection in `_initial_state`.
 # The Agent calls comms.list_configured; the tool issues the im syscall.
 
 
@@ -116,49 +91,6 @@ _RETURN_REPORT_PROGRAM = "return report"
 
 # workspace.plugins.install raises two syscalls of its own — plugin_prepare_install then
 # plugin_install — and still is one visible tool call.
-
-
-def _initial_state() -> ContextState:
-    record = ContextRecord(
-        context_id=_CONTEXT_ID,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        title="Tool shape integration Context",
-        instructions="Keep a visible tool call consistent across all Agent-visible planes",
-        lifecycle=ContextLifecycle.OPEN,
-        opened_message_id=MessageId("context-opened"),
-    )
-    step = StepProjection(
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        step_id=_STEP_ID,
-        seq=_STEP_INDEX,
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId("step-started-1"),
-        started_at=OccurredAt(0.5),
-        inbox_message_ids=(),
-    )
-    run = RunRecord(
-        permission_goal_epoch=0,
-        invocation=RunInvocation(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            operation_id=OperationId("run-admitted"),
-        ),
-        responsible_endpoint_id=EndpointId("context:context-1"),
-        driver=LlmDriverSpec(description="Tool shape integration test"),
-        configuration=resolve_context(ContextLineage(nodes=(record,))),
-        step_ids=(_STEP_ID,),
-        attempt=AttemptOrdinal(1),
-        phase=RunPhase.RUNNING,
-        system_recovery_ceiling=3,
-    )
-    return ContextState(
-        record=record,
-        runs=(run,),
-        steps=(step,),
-        conversation=conversation_of((step,)),
-    )
 
 
 class _RecordingInvocationContext:

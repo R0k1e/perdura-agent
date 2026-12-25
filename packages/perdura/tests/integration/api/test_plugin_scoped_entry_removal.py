@@ -10,7 +10,6 @@ from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _Agent
 from helpers.external_context_bootstrap import bootstrap_harness
-from helpers.native_work import with_code, with_inference
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
@@ -25,7 +24,6 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginConfigPatchRequest,
 )
-from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -306,10 +304,6 @@ async def test_context_agent_configuration_records_the_same_inherited_entry_remo
         tmp_path,
         inherited_servers=(_server("main", "main"), _server("backup", "backup")),
     )
-    parent = runtime.states[ContextId("parent")]
-    leaf = runtime.states[ContextId("leaf")]
-    lineage = ContextLineage(nodes=(parent.record, leaf.record))
-    runtime.states[ContextId("leaf")] = with_code(with_inference(leaf, lineage))
     config = build_test_config_service(
         tmp_path,
         secret_backend=backend,

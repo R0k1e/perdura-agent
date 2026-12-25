@@ -39,7 +39,7 @@ from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
+from perdura.kernel.context.rows import CONFIGURATION, CONTEXT
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -83,31 +83,29 @@ async def _interrupted_inference(
     return admission
 
 
+def _damage_row(root: Path, context_id: ContextId, kind: str, key: str) -> None:
+    store = context_store_path(root, context_id)
+    with closing(sqlite3.connect(store)) as connection, connection:
+        damaged = connection.execute(
+            "UPDATE object SET body = X'7b7d' WHERE kind = ? AND key = ?",
+            (kind, key),
+        )
+        assert damaged.rowcount == 1
+
+
 def _configuration(root: Path, admission: InferenceAdmission) -> None:
     """Leave the admitted configuration unreadable. No Host may be running."""
 
-    store = context_store_path(root, admission.context_id)
-    with closing(sqlite3.connect(store)) as connection, connection:
-        damaged = connection.execute(
-            "UPDATE actor_state_record SET payload_json = '{}' "
-            "WHERE partition = ? AND record_key = ?",
-            (
-                CONTEXT_RUN_CONFIGURATION.partition.value,
-                str(CONTEXT_RUN_CONFIGURATION.key(admission.configuration_ref.sha256)),
-            ),
-        )
-        assert damaged.rowcount == 1
+    _damage_row(
+        root,
+        admission.context_id,
+        CONFIGURATION.name,
+        admission.configuration_ref.sha256,
+    )
 
 
 def _metadata(root: Path, admission: InferenceAdmission) -> None:
-    store = context_store_path(root, admission.context_id)
-    with closing(sqlite3.connect(store)) as connection, connection:
-        damaged = connection.execute(
-            "UPDATE actor_state_record SET payload_json = '{}' "
-            "WHERE partition = 'context.metadata' AND record_key = ?",
-            ("record\0singleton",),
-        )
-        assert damaged.rowcount == 1
+    _damage_row(root, admission.context_id, CONTEXT.name, str(admission.context_id))
 
 
 def _bytes(root: Path, admission: InferenceAdmission) -> None:

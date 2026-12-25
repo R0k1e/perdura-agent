@@ -30,12 +30,12 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.result_storage import ResultValueRef
 from perdura.kernel.resource.models import canonical_resource_locator
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RECORD_SYSCALL_SUCCESS,
+    RECORD_OPERATION,
+    OperationEnd,
+    OperationOutcome,
+    RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    RecordSyscallSuccess,
 )
 from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
@@ -62,43 +62,47 @@ async def _settle(
 ) -> tuple[OperationId, MessageId]:
     operation_id = OperationId(identity)
     terminal = MessageId(f"{identity}:terminal")
-    commands = (
-        Command(
-            command_id=CommandId(f"{identity}:request"),
-            name=RECORD_SYSCALL_REQUEST,
-            data=RecordSyscallRequest(
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=None,
-                origin=CodeRunOperationOrigin(claim_message_id=claim_id),
-                request=SyscallRequest(
-                    name=name, result_authority=MessageAuthority.RUNTIME, arguments={}
-                ),
-                message_id=MessageId(f"{identity}:request"),
-                occurred_at=OccurredAt(6.0),
-                deadline_at=None,
-                host_handle_source_operation_id=None,
-            ),
+    request = RecordSyscallRequest(
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=None,
+        origin=CodeRunOperationOrigin(claim_message_id=claim_id),
+        request=SyscallRequest(
+            name=name, result_authority=MessageAuthority.RUNTIME, arguments={}
         ),
-        Command(
-            command_id=CommandId(f"{identity}:start"),
-            name=RECORD_SYSCALL_EXECUTION_STARTED,
-            data=RecordSyscallExecutionStarted(
+        message_id=MessageId(f"{identity}:request"),
+        occurred_at=OccurredAt(6.0),
+        deadline_at=None,
+        host_handle_source_operation_id=None,
+    )
+    records = (
+        RecordOperation(
+            operation_id=operation_id,
+            occurred_at=OccurredAt(7.0),
+            request=request,
+            started=RecordSyscallExecutionStarted(
                 operation_id=operation_id,
                 message_id=MessageId(f"{identity}:start"),
                 occurred_at=OccurredAt(7.0),
             ),
         ),
-        Command(
-            command_id=CommandId(f"{identity}:terminal"),
-            name=RECORD_SYSCALL_SUCCESS,
-            data=RecordSyscallSuccess(
-                operation_id=operation_id,
+        RecordOperation(
+            operation_id=operation_id,
+            occurred_at=OccurredAt(8.0),
+            end=OperationEnd(
+                outcome=OperationOutcome.SUCCEEDED,
                 result=SyscallResult(value=value),
-                message_id=terminal,
-                occurred_at=OccurredAt(8.0),
             ),
+            end_message_id=terminal,
         ),
+    )
+    commands = tuple(
+        Command(
+            command_id=CommandId(f"{identity}:{ordinal}"),
+            name=RECORD_OPERATION,
+            data=record,
+        )
+        for ordinal, record in enumerate(records)
     )
     for command in commands:
         await opened.commands.submit(
@@ -118,7 +122,7 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
     }
     values = (fetched, wrapped, wrapped)
     async with active_code_run(tmp_path) as (opened, context_id, claim):
-        definitions = opened.contexts.artifacts_for(context_id).message_definitions
+        definitions = opened.contexts.message_definitions
         recorded = []
         for ordinal, value in enumerate(values):
             recorded.append(

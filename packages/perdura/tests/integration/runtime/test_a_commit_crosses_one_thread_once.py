@@ -33,24 +33,22 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log import sqlite as sqlite_adapter
 from perdura.infra.persistence.message_log.operation import run_on_connection_thread
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
+from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.log_owner import (
-    ActorStateCommitPlan,
-    ActorStatePartitionDelta,
-    ActorStateRecordKey,
-    ActorStateRecordValue,
-    LogOwnerId,
-    actor_state_record_key,
-)
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import (
+    KindTable,
+    RowKind,
+    RowStore,
+    Transaction,
+)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -63,16 +61,27 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict
 
-# Two partitions every Context store declares, written with an arbitrary record
-# payload: the store checks record integrity and counts, never domain meaning.
-_FIRST = ActorStatePartition.CONTEXT_DELIVERY
-_SECOND = ActorStatePartition.CONTEXT_OPERATION
-
 
 class _Payload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     value: int
+
+
+class _Note(BaseModel):
+    """A row written with an arbitrary body: the store checks no domain meaning."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str
+    value: int
+
+
+_NOTE = RowKind("note", (_Note,), lambda note: (note.key,))
+
+
+class _Notes(Transaction):
+    kinds = KindTable(_NOTE)
 
 
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
@@ -110,17 +119,6 @@ def _message(message_id: str, value: int, *, caused_by: str | None = None) -> Me
             caused_by=None if caused_by is None else MessageId(caused_by),
         ),
         data=_Payload(value=value),
-    )
-
-
-def _record(
-    partition: ActorStatePartition, key: str, ordinal: int
-) -> ActorStateRecordValue:
-    return ActorStateRecordValue.capture(
-        partition=partition,
-        record_key=actor_state_record_key(key),
-        ordinal=ordinal,
-        payload=_Payload(value=ordinal),
     )
 
 
@@ -174,7 +172,7 @@ def _count_crossings(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Crossings]:
 
 
 # BEGIN IMMEDIATE, one read of everything the checks need, the Message
-# insert, the partition, record-delete, record, and root writes, and COMMIT.
+# insert, the row writes, and COMMIT.
 _STATEMENTS_PER_COMMIT = 8
 # BEGIN IMMEDIATE, the read that finds the stored receipt, and ROLLBACK.
 _STATEMENTS_PER_REPLAY = 3
@@ -205,22 +203,21 @@ async def log(tmp_path: Path) -> AsyncIterator[SQLiteMessageLog]:
     which would hold the test process open after a failure.
     """
 
-    context_id = ContextId("test-context")
-    initial = ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Commit crossings",
-            instructions="Commit Messages and records atomically",
-        ),
+    record = ContextMetadata(
+        context_id=ContextId("test-context"),
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Commit crossings",
+        instructions="Commit Messages and records atomically",
     )
     message_log = await SQLiteMessageLog.create_exclusive(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=plan_initial_context_state(initial),
+        first_rows=lambda rows: write_first_rows(
+            ContextTransaction(rows, LogPosition(0)), record, ContextDeclarations()
+        ),
     )
     try:
         yield message_log
@@ -232,24 +229,33 @@ async def _commit(
     log: SQLiteMessageLog,
     *,
     command_id: str,
-    expected_position: LogPosition,
     messages: tuple[Message, ...],
-    deltas: tuple[ActorStatePartitionDelta, ...],
-    required: tuple[ActorStatePartition, ...],
+    puts: tuple[_Note, ...] = (),
+    deletes: tuple[str, ...] = (),
 ) -> AppendReceipt:
-    return await log.commit_batch(
-        command_id=CommandId(command_id),
-        command_name=CommandName("tests.crossings"),
-        command_fingerprint=CommandFingerprint("c" * 64),
-        messages=messages,
-        state_plan=ActorStateCommitPlan(
-            scope=MessageScope.CONTEXT,
-            owner_id=LogOwnerId("test-context"),
-            expected_position=expected_position,
-            resulting_position=LogPosition(expected_position + len(messages)),
-            required_partitions=required,
-            partition_deltas=deltas,
+    def run(store: RowStore, position: LogPosition) -> _Notes:
+        tx = _Notes(store, position)
+        tx.delete(*(tx.get(_NOTE, key) for key in deletes))
+        tx.put(*puts)
+        for message in messages:
+            tx.append(message)
+        return tx
+
+    committed = await log.execute(
+        Command(
+            command_id=CommandId(command_id),
+            name=CommandName("tests.crossings"),
+            data=_Payload(value=0),
         ),
+        CommandFingerprint("c" * 64),
+        run,
+    )
+    return committed.receipt
+
+
+async def _keys(log: SQLiteMessageLog) -> set[str]:
+    return await log.read_rows(
+        lambda rows, position: {note.key for note in _Notes(rows, position).all(_NOTE)}
     )
 
 
@@ -261,30 +267,15 @@ async def test_a_small_and_a_large_commit_cross_the_same_bounded_number_of_times
 ) -> None:
     """COT-A-SMALL-AND-A-LARGE-COMMIT-CROSS-ALIKE; CFS-A-SMALL-AND-A-LARGE-COMMIT-RUN-ALIKE."""
 
-    root = (await log.read_current_state()).root
-    assert root is not None
-    required = tuple(descriptor.partition for descriptor in root.partitions)
-
-    # Seed ten records in each partition, so the large commit below updates
-    # existing keys, appends new ones, and deletes some.
+    # Seed twenty rows, so the large commit below updates existing keys,
+    # appends new ones, and deletes some.
     seeded = await _commit(
         log,
         command_id="seed",
-        expected_position=LogPosition(0),
         messages=(_message("seed-0", 0),),
-        deltas=(
-            ActorStatePartitionDelta(
-                partition=_FIRST,
-                record_count=10,
-                upserts=tuple(_record(_FIRST, f"a-{i}", i) for i in range(10)),
-            ),
-            ActorStatePartitionDelta(
-                partition=_SECOND,
-                record_count=10,
-                upserts=tuple(_record(_SECOND, f"b-{i}", i) for i in range(10)),
-            ),
+        puts=tuple(
+            _Note(key=f"{group}-{i}", value=i) for group in "ab" for i in range(10)
         ),
-        required=required,
     )
 
     statements = await _trace_statements(log_connections[log])
@@ -292,16 +283,8 @@ async def test_a_small_and_a_large_commit_cross_the_same_bounded_number_of_times
         small = await _commit(
             log,
             command_id="small",
-            expected_position=seeded.last_position,
             messages=(_message("small-0", 100, caused_by="seed-0"),),
-            deltas=(
-                ActorStatePartitionDelta(
-                    partition=_FIRST,
-                    record_count=11,
-                    upserts=(_record(_FIRST, "a-new", 10),),
-                ),
-            ),
-            required=required,
+            puts=(_Note(key="a-new", value=10),),
         )
         small_crossings = crossings.count
         small_statements = len(statements.executed)
@@ -319,73 +302,37 @@ async def test_a_small_and_a_large_commit_cross_the_same_bounded_number_of_times
         large = await _commit(
             log,
             command_id="large",
-            expected_position=small.last_position,
             messages=large_messages,
-            deltas=(
-                ActorStatePartitionDelta(
-                    partition=_FIRST,
-                    # 11 stored - 5 deleted + 25 appended; the 6 kept are
-                    # rewritten to close the ordinal gap the deletes left.
-                    record_count=31,
-                    upserts=(
-                        *(_record(_FIRST, f"a-{i}", i - 5) for i in range(5, 10)),
-                        _record(_FIRST, "a-new", 5),
-                        *(_record(_FIRST, f"a-more-{i}", 6 + i) for i in range(25)),
-                    ),
-                    deletes=tuple(actor_state_record_key(f"a-{i}") for i in range(5)),
-                ),
-                ActorStatePartitionDelta(
-                    partition=_SECOND,
-                    # 10 stored + 30 appended; 0 deleted.
-                    record_count=40,
-                    upserts=tuple(
-                        _record(_SECOND, f"b-more-{i}", 10 + i) for i in range(30)
-                    ),
-                ),
+            puts=(
+                *(_Note(key=f"a-{i}", value=i - 5) for i in range(5, 10)),
+                _Note(key="a-new", value=5),
+                *(_Note(key=f"a-more-{i}", value=6 + i) for i in range(25)),
+                *(_Note(key=f"b-more-{i}", value=10 + i) for i in range(30)),
             ),
-            required=required,
+            deletes=tuple(f"a-{i}" for i in range(5)),
         )
         large_crossings = crossings.count
         large_statements = len(statements.executed)
 
         crossings.count = 0
         statements.executed.clear()
-        replayed = await _commit(
-            log,
-            command_id="large",
-            expected_position=small.last_position,
-            messages=large_messages,
-            deltas=(),
-            required=required,
-        )
+        replayed = await _commit(log, command_id="large", messages=large_messages)
         replay_crossings = crossings.count
         replay_statements = len(statements.executed)
 
+    assert small.first_position == seeded.last_position + 1
+    assert replayed == large
+    assert await _keys(log) == {
+        *(f"a-{i}" for i in range(5, 10)),
+        "a-new",
+        *(f"a-more-{i}" for i in range(25)),
+        *(f"b-{i}" for i in range(10)),
+        *(f"b-more-{i}" for i in range(30)),
+    }
     assert (small_crossings, large_crossings, replay_crossings) == (2, 2, 1)
+    assert replay_statements <= _STATEMENTS_PER_REPLAY
     assert small_statements <= _STATEMENTS_PER_COMMIT
     assert large_statements <= _STATEMENTS_PER_COMMIT
-    assert replay_statements <= _STATEMENTS_PER_REPLAY
-    assert replayed == large
-
-    materialization = await log.read_complete_state()
-    assert materialization.root is not None
-    counts = {
-        descriptor.partition: descriptor.record_count
-        for descriptor in materialization.root.partitions
-    }
-    stored: dict[ActorStatePartition, set[ActorStateRecordKey]] = {}
-    for record in materialization.records:
-        stored.setdefault(record.partition, set()).add(record.record_key)
-    assert stored[_FIRST] == {
-        actor_state_record_key(key)
-        for key in (
-            *(f"a-{i}" for i in range(5, 10)),
-            "a-new",
-            *(f"a-more-{i}" for i in range(25)),
-        )
-    }
-    assert counts[_FIRST] == len(stored[_FIRST])
-    assert counts[_SECOND] == len(stored[_SECOND]) == 40
 
 
 @pytest.mark.anyio
@@ -395,12 +342,8 @@ async def test_a_write_larger_than_one_statement_commits_whole(
 ) -> None:
     """CFS-A-WRITE-LARGER-THAN-ONE-STATEMENT-COMMITS-WHOLE."""
 
-    root = (await log.read_current_state()).root
-    assert root is not None
-    required = tuple(descriptor.partition for descriptor in root.partitions)
-
-    # A Message row binds 13 values and a record row 6, so a limit of 20
-    # leaves one Message and three records per statement.
+    # A Message row binds 13 values, so a limit of 20 leaves one Message per
+    # statement.
     def lower_variable_limit(connection: sqlite3.Connection) -> None:
         connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 20)
 
@@ -413,16 +356,8 @@ async def test_a_write_larger_than_one_statement_commits_whole(
     receipt = await _commit(
         log,
         command_id="split",
-        expected_position=LogPosition(0),
         messages=messages,
-        deltas=(
-            ActorStatePartitionDelta(
-                partition=_FIRST,
-                record_count=10,
-                upserts=tuple(_record(_FIRST, f"a-{i}", i) for i in range(10)),
-            ),
-        ),
-        required=required,
+        puts=tuple(_Note(key=f"a-{i}", value=i) for i in range(10)),
     )
 
     assert len(statements.executed) > _STATEMENTS_PER_COMMIT
@@ -435,17 +370,7 @@ async def test_a_write_larger_than_one_statement_commits_whole(
         stored = await log.get(message.meta.id)
         assert stored is not None
         assert stored[0] == LogPosition(position)
-    materialization = await log.read_complete_state()
-    assert materialization.root is not None
-    assert {
-        record.record_key
-        for record in materialization.records
-        if record.partition is _FIRST
-    } == {actor_state_record_key(f"a-{i}") for i in range(10)}
-    assert {
-        descriptor.partition: descriptor.record_count
-        for descriptor in materialization.root.partitions
-    }[_FIRST] == 10
+    assert await _keys(log) == {f"a-{i}" for i in range(10)}
 
 
 @pytest.mark.anyio
@@ -455,15 +380,10 @@ async def test_each_command_path_read_crosses_once(
 ) -> None:
     """COT-THE-COMMAND-PATH-READS-CROSS-ONCE."""
 
-    root = (await log.read_current_state()).root
-    assert root is not None
     await _commit(
         log,
         command_id="seed",
-        expected_position=LogPosition(0),
         messages=(_message("seed-0", 0), _message("seed-1", 1)),
-        deltas=(),
-        required=tuple(descriptor.partition for descriptor in root.partitions),
     )
 
     observed: dict[str, int] = {}
@@ -475,15 +395,15 @@ async def test_each_command_path_read_crosses_once(
         high_water = await log.high_water()
         observed["high_water"] = crossings.count
         crossings.count = 0
-        await log.read_current_state()
-        observed["read_current_state"] = crossings.count
+        await _keys(log)
+        observed["read_rows"] = crossings.count
 
     assert receipt is not None
     assert high_water == LogPosition(2)
     assert observed == {
         "read_command_receipt": 1,
         "high_water": 1,
-        "read_current_state": 1,
+        "read_rows": 1,
     }
 
 

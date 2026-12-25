@@ -36,7 +36,6 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 
@@ -250,11 +249,11 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
     observing = ContextVar("observe_damaged_work_terminal", default=False)
     reconcile = ContextDelegations.reconcile_held
 
-    async def held_reconcile(self: ContextDelegations, state: ContextState) -> None:
+    async def held_reconcile(self: ContextDelegations, context_id: ContextId) -> None:
         # Let the real Work terminal commit before the first delegation
         # reconciliation. Only our explicit dispatcher call observes the damage.
         if observing.get():
-            await reconcile(self, state)
+            await reconcile(self, context_id)
 
     monkeypatch.setattr(ContextDelegations, "reconcile_held", held_reconcile)
     with DelegatedWorkInference(
@@ -295,17 +294,24 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
             assert record.outcome is None
 
             database = context_store_path(tmp_path, workspace)
-            with closing(sqlite3.connect(database)) as connection, connection:
-                facts = connection.execute(
-                    "SELECT message_id, data_json FROM message_log WHERE message_id = ?",
-                    (item.terminal_message_id,),
-                ).fetchall()
-                assert len(facts) == 1
-                deleted = connection.execute(
-                    "DELETE FROM work_terminal WHERE terminal_message_id = ?",
-                    (item.terminal_message_id,),
-                )
-                assert deleted.rowcount == 1
+
+            def damage() -> list[tuple[object, ...]]:
+                with closing(sqlite3.connect(database)) as connection, connection:
+                    facts = connection.execute(
+                        "SELECT message_id, data_json FROM message_log "
+                        "WHERE message_id = ?",
+                        (item.terminal_message_id,),
+                    ).fetchall()
+                    assert len(facts) == 1
+                    deleted = connection.execute(
+                        "DELETE FROM work_terminal WHERE terminal_message_id = ?",
+                        (item.terminal_message_id,),
+                    )
+                    assert deleted.rowcount == 1
+                    return facts
+
+            # Off the event loop: the Host may still have a commit to finish.
+            facts = await anyio.to_thread.run_sync(damage)
 
             token = observing.set(True)
             try:

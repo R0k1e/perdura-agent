@@ -33,7 +33,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
@@ -130,7 +129,7 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
                     await subscription.receive()
 
         async def end_inference(
-            state: ContextState, execution: InferenceExecution
+            context_id: ContextId, execution: InferenceExecution
         ) -> None:
             # The inference's housekeeping holds while its code is submitted
             # and settles; it then ends the inference.
@@ -142,7 +141,9 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
                 opened.contexts,
                 context_id=owner,
                 inference_id=origin.operation_id,
-                goal_revision=state.code_runs.goal_revision.value,
+                goal_revision=(
+                    await view_context(opened.contexts, context_id)
+                ).goal_revision,
                 completion=ModelCompletion(usage=UsageMetrics(), finish_reason="stop"),
                 inference_origin=origin,
                 occurred_at=opened.instance.command_time(),

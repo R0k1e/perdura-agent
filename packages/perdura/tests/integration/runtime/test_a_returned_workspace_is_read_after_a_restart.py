@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -30,7 +30,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -131,10 +130,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
     ) as inference:
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
-            # The scenario: the kept workspace opens with current state only.
-            state = await runtime.now(ContextId(workspace_id))
-            assert isinstance(state, CurrentContextState)
-            opened = ContextView(state)
+            opened = await view_context(runtime.contexts, workspace_id)
             assert opened.record.lifecycle.value == "open"
             assert (
                 tuple(
@@ -147,7 +143,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
             )
 
             asked = await converse(host, personal_id, "Is the reading list kept?")
-            personal = ContextView(await runtime.now(ContextId(personal_id)))
+            personal = await view_context(runtime.contexts, personal_id)
             asked_fact = _inference(personal, asked)
             assert asked_fact.phase is RunPhase.SUCCEEDED, asked_fact
 

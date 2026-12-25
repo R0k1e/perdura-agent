@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 from helpers.context_view import view_context
 from helpers.conversation_runs import (
-    permitted_personal_context,
     personal_context_id,
     post_directed_message,
 )
@@ -18,13 +17,42 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
+from helpers.tool_sandbox_lane_support import patch_context_permission_rules
+from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.abi.plugin.permission import (
+    ObjectPermissionRuleDraft,
+    PermissionRuleLifetime,
+    PermissionRulesDraft,
+    WebhookEndpointPermissionObject,
+)
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import InferenceFacts
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+from perdura.sdk._generated.models import OwnerScopeKind, PermissionLevel
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+
+def _webhook_rule(context_id: ContextId) -> PermissionRulesDraft:
+    """A permission the Context did not declare when the inference was sent."""
+
+    return PermissionRulesDraft(
+        rules=[
+            ObjectPermissionRuleDraft(
+                object=WebhookEndpointPermissionObject(
+                    instance_id=str(LOCAL_INSTANCE_ID),
+                    owner=IMProfileOwner(
+                        scope=OwnerScopeKind.CONTEXT, owner_id=str(context_id)
+                    ),
+                    endpoint_identity="added-while-prepared",
+                ),
+                level=PermissionLevel.READ_WRITE,
+                lifetime=PermissionRuleLifetime.TASK,
+            ),
+        ]
+    )
 
 
 async def test_an_inference_reads_the_permissions_changed_while_it_was_prepared(
@@ -38,7 +66,7 @@ async def test_an_inference_reads_the_permissions_changed_while_it_was_prepared(
 
             async def change_then_gather(
                 self: ContextInferenceFacts,
-                state: ContextState,
+                context_id: ContextId,
                 inference: InferenceExecution,
                 input_message_id: MessageId,
                 *,
@@ -47,16 +75,20 @@ async def test_an_inference_reads_the_permissions_changed_while_it_was_prepared(
                 now: OccurredAt,
             ) -> InferenceFacts:
                 if not declared:
-                    await permitted_personal_context(host)
-                    current = await view_context(
-                        self.runtime.contexts, state.record.context_id
+                    before = await view_context(self.runtime.contexts, context_id)
+                    await patch_context_permission_rules(
+                        host.http,
+                        str(context_id),
+                        _webhook_rule(context_id),
+                        idempotency_key="permission-changed-while-prepared",
                     )
+                    current = await view_context(self.runtime.contexts, context_id)
                     declared.append(
-                        current.record.declarations != state.record.declarations
+                        current.record.declarations != before.record.declarations
                     )
                 return await gather(
                     self,
-                    state,
+                    context_id,
                     inference,
                     input_message_id,
                     anchor=anchor,

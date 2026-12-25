@@ -35,15 +35,16 @@ from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.log_owner import LogOwnerId
-from perdura.primitive.identities import ContextId
+from perdura.kernel.messaging.rows import RowStore
+from perdura.primitive.identities import ContextId, LogPosition
 
 
 @unique
@@ -68,26 +69,31 @@ async def _create_current_log(
     if scope is MessageScope.CONTEXT:
         if context_id is None:
             raise ValueError("A Context log requires its exact Context owner")
-        initial_state = ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title=str(context_id),
-                instructions="Generation gate fixture",
-            ),
+        metadata = ContextMetadata(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title=str(context_id),
+            instructions="Generation gate fixture",
         )
         owner_id = LogOwnerId(str(context_id))
-        initial_plan = plan_initial_context_state(initial_state)
+
+        def first_rows(rows: RowStore) -> None:
+            write_first_rows(
+                ContextTransaction(rows, LogPosition(0)),
+                metadata,
+                ContextDeclarations(),
+            )
+
     else:
         owner_id = LogOwnerId("local")
-        initial_plan = None
+        first_rows = None
     log = await SQLiteMessageLog.create_exclusive(
         path,
         definitions=_definitions(),
         scope=scope,
         owner_id=owner_id,
-        initial_plan=initial_plan,
+        first_rows=first_rows,
     )
     await log.close()
 

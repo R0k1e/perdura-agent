@@ -10,7 +10,6 @@ import anyio
 import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
 import pytest
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
@@ -18,6 +17,7 @@ from perdura.abi.notice.message_definition import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
 from perdura.infra.persistence.message_log.schema import (
     INDEX_SQL,
@@ -29,15 +29,10 @@ from perdura.infra.persistence.message_log.sqlite import (
     CURRENT_MESSAGE_LOG_GENERATION,
     SQLiteMessageLog,
 )
-from perdura.kernel.context.current_state import (
-    assemble_context_state,
-    plan_initial_context_state,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_state_partitions import (
-    ActorStatePartition,
-)
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextMetadata, ContextRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CONTEXT, ContextTransaction, context_record
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -45,61 +40,47 @@ from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
     MessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.log_owner import (
-    ActorStateInitialPlan,
-    ActorStateRecordValue,
-    LogOwnerId,
-)
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
+    StoredRowInvalid,
 )
 from perdura.kernel.messaging.rows import RowStore
 from perdura.primitive.identities import ContextId, LogPosition, SchemaVersion
-from pydantic import BaseModel, ConfigDict, RootModel
+from pydantic import BaseModel, ConfigDict
 
-
-class _FrozenMetadataPayload(RootModel[JsonValue]):
-    model_config = ConfigDict(frozen=True)
-
-
-_METADATA_BEFORE_TITLE_SOURCE = _FrozenMetadataPayload.model_validate_json(
-    '{"context_id":"test-context","parent_context_id":"root","layer":"workspace",'
+# The metadata of a Context without the layer every Context states.
+_INCOMPATIBLE_METADATA = (
+    '{"context_id":"test-context","parent_context_id":"root",'
     '"title":"Test Context","instructions":"Exercise the Context message store format",'
-    '"lifecycle":"open","revision":0,"responsible_endpoint_id":null,'
-    '"opened_message_id":null,"provisioning_message_id":null}'
+    '"lifecycle":"open","revision":0}'
 )
+
+
+def _read(rows: RowStore, position: LogPosition) -> ContextRecord:
+    return context_record(ContextRows(rows, position))
 
 
 @pytest.mark.anyio
 async def test_incompatible_same_revision_metadata_is_refused_without_rewriting_old_bytes(
     tmp_path: Path,
 ) -> None:
-    initial = _initial_context_plan()
-    deltas = []
-    for delta in initial.partition_deltas:
-        if delta.partition is ActorStatePartition.CONTEXT_METADATA:
-            record = delta.upserts[0]
-            old_record = ActorStateRecordValue.capture(
-                partition=record.partition,
-                record_key=record.record_key,
-                ordinal=record.ordinal,
-                payload=_METADATA_BEFORE_TITLE_SOURCE,
-            )
-            deltas.append(delta.model_copy(update={"upserts": (old_record,)}))
-        else:
-            deltas.append(delta)
-    old_plan = initial.model_copy(update={"partition_deltas": tuple(deltas)})
     path = tmp_path / "old-metadata.db"
     created = await SQLiteMessageLog.create_exclusive(
         path,
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=old_plan,
+        first_rows=_first_rows,
     )
-    stored = await created.read_complete_state()
     await created.close()
+    body, checksum = stored_row(CONTEXT.name, "test-context", _INCOMPATIBLE_METADATA)
+    with sqlite_transaction(path) as connection:
+        connection.execute(
+            "UPDATE object SET body = ?, checksum = ? WHERE kind = ?",
+            (body, checksum, CONTEXT.name),
+        )
     before = path.read_bytes()
     reopened = await SQLiteMessageLog.open(
         path,
@@ -108,10 +89,8 @@ async def test_incompatible_same_revision_metadata_is_refused_without_rewriting_
         owner_id=LogOwnerId("test-context"),
     )
     try:
-        recovered = await reopened.read_complete_state()
-        assert recovered == stored
-        with pytest.raises(ValueError, match="exact current shape"):
-            assemble_context_state(recovered)
+        with pytest.raises(StoredRowInvalid, match="layer"):
+            await reopened.read_rows(_read)
     finally:
         await reopened.close()
     assert path.read_bytes() == before
@@ -144,21 +123,25 @@ def _resolver() -> EffectiveMessageDefinitionRegistry:
     return resolver
 
 
-def _initial_context_state() -> ContextState:
-    context_id = ContextId("test-context")
-    return ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            parent_context_id=ContextId("root"),
-            layer=AgentRole.WORKSPACE,
-            title="Test Context",
-            instructions="Exercise the Context message store format",
-        ),
+def _record() -> ContextRecord:
+    return ContextRecord(
+        context_id=ContextId("test-context"),
+        parent_context_id=ContextId("root"),
+        layer=AgentRole.WORKSPACE,
+        title="Test Context",
+        instructions="Exercise the Context message store format",
     )
 
 
-def _initial_context_plan() -> ActorStateInitialPlan:
-    return plan_initial_context_state(_initial_context_state())
+def _first_rows(rows: RowStore) -> None:
+    record = _record()
+    write_first_rows(
+        ContextTransaction(rows, LogPosition(0)),
+        ContextMetadata.model_validate(
+            record.model_dump(mode="python", exclude={"declarations"})
+        ),
+        record.declarations,
+    )
 
 
 def _create_database(path: Path, statements: tuple[str, ...]) -> None:
@@ -185,7 +168,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "domain.db"
-    with pytest.raises(ValueError, match="starts with its provisioned state"):
+    with pytest.raises(ValueError, match="starts with its rows"):
         await SQLiteMessageLog.open(
             db_path,
             definitions=_resolver(),
@@ -199,9 +182,9 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=_initial_context_plan(),
+        first_rows=_first_rows,
     )
-    before_restart = assemble_context_state(await initialized.read_complete_state())
+    before_restart = await initialized.read_rows(_read)
     await initialized.close()
 
     with sqlite_transaction(db_path) as connection:
@@ -217,10 +200,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
         owner_id=LogOwnerId("test-context"),
     )
     try:
-        assert (
-            assemble_context_state(await reopened.read_complete_state())
-            == before_restart
-        )
+        assert await reopened.read_rows(_read) == before_restart
     finally:
         await reopened.close()
 
@@ -325,7 +305,7 @@ async def test_exclusive_create_is_current_empty_and_never_overwrites(
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=_initial_context_plan(),
+        first_rows=_first_rows,
     )
     assert await created.high_water() == LogPosition(0)
     await created.close()
@@ -338,7 +318,7 @@ async def test_exclusive_create_is_current_empty_and_never_overwrites(
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
             owner_id=LogOwnerId("test-context"),
-            initial_plan=_initial_context_plan(),
+            first_rows=_first_rows,
         )
 
     assert db_path.read_bytes() == bytes_before
@@ -358,7 +338,7 @@ async def test_concurrent_exclusive_create_has_one_owner(tmp_path: Path) -> None
                 definitions=_resolver(),
                 scope=MessageScope.CONTEXT,
                 owner_id=LogOwnerId("test-context"),
-                initial_plan=_initial_context_plan(),
+                first_rows=_first_rows,
             )
         except sqlite_adapter.MessageLogStoreAlreadyExists as error:
             conflicts.append(error)
@@ -385,7 +365,7 @@ async def test_concurrent_open_of_provisioned_store_returns_two_current_handles(
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=_initial_context_plan(),
+        first_rows=_first_rows,
     )
     await initial.close()
     opened_logs: list[SQLiteMessageLog] = []
@@ -434,14 +414,12 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
         connection: aiosqlite.Connection,
         *,
         owner_id: LogOwnerId,
-        plan: ActorStateInitialPlan | None,
         first_rows: Callable[[RowStore], object] | None,
         path: Path,
     ) -> None:
         await real_initialize(
             connection,
             owner_id=owner_id,
-            plan=plan,
             first_rows=first_rows,
             path=path,
         )
@@ -463,7 +441,7 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
             owner_id=LogOwnerId("test-context"),
-            initial_plan=_initial_context_plan(),
+            first_rows=_first_rows,
         )
     except sqlite_adapter.MessageLogStoreAlreadyExists as error:
         conflict = error
@@ -495,7 +473,7 @@ async def test_cancelled_exclusive_initialization_removes_its_reservation(
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
             owner_id=LogOwnerId("test-context"),
-            initial_plan=_initial_context_plan(),
+            first_rows=_first_rows,
         )
 
     assert not db_path.exists()
@@ -524,7 +502,7 @@ async def test_failed_exclusive_cleanup_never_deletes_a_competing_inode(
             definitions=_resolver(),
             scope=MessageScope.CONTEXT,
             owner_id=LogOwnerId("test-context"),
-            initial_plan=_initial_context_plan(),
+            first_rows=_first_rows,
         )
 
     assert db_path.read_bytes() == competitor_bytes
@@ -574,7 +552,7 @@ async def test_exclusive_reservation_metadata_runs_off_the_event_loop(
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=_initial_context_plan(),
+        first_rows=_first_rows,
     )
     await created.close()
 
@@ -641,7 +619,7 @@ async def test_current_generation_rejects_undecodable_history_during_open(
         definitions=_resolver(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
-        initial_plan=_initial_context_plan(),
+        first_rows=_first_rows,
     )
     await initialized.close()
     with sqlite_transaction(db_path) as connection:
@@ -670,9 +648,6 @@ async def test_current_generation_rejects_undecodable_history_during_open(
                 schema_version,
                 encode_payload_bytes(data_json),
             ),
-        )
-        connection.execute(
-            "UPDATE actor_state_root SET position = 1 WHERE singleton = 1"
         )
     bytes_before = db_path.read_bytes()
     entries_before = tuple(sorted(path.name for path in tmp_path.iterdir()))

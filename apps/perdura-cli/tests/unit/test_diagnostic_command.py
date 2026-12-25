@@ -201,6 +201,14 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
         for reader in (SqliteDiagnosticsMessageLogReader(context_root / "domain.db"),)
         for record in reader.iter_records()
     ]
+    # An endpoint's session is a credential field, which the export redacts.
+    sessions = 0
+    for entry in expected:
+        endpoint = entry["message"]["data"].get("endpoint")
+        if endpoint is not None and "session" in endpoint["descriptor"]:
+            endpoint["descriptor"]["session"] = "<redacted:credential>"
+            sessions += 1
+    assert sessions
     output = tmp_path / "diagnose.zip"
     assert (
         cli_entrypoint.main(

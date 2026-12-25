@@ -9,6 +9,7 @@ never appear in the child's operator Channel.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -17,11 +18,11 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.opening_order import open_after_the_first_message
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -32,6 +33,8 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.api.http.deps import HostServerState
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import (
     CodeRunOrigin,
@@ -101,6 +104,38 @@ child_report = {
 )
 
 
+def _open_after_the_first_message(
+    host: HostServerState,
+    monkeypatch: pytest.MonkeyPatch,
+    opens_late: Callable[[ContextView], bool],
+) -> None:
+    """Admit an opening only once a Message waits for the same Context.
+
+    A busy machine reaches this order by itself: the opening's prompt then
+    already shows the Message that the inference after it answers.
+    """
+
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def dispatch_after_the_message(
+        self: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        state = await view_context(host.services.runtime.contexts, context_id)
+        if (
+            opens_late(state)
+            and not state.inferences
+            and not any(entry.channel_id is not None for entry in state.inputs)
+        ):
+            return
+        await dispatch(self, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        dispatch_after_the_message,
+    )
+
+
 async def _run_to_completion(
     client: Client,
     store_root: Path,
@@ -165,7 +200,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             if activation_waits:
-                open_after_the_first_message(
+                _open_after_the_first_message(
                     host_server_state(app),
                     monkeypatch,
                     lambda state: state.record.instructions == _CHILD_INSTRUCTIONS,

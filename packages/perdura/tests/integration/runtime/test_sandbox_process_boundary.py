@@ -122,7 +122,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
@@ -1295,7 +1294,10 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             route_inferences: list[OperationId] = []
             route_anchor = MessageId("dashboard-invoice-handoff")
 
-            async def infer(state: ContextState, execution: InferenceExecution) -> None:
+            async def infer(
+                context_id: ContextId, execution: InferenceExecution
+            ) -> None:
+                state = await view_context(contexts, context_id)
                 origin = execution.admission.origin
                 if execution.admission.maintenance:
                     maintained = await submit_model_code(
@@ -1304,7 +1306,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         inference_id=origin.operation_id,
                         inference_origin=origin,
                         maintenance=True,
-                        goal_revision=state.code_runs.goal_revision.value,
+                        goal_revision=state.goal_revision,
                         completion=ModelCompletion(
                             usage=UsageMetrics(),
                             finish_reason="tool_calls",
@@ -1339,7 +1341,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         context_id=owner,
                         inference_id=origin.operation_id,
                         inference_origin=origin,
-                        goal_revision=state.code_runs.goal_revision.value,
+                        goal_revision=state.goal_revision,
                         completion=ModelCompletion(
                             content="Curated.",
                             usage=UsageMetrics(),
@@ -1352,7 +1354,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         turn=1,
                     )
                     return
-                assert state.code_runs.running
+                assert state.running_code
                 assert not release.is_set()
                 if origin.input_message_id == route_anchor:
                     now = OccurredAt(time.time())
@@ -1361,7 +1363,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         context_id=owner,
                         inference_id=origin.operation_id,
                         inference_origin=origin,
-                        goal_revision=state.code_runs.goal_revision.value,
+                        goal_revision=state.goal_revision,
                         completion=ModelCompletion(
                             usage=UsageMetrics(),
                             finish_reason="tool_calls",
@@ -1390,7 +1392,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
                     return
-                prompt = render_inference_prompt(state, execution, origin).snapshot
+                prompt = state.ask(
+                    lambda rows: render_inference_prompt(rows, execution, origin)
+                ).snapshot
                 assert prompt.context_segments is not None
                 assert "How is the task going?" in prompt.context_segments.volatile
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
@@ -1401,7 +1405,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     opened.commands,
                     context_id=owner,
                     inference_id=origin.operation_id,
-                    goal_revision=state.code_runs.goal_revision.value,
+                    goal_revision=state.goal_revision,
                     completion=ModelCompletion(
                         content="Still working",
                         finish_reason="stop",

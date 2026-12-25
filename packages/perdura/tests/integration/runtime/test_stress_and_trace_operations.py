@@ -67,14 +67,14 @@ from perdura.infra.telemetry.span_file import (
     resolve_span_file_path,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.log_owner import LogOwnerId
-from perdura.primitive.identities import ContextId, MessageId, OperationId
+from perdura.primitive.identities import ContextId, LogPosition, MessageId, OperationId
 from perdura.sdk import (
     ChannelId as SdkChannelId,
 )
@@ -187,21 +187,21 @@ async def seed_context_root(store_root: Path, context_id: ContextId) -> Path:
     """Seed one durable Context root whose message log is probed for health."""
 
     context_root = context_store_root(store_root, context_id)
-    state = ContextState(
-        record=ContextRecord(
-            context_id=str(context_id),
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Diagnostic probe",
-            instructions="Probe Context storage health",
-        ),
+    record = ContextMetadata(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Diagnostic probe",
+        instructions="Probe Context storage health",
     )
     message_log = await SQLiteMessageLog.create_exclusive(
         context_store_path(store_root, context_id),
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId(str(context_id)),
-        initial_plan=plan_initial_context_state(state),
+        first_rows=lambda rows: write_first_rows(
+            ContextTransaction(rows, LogPosition(0)), record, ContextDeclarations()
+        ),
     )
     await message_log.close()
     return context_root

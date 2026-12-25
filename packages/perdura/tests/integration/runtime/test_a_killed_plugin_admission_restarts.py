@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from hashlib import sha256
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -13,19 +14,17 @@ import perdura.primitive.durable_io as durable_io
 import pytest
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.http_app import create_test_http_app, http_app_token
-from perdura.abi.notice.message import Message
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.contracts.dashboard.plugins import DashboardPluginCatalogView
 from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.instance.plugin_commands import ADMIT_INSTANCE_PLUGIN
-from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.log_owner import ActorStateCommitPlan
-from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.messaging.message_tombstone import MessageTombstone
+from perdura.kernel.messaging.command import Command, CommandFingerprint
+from perdura.kernel.messaging.row_commands import CommittedCommand
+from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.kernel.resource.models import canonical_resource_locator
-from perdura.primitive.identities import CommandId, CommandName
+from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
@@ -76,7 +75,7 @@ def _admission_host(root: Path, connection: Connection, cut: str) -> None:
     )
     active: _ResourceCut | None = None
     original_link = durable_io.os.link
-    original_commit = SQLiteMessageLog.commit_batch
+    original_execute = SQLiteMessageLog.execute
 
     def link(temporary: Path, published: Path) -> None:
         nonlocal active
@@ -94,29 +93,17 @@ def _admission_host(root: Path, connection: Connection, cut: str) -> None:
         if cut == "linked-before-catalog":
             hold_host_at_cut(connection, active.model_dump_json().encode())
 
-    async def commit(
+    async def execute(
         self: SQLiteMessageLog,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...] = (),
-    ) -> AppendReceipt:
-        receipt = await original_commit(
-            self,
-            command_id=command_id,
-            command_name=command_name,
-            command_fingerprint=command_fingerprint,
-            messages=messages,
-            state_plan=state_plan,
-            tombstones=tombstones,
-        )
-        if command_name == ADMIT_INSTANCE_PLUGIN and cut == "catalog-committed":
+        command: Command,
+        fingerprint: CommandFingerprint,
+        run: Callable[[RowStore, LogPosition], Transaction],
+    ) -> CommittedCommand:
+        committed = await original_execute(self, command, fingerprint, run)
+        if command.name == ADMIT_INSTANCE_PLUGIN and cut == "catalog-committed":
             assert active is not None
             hold_host_at_cut(connection, active.model_dump_json().encode())
-        return receipt
+        return committed
 
     async def run() -> None:
         app = create_test_http_app(root)
@@ -140,7 +127,7 @@ def _admission_host(root: Path, connection: Connection, cut: str) -> None:
                 assert retained.status_code == 200, retained.text
                 with pytest.MonkeyPatch.context() as patch:
                     patch.setattr(durable_io.os, "link", link)
-                    patch.setattr(SQLiteMessageLog, "commit_batch", commit)
+                    patch.setattr(SQLiteMessageLog, "execute", execute)
                     response = await http.post(
                         _UPLOAD,
                         files={"file": ("package.zip", content, "application/zip")},

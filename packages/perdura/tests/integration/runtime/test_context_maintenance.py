@@ -44,7 +44,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -56,9 +55,6 @@ from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.inbox.scheduler import ExecuteCodeRun
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_partitions,
-)
 from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -81,11 +77,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.partitions.metadata import (
-    CONTEXT_CODE_GOAL_REVISION,
-    CONTEXT_METADATA,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
     COMPLETE_WORK,
@@ -150,7 +142,7 @@ def _read_and_ended(state: ContextView, message_id: MessageId) -> bool:
 
 
 @pytest.mark.anyio
-async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
+async def test_instruction_edits_advance_the_goal_revision_across_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with open_lane_host(tmp_path) as host:
@@ -176,15 +168,6 @@ async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
             )
             assert changed.status_code == 200, changed.text
         assert (await view_context(runtime.contexts, owner)).goal_revision == 2
-
-    materialization = read_current_state_partitions(
-        context_store_path(tmp_path, owner),
-        scope=MessageScope.CONTEXT,
-        partitions=(CONTEXT_METADATA.partition,),
-    )
-    assert materialization.root is not None
-    # The revision follows from the log, so the metadata does not store it.
-    assert not CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
 
     async with open_lane_host(tmp_path) as host:
         runtime = host_server_state(host.app).services.runtime
@@ -1535,7 +1518,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             live_runtime = server.services.runtime
             assert isinstance(live_runtime, ContextHostRuntime)
             assert (
-                live_runtime.resources(ContextId(personal)).read(
+                await live_runtime.resources(ContextId(personal)).read(
                     managed_attachment.resource_id
                 )
                 == b"Invoice 42 verified by Python."
@@ -1760,7 +1743,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             (evidence,) = evidence_reply.attachments
             assert evidence.name == "evidence.txt"
             assert (
-                runtime.resources(ContextId(personal)).read(evidence.resource_id)
+                await runtime.resources(ContextId(personal)).read(evidence.resource_id)
                 == invoice
             )
             # The delegation, the report, its follow-up and Personal's two: one
@@ -2643,7 +2626,7 @@ async def test_policy_change_replaces_idle_code_residency(
     original = ContextRuntimeQueries.runtime_file_policy
 
     async def policy(
-        queries: ContextRuntimeQueries, state: ContextState
+        queries: ContextRuntimeQueries, state: ContextNow
     ) -> CurrentFilePolicy:
         current = await original(queries, state)
         if not changed:

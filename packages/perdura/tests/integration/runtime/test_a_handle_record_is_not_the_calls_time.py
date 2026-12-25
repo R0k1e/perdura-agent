@@ -32,8 +32,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_REQUEST
-from perdura.kernel.syscall.messages import SyscallRequested
+from perdura.kernel.syscall.commands import RECORD_OPERATION, RecordOperation
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -115,19 +114,18 @@ class _HeldHandleRequestCommit:
 
     def __init__(self) -> None:
         self.held = 0
-        self._process = SQLiteMessageLog.commit_batch
+        self._process = SQLiteMessageLog.execute
 
-    async def __call__(self, log, *, command_name, messages, **arguments):
-        if command_name == RECORD_SYSCALL_REQUEST and any(
-            isinstance(message.data, SyscallRequested)
-            and str(message.data.operation_id).startswith("handle:")
-            for message in messages
+    async def __call__(self, log, command, fingerprint, run):
+        if (
+            command.name == RECORD_OPERATION
+            and isinstance(command.data, RecordOperation)
+            and command.data.request is not None
+            and str(command.data.operation_id).startswith("handle:")
         ):
             self.held += 1
             await anyio.sleep(_HELD_COMMIT_SECONDS)
-        return await self._process(
-            log, command_name=command_name, messages=messages, **arguments
-        )
+        return await self._process(log, command, fingerprint, run)
 
 
 @pytest.mark.anyio
@@ -139,10 +137,10 @@ async def test_a_slow_handle_record_still_returns_its_handle(
     store_root.mkdir(parents=True, exist_ok=True)
     held_commit = _HeldHandleRequestCommit()
 
-    async def commit(log, **arguments):
-        return await held_commit(log, **arguments)
+    async def execute(log, command, fingerprint, run):
+        return await held_commit(log, command, fingerprint, run)
 
-    monkeypatch.setattr(SQLiteMessageLog, "commit_batch", commit)
+    monkeypatch.setattr(SQLiteMessageLog, "execute", execute)
     with _Origin() as origin:
         async with scripted_inference(
             store_root,

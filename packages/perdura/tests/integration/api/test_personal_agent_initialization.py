@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import multiprocessing
+import re
 import shutil
 import socket
 import sys
@@ -70,7 +71,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     inference_public_id,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -904,6 +904,9 @@ async def _late_answer_case(
             history = await host.http.get(_dashboard_history_path(history_path))
             assert history.status_code == 200, history.text
             # Each response answers the earliest unanswered request of its intent.
+            # Calls made together post their cards in no fixed order, so the
+            # approvals are told apart by the package each one names, in the
+            # order the code asks.
             pending = sorted(
                 (
                     row
@@ -913,13 +916,25 @@ async def _late_answer_case(
                 key=lambda row: row["created_at"],
             )
             assert len(pending) == len(responses), history.text
+            asked_packages = iter(
+                re.findall(r""""package_name": '(\w+)'""", request_code)
+            )
             requests = []
             for response in responses:
-                request = next(
+                matching = [
                     row
                     for row in pending
                     if row["data"]["request"]["intent"] == response["intent"]
-                )
+                ]
+                if response["intent"] == "approval" and len(matching) > 1:
+                    package = next(asked_packages)
+                    (request,) = [
+                        row
+                        for row in matching
+                        if f"'{package}'" in str(row["data"]["request"])
+                    ]
+                else:
+                    request = matching[0]
                 pending.remove(request)
                 requests.append(request)
             answered_runs = {initial_run_id}
@@ -2312,7 +2327,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
 
     async def fail_the_answer_receiver(
         executor: ContextCodeInferenceExecutor,
-        state: ContextState,
+        context_id: ContextId,
         execution: InferenceExecution,
     ) -> None:
         admission = execution.admission
@@ -2327,7 +2342,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             raise RuntimeError(
                 "Controlled answer receiver failure before its first request"
             )
-        await original_execute(executor, state, execution)
+        await original_execute(executor, context_id, execution)
 
     def reading_the_answer(snapshot: ContextView) -> tuple[str, ...]:
         return tuple(

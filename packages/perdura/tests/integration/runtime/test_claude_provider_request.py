@@ -24,7 +24,6 @@ from perdura.abi.execution.network import (
     NetworkHttpRequestHead,
     TaskEgressUpstreamProxy,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.provider import (
@@ -45,6 +44,10 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.provider_search import ProviderSearchRequest
+from perdura.app.code_run_submission import (
+    ModelAnswerRejected,
+    require_finished_answer,
+)
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.execution.output_limit_code import salvage_output_limit_code
@@ -58,10 +61,6 @@ from perdura.infra.runtime.sandbox.network_egress import (
     stream_http,
 )
 from perdura.kernel.execution.profile_config import ModelConfig, RetryConfig
-from perdura.kernel.execution.step_decision import (
-    StepCompletionShape,
-    classify_step_completion,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.claude_code_provider import service as claude_code_module
 from perdura.plugins.builtin.claude_code_provider.credentials import (
@@ -784,10 +783,6 @@ async def test_malformed_native_call_retains_measured_usage() -> None:
     completion = result.unwrap()
     assert completion.malformed_call is not None
     assert completion.malformed_call.arguments == "{invalid"
-    assert (
-        classify_step_completion(completion, mode=StepMode.NORMAL)
-        is StepCompletionShape.MALFORMED_CALL
-    )
     assert completion.usage == UsageMetrics(
         input_tokens=10, cached_input_tokens=0, output_tokens=5, total_tokens=15
     )
@@ -1289,10 +1284,8 @@ async def test_a_call_withheld_at_the_output_limit_reaches_the_length_policy() -
     assert completion.tool_calls[0].arguments == {}
     assert normalize_finish_reason(completion.finish_reason) == "length"
     normalized = completion.model_copy(update={"finish_reason": "length"})
-    assert (
-        classify_step_completion(normalized, mode=StepMode.NORMAL)
-        is StepCompletionShape.CUT_AT_LIMIT
-    )
+    with pytest.raises(ModelAnswerRejected):
+        require_finished_answer(normalized)
 
 
 def _sse_body(events: list[dict[str, object]]) -> bytes:

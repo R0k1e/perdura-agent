@@ -16,9 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.instance_cache import instance_cache_for_tests
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.native_shell_launch import native_shell_launch
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
@@ -30,7 +30,9 @@ from perdura.abi.execution.network import (
 from perdura.abi.execution.process_environment import HostExecutionPolicy
 from perdura.abi.execution.verified_route import GrantedObject
 from perdura.abi.plugin.permission import PermissionRequirement
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -52,9 +54,9 @@ from perdura.infra.runtime.sandbox.process_launch import resolve_python_runtime_
 from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
     open_one_shot_shell_process,
 )
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
 pytestmark = [
@@ -106,17 +108,22 @@ class _Operation:
         return unwrap_grant(await grant_objects(resolve, requirements, revision=0))
 
 
-@dataclass(frozen=True)
-class _Resident:
-    state: ContextState
+class _Resident(HeldContexts):
+    """One Context the Host holds, and the lineage it stands in."""
 
-    def now_at_once(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
+    def __init__(self, context_id: ContextId) -> None:
+        self.record = ContextRecord(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="One-shot command",
+            instructions="",
+        )
+        super().__init__((HeldContext(self.record),))
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
-        assert context_id == self.state.record.context_id
-        return ContextLineage(nodes=(self.state.record,))
+        assert context_id == self.record.context_id
+        return ContextLineage(nodes=(self.record,))
 
 
 async def _serve_the_index(
@@ -130,10 +137,9 @@ async def _serve_the_index(
     writer.close()
 
 
-def _network(tmp_path: Path, live: _Live) -> tuple[ContextId, TaskEgressAuthority]:
-    boundary = NativeRunOperationBoundary(tmp_path / "authority")
-    contexts = _Resident(boundary.state)
-    context_id = contexts.state.record.context_id
+def _network(live: _Live) -> tuple[ContextId, TaskEgressAuthority]:
+    context_id = ContextId("one-shot-context")
+    contexts = _Resident(context_id)
     return context_id, TaskEgressAuthority(
         admission=CallNetworkAdmission(
             call=_Operation(live, _CALL),
@@ -143,7 +149,8 @@ def _network(tmp_path: Path, live: _Live) -> tuple[ContextId, TaskEgressAuthorit
                 approval_grants=HostApprovalGrants(),
                 contexts=contexts,
                 live_permissions=ContextOwnedPermissions(
-                    ContextLivePermissions(context_id, contexts), boundary.coordinator
+                    ContextLivePermissions(context_id, contexts),
+                    ContextAdmissionCoordinator(),
                 ),
                 resource_is_open=lambda: True,
             ),
@@ -163,7 +170,7 @@ async def test_a_one_shot_command_reaches_its_index(
     live_operations: tuple[OperationId, ...],
 ) -> None:
     live = _Live(set(live_operations))
-    context_id, network = _network(tmp_path, live)
+    context_id, network = _network(live)
     run_id = RunId("one-shot-index")
     workdir = tmp_path / "work"
     workdir.mkdir()

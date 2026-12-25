@@ -26,7 +26,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible
 from helpers.context_sandbox_profile import code_authority, compiled_for_code
 from helpers.plugin_acquisition_context import CurrentLineage
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -97,7 +96,6 @@ from perdura.kernel.context.filesystem import (
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, RunId
 
@@ -251,19 +249,15 @@ def _expected(denial: str) -> dict[str, str]:
 
 def _private_read_profile(layout: _Layout) -> SandboxProfile:
     context_id, run_id = ContextId("context-1"), RunId("run-1")
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Read",
-                instructions="",
-            )
-        )
+    record = ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Read",
+        instructions="",
     )
     current = CurrentLineage(
-        state.record,
+        record,
     )
     current.grant(
         PermissionRequirement(
@@ -277,11 +271,11 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
             level=PermissionLevel.READ,
         )
     )
-    state = state.model_copy(update={"record": current.record})
+    record = current.record
     # full-access releases the filesystem boundary. The protected-read denial
     # is proved under workspace-write.
     authority = code_authority(
-        state.record,
+        record,
         LOCAL_INSTANCE_ID,
         defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )
