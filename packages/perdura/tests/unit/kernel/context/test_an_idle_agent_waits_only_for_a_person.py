@@ -1,50 +1,42 @@
 """An idle native Agent waits only for a reply when its open work awaits a person."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from helpers.communication_state import (
-    channel_with_members,
-    context_endpoint,
-    merge_communication_states,
-    operator_channel_state,
-)
-from helpers.history_rows import HeldRows
+from helpers.conversation_rows import post
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
     InteractionIntent,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
+from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
-    MessageContent,
     MessageContentKind,
-    PostedCommunicationMessage,
-    TextMessageContent,
 )
-from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.reply_wait import waits_only_for_reply
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWait,
-    WorkWaitKind,
-)
+from perdura.kernel.context.work.commands import CREATE_WORK, UPDATE_WORK
+from perdura.kernel.context.work.models import CreateWorkItem, UpdateWorkItem
+from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.records import WorkWait, WorkWaitKind
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
     WorkItemId,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _OWNER = ContextId("waiting-owner")
 _PEER = ContextId("waiting-peer")
-_AGENTS = ChannelId("waiting-agents")
 
 _CARD = InteractionRequestContent(
     kind=MessageContentKind.INTERACTION_REQUEST,
@@ -58,83 +50,75 @@ _CARD = InteractionRequestContent(
 )
 
 
-def _posted(
-    message_id: str, content: MessageContent, channel_id: ChannelId
-) -> PostedCommunicationMessage:
-    return PostedCommunicationMessage(
-        message_id=MessageId(message_id),
-        channel_id=channel_id,
-        sender_endpoint_id=context_endpoint_id(_OWNER),
-        content=content,
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(2),
-        origin=None,
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    """A Workspace that asked its person twice and wrote to its parent Agent."""
+
+    held = await open_lived_context(
+        tmp_path / "domain.db",
+        context_id=_OWNER,
+        parent=_PEER,
+        layer=AgentRole.WORKSPACE,
     )
-
-
-def _state(*waits: WorkWait | None) -> ContextState:
-    communication = merge_communication_states(
-        operator_channel_state(_OWNER),
-        channel_with_members(
-            _AGENTS, "Agents", (context_endpoint(_OWNER), context_endpoint(_PEER))
-        ),
-    ).model_copy(
-        update={
-            "messages": (
-                _posted("card", _CARD, operator_channel_id(_OWNER)),
-                _posted(
-                    "question",
-                    TextMessageContent(kind=MessageContentKind.TEXT, text="Which?"),
-                    operator_channel_id(_OWNER),
-                ),
-                _posted(
-                    "to-agent",
-                    TextMessageContent(kind=MessageContentKind.TEXT, text="Done?"),
-                    _AGENTS,
-                ),
+    try:
+        sender = context_endpoint_id(_OWNER)
+        person = operator_channel_id(_OWNER)
+        for name, channel, fields in (
+            ("card", person, {"content": _CARD}),
+            ("question", person, {}),
+            ("to-agent", parent_context_channel_id(_OWNER, _PEER), {}),
+        ):
+            await held.happens(
+                POST_MESSAGE,
+                post(name, sender=sender, channel_id=channel, **fields),
             )
-        }
-    )
-    return ContextState(
-        record=ContextRecord(
-            context_id=_OWNER,
-            parent_context_id=None,
-            layer=AgentRole.WORKSPACE,
-            instructions="Draft the note",
-        ),
-        communication=communication,
-        work=WorkState(
-            items=tuple(
-                WorkItemRecord(
-                    work_item_id=WorkItemId(f"item-{index}"),
-                    context_id=_OWNER,
-                    goal=f"Item {index}",
-                    phase=WorkPhase.ACTIVE,
+        yield held
+    finally:
+        await held.close()
+
+
+async def _open_work(context: LivedContext, *waits: WorkWait | None) -> None:
+    for index, wait in enumerate(waits):
+        identity = WorkItemId(f"item-{index}")
+        await context.happens(
+            CREATE_WORK,
+            CreateWorkItem(
+                work_item_id=identity,
+                context_id=_OWNER,
+                goal=f"Item {index}",
+                initial_refs=(MessageId("card"),),
+                origin=WorkItemOrigin.AGENT,
+                message_id=MessageId(f"{identity}-created"),
+                occurred_at=OccurredAt(context.time),
+            ),
+        )
+        if wait is not None:
+            await context.happens(
+                UPDATE_WORK,
+                UpdateWorkItem(
+                    work_item_id=identity,
                     waiting_for=wait,
-                )
-                for index, wait in enumerate(waits)
+                    message_id=MessageId(f"{identity}-waits"),
+                    occurred_at=OccurredAt(context.time),
+                ),
             )
-        ),
-    )
-
-
-def _waits(state: ContextState) -> bool:
-    return HeldRows.of(state).ask(waits_only_for_reply)
 
 
 def _message(target: str) -> WorkWait:
     return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=target)
 
 
-def test_an_agent_with_nothing_open_waits_for_nothing() -> None:
-    assert not _waits(_state())
+async def test_an_agent_with_nothing_open_waits_for_nothing(
+    context: LivedContext,
+) -> None:
+    assert not await context.store.read(waits_only_for_reply)
 
 
-def test_open_work_waiting_on_a_card_or_a_question_to_a_person_waits_only_for_a_reply() -> (
-    None
-):
-    assert _waits(_state(_message("card"), _message("question")))
+async def test_open_work_waiting_on_a_card_or_a_question_to_a_person_waits_only_for_a_reply(
+    context: LivedContext,
+) -> None:
+    await _open_work(context, _message("card"), _message("question"))
+    assert await context.store.read(waits_only_for_reply)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +132,8 @@ def test_open_work_waiting_on_a_card_or_a_question_to_a_person_waits_only_for_a_
     ],
     ids=["no-wait", "agent-message", "unknown-message", "operation", "work-item"],
 )
-def test_open_work_awaiting_anything_but_a_person_is_more_than_a_reply(
-    wait: WorkWait | None,
+async def test_open_work_awaiting_anything_but_a_person_is_more_than_a_reply(
+    context: LivedContext, wait: WorkWait | None
 ) -> None:
-    assert not _waits(_state(_message("card"), wait))
+    await _open_work(context, _message("card"), wait)
+    assert not await context.store.read(waits_only_for_reply)
