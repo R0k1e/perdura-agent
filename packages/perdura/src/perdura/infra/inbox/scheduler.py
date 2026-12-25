@@ -67,7 +67,10 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
+from perdura.infra.runtime.execution.code_run_sandbox import (
+    code_run_death_type,
+    code_run_peer_loss_detail,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -1549,6 +1552,7 @@ class ContextLanes:
                     update={
                         "outcome": CodeRunOutcome.CANCELLED,
                         "detail": active.cancellation_detail,
+                        "exception_type": None,
                     }
                 )
             elif interrupted and provider_stop_marked():
@@ -1573,6 +1577,7 @@ class ContextLanes:
                 await self._settle_code_run(settlement, namespace=namespace)
             settled = True
 
+        death: str | None = None
         try:
             async with anyio.create_task_group() as watchers:
                 watchers.start_soon(self._enforce_code_cancellation, active)
@@ -1587,6 +1592,7 @@ class ContextLanes:
                         # Preserve the known cause before the task group wraps
                         # it, while still using the existing broken-residency
                         # settlement and reconciliation path.
+                        death = code_run_death_type(crash)
                         stopped_detail = (
                             code_run_peer_loss_detail(crash) or stopped_detail
                         )
@@ -1619,7 +1625,7 @@ class ContextLanes:
                     cancelled = active.cancellation_detail is not None
                     if provider_stop_marked() and stopped_detail == _PROCESS_STOPPED:
                         # The Host's stop ended the process, not the code.
-                        stopped_detail = _HOST_STOPPED
+                        stopped_detail, death = _HOST_STOPPED, None
                     try:
                         await settle(
                             CodeRunSettlement(
@@ -1630,6 +1636,7 @@ class ContextLanes:
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
                                 detail=active.cancellation_detail or stopped_detail,
+                                exception_type=None if cancelled else death,
                                 stopped_at=stopped_at,
                             )
                         )
