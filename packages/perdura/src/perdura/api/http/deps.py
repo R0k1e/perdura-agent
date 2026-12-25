@@ -20,8 +20,8 @@ from perdura.app.application_boundary import BoundarySourcePlane, MutationCallCo
 from perdura.app.application_services import ApplicationServices
 from perdura.app.health import HealthApplicationService
 from perdura.app.plugin.use_cases import PluginUseCases
-from perdura.app.plugin_port_use_cases import PluginPortApplicationService
-from perdura.app.setup_dashboard_service import SetupApplicationServicePort
+from perdura.app.plugin_port_use_cases import PluginPortUseCases
+from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.webhook_use_cases import WebhookIngressAuthenticator
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
@@ -71,7 +71,7 @@ def get_server_state(request: Request) -> HostServerState:
     return _require_server_state_from_app(request.app)
 
 
-def get_setup_service(request: Request) -> SetupApplicationServicePort:
+def get_setup_service(request: Request) -> SetupApplicationService:
     return get_server_state(request).services.setup
 
 
@@ -79,7 +79,7 @@ def get_health_service(request: Request) -> HealthApplicationService:
     return get_server_state(request).services.health
 
 
-def get_plugin_port_use_cases(request: Request) -> PluginPortApplicationService:
+def get_plugin_port_use_cases(request: Request) -> PluginPortUseCases:
     return get_server_state(request).services.plugin_ports
 
 
@@ -95,10 +95,10 @@ def get_webhook_authenticator(request: Request) -> WebhookIngressAuthenticator:
     return get_server_state(request).webhook_authenticator
 
 
-SetupServiceDep = Annotated[SetupApplicationServicePort, Depends(get_setup_service)]
+SetupServiceDep = Annotated[SetupApplicationService, Depends(get_setup_service)]
 HealthServiceDep = Annotated[HealthApplicationService, Depends(get_health_service)]
 PluginPortUseCasesDep = Annotated[
-    PluginPortApplicationService,
+    PluginPortUseCases,
     Depends(get_plugin_port_use_cases),
 ]
 PluginUseCasesDep = Annotated[

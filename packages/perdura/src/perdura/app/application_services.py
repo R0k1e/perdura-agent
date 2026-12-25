@@ -13,19 +13,19 @@ from perdura.app.backend_dashboard import (
 )
 from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.code_run_queries import CodeRunQueries
-from perdura.app.context_activity_use_cases import ContextActivityApplicationService
+from perdura.app.context_activity_use_cases import ContextActivityUseCases
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_completion import ContextCompletionApplicationService
 from perdura.app.context_creation import ContextCreation
-from perdura.app.context_deletion_use_cases import ContextDeletionApplicationService
-from perdura.app.context_exports import ContextExportsApplicationService
+from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
+from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
-from perdura.app.context_plugin_use_cases import ContextPluginApplicationService
+from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_settings_use_cases import ContextSettingsApplicationService
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchApplicationService
 from perdura.app.diagnostics_queries import DiagnosticsQueries
-from perdura.app.event_use_cases import EventApplicationService
+from perdura.app.event_use_cases import EventUseCases
 from perdura.app.file_use_cases import FileUseCases
 from perdura.app.health import HealthApplicationService
 from perdura.app.interaction_use_cases import (
@@ -37,17 +37,15 @@ from perdura.app.memory_queries import MemoryApplicationService
 from perdura.app.message_history import MessageHistoryApplicationService
 from perdura.app.plugin.catalog import PluginCatalogRuntime, PluginLibraryRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
-from perdura.app.plugin_port_use_cases import PluginPortApplicationService
-from perdura.app.provider_configuration_service import ProviderConfigurationPort
+from perdura.app.plugin_port_use_cases import PluginPortUseCases
+from perdura.app.provider_configuration_service import ProviderConfigurationService
 from perdura.app.runtime_queries import RuntimeQueries
 from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
     SettingsUseCases,
 )
-from perdura.app.setup_dashboard_service import (
-    SetupApplicationServicePort,
-)
-from perdura.app.update_use_cases import UpdateApplicationService
+from perdura.app.setup_dashboard_service import SetupApplicationService
+from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookApplicationService
 from perdura.app.work_item_use_cases import WorkItemApplicationService
 from pydantic import BaseModel
@@ -66,19 +64,19 @@ class ApplicationServices:
     context_completion: ContextCompletionApplicationService
     work_items: WorkItemApplicationService
     contexts: ContextUseCases
-    activity: ContextActivityApplicationService
+    activity: ContextActivityUseCases
     context_settings: ContextSettingsApplicationService
-    context_plugins: ContextPluginApplicationService
+    context_plugins: ContextPluginUseCases
     context_lifecycle: ContextLifecycleUseCases
-    context_deletion: ContextDeletionApplicationService
-    context_exports: ContextExportsApplicationService
+    context_deletion: ContextDeletionUseCases
+    context_exports: ContextExports
     code_runs: CodeRunQueries
     diagnostics: DiagnosticsQueries
     history: MessageHistoryApplicationService
     search: DashboardSearchApplicationService
-    events: EventApplicationService
+    events: EventUseCases
     plugin_library_runtime: PluginLibraryRuntime
-    setup: SetupApplicationServicePort
+    setup: SetupApplicationService
     health: HealthApplicationService
     runtime_queries: RuntimeQueries
     channels: ChannelUseCases
@@ -86,13 +84,13 @@ class ApplicationServices:
     secret_interactions: SecretInteractionApplicationService
     files: FileUseCases
     memory: MemoryApplicationService
-    updates: UpdateApplicationService
+    updates: UpdateUseCases
     webhooks: WebhookApplicationService
-    plugin_ports: PluginPortApplicationService
+    plugin_ports: PluginPortUseCases
     plugins: PluginUseCases
     settings: SettingsUseCases
     backend: BackendSurfaceService
-    provider_configuration: ProviderConfigurationPort
+    provider_configuration: ProviderConfigurationService
     mcp_oauth: McpOAuthApplicationService
 
 
@@ -117,7 +115,7 @@ class SettingsCommandServices:
     instance-settings read or write.
     """
 
-    provider_configuration: ProviderConfigurationPort
+    provider_configuration: ProviderConfigurationService
     settings: SettingsUseCases
     runtime: InstanceSettingsRuntime
 

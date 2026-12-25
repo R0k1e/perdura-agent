@@ -81,30 +81,6 @@ class ContextExportsRuntime(OperatorRowReads, Protocol):
     def command_time(self) -> OccurredAt: ...
 
 
-class ContextExportsApplicationService(Protocol):
-    async def read(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def publish(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: PublishContextExportRequest,
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def attach(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: AttachContextReferenceRequest,
-    ) -> Result[DashboardContextReferenceView, BoundaryError]: ...
-    async def unlink(
-        self, call: MutationCallContext, context_id: ContextId, reference_id: MessageId
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def preview(
-        self, call: BoundaryCallContext, context_id: ContextId, reference_id: MessageId
-    ) -> Result[ExportedResource, BoundaryError]: ...
-
-
 class ContextExports:
     def __init__(
         self, runtime: ContextExportsRuntime, *, exports: ContextExportReads

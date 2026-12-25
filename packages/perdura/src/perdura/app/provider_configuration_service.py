@@ -131,19 +131,6 @@ class ProviderSettings(Protocol):
     ) -> None: ...
 
 
-class ProviderConfigurationPort(Protocol):
-    def list_configuration(
-        self,
-        context: BoundaryCallContext,
-    ) -> Result[ProviderListResult, BoundaryError]: ...
-
-    async def set_provider(
-        self,
-        context: MutationCallContext,
-        request: ProviderSetRequest,
-    ) -> Result[ProviderSetResult, BoundaryError]: ...
-
-
 class ModelPriceReader(Protocol):
     """The bundled price table's price for one provider model, or None."""
 

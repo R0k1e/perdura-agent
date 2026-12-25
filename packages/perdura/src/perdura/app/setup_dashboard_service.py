@@ -113,28 +113,6 @@ class SetupDashboardPort(Protocol):
     ) -> ProviderTestResponse: ...
 
 
-class SetupApplicationServicePort(Protocol):
-    async def dashboard_status(
-        self, context: BoundaryCallContext
-    ) -> Result[DashboardSetupStatusView, BoundaryError]: ...
-
-    async def dashboard_config(
-        self, context: BoundaryCallContext
-    ) -> Result[DashboardSetupConfigView, BoundaryError]: ...
-
-    async def dashboard_write_config(
-        self, context: MutationCallContext, patch: SetupConfigPatch
-    ) -> Result[DashboardSetupConfigView, BoundaryError]: ...
-
-    async def dashboard_complete_setup(
-        self, context: MutationCallContext, request: SetupCompletionRequest
-    ) -> Result[SetupCompletionView, BoundaryError]: ...
-
-    async def dashboard_test_provider(
-        self, context: MutationCallContext, request: ProviderTestRequest
-    ) -> Result[ProviderTestResponse, BoundaryError]: ...
-
-
 class SetupApplicationService:
     """Single dashboard boundary over the setup mechanism port."""
 
@@ -212,6 +190,5 @@ class SetupApplicationService:
 
 __all__ = [
     "SetupApplicationService",
-    "SetupApplicationServicePort",
     "SetupDashboardPort",
 ]

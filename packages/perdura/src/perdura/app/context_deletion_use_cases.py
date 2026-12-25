@@ -135,20 +135,6 @@ def _command_id(step: str, root: ContextId) -> CommandId:
 _LIVE_OWNERS = frozenset({ContextLifecycle.OPEN, ContextLifecycle.CLOSING})
 
 
-class ContextDeletionApplicationService(Protocol):
-    async def delete(
-        self, call: MutationCallContext, context_id: ContextId
-    ) -> Result[ContextDeletion, BoundaryError]: ...
-
-    async def delete_damaged(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        confirmed_workspace_id: ContextId,
-        acknowledge_retained_private_backup: bool,
-    ) -> Result[DamagedContextDeletion, BoundaryError]: ...
-
-
 class ContextDeletionUseCases:
     def __init__(self, runtime: ContextDeletionRuntime) -> None:
         self._runtime = runtime
@@ -421,7 +407,6 @@ class ContextDeletionUseCases:
 
 __all__ = [
     "ContextDeletion",
-    "ContextDeletionApplicationService",
     "ContextDeletionRuntime",
     "ContextDeletionUseCases",
     "DamagedContextDeletion",

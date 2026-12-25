@@ -38,7 +38,7 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.reclaimed_workspace_reopening import OperatorWorkspaceSenders
-from perdura.app.rename_use_case import RenameApplicationService, RenameUseCases
+from perdura.app.rename_use_case import RenameUseCases
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.contracts.context_control import ContextSchedulingView
 from perdura.contracts.context_metadata import (
@@ -191,7 +191,7 @@ class ContextUseCases:
         return await boundary_result(write)
 
     @property
-    def rename(self) -> RenameApplicationService:
+    def rename(self) -> RenameUseCases:
         """The one rename use case, shared by both planes and the title patch."""
 
         return self._rename

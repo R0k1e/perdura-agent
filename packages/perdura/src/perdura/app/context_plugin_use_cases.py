@@ -254,36 +254,6 @@ class _ContextConfigService:
         return name in self.bindings
 
 
-class ContextPluginApplicationService(Protocol):
-    async def list(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress | None = None,
-    ) -> Result[DashboardContextPluginListView, BoundaryError]: ...
-    async def read(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        name: PluginName,
-        inference_id: InferenceAddress | None = None,
-    ) -> Result[DashboardContextPluginConfigView, BoundaryError]: ...
-    async def patch(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        name: PluginName,
-        request: ContextPluginConfigPatchRequest,
-    ) -> Result[DashboardContextPluginConfigView, BoundaryError]: ...
-    async def binding(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        name: PluginName,
-        request: ContextPluginBindingRequest,
-    ) -> Result[DashboardContextPluginListView, BoundaryError]: ...
-
-
 class ContextPluginUseCases:
     def __init__(
         self,

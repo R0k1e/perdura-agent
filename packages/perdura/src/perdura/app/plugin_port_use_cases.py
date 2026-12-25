@@ -53,40 +53,6 @@ from returns.result import Failure, Result, Success
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-class PluginPortApplicationService(Protocol):
-    async def authenticate_bridge(
-        self,
-        bridge_token: CapabilityToken,
-    ) -> Result[BoundaryAuthorization, BoundaryError]: ...
-
-    async def authenticate_context_asset(
-        self,
-        *,
-        bridge_token: CapabilityToken,
-        context_id: ContextId,
-        plugin_name: str,
-    ) -> Result[BoundaryAuthorization, BoundaryError]: ...
-
-    async def dispatch_bridge_call(
-        self,
-        context: BoundaryCallContext,
-        *,
-        bridge_token: CapabilityToken,
-        port_name: str,
-        request: JsonObject,
-    ) -> Result[JsonValue, BoundaryError]: ...
-
-    async def read_context_asset(
-        self,
-        context: BoundaryCallContext,
-        *,
-        bridge_token: CapabilityToken,
-        context_id: ContextId,
-        plugin_name: str,
-        file_path: str,
-    ) -> Result[PluginAssetContent, BoundaryError]: ...
-
-
 class PluginPortRegistry(Protocol):
     def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
 
@@ -554,7 +520,6 @@ async def dispatch_context_plugin_port(
 
 
 __all__ = [
-    "PluginPortApplicationService",
     "PluginPortRegistry",
     "PluginPortRuntime",
     "PluginPortUseCases",

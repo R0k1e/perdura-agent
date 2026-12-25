@@ -231,35 +231,6 @@ def _execution_view(record: EventExecutionRecord) -> EventActionExecutionView:
     return EventCodeExecutionView(phase=record.phase, error=record.error)
 
 
-class EventApplicationService(Protocol):
-    async def list_events(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[list[ContextEvent], BoundaryError]: ...
-    async def list_event_activity(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        event_id: str | None = None,
-        since: float | None = None,
-        until: float | None = None,
-    ) -> Result[list[EventActivityView], BoundaryError]: ...
-    async def list_event_schedule(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        since: float,
-        until: float,
-    ) -> Result[list[EventScheduleOccurrenceView], BoundaryError]: ...
-    async def cancel_event(
-        self, call: MutationCallContext, context_id: ContextId, event_id: SubscriptionId
-    ) -> Result[EventCancellation, BoundaryError]: ...
-    async def resume_event(
-        self, call: MutationCallContext, context_id: ContextId, event_id: SubscriptionId
-    ) -> Result[EventResumption, BoundaryError]: ...
-
-
 class EventUseCases:
     def __init__(self, runtime: ContextEventRuntime, *, public_base_url: str) -> None:
         self._runtime = runtime

@@ -70,18 +70,6 @@ class RenameRuntime(Protocol):
     ) -> PositionedMessage | None: ...
 
 
-class RenameApplicationService(Protocol):
-    async def retitle_context(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        *,
-        expected_revision: int,
-        title: str | None = None,
-        instructions: str | None = None,
-    ) -> Result[ContextMetadataResult, BoundaryError]: ...
-
-
 def _unauthenticated() -> Failure[BoundaryError]:
     return Failure(
         UnauthenticatedBoundaryError(
@@ -190,4 +178,4 @@ class RenameUseCases:
         return await boundary_result(write)
 
 
-__all__ = ["RenameApplicationService", "RenameRuntime", "RenameUseCases"]
+__all__ = ["RenameRuntime", "RenameUseCases"]
