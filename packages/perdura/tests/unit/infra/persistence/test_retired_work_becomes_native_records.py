@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers.aging_context import aging_definitions
+from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_name import RunNameSource
@@ -241,7 +241,7 @@ def _appended(store: Path, source: Path) -> tuple[Message, ...]:
     rows = _log(store)
     before = _log(source)
     assert rows[: len(before)] == before
-    definitions = aging_definitions()
+    definitions = context_message_registry()
     return tuple(
         decode_stored_message(
             stored_row(row, path=store, scope=MessageScope.CONTEXT),

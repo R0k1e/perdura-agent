@@ -645,7 +645,6 @@ There is no Home dispatch partition or relay. See
 ## Validation entrypoints
 
 - `packages/perdura/tests/integration/runtime/test_actor_current_state_recovery.py`
-- `packages/perdura/tests/integration/runtime/test_a_store_opens_without_its_history.py`
 - `packages/perdura/tests/integration/api/test_a_restart_keeps_every_workspace_listed.py`
 - `packages/perdura/tests/integration/runtime/test_primitive_model_public_boundaries.py`
 - `packages/perdura/tests/integration/runtime/test_instance_state_restart.py`
