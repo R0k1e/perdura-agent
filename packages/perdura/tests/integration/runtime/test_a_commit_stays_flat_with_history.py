@@ -8,33 +8,69 @@ from pathlib import Path
 from time import perf_counter
 
 import pytest
-from helpers.aging_context import open_aging_context
-from helpers.long_history import agent_post, maintained_history
+from helpers.context_store import CONTEXT, open_context_store
+from helpers.conversation_rows import AGENT, CONVERSATION, CONVERSATION_ROWS, post
 from perdura.kernel.communication.message_commands import POST_MESSAGE
-from perdura.primitive.identities import MessageId
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
+from perdura.kernel.communication.models import (
+    MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.primitive.identities import MessageId, OccurredAt
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
 
 SHORT = 100
 LONG = 10_000
 SAMPLES = 200
+TEXT = TextMessageContent(
+    kind=MessageContentKind.TEXT,
+    text="A message of ordinary length about the work at hand. " * 4,
+)
+
+
+def _earlier(count: int) -> tuple[PostedCommunicationMessage, ...]:
+    return tuple(
+        PostedCommunicationMessage(
+            message_id=MessageId(f"earlier-{index}"),
+            channel_id=CONVERSATION,
+            sender_endpoint_id=AGENT,
+            content=TEXT,
+            attachments=(),
+            reply_to=None,
+            occurred_at=OccurredAt(10 + index),
+            origin=None,
+        )
+        for index in range(count)
+    )
 
 
 async def _median_commit_ms(root: Path, count: int) -> float:
-    async with open_aging_context(root, initial_state=maintained_history(count)):
-        pass
+    root.mkdir()
+    store = await open_context_store(
+        root / "context.db",
+        *CONVERSATION_ROWS,
+        *_earlier(count),
+        context_id=CONTEXT,
+    )
     elapsed: list[float] = []
-    async with open_aging_context(root, reopen=True) as context:
+    try:
         for index in range(SAMPLES):
+            command = post(
+                f"posted-{index}",
+                sender=AGENT,
+                at=1_000_000 + index,
+                content=TEXT,
+            )
             start = perf_counter()
-            await context.ask(
-                f"post-{index}",
-                POST_MESSAGE,
-                agent_post(MessageId(f"posted-{index}"), index),
+            await store.run(
+                MESSAGE_COMMANDS, POST_MESSAGE, command, command_id=f"post-{index}"
             )
             elapsed.append((perf_counter() - start) * 1000)
-    # The first commit loads the history partitions; the rest is the steady
-    # cost of a post.
+    finally:
+        await store.log.close()
+    # The first commit warms the store; the rest is the steady cost of a post.
     return statistics.median(elapsed[1:])
 
 
