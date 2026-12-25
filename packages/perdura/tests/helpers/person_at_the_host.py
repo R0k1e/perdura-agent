@@ -64,7 +64,7 @@ class AgentScript(QueuedInferenceServer):
 
         turn = execute_python_turn("Do what was asked.", code)
         self._programs[id(turn)] = said
-        self.answer_when(said, turn, by_input=True)
+        self.answer_when(said, turn)
 
     def pause_after(self, said: str) -> None:
         """Say nothing more after the program for `said` until `go_on`."""

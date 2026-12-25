@@ -5,7 +5,10 @@ Host keeps the other. The pair has no address, so only those two processes can
 use it, and one sandbox's failure never reaches another's connection. The same
 pair first carries the bootstrap view and its acknowledgement; after that it
 carries commands one way and replies, calls and events the other, each as one
-frame: an eight-byte big-endian length and a JSON object of that many bytes.
+frame: two eight-byte big-endian lengths, a JSON object of the first length and
+raw bytes of the second. The raw bytes are the message's `attachments`, whose
+sizes the JSON lists: a namespace, an argument or a value crosses as it is and
+never passes through the JSON text.
 
 The kernel closes a dead process's end, so an end of stream is the peer's end.
 """
@@ -19,17 +22,21 @@ import select
 import socket
 import struct
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import (
     Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 )
 
 from loguru import logger
 
-_LENGTH = struct.Struct(">Q")
+_HEADER = struct.Struct(">QQ")
 
 SANDBOX_CONNECTED = "sandbox_connected"
 SANDBOX_READY = "sandbox_ready"
+
+# How often a sandbox waiting for its last bytes to leave asks whether the
+# thread that sends them still runs. It ends when the Host's end is gone.
+_FLUSH_CHECK_SECONDS = 1.0
 
 
 class SandboxChannelClosed(ConnectionError):
@@ -37,21 +44,72 @@ class SandboxChannelClosed(ConnectionError):
 
 
 class SandboxChannelProtocolError(RuntimeError):
-    """The sandbox sent something that is not one JSON object frame."""
+    """The other end sent something that is not one message."""
 
 
-def encode_frame(payload: bytes) -> bytes:
-    return _LENGTH.pack(len(payload)) + payload
+type ChannelMessage = dict[str, Any]
 
 
-async def read_frame(reader: asyncio.StreamReader) -> bytes | None:
-    """One payload, or None when the other end closed."""
+def encode_message(
+    msg: ChannelMessage, *, default: Callable[[object], object] | None = None
+) -> list[bytes | memoryview]:
+    """The parts of one frame, in order; an attachment is never copied.
+
+    `attachments`, when the message has any, are bytes or views of bytes.
+    """
+
+    attachments = [memoryview(item) for item in msg.get("attachments", ())]
+    sizes = [attachment.nbytes for attachment in attachments]
+    payload = json.dumps(
+        {**msg, "attachments": sizes} if sizes else msg,
+        ensure_ascii=False,
+        default=default,
+    ).encode()
+    return [_HEADER.pack(len(payload), sum(sizes)) + payload, *attachments]
+
+
+def _decode_message(payload: bytes, attached: bytes | memoryview) -> ChannelMessage:
+    """One message, its `attachments` read from the bytes after the JSON."""
 
     try:
-        header = await reader.readexactly(_LENGTH.size)
-        return await reader.readexactly(_LENGTH.unpack(header)[0])
+        msg = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SandboxChannelProtocolError(
+            f"a message is not valid JSON: {error}"
+        ) from error
+    if not isinstance(msg, dict):
+        raise SandboxChannelProtocolError(
+            f"a message is {type(msg).__name__}, not an object"
+        )
+    sizes = msg.get("attachments", [])
+    if not isinstance(sizes, list) or not all(
+        type(size) is int and size >= 0 for size in sizes
+    ):
+        raise SandboxChannelProtocolError("a message's attachments must list sizes")
+    if sum(sizes) != len(attached):
+        raise SandboxChannelProtocolError(
+            f"a message names {sum(sizes)} attached bytes and brings {len(attached)}"
+        )
+    if sizes:
+        start = 0
+        msg["attachments"] = attachments = []
+        for size in sizes:
+            attachments.append(bytes(attached[start : start + size]))
+            start += size
+    return msg
+
+
+async def read_message(reader: asyncio.StreamReader) -> ChannelMessage | None:
+    """One message, or None when the other end closed."""
+
+    try:
+        header = await reader.readexactly(_HEADER.size)
+        payload_size, attached_size = _HEADER.unpack(header)
+        payload = await reader.readexactly(payload_size)
+        attached = await reader.readexactly(attached_size)
     except (asyncio.IncompleteReadError, ConnectionError):
         return None
+    return _decode_message(payload, attached)
 
 
 class SandboxChannel(asyncio.Protocol):
@@ -64,12 +122,12 @@ class SandboxChannel(asyncio.Protocol):
 
     def __init__(
         self,
-        on_message: Callable[[dict[str, Any]], None],
+        on_message: Callable[[ChannelMessage], None],
         on_end: Callable[[], None],
     ) -> None:
         loop = asyncio.get_running_loop()
-        self.connected: asyncio.Future[dict[str, Any]] = loop.create_future()
-        self.ready: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self.connected: asyncio.Future[ChannelMessage] = loop.create_future()
+        self.ready: asyncio.Future[ChannelMessage] = loop.create_future()
         self._on_message = on_message
         self._on_end = on_end
         self._received = bytearray()
@@ -80,7 +138,7 @@ class SandboxChannel(asyncio.Protocol):
         cls,
         endpoint: socket.socket,
         *,
-        on_message: Callable[[dict[str, Any]], None],
+        on_message: Callable[[ChannelMessage], None],
         on_end: Callable[[], None],
     ) -> SandboxChannel:
         """Take ownership of the Host's end of one sandbox's socketpair."""
@@ -90,13 +148,13 @@ class SandboxChannel(asyncio.Protocol):
         )
         return channel
 
-    def send(self, msg: dict[str, Any]) -> None:
+    def send(self, msg: ChannelMessage) -> None:
         """Queue one message; a busy sandbox reads it when it gets there."""
 
         transport = self._transport
         if transport is None or transport.is_closing():
             raise SandboxChannelClosed("the sandbox closed its end of the channel")
-        transport.write(encode_frame(json.dumps(msg, ensure_ascii=False).encode()))
+        transport.writelines(encode_message(msg))
 
     def close(self) -> None:
         """Release this end without waiting for unsent messages."""
@@ -118,15 +176,19 @@ class SandboxChannel(asyncio.Protocol):
         try:
             # A handler can close this channel; nothing after that is delivered.
             while self._transport is not None:
-                start = position + _LENGTH.size
+                start = position + _HEADER.size
                 if len(self._received) < start:
                     break
-                end = start + _LENGTH.unpack_from(self._received, position)[0]
+                body = start + _HEADER.unpack_from(self._received, position)[0]
+                end = body + _HEADER.unpack_from(self._received, position)[1]
                 if len(self._received) < end:
                     break
-                payload = bytes(memoryview(self._received)[start:end])
+                with memoryview(self._received) as received:
+                    msg = _decode_message(
+                        bytes(received[start:body]), received[body:end]
+                    )
                 position = end
-                self._deliver(payload)
+                self._deliver(msg)
         except Exception as error:
             logger.opt(exception=error).error(
                 "[sandbox.channel] the channel cannot continue after one message"
@@ -148,17 +210,7 @@ class SandboxChannel(asyncio.Protocol):
         self._transport = None
         self._on_end()
 
-    def _deliver(self, payload: bytes) -> None:
-        try:
-            msg = json.loads(payload)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise SandboxChannelProtocolError(
-                f"the sandbox sent invalid JSON: {error}"
-            ) from error
-        if not isinstance(msg, dict):
-            raise SandboxChannelProtocolError(
-                f"the sandbox sent {type(msg).__name__}, not an object"
-            )
+    def _deliver(self, msg: ChannelMessage) -> None:
         handshake = {
             SANDBOX_CONNECTED: self.connected,
             SANDBOX_READY: self.ready,
@@ -178,14 +230,30 @@ class SandboxChannelWriter:
 
     def __init__(self, endpoint: socket.socket) -> None:
         self._endpoint = endpoint
-        self._queue: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
+        self._queue: queue.SimpleQueue[
+            Sequence[bytes | memoryview] | threading.Event | None
+        ] = queue.SimpleQueue()
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="SandboxChannelWriter"
         )
         self._thread.start()
 
-    def put(self, payload: bytes) -> None:
-        self._queue.put(payload)
+    def put(self, message: Sequence[bytes | memoryview]) -> None:
+        """Queue one message that `encode_message` returned."""
+
+        self._queue.put(message)
+
+    def flush(self) -> None:
+        """Wait until everything queued has left, or the Host is gone.
+
+        An attachment can be a view of a live value; after this it is free to
+        change again.
+        """
+
+        sent = threading.Event()
+        self._queue.put(sent)
+        while not sent.wait(_FLUSH_CHECK_SECONDS) and self._thread.is_alive():
+            pass
 
     def close(self, timeout: float) -> None:
         """Send what is queued, for at most `timeout` seconds."""
@@ -196,18 +264,27 @@ class SandboxChannelWriter:
     def _run(self) -> None:
         writable = select.poll()
         writable.register(self._endpoint, select.POLLOUT)
-        while (payload := self._queue.get()) is not None:
-            unsent = memoryview(encode_frame(payload))
-            while unsent:
-                try:
-                    unsent = unsent[self._endpoint.send(unsent) :]
-                except BlockingIOError:
-                    # The event loop's reader keeps this endpoint non-blocking.
-                    writable.poll()
-                except OSError as error:
-                    # The Host is gone, and the reader ends this process.
-                    logger.debug("[sandbox.channel] the Host closed: {}", error)
+        while (message := self._queue.get()) is not None:
+            if isinstance(message, threading.Event):
+                message.set()
+                continue
+            for part in message:
+                if not self._send(part, writable):
                     return
+
+    def _send(self, part: bytes | memoryview, writable: select.poll) -> bool:
+        unsent = memoryview(part)
+        while unsent:
+            try:
+                unsent = unsent[self._endpoint.send(unsent) :]
+            except BlockingIOError:
+                # The event loop's reader keeps this endpoint non-blocking.
+                writable.poll()
+            except OSError as error:
+                # The Host is gone, and the reader ends this process.
+                logger.debug("[sandbox.channel] the Host closed: {}", error)
+                return False
+        return True
 
 
 __all__ = [
@@ -217,6 +294,6 @@ __all__ = [
     "SandboxChannelClosed",
     "SandboxChannelProtocolError",
     "SandboxChannelWriter",
-    "encode_frame",
-    "read_frame",
+    "encode_message",
+    "read_message",
 ]

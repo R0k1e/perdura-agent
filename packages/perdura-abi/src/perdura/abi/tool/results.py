@@ -154,16 +154,7 @@ class ShellResult:
         return ShellOutput(stdout=self.stdout, stderr=self.stderr, order=self.order)
 
 
-@dataclass(frozen=True)
-class CheckResult:
-    """Static analysis results from checking code in the sandbox namespace."""
-
-    errors: tuple[str, ...]
-    warnings: tuple[str, ...]
-
-
 __all__ = [
-    "CheckResult",
     "KernelError",
     "ShellOutput",
     "ShellOutputRun",
