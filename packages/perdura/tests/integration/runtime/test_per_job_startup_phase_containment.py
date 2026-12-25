@@ -222,7 +222,7 @@ async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
         )
         await closing.repair_closed_ancestors(restarted.contexts.read_startup_lifecycle)
         with pytest.raises(ContextRuntimeUnavailableError):
-            await view_context(restarted.contexts, open_parent)
+            restarted.contexts.resident_state(open_parent)
         assert (
             await view_context(restarted.contexts, open_child)
         ).record.lifecycle is ContextLifecycle.OPEN

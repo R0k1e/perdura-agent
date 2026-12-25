@@ -27,6 +27,7 @@ from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigPro
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreated
 
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import http_app_token
 from helpers.queued_inference import QueuedInferenceServer
@@ -80,7 +81,7 @@ async def configure_search(
         # The actual driver must judge active-model and missing-binding routes.
         return PermissionRulesDraft()
     runtime = host_server_state(app).services.runtime
-    personal_state = await runtime.snapshot(ContextId(personal_id))
+    personal_state = await view_context(runtime, ContextId(personal_id))
     if personal_state.record.parent_context_id is not None:
         raise ValueError("The actual Personal Context must own the fixture source")
     lineage = ContextLineage(nodes=(personal_state.record,))
@@ -142,8 +143,8 @@ async def configured_search_context(
             if not requested:
                 raise TimeoutError("The actual Agent did not reach its first response")
             runtime = host_server_state(app).services.runtime
-            snapshot = await runtime.snapshot(ContextId(str(created.context_id)))
-            admitted = snapshot.code_runs.admissions
+            snapshot = await view_context(runtime, ContextId(str(created.context_id)))
+            admitted = snapshot.inferences
             if len(admitted) != 1:
                 raise ValueError(
                     "The newly admitted search Context must have one actual Inference"
@@ -151,8 +152,8 @@ async def configured_search_context(
             (inference_admission,) = admitted
             model_id = (
                 inference_admission.model_id
-                or snapshot.inference_configuration(
-                    inference_admission.configuration_ref.sha256
+                or snapshot.configuration_of(
+                    inference_admission
                 ).settings.default_model_id
             )
             if model_id is None:

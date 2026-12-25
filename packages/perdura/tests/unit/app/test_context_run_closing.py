@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.active_inference import admit_active_inference
+from helpers.context_view import view_context
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -60,7 +61,7 @@ async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
     async with native_external_runs(tmp_path) as opened:
         owner, admission = await admit_active_inference(opened)
         inference_id = admission.origin.operation_id
-        before = await opened.contexts.snapshot(owner)
+        before = await view_context(opened.contexts, owner)
         await opened.commands.submit(
             owner,
             Command(
@@ -76,7 +77,7 @@ async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
             ),
             deadline=create_local_deadline(5),
         )
-        closing_state = await opened.contexts.snapshot(owner)
+        closing_state = await view_context(opened.contexts, owner)
         refusal = ContextCommandRefused("The cancellation was refused")
         failure = RunFailure(
             category=ErrorCategory.POLICY_DENIED,
@@ -132,17 +133,17 @@ async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
             with pytest.raises(ContextCommandRefused) as raised:
                 await closing(owner)
             assert raised.value is refusal
-            assert await opened.contexts.snapshot(owner) == closing_state
+            assert await view_context(opened.contexts, owner) == closing_state
             assert wake.owners == []
             return
 
         await closing(owner)
-        settled = await opened.contexts.snapshot(owner)
-        assert settled.code_runs.active_inference() is None
-        ended = settled.code_runs.inference_admission(inference_id)
+        settled = await view_context(opened.contexts, owner)
+        assert settled.active_inference is None
+        ended = settled.find_inference(inference_id)
         assert ended is not None and ended.lifecycle is not None
         assert ended.lifecycle.phase is InferencePhase.FAILED
         assert ended.lifecycle.failure == failure
         await closing(owner)
-        assert await opened.contexts.snapshot(owner) == settled
+        assert await view_context(opened.contexts, owner) == settled
         assert wake.owners == [owner, owner]

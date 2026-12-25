@@ -66,12 +66,12 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    # The replayed code call ends the recovered inference, and the settlement
-    # of the interrupted CodeRun is a new input that wakes one more inference.
+    # The interrupted CodeRun answers the inference that submitted it, so the
+    # restarted Host asks the model once more and no further.
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SEND, "End the recovered inference.", "The notes were already sent."),
+        (_SEND, "The notes were already sent."),
     ) as inference:
         context_id = ContextId(
             (
@@ -108,3 +108,4 @@ async def test_a_committed_attachment_is_shown_once_after_restart(
                 for path in root.glob("contexts/*/shared/send-code-count")
             ] == ["1"]
             await inference.await_script_consumed()
+            assert inference.request_count == 2

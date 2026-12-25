@@ -6,6 +6,7 @@ import anyio
 import pytest
 from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
+from helpers.context_view import view_context
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
@@ -582,11 +583,8 @@ async def test_channel_queries_and_mutations_use_native_owner_state_and_canonica
         assert response.meta.reply_parent.message_id == first.message_id
         assert response.meta.sender_identity.context_id == context_id
         assert response.meta.sender_identity.is_user
-        state = await opened.contexts.snapshot(context_id)
-        assert (
-            state.communication.posted_message(reply.message_id).reply_to
-            == first.message_id
-        )
+        state = await view_context(opened.contexts, context_id)
+        assert state.message(reply.message_id).reply_to == first.message_id
         for key, name in (
             ("send", POST_MESSAGE),
             ("reply", POST_MESSAGE),
@@ -604,7 +602,7 @@ async def _close_context(opened, context_id):
         (REQUEST_CONTEXT_CLOSE, RequestContextClose),
         (FINALIZE_CONTEXT_CLOSE, FinalizeContextClose),
     ):
-        state = await opened.contexts.snapshot(context_id)
+        state = await view_context(opened.contexts, context_id)
         command_id = CommandId(f"close:{name}")
         await opened.commands.submit(
             context_id,
@@ -625,7 +623,7 @@ async def _close_context(opened, context_id):
             ),
             deadline=create_local_deadline(5),
         )
-    closed = await opened.contexts.snapshot(context_id)
+    closed = await view_context(opened.contexts, context_id)
     assert closed.record.lifecycle is ContextLifecycle.CLOSED
     return closed
 
@@ -665,7 +663,7 @@ async def test_closed_context_history_remains_readable_but_mutations_refuse(
             )
         assert isinstance(result, Failure)
         assert result.failure().kind.value == "forbidden"
-        assert await opened.contexts.snapshot(context_id) == before
+        assert await view_context(opened.contexts, context_id) == before
 
 
 async def test_a_closed_context_admits_the_readers_cursor_advance_and_nothing_else(
@@ -693,9 +691,9 @@ async def test_a_closed_context_admits_the_readers_cursor_advance_and_nothing_el
             )
         ).unwrap()
         assert seen.last_seen_info_message_id == posted.message_id
-        after = await opened.contexts.snapshot(context_id)
+        after = await view_context(opened.contexts, context_id)
         assert after.record == before.record
-        assert after.communication.all_messages() == before.communication.all_messages()
+        assert after.messages == before.messages
 
 
 class _DrainingReads(ContextStreamReads):
