@@ -247,15 +247,13 @@ def _require_live_code(
     queue = current.code_runs
     claim = queue.running_claim(source.claim_message_id)
     submission = queue.running_submission(source.claim_message_id)
+    # The work of a Handle goes on after the code that started it ended.
+    works_on = isinstance(operation, NativeOperationRecord) and (
+        operation.returned_handle
+        or (operation.outlives_its_code and operation.phase is OperationPhase.EXECUTING)
+    )
     if claim is None or submission is None:
-        # The work of a Handle goes on after the code that started it ended.
-        if isinstance(operation, NativeOperationRecord) and (
-            operation.returned_handle
-            or (
-                operation.outlives_its_code
-                and operation.phase is OperationPhase.EXECUTING
-            )
-        ):
+        if works_on:
             return
         if calling_code(current, operation) is None:
             raise ContextCommandRefused("The code that made this call has ended")
@@ -264,6 +262,8 @@ def _require_live_code(
             raise DetachedCallCannotAsk("The code that made this call has ended")
         return
     if submission.cancel_reason is not None:
+        if works_on:
+            return
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin
     if require_interactive and request is not None:

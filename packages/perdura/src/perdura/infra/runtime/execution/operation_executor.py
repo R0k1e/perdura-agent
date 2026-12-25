@@ -1549,9 +1549,24 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             context_id=self.context_id,
             validate_source=self._require_live_source,
             standing=self._standing_grants,
+            code_end=await self._end_of_waiting_code(),
             note=self._note_pre_effect_authorization,
             attempt=attempt_or_wait,
         )
+
+    async def _end_of_waiting_code(self) -> anyio.Event | None:
+        """The end of the code that waits for this call, if any waits.
+
+        No code waits for a call that already gave its Handle: its work goes on
+        after that code, and so does what the work asks a person.
+        """
+
+        code_end = bound_code_end(self.operation_id)
+        if code_end is None or await self.read(
+            lambda rows: self._source(rows).returned_handle
+        ):
+            return None
+        return code_end
 
     async def _wait_for_open_card(self) -> None:
         """Wait on the card this call of code already asked, if it is unanswered.
@@ -1564,7 +1579,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ended waits for nothing and is evaluated.
         """
 
-        if bound_code_end() is None:
+        if await self._end_of_waiting_code() is None:
             return
         asked = await self.read(self._open_card)
         if not asked:

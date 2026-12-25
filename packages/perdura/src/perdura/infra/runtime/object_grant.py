@@ -11,6 +11,7 @@ capability and resolves nothing itself.
 from collections.abc import Awaitable, Callable
 from typing import NoReturn, Protocol
 
+import anyio
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationAuthorizationState
 from perdura.abi.execution.syscall_budget import (
@@ -91,6 +92,7 @@ async def grant_with_approval[Granted](
     context_id: ContextId,
     validate_source: Callable[[RowReader], None],
     standing: Callable[[], tuple[AlwaysAllowEntry, ...]],
+    code_end: anyio.Event | None,
     note: Callable[
         [tuple[MessageId, ...], OperationAuthorizationState], Awaitable[None]
     ],
@@ -124,6 +126,7 @@ async def grant_with_approval[Granted](
                     requirements=pending_requirements,
                     disclosure=pending_disclosure,
                     standing=standing,
+                    code_end=code_end,
                 )
             async with coordinator.hold():
                 await note(message_ids, OperationAuthorizationState.GRANTED)
