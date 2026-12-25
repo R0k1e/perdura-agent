@@ -566,6 +566,33 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
       await unmount(harness);
     }
     expect(counts[0]).toBe(counts[1]);
+
+    // Full activity: three CodeRuns in four rows, every group collapsed.
+    const fullActivityCounts: number[] = [];
+    for (const length of [1_000, 10_000]) {
+      const quarter = length / 4;
+      const conversation = Array.from({ length: quarter }, (_, index) =>
+        messageEvent(`fa${length}-${index}`, index * 100),
+      );
+      const codeRuns = Array.from({ length: quarter * 3 }, (_, index) =>
+        codeRunRow(`fa${length}-cr-${index}`, Math.floor(index / 3) * 100 + 10 + (index % 3)),
+      );
+      const harness = await mount(
+        surfaceProps({
+          density: "full_activity",
+          events: conversation,
+          extraFlowRows: codeRuns,
+          resetKey: `s1-fa-${length}`,
+        }),
+      );
+      const rows = mountedRows(harness.container);
+      fullActivityCounts.push(rows.length);
+      expect(rows.length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
+      expect(harness.container.querySelectorAll('[data-flow-row-kind="code_run"]')).toHaveLength(0);
+      expect(harness.container.querySelectorAll(".step-group-head").length).toBeGreaterThan(0);
+      await unmount(harness);
+    }
+    expect(fullActivityCounts[0]).toBe(fullActivityCounts[1]);
   });
 
   it("LCR-S2 windows an open group of 2,000 CodeRuns and keeps it open off screen", async () => {
@@ -941,57 +968,83 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await unmount(harness);
   });
 
-  it("LCR-S8 restores where the reader was when they return to a conversation", async () => {
+  describe("LCR-S8 a reader leaves a conversation and returns", () => {
     const taskA = [...messages("s8-a", 80, 1), ...messages("s8-a-late", 20, 100_000)];
     const taskB = messages("s8-b", 50, 1);
+    // The page remembers where a conversation was left, so each case has its own.
+    let reader = 0;
+    beforeEach(() => {
+      reader += 1;
+    });
     const propsA = (overrides: Partial<SurfaceProps> = {}) =>
       surfaceProps({
-        conversationOwner: "connection-1:job-1:task-a",
+        conversationOwner: `connection-1:job-1:task-a-${reader}`,
         events: taskA,
-        resetKey: "job-1:task-a",
+        resetKey: `job-1:task-a-${reader}`,
         ...overrides,
       });
     const propsB = () =>
       surfaceProps({
-        conversationOwner: "connection-1:job-1:task-b",
+        conversationOwner: `connection-1:job-1:task-b-${reader}`,
         events: taskB,
-        resetKey: "job-1:task-b",
+        resetKey: `job-1:task-b-${reader}`,
       });
-    const harness = await mount(propsA());
-    const { container } = harness;
-    // A conversation opened for the first time opens at its foot.
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
 
-    // The older Messages above stay outside the window and are never measured, so
-    // the return below must hold the row while they are.
-    await readerScrollsUpUntil(container, '[data-chat-message-id="s8-a-70"]');
-    const anchor = firstVisibleMessage(container);
-    const anchorId = anchor.dataset.chatMessageId ?? "";
-    const anchorTop = rowTop(container, anchor);
+    it("holds the row they were reading and the group they had opened", async () => {
+      const activity: Partial<SurfaceProps> = {
+        density: "full_activity",
+        extraFlowRows: Array.from({ length: 6 }, (_, index) => codeRunRow(`s8-a-cr-${index}`, 1_000 + index)),
+      };
+      const harness = await mount(propsA(activity));
+      const { container } = harness;
+      // Read back from the foot to the CodeRun group above the later Messages
+      // and open it. The older Messages above stay outside the window and are
+      // never measured, so the return below must hold the row while they are.
+      const header = await readerScrollsUpUntil(container, ".step-group-head");
+      await act(async () => {
+        header.click();
+      });
+      await settle(container);
+      const anchor = firstVisibleMessage(container);
+      const anchorId = anchor.dataset.chatMessageId ?? "";
+      const anchorTop = rowTop(container, anchor);
 
-    await rerender(harness, propsB());
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-b-49"))).toBe(true);
-    await rerender(harness, propsA());
-    expect(rowTop(container, requireMessageRow(container, anchorId))).toBe(anchorTop);
-    expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
-
-    // Left at the foot, it reopens at the foot.
-    const jump = container.querySelector<HTMLButtonElement>(".agent-scroll-bottom-button");
-    await act(async () => {
-      jump?.click();
+      await rerender(harness, propsB());
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-b-49"))).toBe(true);
+      await rerender(harness, propsA(activity));
+      expect(rowTop(container, requireMessageRow(container, anchorId))).toBe(anchorTop);
+      expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
+      expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
+      await unmount(harness);
     });
-    await settle(container);
-    await rerender(harness, propsB());
-    await rerender(harness, propsA());
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
-    expect(container.querySelector(".agent-scroll-bottom-button")).toBeNull();
 
-    // A located Message wins over the restored position.
-    await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
-    await rerender(harness, propsB());
-    await rerender(harness, propsA({ scrollToMessageId: "s8-a-20" }));
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-20"))).toBe(true);
+    it("opens at the foot at first, and again when they left it there", async () => {
+      const harness = await mount(propsA());
+      const { container } = harness;
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
 
-    await unmount(harness);
+      await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
+      const jump = container.querySelector<HTMLButtonElement>(".agent-scroll-bottom-button");
+      expect(jump).not.toBeNull();
+      await act(async () => {
+        jump?.click();
+      });
+      await settle(container);
+      await rerender(harness, propsB());
+      await rerender(harness, propsA());
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
+      expect(container.querySelector(".agent-scroll-bottom-button")).toBeNull();
+      await unmount(harness);
+    });
+
+    it("shows a located Message rather than the position they left", async () => {
+      const harness = await mount(propsA());
+      const { container } = harness;
+      await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
+      await rerender(harness, propsB());
+      await rerender(harness, propsA({ scrollToMessageId: "s8-a-20" }));
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-20"))).toBe(true);
+      await unmount(harness);
+    });
   });
 });
