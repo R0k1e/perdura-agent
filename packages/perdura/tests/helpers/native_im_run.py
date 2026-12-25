@@ -92,6 +92,9 @@ class NativeIMRuntime:
     def context(self):
         return self.opened.contexts.resident_state(self.context_id)
 
+    def resident_state(self, context_id):
+        return self.opened.contexts.resident_state(context_id)
+
     def context_ids(self):
         return tuple(entry.intent.context_id for entry in self.state.contexts.entries)
 

@@ -221,7 +221,8 @@ async def test_send_history_reply_thread_and_exact_origin(tmp_path) -> None:
         ChannelOperation.SEND,
         {"channel_id": channel_id, "text": "First"},
     )
-    assert first["delivery_state"] == "queued"
+    # The Dashboard shows a posted Message itself: no provider has to send it.
+    assert first["delivery_state"] == "delivered"
     context.operation_id = type(context.operation_id)("second-send")
     second = await _channel(
         communication,

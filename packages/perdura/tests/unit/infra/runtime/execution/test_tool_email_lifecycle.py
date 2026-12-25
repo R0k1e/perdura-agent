@@ -75,7 +75,7 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.delivery.models import ProviderReceipt
-from perdura.kernel.instance.gateways import SetEmailBinding
+from perdura.kernel.instance.gateways import InstanceGatewayState, SetEmailBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -462,10 +462,9 @@ def _connected_runtime(
     return _ConnectionRuntime(
         instance_rows(
             settings=build_empty_instance_state().settings,
-            gateways={
-                "email_connections": (_connection(),),
-                "email_bindings": bindings,
-            },
+            gateways=InstanceGatewayState(
+                email_connections=(_connection(),), email_bindings=bindings
+            ),
         )
     )
 
@@ -697,7 +696,7 @@ async def test_partial_delivery_is_reported_to_the_agent() -> None:
         request, idempotency_key="delivery-1:1"
     )
 
-    assert mailbox.native_references == [request.native_reference]
+    assert mailbox.native_references == [request.reference]
     assert isinstance(outcome, ProviderReceipt)
     assert "refused@example.com" in outcome.model_dump_json()
 
