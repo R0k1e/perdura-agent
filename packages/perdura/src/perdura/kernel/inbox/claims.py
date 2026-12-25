@@ -316,11 +316,11 @@ def stopped_since_request(rows: RowReader, operation: NativeOperationRecord) -> 
     """Whether a person cancelled the Context's work after this call began."""
 
     context = context_of(rows)
-    return (
-        context.control_action is ContextControlAction.CANCEL
-        and context.control_occurred_at is not None
-        and context.control_occurred_at >= operation.requested_at
-    )
+    cancelled_at = context.last_cancelled_at
+    if cancelled_at is None and context.control_action is ContextControlAction.CANCEL:
+        # Written before the latest cancel had a time of its own.
+        cancelled_at = context.control_occurred_at
+    return cancelled_at is not None and cancelled_at >= operation.requested_at
 
 
 def goal_revision(rows: RowReader) -> int:

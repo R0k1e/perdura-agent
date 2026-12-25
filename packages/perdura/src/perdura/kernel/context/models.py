@@ -150,6 +150,10 @@ class ContextMetadata(BaseModel):
     last_cancel_revision: int = Field(
         default=0, ge=0, exclude_if=lambda value: value == 0
     )
+    # When that cancel was, so that no later control revives a call it ended.
+    last_cancelled_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     control_action: ContextControlAction | None = None
     control_execution_id: RunId | None = None
     control_inference_id: OperationId | None = Field(

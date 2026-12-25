@@ -646,6 +646,16 @@ class LivedContext(StoredContext):
 
         await self._controlled(ContextControlAction.PAUSE)
 
+    async def cancels(self) -> None:
+        """A person cancels the work of this Context."""
+
+        await self._controlled(ContextControlAction.CANCEL)
+
+    async def resumes(self) -> None:
+        """A person lets this paused Context go on."""
+
+        await self._controlled(ContextControlAction.RESUME)
+
     async def _controlled(self, action: ContextControlAction) -> None:
         self.time += 1.0
         await self.happens(

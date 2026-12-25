@@ -296,6 +296,35 @@ async def test_a_stopped_context_ends_the_call_its_code_left(
     assert not await asking.continues()
 
 
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_no_later_control_revives_a_cancelled_call(
+    asking: _Asking, tmp_path: Path, restarted: bool
+) -> None:
+    """The Host may not have ended the call yet when its late approval comes."""
+
+    await _after_its_code(asking)
+    await asking.context.cancels()
+    await asking.context.pauses()
+    await asking.context.resumes()
+    if restarted:
+        asking.context = await asking.context.reopened(tmp_path / "domain.db")
+    assert not await asking.continues()
+
+
+async def test_a_call_made_after_a_cancel_waits_on(asking: _Asking) -> None:
+    await asking.context.cancels()
+    inference = await asking.context.answers(await asking.context.hears("Send another"))
+    asking.claim = await asking.context.runs("later-code", inference)
+    asking.call = await asking.context.calls(
+        asking.claim,
+        "communication.channel.send",
+        {},
+        phase=OperationPhase.REQUEST_COMMITTED,
+    )
+    await _after_its_code(asking)
+    assert await asking.continues()
+
+
 @pytest.mark.parametrize(
     ("outcome", "name", "phase", "continues"),
     [
