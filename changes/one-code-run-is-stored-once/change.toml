@@ -13,7 +13,7 @@ statement = "Directed on 2026-12-25 that one fact has one definition and one sto
 
 [change.contract]
 version = 1
-approved_base = "314fff1153a1607ec3a071732954b70e1e4c4922" # pragma: allowlist secret
+approved_base = "06239f483748d5b877209ac5caa26b708d5e22a7" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
