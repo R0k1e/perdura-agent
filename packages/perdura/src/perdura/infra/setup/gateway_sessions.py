@@ -18,6 +18,7 @@ from perdura.abi.plugin.gateway import (
     GatewaySessionId,
     GatewaySpecSource,
     IMAccountPermissionIdentity,
+    IMConnectivityProof,
     IMInteractiveLoginEvent,
     IMInteractiveLoginEventKind,
     IMProviderSpec,
@@ -27,6 +28,7 @@ from perdura.abi.plugin.gateway import (
     IMSetupSessionStatus,
     IngressQueuesConfig,
     UnsupportedIMOwnerScopeError,
+    VerifyConnectivity,
     gateway_profile_id,
 )
 from perdura.abi.plugin.gateway_catalog import (
@@ -842,14 +844,30 @@ class GatewaySetupCoordinator:
             message=f"Validating {platform} credentials.",
         )
         self._session_registry.put(status)
-        final = await self._finalize_with_connectivity_check(
-            session_id,
-            platform=platform,
-            name=name,
-            fields=fields,
-            save_setup=self._gateway_profile_request(request, fields=fields),
-            mask=mask,
+        verify = self._plugin_registry.require_gateway_spec(
+            platform
+        ).verify_connectivity
+        checked = (
+            None
+            if verify is None
+            else await self._verified_account(status, verify, fields=fields, mask=mask)
         )
+        if isinstance(checked, IMSetupSessionStatus):
+            final = checked
+        else:
+            # A test saves nothing and starts no receiver.
+            final = status.model_copy(
+                update={
+                    "state": IMSetupSessionState.COMPLETED,
+                    "recovery_code": "",
+                    "message": mask.text(
+                        f"{platform} profile {name} has every required field."
+                        if checked is None
+                        else checked.summary
+                    ),
+                }
+            )
+            self._session_registry.put(final)
         return IMTestResponse(
             ok=final.state != IMSetupSessionState.FAILED,
             platform=platform,
@@ -1225,6 +1243,47 @@ class GatewaySetupCoordinator:
             ),
         )
 
+    async def _verified_account(
+        self,
+        current: IMSetupSessionStatus,
+        verify: VerifyConnectivity,
+        *,
+        fields: Mapping[str, object],
+        mask: SecretMask,
+    ) -> IMConnectivityProof | IMSetupSessionStatus:
+        """The vendor's proof of these credentials, or the session it failed."""
+
+        try:
+            result = await verify(dict(fields))
+        except Exception as exc:
+            rejected = self._setup_task_failure_status(
+                current.session_id, current.platform, current.name, exc, mask=mask
+            )
+            self._session_registry.put(rejected)
+            return rejected
+        # `returns.Result` narrows the wrong branch's `_inner_value` type when
+        # destructured via `match Success(x)/Failure(x)` pattern capture (ty
+        # widens to the base class's `_ValueType_co | _ErrorType_co`
+        # annotation instead of the subclass override), so branch on
+        # `isinstance` and pull the value through the correctly-typed
+        # `unwrap`/`failure` accessors instead.
+        if not isinstance(result, Success):
+            rejected = current.model_copy(
+                update={
+                    "state": IMSetupSessionState.FAILED,
+                    "guide": "retry_provider_login",
+                    "message": upstream_error_text(
+                        body=None,
+                        text=str(result.failure()),
+                        error_type=type(result.failure()).__name__,
+                        credentials=mask.forms,
+                    ).message,
+                }
+            )
+            self._session_registry.put(rejected)
+            return rejected
+        return result.unwrap()
+
     async def _finalize_with_connectivity_check(
         self,
         session_id: str,
@@ -1277,36 +1336,11 @@ class GatewaySetupCoordinator:
                 f"{platform} profile {name} authenticated for the returned account."
             )
         elif verify is not None:
-            try:
-                result = await verify(dict(fields))
-            except Exception as exc:
-                rejected = self._setup_task_failure_status(
-                    session_id, platform, name, exc, mask=mask
-                )
-                self._session_registry.put(rejected)
-                return rejected
-            # `returns.Result` narrows the wrong branch's `_inner_value` type when
-            # destructured via `match Success(x)/Failure(x)` pattern capture (ty
-            # widens to the base class's `_ValueType_co | _ErrorType_co`
-            # annotation instead of the subclass override), so branch on
-            # `isinstance` and pull the value through the correctly-typed
-            # `unwrap`/`failure` accessors instead.
-            if not isinstance(result, Success):
-                rejected = current.model_copy(
-                    update={
-                        "state": IMSetupSessionState.FAILED,
-                        "guide": "retry_provider_login",
-                        "message": upstream_error_text(
-                            body=None,
-                            text=str(result.failure()),
-                            error_type=type(result.failure()).__name__,
-                            credentials=mask.forms,
-                        ).message,
-                    }
-                )
-                self._session_registry.put(rejected)
-                return rejected
-            proof = result.unwrap()
+            proof = await self._verified_account(
+                current, verify, fields=fields, mask=mask
+            )
+            if isinstance(proof, IMSetupSessionStatus):
+                return proof
             if proof.account_identity is not None:
                 if (
                     save_setup.account_identity is not None
@@ -1648,20 +1682,6 @@ class GatewaySetupCoordinator:
                 f"request; session_id={session_id!r}"
             )
         return request
-
-    @staticmethod
-    def _gateway_profile_request(
-        request: IMSetupRequest,
-        *,
-        fields: dict[str, str],
-    ) -> IMProfileUpsertRequest:
-        return IMProfileUpsertRequest(
-            platform=request.platform,
-            enabled=request.enabled,
-            name=request.name,
-            owner=IMProfileOwner.instance(),
-            fields=fields,
-        )
 
     async def _interactive_login_ready(self, platform: str, name: str) -> bool:
         provider_spec = self._plugin_registry.require_gateway_spec(platform)
