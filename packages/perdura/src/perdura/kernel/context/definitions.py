@@ -47,7 +47,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStillRunning,
     InferenceContextFull,
-    NamespaceView,
+    NamespaceChange,
 )
 from perdura.kernel.context.context_editing import (
     CONTEXT_EDITED,
@@ -366,7 +366,7 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     CODE_RUN_STILL_RUNNING: CodeRunStillRunning,
     CODE_RUN_CANCEL_REQUESTED: CodeRunCancelRequested,
     CODE_RUN_SETTLED: CodeRunSettlement,
-    CODE_RUN_NAMESPACE_OBSERVED: NamespaceView,
+    CODE_RUN_NAMESPACE_OBSERVED: NamespaceChange,
     INFERENCE_PROMPT_RECORDED: InferencePromptRecorded,
     INFERENCE_ADMITTED: InferenceAdmitted,
     INFERENCE_TERMINATED: InferenceTerminated,

@@ -841,6 +841,27 @@ class NamespaceView(BaseModel):
         return next((item for item in self.writers if item.claim_id == claim_id), None)
 
 
+class NamespaceChange(BaseModel):
+    """What the CodeRun settling ``claim_id`` changed in the namespace.
+
+    The whole stands in the row of `NamespaceView`; an earlier whole is the
+    entries up to it, each laid over the one before.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+    # The observation the view holds, with only the variables, functions and
+    # Handles that are new or read differently than before.
+    changed: Annotated[
+        JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")
+    ]
+    # The names that are bound no more.
+    removed: tuple[str, ...] = ()
+    # The CodeRuns that wrote what changed.
+    writers: tuple[NamespaceWriter, ...] = ()
+
+
 class CodeGoalRevision(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

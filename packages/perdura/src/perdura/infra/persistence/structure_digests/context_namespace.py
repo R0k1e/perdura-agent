@@ -16,6 +16,6 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("code_run.namespace_observed"): PersistedStructure(
-        digest="d847ad693e81bf2d8a3bdc9761be25a435660d9a9e2da095ed7f5f3f60d52baf"  # pragma: allowlist secret
+        digest="51b372eb341dc1b107a2d1ad0a5ac30d043655a79f0bffab8ef23c46e627f0fb"  # pragma: allowlist secret
     ),
 }

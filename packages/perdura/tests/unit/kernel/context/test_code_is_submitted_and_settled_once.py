@@ -37,6 +37,7 @@ from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.kernel.context import code_run_commands
 from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
 from perdura.kernel.context.code_run_definitions import (
+    CODE_RUN_NAMESPACE_OBSERVED,
     SETTLE_CODE_RUN,
     SettleCodeRun,
     SubmitCodeRun,
@@ -53,6 +54,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceAdmission,
     InferenceLifecycle,
+    NamespaceChange,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
@@ -82,7 +84,7 @@ from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCo
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import LogPosition, MessageId, OccurredAt, OperationId
 
 _ORIGIN = ContextInferenceOrigin(
     operation_id=OperationId("inference"), input_message_id=MessageId("asked")
@@ -560,65 +562,76 @@ async def test_submitting_pathological_code_commits_with_no_head_call(
         await store.log.close()
 
 
+async def _leave_bound(
+    store: ContextStore,
+    name: str,
+    turn: int,
+    variables: dict[str, str],
+    head: NamespaceLineageEntry | None,
+) -> NamespaceLineageEntry:
+    """Settle one more CodeRun that leaves these names bound to these values."""
+
+    await _submit(store, _submission(name, turn=turn))
+    claim = _claim(name)
+    await store.step(lambda tx: tx.put(claim))
+    generation = NamespaceGenerationRef(
+        step_terminal_message_id=MessageId(f"{name}-settled"),
+        manifest_sha256=f"{turn:064x}",
+    )
+    await _settle(
+        store,
+        SettleCodeRun(
+            settlement=CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.SUCCEEDED,
+                namespace_commit=NamespaceGenerationCommit(
+                    generation=generation, predecessor=head
+                ),
+            ),
+            awaited=True,
+            namespace=AgentDataPlaneNamespaceObservation(
+                variables=tuple(
+                    AgentDataPlaneVariable(
+                        public_path=path,
+                        value_type="int",
+                        bounded_value_excerpt=value,
+                        estimated_bytes=28,
+                        value_fingerprint=f"fp-{value}",
+                        last_changed_step_id=str(claim.claim_id),
+                    )
+                    for path, value in variables.items()
+                ),
+                functions=(),
+                handles=(),
+                variable_memory_total_bytes=56,
+            ).model_dump(mode="json"),
+            message_id=MessageId(f"{name}-settled"),
+            occurred_at=OccurredAt(3.0 + turn),
+            source=SOURCE,
+        ),
+    )
+    return NamespaceLineageEntry(
+        code_run_claim_id=claim.claim_id, generation=generation
+    )
+
+
 async def test_settle_code_run_counts_namespace_deltas_and_preserves_unchanged_writers(
     tmp_path,
 ) -> None:
     store = await open_context_store(tmp_path / "ns_counts.db", _inference())
     try:
-        prev_entry: NamespaceLineageEntry | None = None
+        head: NamespaceLineageEntry | None = None
         snapshots = (
-            ("r1", (("a", "1", "fp-a1"), ("b", "2", "fp-b1")), 2),
-            ("r2", (("a", "1", "fp-a1"), ("b", "3", "fp-b2")), 1),
-            ("r3", (("a", "1", "fp-a1"), ("b", "3", "fp-b2")), 0),
+            ("r1", {"a": "1", "b": "2"}, 2),
+            ("r2", {"a": "1", "b": "3"}, 1),
+            ("r3", {"a": "1", "b": "3"}, 0),
         )
-        for idx, (name, vars_spec, expected_vars) in enumerate(snapshots):
-            await _submit(store, _submission(name, turn=idx))
-            claim = _claim(name)
-            await store.step(lambda tx, c=claim: tx.put(c))
-            gen = NamespaceGenerationRef(
-                step_terminal_message_id=MessageId(f"{name}-settled"),
-                manifest_sha256=f"{idx:064x}",
-            )
-            obs = AgentDataPlaneNamespaceObservation(
-                variables=tuple(
-                    AgentDataPlaneVariable(
-                        public_path=path,
-                        value_type="int",
-                        bounded_value_excerpt=val,
-                        estimated_bytes=28,
-                        value_fingerprint=fp,
-                        last_changed_step_id=str(claim.claim_id),
-                    )
-                    for path, val, fp in vars_spec
-                ),
-                functions=(),
-                handles=(),
-                variable_memory_total_bytes=56,
-            ).model_dump(mode="json")
-            await _settle(
-                store,
-                SettleCodeRun(
-                    settlement=CodeRunSettlement(
-                        claim=claim,
-                        outcome=CodeRunOutcome.SUCCEEDED,
-                        namespace_commit=NamespaceGenerationCommit(
-                            generation=gen, predecessor=prev_entry
-                        ),
-                    ),
-                    awaited=True,
-                    namespace=obs,
-                    message_id=MessageId(f"{name}-settled"),
-                    occurred_at=OccurredAt(3.0 + idx),
-                    source=SOURCE,
-                ),
-            )
+        for turn, (name, variables, expected) in enumerate(snapshots):
+            head = await _leave_bound(store, name, turn, variables, head)
             record = await store.read(lambda rows, n=name: rows.get(CODE_RUN_RECORD, n))
             assert record is not None
             assert record.namespace_change_counts == StepNamespaceChangeCounts(
-                variables=expected_vars, functions=0, handles=0
-            )
-            prev_entry = NamespaceLineageEntry(
-                code_run_claim_id=claim.claim_id, generation=gen
+                variables=expected, functions=0, handles=0
             )
         view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
         assert view is not None
@@ -628,3 +641,43 @@ async def test_settle_code_run_counts_namespace_deltas_and_preserves_unchanged_w
         assert writers == {"a": "r1-claim", "b": "r2-claim"}
     finally:
         await store.log.close()
+
+
+async def test_a_namespace_entry_says_only_what_the_code_changed(tmp_path) -> None:
+    store = await open_context_store(tmp_path / "ns_change.db", _inference())
+    kept = {f"kept_{index}": "1" for index in range(200)}
+    left = (
+        ("first", {**kept, "total": "1", "gone": "1"}),
+        ("second", {**kept, "total": "2", "added": "1"}),
+        ("third", {**kept, "total": "2", "added": "1"}),
+    )
+    try:
+        head: NamespaceLineageEntry | None = None
+        for turn, (name, variables) in enumerate(left):
+            head = await _leave_bound(store, name, turn, variables, head)
+        entries = [
+            NamespaceChange.model_validate(item[-1].data)
+            for item in await store.log.read_by_name(
+                CODE_RUN_NAMESPACE_OBSERVED, after=LogPosition(0), limit=10
+            )
+        ]
+        view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
+    finally:
+        await store.log.close()
+
+    assert view is not None
+    assert {item.public_path for item in view.observed().variables} == set(left[2][1])
+    changes = [
+        AgentDataPlaneNamespaceObservation.model_validate(entry.changed)
+        for entry in entries
+    ]
+    assert [
+        ({item.public_path for item in change.variables}, entry.removed)
+        for change, entry in zip(changes, entries, strict=True)
+    ] == [
+        (set(left[0][1]), ()),
+        ({"total", "added"}, ("gone",)),
+        (set(), ()),
+    ]
+    assert [writer.code_run_id for writer in entries[1].writers] == ["second"]
+    assert len(entries[2].model_dump_json()) < 1_000

@@ -10,6 +10,7 @@ becomes an input when nobody received it.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
@@ -23,6 +24,8 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import (
+    AgentDataPlaneFunction,
+    AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneVariable,
 )
@@ -59,6 +62,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     InferenceAdmission,
     InferencePhase,
+    NamespaceChange,
     NamespaceView,
     NamespaceWriter,
     RequestFinish,
@@ -257,7 +261,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    view, change_counts = _namespace_view(tx, data, fact, submission)
+    observed = _observed_namespace(tx, data, fact, submission)
     _commit_namespace(tx, data, fact, submission)
     tx.delete(submission, claim)
     tx.put(fact.current_projection())
@@ -271,7 +275,9 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
                     "work_item_ids": tuple(
                         dict.fromkeys((*record.work_item_ids, *changed_work))
                     ),
-                    "namespace_change_counts": change_counts,
+                    "namespace_change_counts": (
+                        None if observed is None else observed.counts
+                    ),
                 }
             )
         )
@@ -289,16 +295,16 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     shown = tx.get(SECTION_ENTRY, fact_entry_id(CODE_KIND, str(submission.code_run_id)))
     if fact.wakes or (shown is not None and shown.segment is ContextSegment.TAIL):
         append_to_tail(tx, settlement_entry(fact))
-    if view is not None:
+    if observed is not None:
         tx.fact(
             derive_message_id(CommandId(str(data.message_id)), 2),
             CODE_RUN_NAMESPACE_OBSERVED,
-            view,
+            observed.change,
             at=data.occurred_at,
             source=data.source,
             caused_by=data.message_id,
         )
-        tx.put(view)
+        tx.put(observed.view)
     end_inputs(tx)
 
 
@@ -764,23 +770,29 @@ def _commit_namespace(
     )
 
 
-def _namespace_view(
+class _ObservedNamespace(NamedTuple):
+    view: NamespaceView
+    change: NamespaceChange
+    counts: StepNamespaceChangeCounts
+
+
+def _observed_namespace(
     tx: ContextTransaction,
     data: SettleCodeRun,
     fact: CodeRunSettlement,
     submission: CodeRunSubmission,
-) -> tuple[NamespaceView | None, StepNamespaceChangeCounts | None]:
-    """Name the CodeRun that last changed each value and count per-class deltas."""
+) -> _ObservedNamespace | None:
+    """What the code left, who wrote each value, and what that changed."""
 
     if data.namespace is None or fact.namespace_commit is None:
-        return None, None
+        return None
     observation = AgentDataPlaneNamespaceObservation.model_validate(data.namespace)
     previous = tx.get(NAMESPACE_VIEW, "singleton")
     earlier = None if previous is None else previous.observed()
     variable_deltas = variable_deltas_between(observation, earlier)
     if earlier is not None:
         observation = _with_kept_writers(observation, earlier, variable_deltas)
-    change_counts = step_namespace_change_counts(
+    counts = step_namespace_change_counts(
         observation, earlier, variable_deltas=variable_deltas
     )
     claims = {
@@ -791,19 +803,74 @@ def _namespace_view(
         )
         if claim is not None
     }
-    return (
-        NamespaceView(
-            claim_id=fact.claim.claim_id,
-            observation=observation.model_dump(mode="json"),
-            writers=tuple(
-                writer
-                for claim_id in sorted(claims)
-                if (writer := _writer(tx, claim_id, fact.claim, submission, previous))
-                is not None
-            ),
+    view = NamespaceView(
+        claim_id=fact.claim.claim_id,
+        observation=observation.model_dump(mode="json"),
+        writers=tuple(
+            writer
+            for claim_id in sorted(claims)
+            if (writer := _writer(tx, claim_id, fact.claim, submission, previous))
+            is not None
         ),
-        change_counts,
     )
+    return _ObservedNamespace(
+        view, _namespace_change(view, observation, earlier), counts
+    )
+
+
+def _namespace_change(
+    view: NamespaceView,
+    observation: AgentDataPlaneNamespaceObservation,
+    earlier: AgentDataPlaneNamespaceObservation | None,
+) -> NamespaceChange:
+    """The view without what the one before it says in the same words."""
+
+    known = {} if earlier is None else _by_path(earlier)
+    bound = _by_path(observation)
+    changed = {path: item for path, item in bound.items() if known.get(path) != item}
+    variables = tuple(
+        item for item in observation.variables if item.public_path in changed
+    )
+    functions = tuple(
+        item for item in observation.functions if item.public_path in changed
+    )
+    written = {
+        *(item.last_changed_step_id for item in variables),
+        *(item.last_modified_step_id for item in functions),
+    }
+    return NamespaceChange(
+        claim_id=view.claim_id,
+        changed=observation.model_copy(
+            update={
+                "variables": variables,
+                "functions": functions,
+                "handles": tuple(
+                    item for item in observation.handles if item.public_path in changed
+                ),
+                "flat_handle_container_public_paths": (
+                    observation.flat_handle_container_public_paths.intersection(changed)
+                ),
+            }
+        ).model_dump(mode="json"),
+        removed=tuple(sorted(known.keys() - bound.keys())),
+        writers=tuple(item for item in view.writers if item.claim_id in written),
+    )
+
+
+def _by_path(
+    observation: AgentDataPlaneNamespaceObservation,
+) -> dict[
+    str,
+    AgentDataPlaneVariable | AgentDataPlaneFunction | AgentDataPlaneHandleObservation,
+]:
+    return {
+        item.public_path: item
+        for item in (
+            *observation.variables,
+            *observation.functions,
+            *observation.handles,
+        )
+    }
 
 
 def _with_kept_writers(
