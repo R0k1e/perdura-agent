@@ -1897,44 +1897,6 @@
         "title": "ChannelMessageOriginView",
         "type": "object"
       },
-      "ChannelMessagePage": {
-        "properties": {
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "messages": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/ChannelMessageView"
-            },
-            "title": "Messages",
-            "type": "array"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "stream_cursor": {
-            "title": "Stream Cursor",
-            "type": "string"
-          }
-        },
-        "required": [
-          "has_more",
-          "stream_cursor"
-        ],
-        "title": "ChannelMessagePage",
-        "type": "object"
-      },
       "ChannelMessageReplyParentView": {
         "description": "What a Message answers, stated where the answer is read.\n\nA consumer cannot be asked to find the parent among the pages it happens to\nhold: an older reply's parent is routinely outside all of them.",
         "properties": {
@@ -3851,12 +3813,127 @@
         "title": "DashboardChannel",
         "type": "object"
       },
+      "DashboardChannelActivityItem": {
+        "description": "One interleaved message or CodeRun in a channel's full activity stream.",
+        "properties": {
+          "code_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCodeRunView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "group_duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Duration Ms"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DashboardChannelActivityKind"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChannelMessageView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "order_key": {
+            "minimum": 0.0,
+            "title": "Order Key",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "title": "Recorded At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "order_key",
+          "recorded_at"
+        ],
+        "title": "DashboardChannelActivityItem",
+        "type": "object"
+      },
+      "DashboardChannelActivityKind": {
+        "enum": [
+          "message",
+          "code_run"
+        ],
+        "title": "DashboardChannelActivityKind",
+        "type": "string"
+      },
       "DashboardChannelListResponse": {
         "items": {
           "$ref": "#/components/schemas/DashboardChannel"
         },
         "title": "DashboardChannelListResponse",
         "type": "array"
+      },
+      "DashboardChannelMessagePage": {
+        "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DashboardChannelActivityItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "messages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChannelMessageView"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "stream_cursor": {
+            "title": "Stream Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "stream_cursor"
+        ],
+        "title": "DashboardChannelMessagePage",
+        "type": "object"
       },
       "DashboardChannelParticipant": {
         "properties": {
@@ -4212,6 +4289,34 @@
         "title": "DashboardCodeRunFilesView",
         "type": "object"
       },
+      "DashboardCodeRunNamespaceChangeCountsView": {
+        "additionalProperties": false,
+        "description": "Recorded per-class namespace changes when a CodeRun committed its namespace.",
+        "properties": {
+          "functions": {
+            "minimum": 0.0,
+            "title": "Functions",
+            "type": "integer"
+          },
+          "handles": {
+            "minimum": 0.0,
+            "title": "Handles",
+            "type": "integer"
+          },
+          "variables": {
+            "minimum": 0.0,
+            "title": "Variables",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "variables",
+          "functions",
+          "handles"
+        ],
+        "title": "DashboardCodeRunNamespaceChangeCountsView",
+        "type": "object"
+      },
       "DashboardCodeRunOrigin": {
         "enum": [
           "inference",
@@ -4433,6 +4538,17 @@
             ],
             "title": "Execution Ms"
           },
+          "head_call": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Call"
+          },
           "inference_id": {
             "anyOf": [
               {
@@ -4456,6 +4572,16 @@
               }
             ],
             "title": "Inference Ms"
+          },
+          "namespace_change_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCodeRunNamespaceChangeCountsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "number": {
             "minimum": 0.0,
@@ -4538,6 +4664,16 @@
               }
             ]
           },
+          "wake_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCodeRunWakeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "work_item_transitions": {
             "default": [],
             "items": {
@@ -4561,6 +4697,17 @@
         ],
         "title": "DashboardCodeRunView",
         "type": "object"
+      },
+      "DashboardCodeRunWakeKind": {
+        "description": "What woke the execution: a message, a subscription event, code, or maintenance.",
+        "enum": [
+          "message",
+          "subscription",
+          "code",
+          "maintenance"
+        ],
+        "title": "DashboardCodeRunWakeKind",
+        "type": "string"
       },
       "DashboardCodeWait": {
         "enum": [
@@ -30390,6 +30537,16 @@
               ],
               "title": "Cursor"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_activity",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Activity",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -30397,7 +30554,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChannelMessagePage"
+                  "$ref": "#/components/schemas/DashboardChannelMessagePage"
                 }
               }
             },

@@ -1,7 +1,7 @@
 import { Cluster, Grid, Inline, Row, Stack } from "@/primitives/StyleUtilities";
 import type { InteractionContext } from "./InteractionCards";
 import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import {
   buildThreadRowIndex,
@@ -12,6 +12,8 @@ import {
 } from "./ChannelThread";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 import { processingIndicatorLabel, type ChannelProcessingState } from "./channelProcessingState";
+import { ExecutionGroupHead, executionGroupStatus } from "./ExecutionGroup";
+import { FlowCodeRunRow } from "./FlowCodeRunRow";
 import { FlowDensitySwitch } from "./FlowDensitySwitch";
 import { FlowEventFiringRow } from "./FlowEventFiringRow";
 import {
@@ -19,20 +21,42 @@ import {
   flowRowDestination,
   flowRowId,
   FLOW_DENSITY_CONVERSATION_ONLY,
+  type ChannelFlowCodeRunRow,
   type ChannelFlowRow,
   type FlowDensity,
   type FlowRowDestination,
 } from "./flowRow";
 import { FlowRowRetentionContext } from "./flowRowRetention";
 import { FlowSpawnRow } from "./FlowSpawnRow";
+import { formatMeasuredWallTime } from "@/domains/workbench/format";
 import { t } from "@/infra/i18n/t";
 
+const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
+
+function isFailedFlowCodeRun(row: ChannelFlowCodeRunRow): boolean {
+  return !row.folded && (row.status === "failed" || row.status === "interrupted");
+}
 
 /**
  * One row of the flow's window (LCR-EVERY-ROW-KIND-IS-ONE-ITEM): a Message, an
- * interaction request or reply, a spawn or an event firing.
+ * interaction request or reply, a spawn, an event firing, a single CodeRun or a
+ * folded run of CodeRuns (`row`); the header of a run of CodeRuns (`group_head`);
+ * and, while that run is open, each of its CodeRuns (`group_code_run`).
  */
-export type FlowItem = Readonly<{ key: string; row: ChannelFlowRow }>;
+export type FlowItem =
+  | { kind: "row"; key: string; row: ChannelFlowRow }
+  | {
+      kind: "group_head";
+      key: string;
+      open: boolean;
+      rows: readonly ChannelFlowCodeRunRow[];
+    }
+  | {
+      kind: "group_code_run";
+      key: string;
+      connectsToNextRow: boolean;
+      row: ChannelFlowCodeRunRow;
+    };
 
 /**
  * The flow's rows as its window draws them, with the lookups that find a row
@@ -48,11 +72,16 @@ export type FlowModel = Readonly<{
 }>;
 
 /**
- * The one derivation of the flow's items: the density filter decides which rows
- * exist (`filterFlowRowsByDensity`). A response folded into an earlier one draws
+ * The one derivation of the flow's items: the density filter and CodeRun
+ * grouping decide which rows exist, and the open runs decide which of their
+ * CodeRuns are rows of their own. A response folded into an earlier one draws
  * nothing, so it is no item.
  */
-export function buildFlowModel(rows: readonly ChannelFlowRow[], density: FlowDensity): FlowModel {
+export function buildFlowModel(
+  rows: readonly ChannelFlowRow[],
+  density: FlowDensity,
+  openGroupIds: ReadonlySet<string> = NO_OPEN_GROUPS,
+): FlowModel {
   const messageEvents = rows.flatMap((row) =>
     row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply"
       ? [row.event]
@@ -60,23 +89,45 @@ export function buildFlowModel(rows: readonly ChannelFlowRow[], density: FlowDen
   );
   const { requests, responsesByRequest, approvalChecklists } = buildThreadRowIndex(messageEvents);
   const items: FlowItem[] = [];
-  for (const row of filterFlowRowsByDensity(rows, density)) {
-    if (
-      (row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply") &&
-      isFoldedMessage(row.event, responsesByRequest, approvalChecklists)
-    ) {
+  for (const group of groupAdjacentCodeRunRows(filterFlowRowsByDensity(rows, density))) {
+    if (group.kind === "row") {
+      if (
+        (group.row.kind === "message" ||
+          group.row.kind === "interaction" ||
+          group.row.kind === "interaction_reply") &&
+        isFoldedMessage(group.row.event, responsesByRequest, approvalChecklists)
+      ) {
+        continue;
+      }
+      items.push({ kind: "row", key: flowRowId(group.row), row: group.row });
       continue;
     }
-    items.push({ key: flowRowId(row), row });
+    const open = openGroupIds.has(group.id);
+    items.push({ kind: "group_head", key: group.id, open, rows: group.rows });
+    if (open) {
+      group.rows.forEach((row, index) => {
+        items.push({
+          kind: "group_code_run",
+          key: flowRowId(row),
+          connectsToNextRow: index < group.rows.length - 1,
+          row,
+        });
+      });
+    }
   }
   const indexByKey = new Map<string, number>();
   const indexByMessageId = new Map<string, number>();
-  items.forEach(({ key, row }, index) => {
-    indexByKey.set(key, index);
-    if (row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply") {
-      indexByMessageId.set(row.event.messageId, index);
+  items.forEach((item, index) => {
+    indexByKey.set(item.key, index);
+    if (
+      item.kind === "row" &&
+      (item.row.kind === "message" ||
+        item.row.kind === "interaction" ||
+        item.row.kind === "interaction_reply")
+    ) {
+      indexByMessageId.set(item.row.event.messageId, index);
       // A settled approval's request has no row of its own: a jump to it lands on its decision.
-      const answered = row.event.interactionResponse === null ? null : row.event.replyToMessageId;
+      const answered = item.row.event.interactionResponse === null ? null : item.row.event.replyToMessageId;
       if (answered !== null) indexByMessageId.set(answered, index);
     }
   });
@@ -86,7 +137,7 @@ export function buildFlowModel(rows: readonly ChannelFlowRow[], density: FlowDen
 /**
  * The window a host draws the flow through: which items are mounted and where,
  * from the host's one virtualizer (`ChannelChatSurface`). `model` is built by
- * the host from the same rows and density this component is given.
+ * the host from the same rows, density and open runs this component is given.
  */
 export type FlowWindow = Readonly<{
   measureElement: (element: Element | null) => void;
@@ -98,31 +149,24 @@ export type FlowWindow = Readonly<{
   windowRef: (node: HTMLDivElement | null) => void;
 }>;
 
-/**
- * The flow: today's chat page (`ChannelThread`) is now one density of this
- * single component, not a separate page. `conversation only` (the default)
- * renders exactly what `ChannelThread` renders — the same `message`,
- * `interaction` and `interaction_reply` rows, through the identical exported
- * helpers (`renderMessageThreadRow`, `buildThreadRowIndex`) so the DOM a reader
- * familiar with the old page sees does not change — plus `spawn` and
- * rows. `full activity` adds `event_firing` rows, ordered by recorded time.
- *
- * `rows` arrives already merged and already ordered by recorded time; this
- * component fetches nothing and does not re-sort — merging the two streams is
- * the caller's job (plan §"Owners": "the browser owns the merge", where
- * "browser" here means the data-fetching layer above this presentational one,
- * not this file).
- *
- * Given a `window`, it mounts only the items the window holds, each at the
- * offset the window gives it. Without one it draws every item in order.
- */
-// Memoized: its rows change only when the conversation does, so a host that
-// re-renders for anything else (the composer's own keystrokes among them) does
-// not re-render every row it holds.
+export function toggledGroupIds(
+  current: ReadonlySet<string>,
+  groupId: string,
+): ReadonlySet<string> {
+  const next = new Set(current);
+  if (next.has(groupId)) {
+    next.delete(groupId);
+  } else {
+    next.add(groupId);
+  }
+  return next;
+}
+
 export const ChannelFlow = memo(function ChannelFlow({
   rows,
   interactionContext,
   density: controlledDensity,
+  onDensityChange,
   hideOwnDensitySwitch,
   onJumpToOriginatingCodeRun,
   onOpenReceivingInference,
@@ -132,6 +176,8 @@ export const ChannelFlow = memo(function ChannelFlow({
   onOpenReplyThread,
   onReplyMessage,
   onOpenDestination,
+  onToggleGroup: controlledToggleGroup,
+  openGroupIds: controlledOpenGroupIds,
   canReply = false,
   processingState = "idle",
   unread,
@@ -140,23 +186,8 @@ export const ChannelFlow = memo(function ChannelFlow({
 }: {
   rows: ChannelFlowRow[];
   interactionContext?: InteractionContext;
-  // A host that has moved the switch itself elsewhere (`ChannelChatSurface`
-  // mounts `FlowDensitySwitch` in its shared head's actions slot instead of
-  // here, its only production caller) hands the density it is displaying
-  // back in through this prop and renders the switch itself; this component
-  // then filters by the value it is given rather than one it owns. Left out,
-  // this component keeps its own uncontrolled state — still real, exercised
-  // directly by this file's own tests even though every current production
-  // caller passes a controlled `density`.
   density?: FlowDensity;
-  // Set by the same host, once it draws the switch itself, so this component
-  // does not draw a second one beside it. Required, not defaulted: there is
-  // no reading of "own no switch" that is right for a caller that never said
-  // whether it drew one — the one production host that renders this
-  // component always states its own answer explicitly, and a case that wants
-  // this component's own switch (every case that does not call
-  // `pressDensitySwitch` on some other element) states `false` just as
-  // explicitly.
+  onDensityChange?: (next: FlowDensity) => void;
   hideOwnDensitySwitch: boolean;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
   onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
@@ -165,37 +196,37 @@ export const ChannelFlow = memo(function ChannelFlow({
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
-  // Reaches whatever the activated row named. It takes the destination itself,
-  // because a row names one item's detail or a whole Task. Which
-  // destination a row names — one item's detail, or the Task it names — is
-  // decided once, by `flowRowDestination` (flowRow.ts), never here and never by
-  // a host.
-  //
-  // A host that leaves this out is a host that cannot reach any of them; every
-  // row then renders as not activatable rather than as a control that does
-  // nothing.
   onOpenDestination?: (destination: FlowRowDestination) => void;
+  onToggleGroup?: (groupId: string) => void;
+  openGroupIds?: ReadonlySet<string>;
   canReply?: boolean;
-  // Whether the composer is mid-send or the agent is actively working — the
-  // caller (`ChannelChatSurface`) derives this from live state and hands it
-  // down so the header line can show it; this component decides nothing about
-  // *when* it applies, only whether the derived state maps to visible copy.
   processingState?: ChannelProcessingState;
-  // Where the reader's unread Messages began when they arrived (the divider), and
-  // the first Message still unread now (the markers).
   unread?: FlowUnread;
   window?: FlowWindow;
-  // Drawn inside the item of each named Message's row, after the row, so a
-  // note moves and is measured with its Message.
   afterMessages?: ReadonlyMap<string, readonly ReactNode[]>;
 }) {
   const [internalDensity, setInternalDensity] = useState<FlowDensity>(
     FLOW_DENSITY_CONVERSATION_ONLY,
   );
+  const [internalOpenGroupIds, setInternalOpenGroupIds] = useState<ReadonlySet<string>>(
+    NO_OPEN_GROUPS,
+  );
   const density = controlledDensity ?? internalDensity;
+  const openGroupIds = controlledOpenGroupIds ?? internalOpenGroupIds;
+  const handleDensityChange = onDensityChange ?? setInternalDensity;
+  const handleToggleGroup = useCallback(
+    (groupId: string) => {
+      if (controlledToggleGroup !== undefined) {
+        controlledToggleGroup(groupId);
+        return;
+      }
+      setInternalOpenGroupIds((current) => toggledGroupIds(current, groupId));
+    },
+    [controlledToggleGroup],
+  );
   const ownModel = useMemo(
-    () => (flowWindow === undefined ? buildFlowModel(rows, density) : null),
-    [density, flowWindow, rows],
+    () => (flowWindow === undefined ? buildFlowModel(rows, density, openGroupIds) : null),
+    [density, flowWindow, openGroupIds, rows],
   );
   const model = flowWindow?.model ?? ownModel;
   const processingCopy = processingIndicatorLabel(processingState);
@@ -230,10 +261,6 @@ export const ChannelFlow = memo(function ChannelFlow({
       onReplyMessage,
     ],
   );
-  // Nothing to draw here at all once the switch has moved to the head and
-  // there is no processing indicator either — an empty sticky bar would still
-  // reserve its own `padding-bottom`, one more band above the thread the head
-  // redesign exists to remove (see `ChannelChatSurface.tsx`'s shared head).
   const showDensityControl = !hideOwnDensitySwitch || processingCopy !== null;
   if (model === null || context === null) {
     return null;
@@ -253,7 +280,7 @@ export const ChannelFlow = memo(function ChannelFlow({
       {showDensityControl ? (
         <Cluster wrap="nowrap" gap="normal" className="flow-density-control">
           {hideOwnDensitySwitch ? null : (
-            <FlowDensitySwitch density={density} onDensityChange={setInternalDensity} />
+            <FlowDensitySwitch density={density} onDensityChange={handleDensityChange} />
           )}
           {processingCopy === null ? null : (
             <Inline align="center" gap="normal"
@@ -277,6 +304,7 @@ export const ChannelFlow = memo(function ChannelFlow({
                 key={item.key}
                 unreadCount={index === boundaryIndex ? unread?.count : undefined}
                 onOpenDestination={onOpenDestination}
+                onToggleGroup={handleToggleGroup}
                 setSize={setSize}
                 unread={unreadAt(index)}
                 after={afterAt(index)}
@@ -303,6 +331,7 @@ export const ChannelFlow = memo(function ChannelFlow({
                   offset={virtualItem.start - flowWindow.scrollMargin}
                   onOpenDestination={onOpenDestination}
                   onRetainRow={flowWindow.onRetainRow}
+                  onToggleGroup={handleToggleGroup}
                   setSize={setSize}
                   unread={unreadAt(virtualItem.index)}
                   after={afterAt(virtualItem.index)}
@@ -324,13 +353,10 @@ export type FlowNote = Readonly<{ key: string; afterMessageId: string | null; co
 // A Message another participant sent, at or after the first one still unread.
 function isUnreadItem(item: FlowItem | undefined, index: number, unreadIndex: number | undefined): boolean {
   return unreadIndex !== undefined && index >= unreadIndex && item !== undefined
+    && item.kind === "row"
     && (item.row.kind === "message" || item.row.kind === "interaction") && item.row.event.kind !== "user";
 }
 
-// One item's box: its position among every loaded item (`aria-posinset` over
-// `aria-setsize`), so a row outside the window still has a place a reader can
-// be told about, and, inside a window, the offset it is drawn at and the
-// measurement its height is kept by.
 const FlowItemView = memo(function FlowItemView({
   context,
   index,
@@ -340,6 +366,7 @@ const FlowItemView = memo(function FlowItemView({
   offset,
   onOpenDestination,
   onRetainRow,
+  onToggleGroup,
   setSize,
   unread,
   after,
@@ -353,6 +380,7 @@ const FlowItemView = memo(function FlowItemView({
   offset?: number;
   onOpenDestination?: (destination: FlowRowDestination) => void;
   onRetainRow?: (itemKey: string, retained: boolean) => void;
+  onToggleGroup: (groupId: string) => void;
   setSize: number;
   unread: boolean;
 }) {
@@ -364,7 +392,13 @@ const FlowItemView = memo(function FlowItemView({
     [item.key, onRetainRow],
   );
   const isLast = index === setSize - 1;
-  const className = `chat-flow-item${isLast ? " is-flow-last" : ""}${unread ? " is-unread" : ""}`;
+  const kindClass =
+    item.kind === "group_head"
+      ? ` chat-flow-item--group-head${item.open ? " is-open" : ""}`
+      : item.kind === "group_code_run"
+        ? ` chat-flow-item--group-step${item.connectsToNextRow ? "" : " is-run-last"}`
+        : "";
+  const className = `chat-flow-item${kindClass}${isLast ? " is-flow-last" : ""}${unread ? " is-unread" : ""}`;
   return (
     <div
       aria-posinset={index + 1}
@@ -381,6 +415,7 @@ const FlowItemView = memo(function FlowItemView({
         context={context}
         item={item}
         onOpenDestination={onOpenDestination}
+        onToggleGroup={onToggleGroup}
         retain={retain}
       />
       {after}
@@ -388,34 +423,103 @@ const FlowItemView = memo(function FlowItemView({
   );
 });
 
-// What an item draws, apart from where: the window moves a row's box as the
-// rows above it are measured, and that must not rebuild the row inside it.
 const FlowItemContent = memo(function FlowItemContent({
   context,
   item,
   onOpenDestination,
+  onToggleGroup,
   retain,
 }: {
   context: ThreadRowContext;
   item: FlowItem;
   onOpenDestination?: (destination: FlowRowDestination) => void;
+  onToggleGroup: (groupId: string) => void;
   retain: ((retained: boolean) => void) | null;
 }) {
   return (
     <FlowRowRetentionContext.Provider value={retain}>
-      <FlowRow context={context} onOpenDestination={onOpenDestination} row={item.row} />
+      {item.kind === "group_head" ? (
+        <ExecutionGroupHead
+          className="flow-step-cluster"
+          count={item.rows.length}
+          metaText={codeRunClusterMetaText(item.rows)}
+          onToggle={() => onToggleGroup(item.key)}
+          open={item.open}
+          status={codeRunClusterStatus(item.rows)}
+        />
+      ) : item.kind === "group_code_run" ? (
+        <div className="flow-step-cluster-segment">
+          <FlowRow
+            connectsToNextRow={item.connectsToNextRow}
+            context={context}
+            onOpenDestination={onOpenDestination}
+            row={item.row}
+          />
+        </div>
+      ) : (
+        <FlowRow context={context} onOpenDestination={onOpenDestination} row={item.row} />
+      )}
     </FlowRowRetentionContext.Provider>
   );
 });
 
-// The one place a row's destination is looked up. Each renderer receives an
-// already-bound "activate me" or nothing at all, so no renderer knows what its
-// kind maps to and none can disagree with `flowRowDestination`.
+type GroupedFlowRow =
+  | { kind: "row"; row: ChannelFlowRow }
+  | { kind: "code_run_cluster"; id: string; rows: ChannelFlowCodeRunRow[] };
+
+function groupAdjacentCodeRunRows(rows: readonly ChannelFlowRow[]): GroupedFlowRow[] {
+  const groups: GroupedFlowRow[] = [];
+  let codeRunGroup: ChannelFlowCodeRunRow[] = [];
+  const flush = () => {
+    if (codeRunGroup.length === 1) {
+      groups.push({ kind: "row", row: codeRunGroup[0]! });
+    } else if (codeRunGroup.length > 1) {
+      groups.push({
+        kind: "code_run_cluster",
+        id: `code-run-cluster:${flowRowId(codeRunGroup[0]!)}`,
+        rows: codeRunGroup,
+      });
+    }
+    codeRunGroup = [];
+  };
+  for (const row of rows) {
+    if (row.kind === "code_run") {
+      codeRunGroup.push(row);
+      continue;
+    }
+    flush();
+    groups.push({ kind: "row", row });
+  }
+  flush();
+  return groups;
+}
+
+function codeRunClusterStatus(rows: readonly ChannelFlowCodeRunRow[]) {
+  return executionGroupStatus(rows.some(isFailedFlowCodeRun));
+}
+
+// Header meta uses server-computed `groupDurationMs` when present and never
+// sums durations in the browser.
+function codeRunClusterMetaText(rows: readonly ChannelFlowCodeRunRow[]): string {
+  const firstRow = rows[0];
+  const time = firstRow === undefined ? "" : firstRow.sentAtLabel;
+  const durationMs = rows.find((row) => row.groupDurationMs != null)?.groupDurationMs ?? null;
+  if (durationMs === null) {
+    return time;
+  }
+  return t("chat.flow.codeRun.groupMeta", {
+    duration: formatMeasuredWallTime(durationMs),
+    time,
+  });
+}
+
 function FlowRow({
+  connectsToNextRow = false,
   context,
   onOpenDestination,
   row,
 }: {
+  connectsToNextRow?: boolean;
   context: ThreadRowContext;
   onOpenDestination?: (destination: FlowRowDestination) => void;
   row: ChannelFlowRow;
@@ -431,5 +535,8 @@ function FlowRow({
   if (row.kind === "spawn") {
     return <FlowSpawnRow onOpenSpawnedContext={activate} row={row} />;
   }
-  return <FlowEventFiringRow onOpenDetail={activate} row={row} />;
+  if (row.kind === "event_firing") {
+    return <FlowEventFiringRow onOpenDetail={activate} row={row} />;
+  }
+  return <FlowCodeRunRow connectsToNextRow={connectsToNextRow} onOpenDetail={activate} row={row} />;
 }

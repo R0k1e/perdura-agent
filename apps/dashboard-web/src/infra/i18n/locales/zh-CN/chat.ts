@@ -10,6 +10,25 @@ export const zhCNChat = {
       "conversationOnly": "只看对话",
       "fullActivity": "完整记录"
     },
+    "codeRun": {
+      "openDetailAffordance": "打开这次代码运行",
+      "foldedCodeRuns": "{count} 次代码运行 · 什么都没变",
+      "executionCluster": "执行 · {count} 次代码运行",
+      "groupMeta": "{duration} · {time}",
+      "notRecorded": "未记录",
+      "wake": {
+        "message": "消息唤醒",
+        "subscription": "事件唤醒",
+        "code": "代码动作"
+      },
+      "changeClass": {
+        "variables": "变量",
+        "functions": "函数",
+        "handles": "Handle",
+        "operations": "操作",
+        "unrecorded": "未记录"
+      }
+    },
     "spawn": {
       "label": "创建了 {contextLabel}",
       "openContextAffordance": "前往这个 Context"

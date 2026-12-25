@@ -1583,6 +1583,7 @@ details[open] > summary .perdura-disclosure-caret {
 .tree-node-label,
 .sidebar-row-label,
 .sidebar-group-label-text,
+.fs .fint,
 .flow-spawn-row-label {
   flex: 1 1 auto;
   min-width: 0;

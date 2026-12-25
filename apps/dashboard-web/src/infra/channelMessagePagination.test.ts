@@ -6,7 +6,7 @@ import {
   overlayChannelMessages,
   receiveLiveChannelMessage,
 } from "./channelMessagePagination";
-import type { ChannelMessageViewOutput, ChannelMessagePageOutput } from "@/generated/ui/schemas";
+import type { ChannelMessageViewOutput, DashboardChannelMessagePageOutput } from "@/generated/ui/schemas";
 
 const DEMO_CURSOR_PREFIX = "demo:";
 
@@ -17,7 +17,7 @@ function paginateDemoChannelMessages(
   messages: readonly ChannelMessageViewOutput[],
   cursor: string | null,
   limit: number,
-): ChannelMessagePageOutput {
+): DashboardChannelMessagePageOutput {
   const start = decodeDemoCursor(cursor);
   const end = Math.max(messages.length - start, 0);
   const begin = Math.max(end - limit, 0);

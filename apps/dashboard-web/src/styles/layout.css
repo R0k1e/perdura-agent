@@ -52,6 +52,7 @@
   align-items: center;
   gap: var(--spacing-normal);
 }
+.step-group-head,
 .approval-decision,
 .environment-status-row > .environment-status-name {
   display: flex;
@@ -85,6 +86,7 @@
   gap: var(--spacing-normal);
 }
 .agent-form-option,
+.fs,
 .error-state,
 .personal-space-settings,
 .triggers,

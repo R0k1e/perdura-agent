@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelChatSurface } from "./ChannelChatSurface";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
+import type { ChannelFlowCodeRunDetailRow } from "./flowRow";
 
 vi.mock("@/app/providers", () => ({
   useAppServices: () => ({
@@ -36,6 +37,9 @@ const MOUNTED_ROW_BOUND = Math.ceil(VIEWPORT_HEIGHT / MESSAGE_HEIGHT) + 30;
 const declaredMessageHeights = new Map<string, number>();
 
 function declaredRowHeight(element: Element): number {
+  if (element.querySelector(".step-group-head") !== null) {
+    return MESSAGE_HEIGHT;
+  }
   const message = element.querySelector<HTMLElement>("[data-chat-message-id]");
   if (message !== null) {
     const messageId = message.dataset.chatMessageId ?? "";
@@ -351,7 +355,7 @@ function requireMessageRow(container: HTMLElement, messageId: string): HTMLEleme
 function mountedRows(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(
-      ".chat-flow [data-chat-message-id], .chat-flow [data-flow-row-kind], .chat-flow .code-run-group-head",
+      ".chat-flow [data-chat-message-id], .chat-flow [data-flow-row-kind], .chat-flow .step-group-head",
     ),
   );
 }
@@ -396,6 +400,26 @@ function messageEvent(messageId: string, sentAt: number): ChannelChatEventViewMo
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],
+  };
+}
+
+function codeRunRow(codeRunId: string, sentAt: number): ChannelFlowCodeRunDetailRow {
+  return {
+    kind: "code_run",
+    folded: false,
+    id: `code_run:${codeRunId}`,
+    number: 1,
+    sentAt,
+    sentAtLabel: "10:00",
+    title: `Execution ${codeRunId}`,
+    headCallLabel: "work.step()",
+    executionMs: 120,
+    status: "succeeded",
+    origin: "inference",
+    wakeKind: "code",
+    changes: [{ changeClass: "variables", count: 1 }],
+    namespaceChangesRecorded: true,
+    codeRun: { context_id: "job-1", inference_id: "inf-1", code_run_id: codeRunId },
   };
 }
 
@@ -542,6 +566,63 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
       await unmount(harness);
     }
     expect(counts[0]).toBe(counts[1]);
+  });
+
+  it("LCR-S2 windows an open group of 2,000 CodeRuns and keeps it open off screen", async () => {
+    const before = messages("s2-before", 5, 1);
+    const after = messages("s2-after", 40, 100_000);
+    const codeRuns = Array.from({ length: 2_000 }, (_, index) =>
+      codeRunRow(`s2-cr-${index}`, 1_000 + index),
+    );
+    const props = surfaceProps({
+      density: "full_activity",
+      events: [...before, ...after],
+      extraFlowRows: codeRuns,
+      resetKey: "s2",
+    });
+    const harness = await mount(props);
+    const { container } = harness;
+
+    await readerScrollsTo(container, 0);
+    const header = container.querySelector<HTMLElement>(".step-group-head");
+    if (header === null) {
+      throw new Error("The CodeRun group's header is not mounted");
+    }
+    const headerTop = rowTop(container, header);
+    expect(headerTop).toBe(5 * MESSAGE_HEIGHT);
+
+    await act(async () => {
+      header.click();
+    });
+    await settle(container);
+    const openedHeader = container.querySelector<HTMLElement>(".step-group-head");
+    if (openedHeader === null) {
+      throw new Error("The CodeRun group's header left the window when it opened");
+    }
+    expect(rowTop(container, openedHeader)).toBe(headerTop);
+    const openRuns = container.querySelectorAll('[data-flow-row-kind="code_run"]').length;
+    expect(openRuns).toBeGreaterThan(0);
+    expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
+
+    for (const top of [10_000, 30_000, 50_000]) {
+      await readerScrollsTo(container, top);
+      expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
+      expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
+    }
+
+    // Out of the window entirely, then back.
+    const viewport = viewportOf(container);
+    await readerScrollsTo(container, viewport.scrollHeight);
+    expect(container.querySelector(".step-group-head")).toBeNull();
+    await readerScrollsTo(container, 0);
+    const returnedHeader = container.querySelector<HTMLElement>(".step-group-head");
+    if (returnedHeader === null) {
+      throw new Error("The CodeRun group's header did not come back into the window");
+    }
+    expect(rowTop(container, returnedHeader)).toBe(headerTop);
+    expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
+
+    await unmount(harness);
   });
 
   it("LCR-S3 follows only from the foot", async () => {

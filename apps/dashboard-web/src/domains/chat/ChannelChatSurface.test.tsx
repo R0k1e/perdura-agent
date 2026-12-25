@@ -10,7 +10,11 @@ import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { ChannelChatSurface } from "./ChannelChatSurface";
 import type { ChannelSendSnapshot } from "./channelComposerModel";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
-import type { ChannelFlowEventFiringDetailRow, ChannelFlowSpawnRow } from "./flowRow";
+import type {
+  ChannelFlowCodeRunDetailRow,
+  ChannelFlowEventFiringDetailRow,
+  ChannelFlowSpawnRow,
+} from "./flowRow";
 import type { ReplyQuoteView } from "./ReplyQuote";
 
 vi.mock("@/app/providers", () => ({
@@ -2131,6 +2135,90 @@ describe("ChannelChatSurface", () => {
         container.querySelector(`[data-chat-message-id="${messageId}"]`),
       ).not.toBeNull();
     }
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("full activity interleaves a CodeRun row with messages by recorded time; conversation-only still hides it", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const earlyMessage: ChannelChatEventViewModel = {
+      ...messageEvent("interleave-cr-early"),
+      sentAt: 1_000,
+    };
+    const lateMessage: ChannelChatEventViewModel = {
+      ...messageEvent("interleave-cr-late"),
+      sentAt: 3_000,
+    };
+    const codeRunRow: ChannelFlowCodeRunDetailRow = {
+      kind: "code_run",
+      folded: false,
+      id: "flow-code-run-interleave",
+      number: 9,
+      sentAt: 2_000,
+      sentAtLabel: "12:45",
+      title: "Select affected tests for this change.",
+      headCallLabel: "tests.select()",
+      executionMs: 242_000,
+      status: "succeeded",
+      origin: "inference",
+      wakeKind: "code",
+      changes: [],
+      namespaceChangesRecorded: true,
+      codeRun: { context_id: "job-1", inference_id: "inf-1", code_run_id: "cr-9" },
+    };
+
+    await act(async () => {
+      root.render(
+        <ControlledChatSurface
+          composer={buildComposer()}
+          emptyState={<p>Empty thread.</p>}
+          events={[earlyMessage, lateMessage]}
+          extraFlowRows={[codeRunRow]}
+          hasOlder={false}
+          heading={<strong>Default channel</strong>}
+          historyExhausted={false}
+          loading={false}
+          resetKey="job-1:task-cr"
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).toBeNull();
+    expect(container.querySelector('[data-chat-message-id="interleave-cr-early"]')).not.toBeNull();
+    expect(container.querySelector('[data-chat-message-id="interleave-cr-late"]')).not.toBeNull();
+
+    await act(async () => {
+      root.render(
+        <ControlledChatSurface
+          composer={buildComposer()}
+          density="full_activity"
+          emptyState={<p>Empty thread.</p>}
+          events={[earlyMessage, lateMessage]}
+          extraFlowRows={[codeRunRow]}
+          hasOlder={false}
+          heading={<strong>Default channel</strong>}
+          historyExhausted={false}
+          loading={false}
+          resetKey="job-1:task-cr"
+        />,
+      );
+    });
+
+    const rows = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"),
+    );
+    const order = rows.map((row) => row.dataset.chatMessageId ?? row.dataset.flowRowKind);
+    const earlyIndex = order.indexOf("interleave-cr-early");
+    const codeRunIndex = order.indexOf("code_run");
+    const lateIndex = order.indexOf("interleave-cr-late");
+    expect(earlyIndex).toBeGreaterThanOrEqual(0);
+    expect(codeRunIndex).toBeGreaterThan(earlyIndex);
+    expect(lateIndex).toBeGreaterThan(codeRunIndex);
 
     await act(async () => {
       root.unmount();

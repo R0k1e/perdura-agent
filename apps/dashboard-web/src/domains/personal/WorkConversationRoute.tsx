@@ -15,6 +15,14 @@ import { conversationSendKey } from "./useHeaderAgentStatus";
 import { MessageReferenceContext } from "@/domains/chat/MessageReferenceCards";
 import { ChannelChatSurface } from "@/domains/chat/ChannelChatSurface";
 import type { FlowNote } from "@/domains/chat/ChannelFlow";
+import {
+  codeRunActivityToFlowRow,
+  FLOW_DENSITY_CONVERSATION_ONLY,
+  FLOW_DENSITY_FULL_ACTIVITY,
+  type ChannelFlowCodeRunDetailRow,
+  type FlowDensity,
+  type FlowRowDestination,
+} from "@/domains/chat/flowRow";
 import type { ChannelSendSnapshot } from "@/domains/chat/channelComposerModel";
 import { parseSerializedChannelMessage, type ChannelChatEventViewModel } from "@/domains/chat/channelChatViewModel";
 import { useChannelChatEvents, useLiveChannelMessages } from "@/domains/chat/useLiveChannelMessages";
@@ -74,11 +82,39 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const explicitChannel = focus?.kind === "channel" || focus?.kind === "message" || focus?.kind === "thread" ? focus.channelId : null;
   const channel = channels.data?.find((item) => item.channel_id === explicitChannel) ?? (explicitChannel === null ? channels.data?.find((item) => item.is_default) : undefined);
   const channelId = channel?.channel_id ?? null;
-  const messages = useChannelMessagesQuery(api, target.connectionId, target.contextId, channelId);
+  const [density, setDensity] = useState<FlowDensity>(FLOW_DENSITY_CONVERSATION_ONLY);
+  const fullActivity = density === FLOW_DENSITY_FULL_ACTIVITY;
+  const messages = useChannelMessagesQuery(api, target.connectionId, target.contextId, channelId, { includeActivity: fullActivity });
   const anchor = focus?.kind === "thread" ? focus.messageId : null;
   const thread = useChannelReplyThreadQuery(api, target.connectionId, target.contextId, channelId, anchor);
   const owner = channelId === null ? null : JSON.stringify([target.connectionId, target.contextId, channelId]);
   const served = useMemo(() => flattenChannelMessagePages(messages.data?.pages), [messages.data]);
+  const { extraFlowRows, orderKeyByMessageId } = useMemo(() => {
+    if (!fullActivity || messages.data === undefined) {
+      return {
+        extraFlowRows: [] as readonly ChannelFlowCodeRunDetailRow[],
+        orderKeyByMessageId: undefined as ReadonlyMap<string, number> | undefined,
+      };
+    }
+    const codeRunsById = new Map<string, ChannelFlowCodeRunDetailRow>();
+    const messageOrders = new Map<string, number>();
+    for (const page of [...messages.data.pages].reverse()) {
+      for (const entry of [...(page.activity ?? [])].reverse()) {
+        if (entry.kind === "message" && entry.message != null) {
+          messageOrders.set(entry.message.message_id, entry.order_key);
+        } else if (entry.kind === "code_run") {
+          const row = codeRunActivityToFlowRow(entry);
+          if (row !== null) {
+            codeRunsById.set(row.id, row);
+          }
+        }
+      }
+    }
+    return {
+      extraFlowRows: [...codeRunsById.values()],
+      orderKeyByMessageId: messageOrders,
+    };
+  }, [fullActivity, messages.data]);
   const live = useLiveChannelMessages(served, owner);
   const personalId = personal.data?.context_id;
   const personalTitle = personal.data?.title ?? undefined;
@@ -109,7 +145,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   useEffect(() => {
     if (previousOwner.current === owner) return;
     previousOwner.current = owner;
-    setReply(null); setHistorySearch(""); setHistoryMessage(null); setHistoryOpen(false);
+    setReply(null); setHistorySearch(""); setHistoryMessage(null); setHistoryOpen(false); setDensity(FLOW_DENSITY_CONVERSATION_ONLY);
   }, [owner]);
   // Keep the initial divider available even after the read cursor advances.
   const arrivalKey = owner === null ? null : JSON.stringify([owner, opening]);
@@ -226,6 +262,17 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
     });
   }
   const jumpCodeRun = (codeRun: DashboardCodeRunRefOutput) => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, inferenceId: codeRun.inference_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id });
+  const openFlowDestination = (destination: FlowRowDestination) => {
+    if (destination.kind === "context") {
+      onNavigate({ connectionId: target.connectionId, contextId: destination.contextId, inferenceId: null }, "progress");
+      return;
+    }
+    if (destination.focus.kind === "code_run" && destination.codeRun !== undefined) {
+      jumpCodeRun(destination.codeRun);
+      return;
+    }
+    onNavigate(target, "records", destination.focus);
+  };
   return <Stack gap="0" className="personal-conversation" data-run-phase={execution?.phase}>
     {channels.data.length > 1 ? <AgentPanelAction><Button variant="icon" {...tooltip(t("personal.conversationHistory"))} aria-pressed={historyOpen} onClick={() => setHistoryOpen((value) => !value)}><ClockCounterClockwise aria-hidden="true" size={16} /></Button></AgentPanelAction> : null}
     <Activity mode={historyOpen ? "hidden" : "visible"}><Stack gap="0" className="personal-conversation-chat">
@@ -241,6 +288,11 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       conversationOwner={owner} resetKey={owner ?? ""}
       composer={{ canAttach: context.data?.lifecycle === "open", disabled: !takesMessages(context.data), draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), placeholder: "", sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
       heading={null}
+      density={density}
+      onDensityChange={setDensity}
+      extraFlowRows={extraFlowRows}
+      orderKeyByMessageId={orderKeyByMessageId}
+      onOpenDestination={openFlowDestination}
       flowNotes={flowNotes}
       surfaceError={messages.error}
       emptyState={null}

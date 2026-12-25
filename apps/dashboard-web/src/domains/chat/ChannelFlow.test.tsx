@@ -11,9 +11,12 @@ import { ChannelThread } from "./ChannelThread";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 import {
   toChannelFlowMessageShapedRow,
+  type ChannelFlowCodeRunDetailRow,
   type ChannelFlowRow,
   type FlowRowDestination,
 } from "./flowRow";
+import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
+import { formatSpan } from "@/primitives/span";
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
@@ -79,13 +82,48 @@ function pressDensitySwitch(container: HTMLElement): void {
   });
 }
 
-function fullActivityMarkup(element: ReactElement): string {
+function codeRunFixture(
+  overrides: Partial<ChannelFlowCodeRunDetailRow> & { codeRunId?: string } = {},
+): ChannelFlowCodeRunDetailRow {
+  const { codeRunId = "cr-1", ...rest } = overrides;
+  return {
+    kind: "code_run",
+    folded: false,
+    id: rest.id ?? `code_run:${codeRunId}`,
+    number: 1,
+    sentAt: 5,
+    sentAtLabel: "10:02",
+    title: "Inspect workspace state",
+    headCallLabel: "work.list()",
+    executionMs: 120,
+    status: "succeeded",
+    origin: "inference",
+    wakeKind: "code",
+    changes: [{ changeClass: "variables", count: 1 }],
+    namespaceChangesRecorded: true,
+    codeRun: { context_id: "job-1", inference_id: "inf-1", code_run_id: codeRunId },
+    ...rest,
+  };
+}
+
+function openAllExecutionGroups(container: HTMLElement): void {
+  for (const head of Array.from(container.querySelectorAll<HTMLButtonElement>(".step-group-head"))) {
+    act(() => {
+      head.click();
+    });
+  }
+}
+
+function fullActivityMarkup(element: ReactElement, options: { openGroups?: boolean } = {}): string {
   const container = document.createElement("div");
   const root = createRoot(container);
   act(() => {
     root.render(element);
   });
   pressDensitySwitch(container);
+  if (options.openGroups) {
+    openAllExecutionGroups(container);
+  }
   const markup = container.innerHTML;
   act(() => root.unmount());
   return markup;
@@ -260,6 +298,19 @@ describe("ChannelFlow — conversation-only parity", () => {
     expect(markup.match(/data-flow-row-kind="event_firing"/g)?.length).toBe(2);
   });
 
+  it("excludes code_run rows from conversation-only", () => {
+    const rows: ChannelFlowRow[] = [
+      toChannelFlowMessageShapedRow(eventBase({ id: "m-1", body: "Hello" })),
+      codeRunFixture({ codeRunId: "cr-hidden", title: "Hidden work" }),
+    ];
+    const markup = renderToStaticMarkup(
+      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+    );
+    expect(markup).toContain("Hello");
+    expect(markup).not.toContain('data-flow-row-kind="code_run"');
+    expect(markup).not.toContain("Hidden work");
+  });
+
   it("does not regress MessageProvenanceFooter's four jumps plus reply", () => {
     const markup = renderToStaticMarkup(
       <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false}
@@ -310,6 +361,349 @@ describe("ChannelFlow — full activity", () => {
     expect(markup).toContain("5");
   });
 
+  it("groups adjacent executions under one ExecutionGroup header, collapsed by default, mounting zero rows until opened", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "cr-1", sentAt: 1, title: "First step", groupDurationMs: 650 }),
+      codeRunFixture({ codeRunId: "cr-2", sentAt: 2, title: "Second step", groupDurationMs: 650 }),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    const head = container.querySelector<HTMLButtonElement>(".step-group.flow-step-cluster .step-group-head");
+    expect(head).not.toBeNull();
+    expect(head?.tagName).toBe("BUTTON");
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelectorAll('[data-flow-row-kind="code_run"]')).toHaveLength(0);
+    act(() => root.unmount());
+  });
+
+  it("opens an execution group on click of its header button (native button supports click and Enter/Space)", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "cr-1", sentAt: 1, title: "First step" }),
+      codeRunFixture({ codeRunId: "cr-2", sentAt: 2, title: "Second step" }),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    const head = container.querySelector<HTMLButtonElement>(".step-group-head");
+    expect(head?.type).toBe("button");
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      head?.click();
+    });
+    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll('[data-flow-row-kind="code_run"]')).toHaveLength(2);
+    act(() => root.unmount());
+  });
+
+  it("states the execution group's aggregate status as bad when any CodeRun in the group failed", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "cr-1", sentAt: 1, status: "succeeded" }),
+      codeRunFixture({ codeRunId: "cr-2", sentAt: 2, status: "failed" }),
+    ];
+    const markup = fullActivityMarkup(
+      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+    );
+    expect(markup).toContain("step-group-status is-bad");
+  });
+
+  it("marks every row but a group's last with the trailing connector, and marks a standalone CodeRun with none", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "cr-solo", sentAt: 1, title: "Standalone" }),
+      toChannelFlowMessageShapedRow(eventBase({ id: "m-sep", sentAt: 2, body: "Divider" })),
+      codeRunFixture({ codeRunId: "cr-a", sentAt: 3, title: "Group A" }),
+      codeRunFixture({ codeRunId: "cr-b", sentAt: 4, title: "Group B" }),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    openAllExecutionGroups(container);
+    const runRows = Array.from(container.querySelectorAll<HTMLElement>('[data-flow-row-kind="code_run"]'));
+    expect(runRows).toHaveLength(3);
+    expect(runRows[0]?.getAttribute("data-code-run-connects-to-next")).toBeNull();
+    expect(runRows[1]?.getAttribute("data-code-run-connects-to-next")).toBe("true");
+    expect(runRows[2]?.getAttribute("data-code-run-connects-to-next")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("hides maintenance CodeRuns and distinguishes message, subscription and code wakes", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "cr-maint", sentAt: 1, title: "Housekeeping", wakeKind: "maintenance" }),
+      codeRunFixture({ codeRunId: "cr-msg", sentAt: 2, title: "Message wake", wakeKind: "message" }),
+      codeRunFixture({ codeRunId: "cr-sub", sentAt: 3, title: "Subscription wake", wakeKind: "subscription", origin: "subscription" }),
+      codeRunFixture({ codeRunId: "cr-code", sentAt: 4, title: "Code action", wakeKind: "code" }),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    openAllExecutionGroups(container);
+    expect(container.textContent).not.toContain("Housekeeping");
+    const origins = Array.from(container.querySelectorAll<HTMLElement>("[data-code-run-origin]")).map(
+      (el) => el.dataset.codeRunOrigin,
+    );
+    expect(origins).toEqual(["message", "subscription", "code"]);
+    act(() => root.unmount());
+  });
+
+  it("interleaves CodeRun rows with message rows in the given order", () => {
+    const rows: ChannelFlowRow[] = [
+      toChannelFlowMessageShapedRow(eventBase({ id: "m-1", messageId: "m-1", sentAt: 1, body: "First" })),
+      codeRunFixture({ codeRunId: "cr-mid", sentAt: 2, title: "Middle work" }),
+      toChannelFlowMessageShapedRow(eventBase({ id: "m-2", messageId: "m-2", sentAt: 3, body: "Second" })),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    const items = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"));
+    expect(items.map((el) => el.dataset.chatMessageId ?? el.dataset.flowRowKind)).toEqual([
+      "m-1",
+      "code_run",
+      "m-2",
+    ]);
+    act(() => root.unmount());
+  });
+
+  it("states the recorded title, head call and duration on a CodeRun row", () => {
+    const markup = fullActivityMarkup(
+      <ChannelFlow
+        interactionContext={interactionContext}
+        hideOwnDensitySwitch={false}
+        rows={[
+          codeRunFixture({
+            title: "Summarize logs",
+            headCallLabel: "logs.read()",
+            executionMs: 2400,
+          }),
+        ]}
+      />,
+    );
+    expect(markup).toContain("Summarize logs");
+    expect(markup).toContain("logs.read()");
+    expect(markup).toContain(formatSpan(2.4));
+  });
+
+  it("states absence rather than promoting the head call into the headline", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[codeRunFixture({ title: null, headCallLabel: "work.create()" })]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    const headline = container.querySelector<HTMLElement>(".fint");
+    const headCall = container.querySelector<HTMLElement>(".fcall");
+    expect(headline?.dataset.headlineAbsent).toBe("true");
+    expect(headline?.textContent).toBe("Not recorded");
+    expect(headCall?.textContent).toBe("work.create()");
+    act(() => root.unmount());
+  });
+
+  it("marks the external-effect change class distinctly from the others", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[
+            codeRunFixture({
+              changes: [
+                { changeClass: "variables", count: 2 },
+                { changeClass: "functions", count: 1 },
+                { changeClass: "handles", count: 1 },
+                { changeClass: "operations", count: 3 },
+              ],
+            }),
+          ]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    expect(container.querySelector(".fs.sideeffect")).not.toBeNull();
+    const external = container.querySelectorAll('[data-external-effect="true"]');
+    expect(external).toHaveLength(1);
+    expect(external[0]?.getAttribute("data-change-class")).toBe("operations");
+    expect(container.querySelectorAll(".dl b")).toHaveLength(4);
+    act(() => root.unmount());
+  });
+
+  it("marks a failed CodeRun with the failure mark", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[codeRunFixture({ status: "failed" })]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    const failedRow = container.querySelector('[data-code-run-failed="true"]');
+    expect(failedRow).not.toBeNull();
+    expect(failedRow?.querySelector(".fm.fail")?.textContent).toBe("✕");
+    act(() => root.unmount());
+  });
+
+  it("folds a run of silent CodeRuns into one row stating their count, not three rows", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "s-1", sentAt: 1, changes: [] }),
+      codeRunFixture({ codeRunId: "s-2", sentAt: 2, changes: [] }),
+      codeRunFixture({ codeRunId: "s-3", sentAt: 3, changes: [] }),
+    ];
+    const markup = fullActivityMarkup(
+      <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />,
+    );
+    expect(markup.match(/data-flow-row-kind="code_run"/g)?.length).toBe(1);
+    expect(markup).toContain('class="fold"');
+    expect(markup).toContain("3");
+  });
+
+  it("does not fold a CodeRun with unrecorded namespace counts, and states that absence on its own row", () => {
+    const rows: ChannelFlowRow[] = [
+      codeRunFixture({ codeRunId: "u-1", sentAt: 1, changes: [], namespaceChangesRecorded: false }),
+      codeRunFixture({ codeRunId: "u-2", sentAt: 2, changes: [], namespaceChangesRecorded: false }),
+    ];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
+    });
+    pressDensitySwitch(container);
+    openAllExecutionGroups(container);
+    expect(container.querySelectorAll('[data-flow-row-kind="code_run"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-change-class="unrecorded"]')).toHaveLength(2);
+    expect(container.querySelector(".fold")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("renders no unrecorded chip and no empty changes container for a CodeRun recorded as genuinely silent", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[codeRunFixture({ changes: [], namespaceChangesRecorded: true })]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    expect(container.querySelector('[data-change-class="unrecorded"]')).toBeNull();
+    expect(container.querySelector(".dl")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("shows an affordance that a CodeRun row opens a detail and invokes onOpenDestination on click", () => {
+    const onOpenDestination = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          onOpenDestination={onOpenDestination}
+          rows={[
+            codeRunFixture({
+              codeRunId: "cr-open",
+              codeRun: { context_id: "job-1", inference_id: "inf-42", code_run_id: "cr-open" },
+            }),
+          ]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    const row = container.querySelector<HTMLButtonElement>('[data-flow-row-kind="code_run"]');
+    expect(row?.tagName).toBe("BUTTON");
+    expect(row?.querySelector("[data-flow-row-affordance]")).not.toBeNull();
+    act(() => {
+      row?.click();
+    });
+    expect(onOpenDestination).toHaveBeenCalledWith({
+      kind: "focus",
+      focus: { kind: "code_run", codeRunId: "cr-open" },
+      codeRun: { context_id: "job-1", inference_id: "inf-42", code_run_id: "cr-open" },
+    });
+    act(() => root.unmount());
+  });
+
+  it.each([Locale.EN, Locale.ZH_CN] as const)(
+    "states each conversation CodeRun and its server-computed group duration in the shared span format of %s",
+    (locale) => {
+      const previous = getLocale();
+      setLocale(locale);
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      try {
+        act(() => {
+          root.render(
+            <ChannelFlow
+              interactionContext={interactionContext}
+              hideOwnDensitySwitch={false}
+              rows={[
+                codeRunFixture({ codeRunId: "cr-a", sentAt: 1, executionMs: 120_400, groupDurationMs: 452_400 }),
+                codeRunFixture({ codeRunId: "cr-b", sentAt: 2, executionMs: 332_000, groupDurationMs: 452_400 }),
+              ]}
+            />,
+          );
+        });
+        pressDensitySwitch(container);
+        expect(container.querySelector(".step-group-head")?.textContent ?? "").toContain(formatSpan(452.4));
+        openAllExecutionGroups(container);
+        expect(container.textContent ?? "").toContain(formatSpan(120.4));
+        expect(container.textContent ?? "").toContain(formatSpan(332));
+      } finally {
+        act(() => root.unmount());
+        setLocale(previous);
+      }
+    },
+  );
+
+  it("omits group duration in the header when the server did not compute groupDurationMs (no browser arithmetic)", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ChannelFlow
+          interactionContext={interactionContext}
+          hideOwnDensitySwitch={false}
+          rows={[
+            codeRunFixture({ codeRunId: "cr-a", sentAt: 1, sentAtLabel: "10:02", executionMs: 1_500, groupDurationMs: null }),
+            codeRunFixture({ codeRunId: "cr-b", sentAt: 2, sentAtLabel: "10:03", executionMs: 2_500, groupDurationMs: null }),
+          ]}
+        />,
+      );
+    });
+    pressDensitySwitch(container);
+    const meta = container.querySelector(".step-group-meta")?.textContent ?? "";
+    expect(meta).toBe("10:02");
+    expect(meta).not.toContain(formatSpan(4));
+    act(() => root.unmount());
+  });
 
 });
 
@@ -431,12 +825,36 @@ describe("ChannelFlow — a row opens what it names", () => {
     act(() => root.unmount());
   });
 
+  it("opens a CodeRun by its focus key without any list having to hold it", () => {
+    const onOpenDestination = vi.fn();
+    const { container, root } = render(
+      [
+        codeRunFixture({
+          codeRunId: "cr-direct",
+          codeRun: { context_id: "job-1", inference_id: null, code_run_id: "cr-direct" },
+        }),
+      ],
+      onOpenDestination,
+    );
+    const row = container.querySelector<HTMLButtonElement>('[data-flow-row-kind="code_run"]');
+    expect(row?.tagName).toBe("BUTTON");
+    act(() => {
+      row?.click();
+    });
+    expect(onOpenDestination).toHaveBeenCalledWith({
+      kind: "focus",
+      focus: { kind: "code_run", codeRunId: "cr-direct" },
+      codeRun: { context_id: "job-1", inference_id: null, code_run_id: "cr-direct" },
+    });
+    act(() => root.unmount());
+  });
+
   it("shows the one affordance on every openable kind, and on no other", () => {
     const { container, root } = render(
-      [firingRow, spawnRowFixture],
+      [codeRunFixture({ codeRunId: "cr-aff" }), firingRow, spawnRowFixture],
       () => {},
     );
-    for (const kind of ["event_firing", "spawn"]) {
+    for (const kind of ["code_run", "event_firing", "spawn"]) {
       expect(
         container.querySelector(`[data-flow-row-kind="${kind}"] [data-flow-row-affordance]`),
       ).not.toBeNull();
@@ -447,9 +865,19 @@ describe("ChannelFlow — a row opens what it names", () => {
   // INV-FRD-004: absence of the affordance is the state. A folded row stands in
   // for several recorded entities and names none of them, so there is nothing to
   // open and nothing to promise.
-  it("renders a folded firing group as no control with no affordance", () => {
+  it("renders a folded CodeRun run and a folded firing group as not-controls with no affordance", () => {
     const { container, root } = render(
       [
+        {
+          kind: "code_run",
+          folded: true,
+          id: "folded_code_runs:cr-1:3",
+          contextId: "job-1",
+          inferenceId: "inf-1",
+          sentAt: 10,
+          sentAtLabel: "10:00",
+          foldedCodeRunCount: 3,
+        },
         {
           kind: "event_firing",
           folded: true,

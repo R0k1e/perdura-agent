@@ -15,6 +15,8 @@ export type ReadingAnchor = Readonly<{ itemKey: string; offset: number }>;
 export type ReadingPosition = Readonly<{
   /** `null` when the reader was at the foot of the conversation. */
   anchor: ReadingAnchor | null;
+  /** Execution groups the reader had opened in this conversation. */
+  openGroupIds?: ReadonlySet<string>;
 }>;
 
 const positions = new Map<string, ReadingPosition>();

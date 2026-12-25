@@ -661,3 +661,251 @@ it("keeps a delegation to an unavailable workspace with the cause it cannot open
     expect(labels).not.toContain(t("personal.delegation.receipt"));
   } finally { await act(async () => view.unmount()); container.remove(); client.clear(); }
 });
+
+it("defaults to conversation-only and switches to full activity with paged CodeRuns that open detail", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
+  const requests: URL[] = [];
+  const message = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+  const m1 = message("m-1", "Check the ledger", 10);
+  const m2 = message("m-2", "Ledger looks good", 30);
+  const codeRunItem = {
+    kind: "code_run",
+    order_key: 20,
+    recorded_at: 20,
+    group_duration_ms: 420,
+    code_run: {
+      context_id: "owner",
+      code_run_id: "cr-ledger-1",
+      inference_id: "inf-ledger",
+      number: 1,
+      origin: "inference",
+      wake_kind: "message",
+      status: "succeeded",
+      title: "Inspect ledger records",
+      head_call: "ledger.read()",
+      submitted_at: 20,
+      started_at: 20,
+      settled_at: 20.42,
+      execution_ms: 420,
+      operations: [],
+      work_item_transitions: [],
+      namespace_change_counts: { variables: 1, functions: 0, handles: 0 },
+    },
+  };
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      const includeActivity = url.searchParams.get("include_activity") === "true";
+      if (!includeActivity) {
+        return Response.json({ messages: [m2, m1], has_more: false, next_cursor: null, stream_cursor: "live" });
+      }
+      return Response.json({
+        messages: [m2, m1],
+        activity: [
+          { kind: "message", order_key: 30, recorded_at: 30, message: m2 },
+          codeRunItem,
+          { kind: "message", order_key: 10, recorded_at: 10, message: m1 },
+        ],
+        has_more: false,
+        next_cursor: null,
+        stream_cursor: "live",
+      });
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 30, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Check ledger", lifecycle: "open", revision: 1, cursor: "1", observed_at: 30, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  const navigate = vi.fn();
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={target} focus={null} onNavigate={navigate} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Ledger looks good"), untilObserved); });
+    const densitySwitch = container.querySelector<HTMLButtonElement>('[role="switch"]');
+    expect(densitySwitch).not.toBeNull();
+    expect(densitySwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).toBeNull();
+    expect(
+      requests
+        .filter((url) => url.pathname.endsWith("/messages"))
+        .every((url) => url.searchParams.get("include_activity") !== "true"),
+    ).toBe(true);
+
+    await act(async () => { densitySwitch?.click(); });
+    await act(async () => {
+      await vi.waitFor(
+        () => expect(container.querySelector('[data-flow-row-kind="code_run"]')).not.toBeNull(),
+        untilObserved,
+      );
+    });
+    expect(
+      requests.some(
+        (url) => url.pathname.endsWith("/messages") && url.searchParams.get("include_activity") === "true",
+      ),
+    ).toBe(true);
+    const items = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"));
+    expect(items.map((el) => el.dataset.chatMessageId ?? el.dataset.flowRowKind)).toEqual([
+      "m-1",
+      "code_run",
+      "m-2",
+    ]);
+    const codeRunButton = container.querySelector<HTMLButtonElement>('button[data-flow-row-kind="code_run"]');
+    expect(codeRunButton?.textContent).toContain("Inspect ledger records");
+    expect(codeRunButton?.textContent).toContain("ledger.read()");
+    await act(async () => { codeRunButton?.click(); });
+    expect(navigate).toHaveBeenCalledWith(
+      { connectionId: "native", contextId: "owner", inferenceId: "inf-ledger" },
+      "records",
+      { kind: "code_run", codeRunId: "cr-ledger-1" },
+    );
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});
+
+it("pages older full-activity CodeRuns with equal timestamps in server order", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  const intersectionObservers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
+  class IntersectionObserverStub {
+    readonly targets = new Set<Element>();
+    constructor(callback: IntersectionObserverCallback) { intersectionObservers.push({ callback, targets: this.targets }); }
+    observe(target: Element) { this.targets.add(target); }
+    unobserve(target: Element) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+  const requests: URL[] = [];
+  const message = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+  const mOld = message("m-old", "Earlier prompt", 10);
+  const mNew = message("m-new", "Latest reply", 10);
+  const olderRun = {
+    kind: "code_run",
+    order_key: 15,
+    recorded_at: 10,
+    group_duration_ms: null,
+    code_run: {
+      context_id: "owner",
+      code_run_id: "cr-older",
+      inference_id: "inf-1",
+      number: 1,
+      origin: "inference",
+      wake_kind: "message",
+      status: "succeeded",
+      title: "Older execution",
+      head_call: "older.run()",
+      submitted_at: 10,
+      started_at: 10,
+      settled_at: 10.1,
+      execution_ms: 100,
+      operations: [],
+      work_item_transitions: [],
+      namespace_change_counts: { variables: 1, functions: 0, handles: 0 },
+    },
+  };
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      const includeActivity = url.searchParams.get("include_activity") === "true";
+      const cursor = url.searchParams.get("cursor");
+      if (!includeActivity) {
+        return Response.json({ messages: [mNew], has_more: true, next_cursor: "msg-page-2", stream_cursor: "live" });
+      }
+      if (cursor === "activity:v1:20:20") {
+        return Response.json({
+          messages: [mOld],
+          activity: [olderRun, { kind: "message", order_key: 10, recorded_at: 10, message: mOld }],
+          has_more: false,
+          next_cursor: null,
+          stream_cursor: "live",
+        });
+      }
+      return Response.json({
+        messages: [mNew],
+        activity: [{ kind: "message", order_key: 20, recorded_at: 10, message: mNew }],
+        has_more: true,
+        next_cursor: "activity:v1:20:20",
+        stream_cursor: "live",
+      });
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 10, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Run", lifecycle: "open", revision: 1, cursor: "1", observed_at: 10, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Latest reply"), untilObserved); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.querySelector(".agent-thread-older-sentinel")).not.toBeNull(), untilObserved);
+    });
+    const sentinel = container.querySelector(".agent-thread-older-sentinel")!;
+    await act(async () => {
+      for (const observer of intersectionObservers) {
+        if (observer.targets.has(sentinel)) {
+          observer.callback([{ isIntersecting: true, target: sentinel } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
+      }
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Older execution"), untilObserved);
+    });
+    const items = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"));
+    expect(items.map((el) => el.dataset.chatMessageId ?? el.dataset.flowRowKind)).toEqual([
+      "m-old",
+      "code_run",
+      "m-new",
+    ]);
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname.endsWith("/messages") &&
+          url.searchParams.get("include_activity") === "true" &&
+          url.searchParams.get("cursor") === "activity:v1:20:20",
+      ),
+    ).toBe(true);
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});

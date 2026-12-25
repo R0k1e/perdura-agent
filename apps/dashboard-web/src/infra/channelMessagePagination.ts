@@ -1,5 +1,5 @@
 import type {
-  ChannelMessagePageOutput,
+  DashboardChannelMessagePageOutput,
   ChannelMessageViewOutput,
 } from "@/generated/ui/schemas";
 
@@ -103,7 +103,7 @@ export function liveChannelMessagesNotServed(
  * against each other, so it is never consulted.
  */
 export function flattenChannelMessagePages(
-  pages: readonly ChannelMessagePageOutput[] | undefined,
+  pages: readonly DashboardChannelMessagePageOutput[] | undefined,
 ): IndexedChannelMessages {
   return indexChannelMessages(
     [...(pages ?? [])].reverse().map((page) => [...page.messages].reverse()),

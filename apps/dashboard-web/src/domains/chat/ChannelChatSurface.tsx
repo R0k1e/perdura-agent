@@ -4,6 +4,7 @@ import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { ArrowUp, CaretDown, CaretUp, WarningDiamond } from "@phosphor-icons/react";
 import { ChannelFlow, type FlowNote, type FlowUnread } from "./ChannelFlow";
+import { FlowDensitySwitch } from "./FlowDensitySwitch";
 import { ReplyThreadPanel, type ReplyThreadPanelState } from "./ReplyThreadPanel";
 import { replyQuoteFromEvent, type ReplyQuoteView } from "./ReplyQuote";
 import { pendingInteractionMessageIds, type ChannelChatEventViewModel } from "./channelChatViewModel";
@@ -49,9 +50,11 @@ export function ChannelChatSurface({
   composerRecipient,
   conversationOwner = null,
   density = FLOW_DENSITY_CONVERSATION_ONLY,
+  onDensityChange,
   emptyState,
   events,
   extraFlowRows = EMPTY_EXTRA_FLOW_ROWS,
+  orderKeyByMessageId,
   flowNotes = EMPTY_FLOW_NOTES,
   heading,
   historyExhausted,
@@ -103,15 +106,11 @@ export function ChannelChatSurface({
   // switch to offer (`ChannelsRouteView.tsx`, which builds no `extraFlowRows`
   // for density to filter in the first place) passes a fixed value.
   density?: FlowDensity;
+  onDensityChange?: (next: FlowDensity) => void;
   emptyState: ReactNode;
   events: ChannelChatEventViewModel[];
-  // Event-firing and spawn rows, already built from their real sources
-  // by a caller with the corresponding queries. This surface merges, sorts
-  // and renders; it does not fetch execution records.
-  // Omitted entirely by a caller with no such source yet (e.g. the multi-Task
-  // channels view), which is not a regression: `events` alone still renders
-  // every row `ChannelThread` rendered before this merge existed.
   extraFlowRows?: readonly ChannelFlowRow[];
+  orderKeyByMessageId?: ReadonlyMap<string, number>;
   // Notes inside the scrolled conversation that each belong to one Message:
   // every failed Run's card reads directly after the Message whose Run failed,
   // even when newer Messages follow. While its Message is not among the drawn
@@ -188,14 +187,17 @@ export function ChannelChatSurface({
     isPinnedToBottom,
     jumpToNextPending,
     olderSentinelRef,
+    openGroupIds,
     pendingCount,
     scrollToBottom,
+    toggleGroup,
     viewportRef,
   } = useChannelFlowViewport({
     conversationOwner,
     density,
     events,
     extraFlowRows,
+    orderKeyByMessageId,
     hasOlder,
     historyExhausted,
     loading,
@@ -314,7 +316,14 @@ export function ChannelChatSurface({
               size="lg"
             />
           ) : isEmpty ? (
-            emptyState
+            <>
+              {onDensityChange !== undefined && !showIntroduction ? (
+                <Cluster wrap="nowrap" gap="normal" className="flow-density-control">
+                  <FlowDensitySwitch density={density} onDensityChange={onDensityChange} />
+                </Cluster>
+              ) : null}
+              {emptyState}
+            </>
           ) : (
             <>
               {hasOlder ? (
@@ -338,7 +347,10 @@ export function ChannelChatSurface({
                   rows={flowRows}
                   interactionContext={interactionContext}
                   density={density}
-                  hideOwnDensitySwitch
+                  onDensityChange={onDensityChange}
+                  hideOwnDensitySwitch={onDensityChange === undefined}
+                  openGroupIds={openGroupIds}
+                  onToggleGroup={toggleGroup}
                   onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
                   onOpenReceivingInference={onOpenReceivingInference}
                   onJumpToWorkItem={onJumpToWorkItem}

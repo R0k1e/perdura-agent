@@ -9,6 +9,25 @@ export const chat = {
       conversationOnly: "Conversation only",
       fullActivity: "Full detail",
     },
+    codeRun: {
+      openDetailAffordance: "Open this code run",
+      foldedCodeRuns: "{count} code runs · nothing changed",
+      executionCluster: "Execution · {count} code runs",
+      groupMeta: "{duration} · {time}",
+      notRecorded: "Not recorded",
+      wake: {
+        message: "Message wake",
+        subscription: "Event wake",
+        code: "Code action",
+      },
+      changeClass: {
+        variables: "Variables",
+        functions: "Functions",
+        handles: "Handles",
+        operations: "Operations",
+        unrecorded: "Not recorded",
+      },
+    },
     spawn: {
       label: "Created {contextLabel}",
       // A move, not a layer: this row's destination is the spawned Context itself,
