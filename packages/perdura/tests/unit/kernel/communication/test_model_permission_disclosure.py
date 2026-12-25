@@ -4,16 +4,12 @@ from pathlib import Path
 
 import pytest
 from helpers.communication_state import complete_communication
-from helpers.context_execution import bind_responsible, responsible_descriptor
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
+from helpers.lived_context import open_lived_context
+from helpers.message_sends import message_send
 from perdura.abi.plugin.channel import (
     AgentChannelInteractionRequestData,
+    ChannelInteractionRequestData,
+    InteractionRequestLifecycleState,
 )
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -33,55 +29,26 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     ServicePermissionObject,
 )
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.channel_use_cases import (
-    agent_channel_message_view,
-    channel_message_view,
-)
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    DeliveryTargetKind,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
-    MemberAdded,
-)
+from perdura.app.channel_views import agent_message_view, message_views
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import (
-    reduce_communication,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
-    DeliveryAbandonReason,
     DeliveryError,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
 )
 from perdura.kernel.execution.agent_projection import (
     message_preview_text,
 )
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
-    DeliveryId,
     InstanceId,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
-    RuntimeComponentId,
 )
 
 _CONTEXT = ContextId("context-model-approval")
@@ -114,12 +81,12 @@ def _posted(disclosure: PermissionDisclosureContext) -> PostedCommunicationMessa
     )
     return PostedCommunicationMessage(
         message_id=MessageId("model-approval"),
-        channel_id=ChannelId("operator-channel"),
+        channel_id=operator_channel_id(_CONTEXT),
         sender_endpoint_id=context_endpoint_id(_CONTEXT),
         content=InteractionRequestContent(
             kind=MessageContentKind.INTERACTION_REQUEST,
             context_id=_CONTEXT,
-            run_id=RunId("run-model"),
+            run_id=None,
             request=request,
             permission_disclosure=disclosure,
         ),
@@ -128,57 +95,6 @@ def _posted(disclosure: PermissionDisclosureContext) -> PostedCommunicationMessa
         occurred_at=OccurredAt(1),
         origin=None,
     )
-
-
-def _state(posted: PostedCommunicationMessage) -> ContextState:
-    bound = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=_CONTEXT,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                instructions="Research",
-            ),
-            communication=complete_communication(messages=(posted,)),
-        )
-    )
-    communication = bound.communication
-    for index, (name, payload) in enumerate(
-        (
-            (
-                CHANNEL_CREATED,
-                ChannelCreated(
-                    channel=ChannelDefinition(
-                        channel_id=posted.channel_id,
-                        name=ChannelName("Operator approvals"),
-                    )
-                ),
-            ),
-            (
-                MEMBER_ADDED,
-                MemberAdded(
-                    channel_id=posted.channel_id, endpoint_id=posted.sender_endpoint_id
-                ),
-            ),
-        )
-    ):
-        communication = reduce_communication(
-            communication,
-            Message(
-                meta=MessageMeta(
-                    id=MessageId(f"approval-channel-fact-{index}"),
-                    name=name,
-                    at=OccurredAt(0),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        component_id=RuntimeComponentId("communication"),
-                        content_authority=MessageAuthority.RUNTIME,
-                    ),
-                ),
-                data=payload,
-            ),
-        )
-    return bound.model_copy(update={"communication": communication})
 
 
 def test_reply_preview_does_not_recover_private_model_card_title() -> None:
@@ -210,48 +126,8 @@ def test_reply_preview_does_not_recover_private_model_card_title() -> None:
     )
 
 
-def _failed_delivery_state(posted: PostedCommunicationMessage) -> ContextState:
-    state = _state(posted)
-    responsible = responsible_descriptor(_CONTEXT)
-    run = RunRecord(
-        invocation=RunInvocation(
-            context_id=_CONTEXT,
-            run_id=RunId("run-model"),
-            operation_id=OperationId("model-operation"),
-        ),
-        responsible_endpoint_id=posted.sender_endpoint_id,
-        driver=responsible.driver,
-        configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-        permission_goal_epoch=0,
-        system_recovery_ceiling=3,
-    )
-    delivery = DeliveryRecord(
-        delivery_id=DeliveryId("model-delivery"),
-        message_id=posted.message_id,
-        endpoint_id=posted.sender_endpoint_id,
-        provider_target=ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider="test-provider",
-            chat_id="operator",
-            profile_id=None,
-            profile_owner=None,
-            binding=HostControlDeliveryBinding(),
-        ),
-        phase=DeliveryPhase.ABANDONED,
-        completed_attempts=1,
-        abandon_reason=DeliveryAbandonReason.TERMINAL_FAILURE,
-        last_error=DeliveryError(
-            category=DeliveryErrorCategory.PROVIDER_REJECTION,
-            detail=f"provider echoed {_ENDPOINT} {_REFERENCE} {_PROVIDER_ARGS}",
-        ),
-    )
-    return state.model_copy(
-        update={"runs": (run,), "delivery": DeliveryState(deliveries=(delivery,))}
-    )
-
-
 @pytest.mark.parametrize("private", (True, False))
-def test_agent_channel_delivery_error_disclosure_preserves_operator_diagnostics(
+async def test_agent_channel_delivery_error_disclosure_preserves_operator_diagnostics(
     tmp_path: Path, private: bool
 ) -> None:
     posted = _posted(
@@ -261,9 +137,30 @@ def test_agent_channel_delivery_error_disclosure_preserves_operator_diagnostics(
         if private
         else PermissionDisclosureContext()
     )
-    state = _failed_delivery_state(posted)
-    operator = channel_message_view(posted, state=state)
-    agent = agent_channel_message_view(posted, state=state, private_root=tmp_path)
+    context = await open_lived_context(tmp_path / "context.db", context_id=_CONTEXT)
+    refused = DeliveryError(
+        category=DeliveryErrorCategory.PROVIDER_REJECTION,
+        detail=f"provider echoed {_ENDPOINT} {_REFERENCE} {_PROVIDER_ARGS}",
+    )
+    try:
+        await context.store.step(
+            lambda tx: tx.put(
+                posted,
+                message_send(posted.message_id, context_id=_CONTEXT, error=refused),
+            )
+        )
+        (operator,), agent = await context.store.read(
+            lambda rows: (
+                message_views(rows, (posted,)),
+                agent_message_view(rows, posted, private_root=tmp_path),
+            )
+        )
+    finally:
+        await context.close()
+    assert isinstance(operator.data, ChannelInteractionRequestData)
+    assert operator.data.lifecycle.state is (
+        InteractionRequestLifecycleState.DELIVERY_FAILED
+    )
     assert operator.data.lifecycle.error is not None
     assert _ENDPOINT in operator.data.lifecycle.error.detail
     assert _REFERENCE in operator.data.lifecycle.error.detail

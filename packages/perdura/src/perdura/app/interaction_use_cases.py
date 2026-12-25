@@ -114,7 +114,6 @@ from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     PositionedMessage,
 )
-from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
@@ -279,34 +278,6 @@ def interaction_request_lifecycle(
         provider_message_id=provider_message_id,
         error=error,
     )
-
-
-def card_lifecycle(
-    rows: RowReader, card: PostedCommunicationMessage, *, applies: bool = True
-) -> InteractionRequestLifecycleView:
-    """Whether one card is answered, and else whether a person can answer it.
-
-    A card a released Run asked reads as unanswerable: the task it asked for
-    has ended. ``applies`` is false for a waiting approval no positive answer
-    can allow any more.
-    """
-
-    content = card.content
-    if not isinstance(content, InteractionRequestContent):
-        raise ValueError("Only an interaction request has a lifecycle")
-    if response_to(rows, card.message_id) is not None:
-        # Answered before the Run ended is still answered; that reply happened.
-        state = InteractionRequestLifecycleState.ANSWERED
-    elif content.run_id is not None or not applies:
-        state = InteractionRequestLifecycleState.UNANSWERABLE
-    elif (
-        isinstance(content.request, ApprovalRequest)
-        and not content.request.waits_for_decision
-    ):
-        state = InteractionRequestLifecycleState.POLICY_REFUSED
-    else:
-        state = InteractionRequestLifecycleState.AWAITING_RESPONSE
-    return InteractionRequestLifecycleView(state=state)
 
 
 def agent_interaction_request_lifecycle(

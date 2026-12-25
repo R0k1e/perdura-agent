@@ -1,8 +1,9 @@
-"""Where one card stands: whether it is answered, and whether an answer still counts."""
+"""Where one card stands: whether it arrived, is answered, and can still be answered."""
 
 from __future__ import annotations
 
 from perdura.abi.plugin.channel import (
+    InteractionDeliveryErrorView,
     InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
 )
@@ -12,7 +13,20 @@ from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.rows import addressed_inference, context_of
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.outbound_rows import (
+    MessageSend,
+    SendState,
+    sends_of_messages,
+)
 from perdura.primitive.identities import MessageId
+
+_SENT_CARD = {
+    SendState.PENDING: InteractionRequestLifecycleState.DELIVERY_PENDING,
+    SendState.SENT: InteractionRequestLifecycleState.AWAITING_RESPONSE,
+    SendState.FAILED: InteractionRequestLifecycleState.DELIVERY_FAILED,
+    # It may have arrived. Nothing sends it again, so its asker must decide.
+    SendState.UNKNOWN: InteractionRequestLifecycleState.DELIVERY_FAILED,
+}
 
 
 def card_lifecycle(
@@ -20,16 +34,29 @@ def card_lifecycle(
 ) -> InteractionRequestLifecycleView:
     """The state of a card that this Context shows.
 
-    An answer given in time stays an answer, whatever ended since. How a card
-    fared at its provider is told by the Operation that sends it.
+    An answer given in time stays an answer, whatever ended since. A card that
+    nobody sends outside is shown by being stored.
     """
 
-    return InteractionRequestLifecycleView(state=_state(rows, content, message_id))
+    sends = sends_of_messages(rows, (message_id,)).get(message_id, ())
+    if len(sends) > 1:
+        return InteractionRequestLifecycleView(
+            state=InteractionRequestLifecycleState.INVALID
+        )
+    if (settled := _settled(rows, content, message_id)) is not None:
+        return InteractionRequestLifecycleView(state=settled)
+    if sends:
+        return _sent(sends[0])
+    return InteractionRequestLifecycleView(
+        state=InteractionRequestLifecycleState.AWAITING_RESPONSE
+    )
 
 
-def _state(
+def _settled(
     rows: RowReader, content: InteractionRequestContent, message_id: MessageId
-) -> InteractionRequestLifecycleState:
+) -> InteractionRequestLifecycleState | None:
+    """Why no answer is awaited; None while a person can still answer."""
+
     if response_to(rows, message_id) is not None:
         return InteractionRequestLifecycleState.ANSWERED
     context = context_of(rows)
@@ -44,7 +71,20 @@ def _state(
     request = content.request
     if isinstance(request, ApprovalRequest) and not request.waits_for_decision:
         return InteractionRequestLifecycleState.POLICY_REFUSED
-    return InteractionRequestLifecycleState.AWAITING_RESPONSE
+    return None
+
+
+def _sent(send: MessageSend) -> InteractionRequestLifecycleView:
+    return InteractionRequestLifecycleView(
+        state=_SENT_CARD[send.state],
+        delivery_id=str(send.operation_id),
+        provider_message_id=send.receipt_id,
+        error=None
+        if send.error is None
+        else InteractionDeliveryErrorView(
+            category=send.error.category.value, detail=send.error.detail
+        ),
+    )
 
 
 __all__ = ["card_lifecycle"]

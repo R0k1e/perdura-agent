@@ -26,7 +26,10 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.verified_route import GrantedObject, Refusal
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import (
+    InteractionRequestLifecycleState,
+    InteractionRequestLifecycleView,
+)
 from perdura.abi.plugin.endpoint import (
     DASHBOARD_PLATFORM,
     context_endpoint_id,
@@ -71,11 +74,9 @@ from perdura.abi.plugin.permission_presentation import (
     permission_object_label,
 )
 from perdura.abi.tool.async_result import InteractionHandleError
+from perdura.app.card_lifecycle import card_lifecycle
 from perdura.app.interaction_rendering import render_interaction_request
-from perdura.app.interaction_use_cases import (
-    agent_interaction_request_lifecycle,
-    card_lifecycle,
-)
+from perdura.app.interaction_use_cases import agent_interaction_request_lifecycle
 from perdura.app.outside_conversations import (
     RequesterConversation,
     requester_conversation,
@@ -399,7 +400,7 @@ class RunInteractionOperations:
 
         def waits(rows: RowReader) -> bool:
             card, _response = _asked(rows, query=query)
-            return card_lifecycle(rows, card).state in {
+            return _lifecycle(rows, card).state in {
                 InteractionRequestLifecycleState.DELIVERY_PENDING,
                 InteractionRequestLifecycleState.AWAITING_RESPONSE,
             }
@@ -1095,11 +1096,21 @@ def _asked(
     return posted, response_to(rows, posted.message_id)
 
 
-def _shown_state(rows: RowReader, *, card: PostedCommunicationMessage) -> JsonObject:
+def _request(card: PostedCommunicationMessage) -> InteractionRequestContent:
     if not isinstance(card.content, InteractionRequestContent):
         raise InteractionHandleError("Interaction request does not exist")
+    return card.content
+
+
+def _lifecycle(
+    rows: RowReader, card: PostedCommunicationMessage
+) -> InteractionRequestLifecycleView:
+    return card_lifecycle(rows, _request(card), card.message_id)
+
+
+def _shown_state(rows: RowReader, *, card: PostedCommunicationMessage) -> JsonObject:
     shown = agent_interaction_request_lifecycle(
-        content=card.content, lifecycle=card_lifecycle(rows, card)
+        content=_request(card), lifecycle=_lifecycle(rows, card)
     )
     return {
         "request_message_id": str(card.message_id),
