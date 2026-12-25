@@ -332,16 +332,9 @@ admission as well as its provider; work that returns a Handle waits for its
 admission no longer than its `timeout=`, and has that time whole once it
 started. Leaving an `await` early, by `asyncio.timeout` or
 by cancelling the awaiting coroutine, stops only that wait; the Operation
-continues until `await h.cancel()` stops it. MCP call admission queues the
-request and returns its Handle with no wall clock; the queued remote call
-retains its own completion timeout. A queued MCP call's Operation stays
-`request_committed` (`HandleOperationSubmission.defer_start`) until the
-session worker takes it off the queue and starts sending it; only then does
-the driver record `executing` through `record_handle_operation_started`. A
-restart therefore reads a call that was never sent as not started, which the
-Agent may issue again, and a call that had left as `outcome_unknown`; a queued
-call cancelled or lost with its session settles `cancelled` or `failed`, never
-`outcome_unknown`.
+continues until `await h.cancel()` stops it. An MCP tool call queues its
+request in its session and waits for the answer as the work of its own call;
+the queue has no wall clock and the remote call has its own completion timeout.
 A timeout bounds the provider's own work: while a provider waits for runtime
 Command admission or an Actor's reply (a Handle driver recording its Handle
 operation, a local state commit), that wait is excluded and its time is added

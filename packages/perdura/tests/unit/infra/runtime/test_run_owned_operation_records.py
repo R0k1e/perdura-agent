@@ -287,9 +287,8 @@ async def test_submission_retry_uses_its_committed_request_time(
     context: CodeCallContext,
 ):
     _executor, producer, _target, identity = await fixture(context)
-    await _submits(producer, "queued", identity, timeout_seconds=None, defer_start=True)
+    await _submits(producer, "queued", identity, timeout_seconds=None)
     committed = await context.held.call(OperationId("queued"))
-    assert committed.phase is OperationPhase.REQUEST_COMMITTED
     later = replace(producer, clock=lambda: OccurredAt(committed.requested_at + 50))
     await _submits(later, "queued", identity, timeout_seconds=None)
     started = await context.held.call(OperationId("queued"))
@@ -364,24 +363,6 @@ async def test_a_running_operation_without_a_window_never_subscribes(
     assert result is None
     assert advances.subscribed is False
     assert advances.closed is False
-
-
-@pytest.mark.anyio
-async def test_a_deferred_handle_submission_stays_unstarted_until_its_start_is_recorded(
-    context: CodeCallContext,
-):
-    _executor, producer, _target, identity = await fixture(context)
-    await _submits(
-        producer, "queued-handle", identity, timeout_seconds=5, defer_start=True
-    )
-    queued = OperationId("queued-handle")
-    assert (await context.held.call(queued)).phase is OperationPhase.REQUEST_COMMITTED
-    await producer.record_handle_operation_started(queued)
-    assert (await context.held.call(queued)).phase is OperationPhase.EXECUTING
-
-    # An operation that already started cannot be started a second time.
-    with pytest.raises(ContextAccessDenied):
-        await producer.record_handle_operation_started(queued)
 
 
 @pytest.mark.anyio

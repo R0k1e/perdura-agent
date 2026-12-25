@@ -12,25 +12,16 @@ from perdura.abi.notice.message import (
     Message,
     revalidate_closed_frozen_model,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessageProjection,
-    MessagePresentation,
-    MessagePresentationRegistration,
     normalize_agent_visible_data,
-)
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-    MessageVisibilityCondition,
-    MessageVisibilityContext,
-    WakeNever,
 )
 from perdura.abi.tool.documentation_snapshot import (
     resolve_recorded_call_name,
 )
-from perdura.primitive.identities import OperationId, PluginName, SchemaVersion
+from perdura.primitive.identities import OperationId, PluginName
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -203,153 +194,9 @@ def plugin_tool_result_message_name(name: PluginName) -> MessageName:
     return parse_message_name(f"plugin.{name}.tool_result")
 
 
-def build_plugin_tool_result_definition(
-    name: PluginName,
-    *,
-    scope: MessageScope,
-) -> MessageDefinition:
-    """Build the pinned package's one exact tool-result fact definition."""
-
-    return MessageDefinition(
-        name=plugin_tool_result_message_name(name),
-        scope=scope,
-        payload=PluginToolResultPayload,
-        schema_version=SchemaVersion(1),
-        reducer=_no_state_authority,
-    )
-
-
-def build_plugin_tool_result_presentation(name: PluginName) -> MessagePresentation:
-    presenter = PluginToolResultPresentation(name)
-    return MessagePresentation(projector=presenter)
-
-
-def repeats_what_the_code_holds(payload: PluginToolResultPayload) -> bool:
-    """Whether this tool result only repeats what the calling code already holds.
-
-    Read from the recorded payload, not from a Handle kind or Plugin: a
-    returned value that is one Handle whose declared result state is still
-    ``pending``, with nothing published beside it, only acknowledged the
-    submission, and the code holds the Handle.
-    """
-
-    if payload.error is not None:
-        return False
-    if payload.result is None:
-        return False
-    value = payload.result.value
-    if not isinstance(value, dict) or value.get("_is_handle") is not True:
-        return False
-    states = value.get("handle_states")
-    return isinstance(states, dict) and states.get("result") == "pending"
-
-
-def _admits_what_the_code_does_not_hold(
-    message: Message,
-    context: MessageVisibilityContext,
-) -> bool:
-    del context
-    # The Message being admitted was validated at the domain-command boundary
-    # as exactly this payload model; only a payload of another model is read
-    # through validation into it.
-    data = message.data
-    payload = (
-        data
-        if isinstance(data, PluginToolResultPayload)
-        else revalidate_closed_frozen_model(
-            data,
-            model_type=PluginToolResultPayload,
-            location="plugin.tool_result.admit",
-        )
-    )
-    return not repeats_what_the_code_holds(payload)
-
-
-_ACKNOWLEDGEMENT_RULE = (
-    "Admits every tool result except one whose value is a single Handle still "
-    "pending with nothing published beside it: the calling code already holds it."
-)
-
-TOOL_RESULT_ADMIT = MessageVisibilityCondition(
-    predicate=_admits_what_the_code_does_not_hold,
-    rule=_ACKNOWLEDGEMENT_RULE,
-)
-
-
-@dataclass(frozen=True)
-class _BothAdmit:
-    plugin_admit: MessageVisibilityCondition
-
-    def __call__(self, message: Message, context: MessageVisibilityContext) -> bool:
-        return _admits_what_the_code_does_not_hold(
-            message, context
-        ) and self.plugin_admit.predicate(message, context)
-
-
-# A tool result belongs to the Task whose Step issued the syscall it reports,
-# and the payload deliberately carries no Task: a visible projection that
-# restated the owner would be a second, forgeable copy of what the recorded
-# OperationRecord already holds. It is the Task's own Step reporting what that
-# Step just did, never an arrival from outside it, so it never wakes.
-PLUGIN_TOOL_RESULT_VISIBILITY = MessageVisibility(
-    inbox=False,
-    admit=TOOL_RESULT_ADMIT,
-    wake=WakeNever(),
-)
-
-
-def build_plugin_tool_result_presentation_registration(
-    name: PluginName,
-    *,
-    admit: MessageVisibilityCondition | None = None,
-) -> MessagePresentationRegistration:
-    """Build one Plugin's tool-result registration, its audience unchanged.
-
-    Every registration refuses a row that only repeats what the calling code
-    holds (``TOOL_RESULT_ADMIT``). ``admit`` narrows delivery further, for the
-    rare Plugin whose own tool result duplicates a fact another Agent-visible
-    item already carries under specific payload values
-    (MBX-010: a successful
-    ``show``'s own ``observation.show`` or ``plugin.tool-file.shown`` already
-    shows the content). Both conditions must admit; a Plugin cannot opt out of
-    the shared one.
-    """
-
-    visibility = (
-        PLUGIN_TOOL_RESULT_VISIBILITY
-        if admit is None
-        else PLUGIN_TOOL_RESULT_VISIBILITY.model_copy(
-            update={
-                "admit": MessageVisibilityCondition(
-                    predicate=_BothAdmit(admit),
-                    rule=f"{_ACKNOWLEDGEMENT_RULE} {admit.rule}",
-                )
-            }
-        )
-    )
-    return MessagePresentationRegistration(
-        target=plugin_tool_result_message_name(name),
-        presentation=build_plugin_tool_result_presentation(name),
-        visibility=visibility,
-        tool_result_plugin=name,
-    )
-
-
-def _no_state_authority(state: BaseModel, message: Message) -> BaseModel:
-    """Visible projections never become a second operation-state authority."""
-
-    del message
-    return state
-
-
 __all__ = [
-    "PLUGIN_TOOL_RESULT_VISIBILITY",
-    "TOOL_RESULT_ADMIT",
     "PluginToolResultAgentView",
     "PluginToolResultPayload",
     "PluginToolResultPresentation",
-    "build_plugin_tool_result_definition",
-    "build_plugin_tool_result_presentation",
-    "build_plugin_tool_result_presentation_registration",
     "plugin_tool_result_message_name",
 ]

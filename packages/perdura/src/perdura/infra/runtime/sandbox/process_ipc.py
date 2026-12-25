@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
@@ -291,7 +291,7 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     )
 
 
-def _send_place(proc: SandboxProcess, msg: dict[str, Any]) -> SendPlace | None:
+def _send_place(proc: SandboxProcess, msg: Mapping[str, object]) -> SendPlace | None:
     """The place of a send, taken in the order the calls of its code arrive."""
 
     places = proc._code_run_send_places.get(str(msg.get("step_id")))

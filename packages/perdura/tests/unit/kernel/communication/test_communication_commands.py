@@ -41,8 +41,8 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     EmailEndpointDescriptor,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import OPERATION
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.primitive.identities import (
     ChannelId,
@@ -95,7 +95,7 @@ async def test_post_rejects_complete_batch_when_any_resource_is_unregistered(
 
     before = await store.everything()
 
-    with pytest.raises(CommandDecisionRefused) as refused:
+    with pytest.raises(ContextCommandRefused) as refused:
         await store.run(
             MESSAGE_COMMANDS,
             POST_MESSAGE,

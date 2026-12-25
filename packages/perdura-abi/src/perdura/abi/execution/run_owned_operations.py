@@ -448,10 +448,6 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """
         ...
 
-    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
-        """Record that a deferred Handle operation has begun sending."""
-        ...
-
     async def complete_context_handle_operation(
         self, completion: HandleCompletion
     ) -> None:

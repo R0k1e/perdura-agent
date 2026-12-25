@@ -7,8 +7,8 @@ import aiosqlite
 import anyio
 import pytest
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
+from helpers.message_log_commits import commit_messages
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from packages.perdura.tests.helpers.message_log import commit_messages
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,

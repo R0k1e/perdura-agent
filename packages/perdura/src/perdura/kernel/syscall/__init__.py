@@ -3,7 +3,6 @@
 from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationRecord,
-    OperationState,
     RecordedSyscallCancelled,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
@@ -23,7 +22,6 @@ __all__ = [
     "OperationId",
     "OperationPhase",
     "OperationRecord",
-    "OperationState",
     "RecordedSyscallCancelled",
     "RecordedSyscallFailure",
     "RecordedSyscallOutcome",

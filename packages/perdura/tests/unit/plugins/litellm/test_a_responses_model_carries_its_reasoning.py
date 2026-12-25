@@ -20,10 +20,10 @@ import httpx
 import pytest
 from helpers.config_service import build_test_runtime_config
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.window_policies import window_policy
 from litellm.llms.custom_httpx.aiohttp_transport import LiteLLMAiohttpTransport
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
-    AgentPromptWindowPolicy,
     TimezonePolicy,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
@@ -324,7 +324,7 @@ def _first_step() -> AgentPromptSnapshot:
             functions=(), handles=(), variables=(), variable_memory_total_bytes=0
         ),
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         dashboard_assembly=None,
@@ -362,7 +362,7 @@ def _second_step(first: ModelCompletion) -> AgentPromptSnapshot:
             functions=(), handles=(), variables=(), variable_memory_total_bytes=0
         ),
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         dashboard_assembly=None,

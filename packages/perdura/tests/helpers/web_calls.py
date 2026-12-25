@@ -473,7 +473,6 @@ async def web_request_execution(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=resolve_context(lineage).settings,
-            effective_sandbox_profile=executor.services.sandbox_profile,
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=runtime_config,

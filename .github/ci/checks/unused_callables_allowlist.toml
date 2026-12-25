@@ -147,7 +147,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py:open_instance_lifecycle",
-  "packages/perdura/src/perdura/kernel/messaging/message_log.py:iter_after",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:alive",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:invocations",
 ]
@@ -165,9 +164,22 @@ names = [
 ]
 
 [[group]]
+reason = "The state of a sandbox process, which the tests of its start, end and loss observe from outside"
+names = [
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:lifecycle_state",
+]
+
+[[group]]
 reason = "Members of the public ABI syscall context that provider Plugins read"
 names = [
   "packages/perdura-abi/src/perdura/abi/execution/context.py:pending_signals",
+]
+
+[[group]]
+reason = "A Plugin package declares its message guides here, as the authoring guide states; no builtin Plugin does"
+names = [
+  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_message_guide_surface",
+  "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_message_guide_surface",
 ]
 
 [[group]]

@@ -76,10 +76,10 @@ async def test_context_directory_projects_newest_step_activity(
             )
             original_pending_requests = LocalOperatorContextReads.pending_requests
 
-            async def unavailable_during_projection(reader, call, state):
-                if state.record.context_id == first_context:
+            async def unavailable_during_projection(reader, call, context_id):
+                if context_id == first_context:
                     raise ContextRuntimeUnavailableError(first_context)
-                return await original_pending_requests(reader, call, state)
+                return await original_pending_requests(reader, call, context_id)
 
             monkeypatch.setattr(
                 LocalOperatorContextReads,

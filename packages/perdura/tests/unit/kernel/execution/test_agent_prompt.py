@@ -3,13 +3,13 @@ from __future__ import annotations
 import itertools
 
 import pytest
+from helpers.window_policies import window_policy
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
-    AgentPromptWindowPolicy,
     SectionPlacement,
     TimezonePolicy,
 )
@@ -66,7 +66,7 @@ def _cache_snapshot(
             functions=(), handles=(), variables=(), variable_memory_total_bytes=0
         ),
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         dashboard_assembly=None,

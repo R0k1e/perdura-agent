@@ -247,7 +247,6 @@ async def code_run_kernel_context(
         media_inputs_root=media_inputs_root,
         shared_dir=filesystem.shared_root,
         settings=configuration.settings,
-        effective_sandbox_profile=operations.services.sandbox_profile,
         process_boundary_resolver=lambda: boundary_under(
             security.sandbox or runtime.configurations.security.sandbox
         ),

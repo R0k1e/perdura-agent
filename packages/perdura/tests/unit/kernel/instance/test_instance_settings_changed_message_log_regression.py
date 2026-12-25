@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from packages.perdura.tests.helpers.message_log import commit_messages
+from helpers.message_log_commits import commit_messages
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,

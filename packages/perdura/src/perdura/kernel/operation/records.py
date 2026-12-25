@@ -10,7 +10,6 @@ from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationOutcome,
     OperationRecord,
-    OperationState,
     RecordedSyscallSuccess,
     StepOperationOrigin,
     SyscallName,
@@ -99,9 +98,6 @@ class NativeOperationRecord(OperationRecord):
                 }
             )
         )
-
-
-NativeOperationState = OperationState[NativeOperationRecord]
 
 
 def validate_native_source(

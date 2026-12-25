@@ -21,7 +21,6 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest, SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
@@ -335,9 +334,6 @@ class _Context:
     )
     step_id: StepId = field(default_factory=lambda: StepId("step-1"))
     work_item_id: str = ""
-    effective_sandbox_profile: SandboxProfile = field(
-        default_factory=lambda: SandboxProfile(profile_id="test")
-    )
     pending_signals: set[AgentSignal] = field(default_factory=set)
 
     async def lineage(self, context_id):

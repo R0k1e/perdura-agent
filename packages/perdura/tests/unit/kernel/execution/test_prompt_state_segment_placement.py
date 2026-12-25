@@ -8,6 +8,7 @@ against the public prompt-rendering and cache-projection boundaries.
 from __future__ import annotations
 
 import pytest
+from helpers.window_policies import window_policy
 from perdura.abi.context_observation import (
     ContextSubscriptionObservation,
     subscription_line,
@@ -16,7 +17,6 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
-    AgentPromptWindowPolicy,
     SectionPlacement,
     TimezonePolicy,
 )
@@ -70,7 +70,7 @@ def test_a_state_section_requires_a_recorded_current_step_index() -> None:
                 functions=(), handles=(), variables=(), variable_memory_total_bytes=0
             ),
             current_visible_messages=(),
-            window_policy=AgentPromptWindowPolicy.for_recorded_window(
+            window_policy=window_policy(
                 RetainedTurnWindow.unbounded(), replay_retained_calls=True
             ),
             dashboard_assembly=None,

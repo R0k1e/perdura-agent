@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pytest
+from helpers.window_policies import window_policy
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
-    AgentPromptWindowPolicy,
     TimezonePolicy,
 )
 from perdura.abi.notice.message import Message, MessageMeta
@@ -182,7 +182,7 @@ def _snapshot() -> AgentPromptSnapshot:
             functions=(), handles=(), variables=(), variable_memory_total_bytes=0
         ),
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         dashboard_assembly=None,

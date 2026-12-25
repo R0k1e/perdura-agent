@@ -28,22 +28,9 @@ def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
     )
 
 
-def decision_operation_ids(step_id: str) -> tuple[str, str]:
-    """The ids a Step's decision may be recorded under, the current one first.
-
-    Releases before short ids recorded the whole digest.
-    """
-
-    digest = _identity_digest(
-        step_id=step_id, operation_ordinal=DECISION_OPERATION_ORDINAL
-    )
-    return short_id_from_digest(ObjectKind.OPERATION, digest), digest
-
-
 __all__ = [
     "DECISION_OPERATION_ORDINAL",
     "FIRST_SANDBOX_OPERATION_ORDINAL",
     "OPERATION_ID_ALGORITHM_VERSION",
-    "decision_operation_ids",
     "derive_operation_id",
 ]

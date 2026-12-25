@@ -15,6 +15,7 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
     TimerEverySource,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import derive_event_schedule_id
 from perdura.kernel.context.rows import SCHEDULE
 from perdura.kernel.context.scheduling.definitions import CANCEL_SCHEDULE
@@ -25,7 +26,6 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePurpose,
     ScheduleRecord,
 )
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _WATCH = SubscriptionId("watch")
@@ -59,7 +59,7 @@ async def test_a_cancelled_schedule_does_not_fire(tmp_path: Path) -> None:
             event_message_id=MessageId("fired"),
             next_schedule_message_id=MessageId("next"),
         ),
-        error=CommandDecisionRefused,
+        error=ContextCommandRefused,
         match="pending schedule",
     )
     await store.log.close()
@@ -78,7 +78,7 @@ async def test_schedule_id_cannot_be_registered_twice(tmp_path: Path) -> None:
 
     try:
         await register(store, "watch", TimerEverySource(seconds=10))
-    except CommandDecisionRefused as refused:
+    except ContextCommandRefused as refused:
         assert "already exists" in str(refused)
     else:
         raise AssertionError("The second registration of the identity committed")

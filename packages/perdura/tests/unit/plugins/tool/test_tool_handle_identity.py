@@ -63,7 +63,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
@@ -76,8 +75,7 @@ from perdura.abi.plugin.shell_runtime import (
 )
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation,
+    PluginToolResultPresentation,
 )
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
@@ -126,7 +124,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 _OWNER_RUN = RunId("run-owner")
 _UNRELATED_RUN = RunId("run-unrelated")
@@ -948,10 +946,10 @@ def _tool_result_message(*, tool_name: str) -> Message:
 
 def test_same_step_tool_result_stays_visible() -> None:
     message = _tool_result_message(tool_name="shell.spawn")
-    presentation = build_plugin_tool_result_presentation(PluginName("tool-task"))
+    present = PluginToolResultPresentation(PluginName("tool-task"))
     context = AgentViewContext()
 
-    visible = presentation.projector(message, context)
+    visible = present(message, context)
 
     assert visible is not None
     # No ToolDocsSnapshot in this context, so the recorded tool_name passes
@@ -965,19 +963,6 @@ def test_same_step_tool_result_stays_visible() -> None:
         "gist": {"status": "started"},
         "error": None,
     }
-
-
-def test_tool_result_projection_never_becomes_a_second_fact_authority() -> None:
-    definition = build_plugin_tool_result_definition(
-        PluginName("tool-task"), scope=MessageScope.CONTEXT
-    )
-    message = _tool_result_message(tool_name="shell.spawn")
-
-    class _State(BaseModel):
-        committed: str = "step done"
-
-    state = _State()
-    assert definition.reducer(state, message) is state
 
 
 @pytest.mark.anyio

@@ -252,7 +252,6 @@ async def context(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=ExecutionSettings(),
-            effective_sandbox_profile=SandboxProfile(profile_id="archive"),
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),

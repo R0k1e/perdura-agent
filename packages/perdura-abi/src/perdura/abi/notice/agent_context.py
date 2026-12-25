@@ -788,34 +788,6 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
         TranscriptPresentation.STATE_PROJECTING
     )
 
-    @classmethod
-    def for_recorded_window(
-        cls,
-        window: RetainedTurnWindow,
-        *,
-        replay_retained_calls: bool,
-        transcript_presentation: TranscriptPresentation = (
-            TranscriptPresentation.STATE_PROJECTING
-        ),
-    ) -> Self:
-        """The policy one Step ran under, from the window it recorded.
-
-        `observation_window` mirrors the window's own bound rather than a
-        re-read setting, so `retained_turn_window` reproduces exactly that
-        window. `code_context_keep_steps` has no reader on this policy and is
-        0.
-        """
-
-        return cls(
-            observation_window=window.bound or 0,
-            code_context_keep_steps=0,
-            retained_turn_window_mode=window.mode,
-            ceiling=window.ceiling,
-            floor=window.floor,
-            replay_retained_calls=replay_retained_calls,
-            transcript_presentation=transcript_presentation,
-        )
-
     def retained_turn_window(self) -> RetainedTurnWindow:
         """The one window value every reader of this policy applies.
 

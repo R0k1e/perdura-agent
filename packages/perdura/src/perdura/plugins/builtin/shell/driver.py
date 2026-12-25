@@ -30,7 +30,6 @@
 import asyncio
 import collections
 import os
-import shlex
 import subprocess
 import time
 import uuid
@@ -528,10 +527,6 @@ class ShellOutputOrderNotRecorded(KernelError):
             "This invocation's result was recorded without the order its "
             "output lines arrived in. Read its stdout and stderr with await invocation."
         )
-
-
-def _argv_display(command: tuple[str, ...]) -> str:
-    return " ".join(shlex.quote(part) for part in command)
 
 
 def _merge_network_refusals(

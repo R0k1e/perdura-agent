@@ -36,6 +36,7 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 
@@ -205,9 +206,11 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
         async with open_lane_host(tmp_path) as restarted:
             server = host_server_state(restarted.app)
             assert await personal_context_id(restarted) == owner
-            retained = await server.services.runtime.contexts.read_current_operation(
-                ContextId(owner), observed.operation_id
+            retained = await server.services.runtime.contexts.read(
+                ContextId(owner),
+                lambda rows: rows.get(OPERATION, str(observed.operation_id)),
             )
+            assert retained is not None
             assert retained.request_position == observed.request_position
             inference.answer_when("current-terminal-race", current)
             await post_directed_message(restarted, owner, "current-terminal-race")

@@ -128,7 +128,6 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     media_inputs_root: Path
     shared_dir: Path | None
     settings: ExecutionSettings
-    effective_sandbox_profile: SandboxProfile
     process_boundary_resolver: Callable[[], ResolvedProcessBoundary]
     pending_signals: frozenset[AgentSignal]
     runtime_config_resolver: RuntimeConfigResolver

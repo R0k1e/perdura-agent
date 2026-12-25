@@ -40,7 +40,6 @@ from perdura.kernel.execution.agent_prompt_cache import (
 )
 from perdura.kernel.execution.agent_prompt_media import PromptContentSegment
 from perdura.kernel.execution.agent_prompt_segments import (
-    RetainedStateSegment,
     StateSegmentForm,
 )
 from perdura.kernel.execution.observation_deltas import text_size
@@ -168,21 +167,6 @@ class StepPromptTurn(BaseModel):
                 "StepPromptTurn state capture must be complete or explicitly absent"
             )
         return self
-
-    def _decoded_state_segment(self) -> RetainedStateSegment:
-        text = self.state_rendered_text
-        form = self.state_form
-        if text is None or form is None:
-            raise ValueError(
-                "StepPromptTurn state capture requires its recorded text and form"
-            )
-        context = _RETAINED_STATE_CONTEXT_ADAPTER.validate_python(self.state_context)
-        return RetainedStateSegment(
-            rendered_text=text,
-            namespace_observation=context.namespace_observation,
-            sections=context.sections,
-            form=form,
-        )
 
 
 class StepPromptRecord(BaseModel):

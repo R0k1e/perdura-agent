@@ -8,7 +8,6 @@ from perdura.abi.execution.context import (
     ExecutionSettings,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.scope_write import (
     ContextPrincipal,
     ScopeWriter,
@@ -37,9 +36,6 @@ class Context:
     )
     settings: ExecutionSettings = field(default_factory=ExecutionSettings)
     workdir: None = None
-    effective_sandbox_profile: SandboxProfile = field(
-        default_factory=lambda: SandboxProfile(profile_id="test")
-    )
 
 
 @pytest.mark.anyio

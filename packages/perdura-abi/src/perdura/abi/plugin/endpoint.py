@@ -82,25 +82,6 @@ def imported_speaker_endpoint_id(
     )
 
 
-def is_dashboard_endpoint_id(endpoint_id: str) -> bool:
-    """Whether an identity names a Dashboard Endpoint, without knowing its Task.
-
-    The inverse of ``dashboard_endpoint_id`` and stated beside it, so recognising
-    one and constructing one cannot drift apart. Membership answers "who is in
-    this Channel" as identities; this is what turns one of those back into
-    "and that one is the human reader".
-    """
-
-    parsed = parse_endpoint_id(endpoint_id)
-    if parsed is None:
-        return False
-    return (
-        parsed.kind is EndpointKind.IM
-        and parsed.platform == DASHBOARD_PLATFORM
-        and parsed.connection == DASHBOARD_CONNECTION
-    )
-
-
 def _required_segment(value: str, *, field: str) -> str:
     normalized = value.strip()
     if not normalized or ":" in normalized:
@@ -133,6 +114,5 @@ __all__ = [
     "email_endpoint_id",
     "im_session_endpoint_id",
     "imported_speaker_endpoint_id",
-    "is_dashboard_endpoint_id",
     "parse_endpoint_id",
 ]

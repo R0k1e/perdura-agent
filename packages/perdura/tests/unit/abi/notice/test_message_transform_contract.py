@@ -19,7 +19,6 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMeta,
     AgentVisibleMessageProjection,
     MediaRefBlock,
-    MessageGuideContribution,
 )
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
@@ -69,12 +68,6 @@ def _message(message_id: str) -> Message:
 
 def test_transform_value_models_are_frozen_and_extra_forbidden() -> None:
     message = _message("message-1")
-    contribution = MessageGuideContribution(
-        target=message.meta.name,
-        contributor_id="inspect",
-        contributor=lambda message, context: ("Inspect the message.",),
-        injection_rule="Runs when this Message is projected to the Agent; adds test guidance.",
-    )
     context = AgentViewContext()
     visible = AgentVisibleMessage(
         meta=AgentVisibleMessageMeta(
@@ -85,7 +78,7 @@ def test_transform_value_models_are_frozen_and_extra_forbidden() -> None:
             at="1970-01-01T00:00:01+00:00",
         ),
         data=_Payload(text="visible"),
-        guide=contribution.contributor(message, context),
+        guide=("Inspect the message.",),
     )
 
     with pytest.raises(ValidationError):
@@ -96,21 +89,6 @@ def test_transform_value_models_are_frozen_and_extra_forbidden() -> None:
         )
     with pytest.raises(ValidationError):
         context.__setattr__("bounded_parent_previews", ())
-
-
-def test_guide_contribution_has_one_exact_target_and_stable_identity() -> None:
-    first = _message("message-1")
-
-    contribution = MessageGuideContribution(
-        target=first.meta.name,
-        contributor_id="empty",
-        contributor=lambda message, context: (),
-        injection_rule="Runs when this Message is projected to the Agent; adds test guidance.",
-    )
-
-    assert contribution.target == first.meta.name
-    assert contribution.contributor_id == "empty"
-    assert contribution.contributor(first, AgentViewContext()) == ()
 
 
 def test_visible_data_normalizes_frozen_models_and_accepts_json_objects() -> None:

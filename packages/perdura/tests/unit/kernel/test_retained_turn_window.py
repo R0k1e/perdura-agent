@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from perdura.abi.notice.agent_context import AgentPromptWindowPolicy
+from helpers.window_policies import window_policy
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
@@ -95,9 +95,7 @@ def test_a_recorded_policy_keeps_its_window_mode_and_sparse_turn_selection(
     window: RetainedTurnWindow,
 ) -> None:
     prior = (_Turn(0), _Turn(7), _Turn(9))
-    policy = AgentPromptWindowPolicy.for_recorded_window(
-        window, replay_retained_calls=True
-    )
+    policy = window_policy(window, replay_retained_calls=True)
 
     restored = policy.retained_turn_window()
 

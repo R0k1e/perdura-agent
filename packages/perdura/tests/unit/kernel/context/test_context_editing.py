@@ -45,6 +45,15 @@ from perdura.primitive.identities import ContextId, MessageId, OccurredAt, RunId
 _CONTEXT = ContextId("a_research0000")
 
 
+def _appended(sections: ContextSections, entry: ContextEntry) -> ContextSections:
+    """These sections with one more fact in the tail, one version later."""
+
+    bumped, version = sections.bumped()
+    return bumped.model_copy(
+        update={"tail": (*bumped.tail, entry.model_copy(update={"version": version}))}
+    )
+
+
 def _entry(name: str, text: str, *, version: int = 0) -> ContextEntry:
     return ContextEntry(
         id=context_entry_id("test", name), kind="message", text=text, version=version
@@ -172,7 +181,7 @@ def test_entries_appended_after_the_read_stay() -> None:
     first = _entry("first", "Hello")
     state = ContextSections(tail=(first,))
     later = _entry("later", "Arrived while the code ran")
-    state = state.appended(later)
+    state = _appended(state, later)
     edit = _tail_edit(0, (first,), ())
     state = _applied(state, edit, "m_claim")
     assert [entry.id for entry in state.tail] == [later.id]
@@ -281,7 +290,7 @@ def test_maintenance_publishes_at_once_and_keeps_later_messages() -> None:
         }
     )
     arrived = _entry("arrived", "Sent during Maintenance")
-    sections = sections.appended(arrived)
+    sections = _appended(sections, arrived)
     assert sections.standing == ()
 
     published = publish_maintenance(sections)
@@ -296,7 +305,7 @@ def test_maintenance_cannot_remove_an_entry_that_arrived_after_the_freeze() -> N
 
     absorbed = _entry("absorbed", "Old chat")
     arrived = _entry("arrived", "Sent during Maintenance")
-    state = _staged(ContextSections(tail=(absorbed,))).appended(arrived)
+    state = _appended(_staged(ContextSections(tail=(absorbed,))), arrived)
     live = state.tail
     sections, _ = _apply(
         state,

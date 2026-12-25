@@ -10,7 +10,6 @@ from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.row_commands import refuse
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.notice.message import Message, MessageAuthority
-from perdura.abi.notice.message_transform import resolve_message_source_authority
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     FIRE_EVENT_TIMER,
@@ -138,10 +137,7 @@ async def test_only_a_webhook_that_meets_the_condition_fires(tmp_path: Path) -> 
     assert told.message_id == "low"
     # Outside content is not the Runtime's word, and its delivery is a fact of
     # another log.
-    assert (
-        resolve_message_source_authority(fired.meta.source, ())
-        is MessageAuthority.EXTERNAL
-    )
+    assert fired.meta.source.content_authority is MessageAuthority.EXTERNAL
     assert fired.meta.caused_by is None
     await store.log.close()
 
@@ -160,10 +156,7 @@ async def test_a_condition_that_cannot_be_checked_is_told_and_does_not_fire(
     assert failure.subscription_id == _WATCH
     assert failure.detail
     assert stated.meta.caused_by is None
-    assert (
-        resolve_message_source_authority(stated.meta.source, ())
-        is MessageAuthority.RUNTIME
-    )
+    assert stated.meta.source.content_authority is MessageAuthority.RUNTIME
     assert (await _record(store)).fire_count == 0
     await store.log.close()
 
@@ -196,10 +189,7 @@ async def test_a_file_fires_by_its_path_and_its_change(
     if fires:
         await _arrives(store, changed)
         stated = await _stated(store, "changed")
-        assert (
-            resolve_message_source_authority(stated.meta.source, ())
-            is MessageAuthority.RUNTIME
-        )
+        assert stated.meta.source.content_authority is MessageAuthority.RUNTIME
     else:
         await refuse(
             store,

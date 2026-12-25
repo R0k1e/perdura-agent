@@ -13,7 +13,7 @@ from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import is_dashboard_endpoint_id
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, parse_endpoint_id
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.channel_records import (
     ChannelMembership,
@@ -489,7 +489,8 @@ class ContextView:
         readers = tuple(
             member.endpoint_id
             for member in self._where(MEMBERSHIP, "channel", str(channel_id))
-            if is_dashboard_endpoint_id(str(member.endpoint_id))
+            if (named := parse_endpoint_id(str(member.endpoint_id))) is not None
+            and named.platform == DASHBOARD_PLATFORM
         )
         assert len(readers) <= 1, readers
         return readers[0] if readers else None

@@ -16,7 +16,6 @@ from typing import Self
 
 import pytest
 from perdura.abi.notice.message import (
-    admit_unique_members,
     revalidate_closed_frozen_model,
     revalidate_replaced_nodes,
 )
@@ -79,16 +78,16 @@ class _UniqueLedger(BaseModel):
         spans: Mapping[str, IdentitySpan],
     ) -> _UniqueLedger | None:
         del candidate
-        return admit_unique_members(
-            cls,
-            previous=previous,
-            fields=fields,
-            spans=spans,
-            field="entries",
-            members=lambda ledger: ledger.entries,
-            key=_counted_identity,
-            refusal="_UniqueLedger requires unique identities",
-        )
+        span = spans["entries"]
+        assert isinstance(previous, cls)
+        entries = fields["entries"]
+        held = {entry.identity for entry in previous.entries}
+        if any(
+            _counted_identity(entry) in held
+            for entry in entries[span.start : span.resulting_stop]
+        ):
+            raise ValueError("_UniqueLedger requires unique identities")
+        return cls.model_construct(entries=entries)
 
 
 def _counted_identity(entry: _Entry) -> str:

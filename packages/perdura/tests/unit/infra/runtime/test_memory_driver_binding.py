@@ -29,7 +29,6 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     OperationOrigin,
     RecordedSyscallFailure,
@@ -185,12 +184,6 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
             roots=roots,
             user_root=(roots).workspace,
         )
-        profile = SandboxProfile(
-            profile_id="memory-binding",
-            file_write_roots=tuple(
-                str(context_memory_root(root, owner)) for owner in (OWNER, SHARED)
-            ),
-        )
 
         @asynccontextmanager
         async def current_file_policy() -> AsyncIterator[CurrentFilePolicy]:
@@ -249,7 +242,6 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
             environment_root=context_environment_root(root, OWNER),
             media_inputs_root=context_media_inputs_root(root, OWNER),
             shared_dir=filesystem.shared_root,
-            effective_sandbox_profile=profile,
             process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),

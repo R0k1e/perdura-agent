@@ -52,7 +52,7 @@ from perdura.kernel.delivery.models import (
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import (
     ResourceRecord,
 )
@@ -145,10 +145,6 @@ def outbound_send(
             last_error=error,
         ),
     )
-
-
-def outbound_sends(*sends: NativeOperationRecord) -> NativeOperationState:
-    return NativeOperationState(operations=sends)
 
 
 class AnsweringGateway:

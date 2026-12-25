@@ -170,9 +170,6 @@ class UnexpectedRunOwnedOperations:
     ) -> None:
         raise AssertionError(f"unexpected handle operation: {submission!r}")
 
-    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
-        raise AssertionError(f"unexpected handle start: {operation_id!r}")
-
     async def complete_handle_operation(self, completion: HandleCompletion) -> None:
         raise AssertionError(f"unexpected handle completion: {completion!r}")
 

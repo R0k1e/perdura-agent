@@ -395,7 +395,6 @@ async def _fixture(
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
             settings=queries.resident_configuration(caller.context_id).settings,
-            effective_sandbox_profile=profile,
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),

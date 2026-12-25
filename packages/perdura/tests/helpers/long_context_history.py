@@ -22,7 +22,6 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     AgentDataPlaneVariable,
-    AgentPromptWindowPolicy,
     SectionPlacement,
     TimezonePolicy,
 )
@@ -72,6 +71,8 @@ from perdura.primitive.operation_identity import (
     DECISION_OPERATION_ORDINAL,
     derive_operation_id,
 )
+
+from helpers.window_policies import window_policy
 
 LONG_CONTEXT_ID = ContextId("long-context")
 MODEL_ID = "model-recorded"
@@ -201,7 +202,7 @@ def _snapshot(run_id: RunId, step_index: int, *, seq: int) -> AgentPromptSnapsho
         timezone_policy=TimezonePolicy(),
         namespace_observation=observation,
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         dashboard_assembly=DashboardAssemblyFacts(

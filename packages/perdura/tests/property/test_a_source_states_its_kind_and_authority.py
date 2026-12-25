@@ -3,7 +3,7 @@
 The kind is a function of the Message name alone: a Channel communication
 message is a message, everything else a record. The authority of a runtime
 source is the content authority its producer declared, never the Requester's
-or an Agent's; an endpoint source resolves through its registered descriptor.
+or an Agent's.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.notice.message import (
-    EndpointMessageSource,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
@@ -22,12 +21,10 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
     MESSAGE_POSTED,
-    EndpointAuthorityBinding,
     MailboxItemKind,
     mailbox_item_kind,
-    resolve_message_source_authority,
 )
-from perdura.primitive.identities import EndpointId, RuntimeComponentId
+from perdura.primitive.identities import RuntimeComponentId
 from pydantic import ValidationError
 
 _SEGMENT = st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=8)
@@ -43,7 +40,7 @@ _NAMES = st.one_of(
 
 
 @given(name=_NAMES, component=_SEGMENT, authority=_RECORD_AUTHORITIES)
-def test_a_runtime_source_resolves_to_its_declared_content_authority(
+def test_a_runtime_source_states_the_authority_of_its_content(
     name: object, component: str, authority: MessageAuthority
 ) -> None:
     source = RuntimeMessageSource(
@@ -52,35 +49,11 @@ def test_a_runtime_source_resolves_to_its_declared_content_authority(
         content_authority=authority,
     )
 
-    assert resolve_message_source_authority(source, ()) is authority
+    assert source.content_authority is authority
     expected_kind = (
         MailboxItemKind.MESSAGE if name == MESSAGE_POSTED else MailboxItemKind.RECORD
     )
     assert mailbox_item_kind(name) is expected_kind
-
-
-@given(
-    name=_NAMES,
-    endpoint=_SEGMENT,
-    authority=st.sampled_from(tuple(MessageAuthority)),
-)
-def test_an_endpoint_source_resolves_through_its_binding_whatever_its_kind(
-    name: object, endpoint: str, authority: MessageAuthority
-) -> None:
-    endpoint_id = EndpointId(f"email:{endpoint}@example.test")
-    source = EndpointMessageSource(
-        kind=MessageSourceKind.ENDPOINT, endpoint_id=endpoint_id
-    )
-
-    resolved = resolve_message_source_authority(
-        source,
-        (EndpointAuthorityBinding(endpoint_id=endpoint_id, authority=authority),),
-    )
-
-    assert resolved is authority
-    assert (mailbox_item_kind(name) is MailboxItemKind.MESSAGE) == (
-        name == MESSAGE_POSTED
-    )
 
 
 @pytest.mark.parametrize("authority", [MessageAuthority.USER, MessageAuthority.AGENT])

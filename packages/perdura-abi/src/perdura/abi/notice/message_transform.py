@@ -13,7 +13,6 @@ from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
     MessageSource,
-    RuntimeMessageSource,
     require_closed_frozen_model,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
@@ -198,9 +197,6 @@ class HandleNameBinding(BaseModel):
     public_path: str
     identity: tuple[tuple[str, str], ...]
 
-    def identity_value(self, key: str) -> str | None:
-        return next((value for name, value in self.identity if name == key), None)
-
 
 class AgentViewContext(BaseModel):
     """Bounded immutable values available to pure projection code."""
@@ -316,36 +312,6 @@ def mailbox_item_kind(name: str) -> MailboxItemKind:
     if name == MESSAGE_POSTED:
         return MailboxItemKind.MESSAGE
     return MailboxItemKind.RECORD
-
-
-def resolve_message_source_authority(
-    source: MessageSource,
-    endpoint_authorities: tuple[EndpointAuthorityBinding, ...],
-) -> MessageAuthority:
-    """The one resolver total over canonical state (MESSAGE-AUTHORITY-002).
-
-    A pure ABI-level function over ``MessageSource``/``EndpointAuthorityBinding``
-    alone, so a Plugin-owned guide contributor may resolve authority without
-    importing kernel.
-
-    A `RuntimeMessageSource` resolves to the content authority its producer
-    declared, `RUNTIME` or `EXTERNAL`. An `EndpointMessageSource` is looked
-    up in the supplied bindings, each already resolved by
-    `resolve_endpoint_authority` for a currently registered endpoint; an
-    endpoint with no registered descriptor -- absent from the bindings --
-    raises a boundary `ValueError` naming it. There is no default member, no
-    fallback, and no unresolved state.
-    """
-
-    if isinstance(source, RuntimeMessageSource):
-        return source.content_authority
-    for binding in endpoint_authorities:
-        if binding.endpoint_id == source.endpoint_id:
-            return binding.authority
-    raise ValueError(
-        "resolve_message_source_authority: no registered endpoint descriptor; "
-        f"endpoint_id={source.endpoint_id!r}"
-    )
 
 
 class AgentVisibleMessageMeta(BaseModel):
@@ -633,61 +599,6 @@ class MessagePresentationRegistration(BaseModel):
     tool_result_plugin: PluginName | None = None
 
 
-@runtime_checkable
-class MessageGuideContributor(Protocol):
-    """One synchronous pure instruction projection for a canonical Message."""
-
-    def __call__(
-        self,
-        message: Message,
-        context: AgentViewContext,
-    ) -> tuple[str, ...]: ...
-
-
-class MessageGuideContribution(BaseModel):
-    """One named guide contribution targeting an exact canonical Message.
-
-    ``injection_rule`` is the author's static statement of the trigger — this
-    contributor runs when a Message of ``target`` is projected to the Agent —
-    and of what the contribution adds. The prose the contributor produces is
-    computed per Message against live state and cannot be stated in advance;
-    the rule can, and a bare ``contributor_id`` says nothing a reader can act on.
-    """
-
-    model_config = ConfigDict(
-        frozen=True,
-        extra="forbid",
-        arbitrary_types_allowed=True,
-    )
-
-    target: MessageName
-    contributor_id: str
-    contributor: MessageGuideContributor
-    injection_rule: str
-
-    @model_validator(mode="after")
-    def _require_contributor_id(self) -> Self:
-        normalized = self.contributor_id.strip()
-        if not normalized or normalized != self.contributor_id:
-            raise ValueError(
-                "MessageGuideContribution.contributor_id must be non-empty "
-                "normalized text"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _require_injection_rule(self) -> Self:
-        normalized = self.injection_rule.strip()
-        if not normalized or normalized != self.injection_rule:
-            raise ValueError(
-                "MessageGuideContribution.injection_rule must be non-empty "
-                "normalized text; "
-                f"target={self.target!r} contributor_id={self.contributor_id!r} "
-                f"actual={self.injection_rule!r}"
-            )
-        return self
-
-
 __all__ = [
     "MAILBOX_META_SHAPE",
     "MESSAGE_POSTED",
@@ -708,8 +619,6 @@ __all__ = [
     "IMActivationUserActionBinding",
     "MailboxItemKind",
     "MediaRefBlock",
-    "MessageGuideContribution",
-    "MessageGuideContributor",
     "MessagePresentation",
     "MessagePresentationRegistration",
     "MessageProjector",
@@ -717,5 +626,4 @@ __all__ = [
     "agent_visible_gist",
     "is_tool_result_envelope",
     "mailbox_item_kind",
-    "resolve_message_source_authority",
 ]

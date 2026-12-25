@@ -147,15 +147,6 @@ class PluginAgentUseCasesPort(Protocol):
         filesystem_projection: ContextFilesystemProjection,
     ) -> PreparedEffectPort: ...
 
-    async def authorize_owned_effect(
-        self,
-        *,
-        identity: str,
-        arguments: JsonObject,
-        caller: ContextCaller,
-        filesystem_projection: ContextFilesystemProjection,
-    ) -> bool: ...
-
     async def execute_skill(
         self,
         *,
@@ -607,28 +598,6 @@ class PluginAgentUseCases:
         return await self._use_cases.agent_remove_prepared(
             self._runtime, target=intent.target, idempotency_key=intent.key
         )
-
-    async def authorize_owned_effect(
-        self,
-        *,
-        identity: str,
-        arguments: JsonObject,
-        caller: ContextCaller,
-        filesystem_projection: ContextFilesystemProjection,
-    ) -> bool:
-        if identity in {"skill.list", "skill.activate", "skill.deactivate"}:
-            await self._configurations.require_context_access_held(caller.context_id)
-            await self._skills.require_skill_authority(
-                operation={
-                    "skill.list": SkillOperation.LIST,
-                    "skill.activate": SkillOperation.ACTIVATE,
-                    "skill.deactivate": SkillOperation.DEACTIVATE,
-                }[identity],
-                arguments=arguments,
-                caller=caller,
-            )
-            return True
-        return False
 
     def _require_caller(
         self,

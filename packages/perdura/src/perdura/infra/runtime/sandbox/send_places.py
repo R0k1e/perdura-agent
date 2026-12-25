@@ -15,7 +15,6 @@ from contextvars import ContextVar
 import anyio
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.json import JsonValue
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -39,7 +38,7 @@ _EMAILS = frozenset({"email.send", "email.reply"})
 
 
 def channel_of_send(
-    name: str, arguments: JsonValue, sender: ContextId
+    name: str, arguments: object, sender: ContextId
 ) -> ChannelId | None:
     """The Channel this call posts a Message in, None for every other call."""
 

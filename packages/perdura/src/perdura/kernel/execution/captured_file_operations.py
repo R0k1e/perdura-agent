@@ -24,7 +24,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import MessageAuthority, MessageMeta
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -45,21 +45,6 @@ class CapturedFileOperations(BaseModel):
         ) or any(read.op_name not in CAPTURED_FILE_READ_OPS for read in self.reads):
             raise ValueError("A file capture requires resolved file operations")
         return self
-
-    def settle(
-        self,
-        operations: NativeOperationState,
-        *,
-        context_id: ContextId,
-        run_id: RunId | None,
-        origin: OperationOrigin,
-        anchor: MessageMeta,
-    ) -> NativeOperationState:
-        return operations.append_many(
-            self.records(
-                context_id=context_id, run_id=run_id, origin=origin, anchor=anchor
-            )
-        )
 
     def records(
         self,

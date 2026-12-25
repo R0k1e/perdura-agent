@@ -587,9 +587,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def step_id(self) -> StepId | None: ...
 
     @property
-    def effective_sandbox_profile(self) -> SandboxProfile: ...
-
-    @property
     def process_boundary(self) -> ResolvedProcessBoundary: ...
 
     @property

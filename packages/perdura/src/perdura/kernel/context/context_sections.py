@@ -229,18 +229,6 @@ class ContextSections(BaseModel):
             version,
         )
 
-    def appended(self, entry: ContextEntry) -> ContextSections:
-        """Append one fact to the tail at a new version, once per id."""
-
-        if entry.id in self.tail_ids():
-            return self
-        sections, version = self.bumped()
-        return sections.model_copy(
-            update={
-                "tail": (*sections.tail, entry.model_copy(update={"version": version}))
-            }
-        )
-
     def requested(self, request: MaintenanceRequest) -> ContextSections:
         """Ask for Maintenance once per request identity."""
 

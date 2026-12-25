@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -19,7 +19,6 @@ from perdura.abi.tool.specification import (
     ToolSpec,
     ToolTier,
 )
-from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 _SHAPE_NAME = re.compile(r"\b[A-Z][A-Za-z0-9_]*\b")
@@ -264,173 +263,7 @@ def resolve_callable_contract(
     )
 
 
-_GUIDE_DESCRIPTION_FRAGMENT_MAX_LENGTH = 240
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s")
-
-
-def _description_fragment(description: str) -> str:
-    """Return a short, truthful fragment of a callable's description.
-
-    Prefers the first sentence so the guide states what the result means, not
-    only its bare signature. Falls back to a bounded prefix when the
-    description has no sentence boundary within the length cap, so a guide
-    never grows into a full multi-paragraph docstring.
-    """
-    normalized = " ".join(description.split())
-    if not normalized:
-        return ""
-    boundary = _SENTENCE_BOUNDARY.search(normalized)
-    fragment = normalized[: boundary.start()] if boundary else normalized
-    if len(fragment) > _GUIDE_DESCRIPTION_FRAGMENT_MAX_LENGTH:
-        fragment = clip_cell(fragment, _GUIDE_DESCRIPTION_FRAGMENT_MAX_LENGTH)
-    return fragment
-
-
-_CONTRACT_INTRODUCTION_BY_KIND: dict[CallableContractKind, str] = {
-    # A module-owned callable is introduced as the call to make: its
-    # signature is its own bound path, copyable exactly as shown.
-    CallableContractKind.MODULE_TOOL: "Call",
-    # A Handle method is introduced as a method to call on the Handle the
-    # guide is about, never as a call on a receiver that does not exist
-    # (CAP-012): the guide names the method, and the caller supplies the
-    # Handle it already holds.
-    CallableContractKind.HANDLE_METHOD: "Call on the Handle",
-}
-
-
-def render_callable_guide(
-    snapshot: ToolDocsSnapshot,
-    target: str,
-    reason: str,
-    *,
-    name_only: bool = False,
-) -> str | None:
-    """Render one information-bearing Guide line from a canonical callable.
-
-    States which kind of contract it names -- the call to make for a
-    module-owned callable, a method to call on the Handle for a Handle
-    method -- read from :func:`resolve_callable_contract`'s own matched
-    branch rather than authored per contributor, so every guide contributor
-    states the same fact the same way (CAP-012).
-
-    ``name_only`` is the caller's statement that the callable's contract was
-    already taught to this reader -- a Handle method the Task learned when the
-    Handle's type first reached it (GTE-READY-001) -- so the line names the
-    call and carries neither its signature nor its description fragment,
-    whatever tier the callable's Handle type has.
-    """
-    normalized_reason = " ".join(reason.split())
-    if not normalized_reason:
-        return None
-    contract = resolve_callable_contract(snapshot, target)
-    if contract is None:
-        return None
-    introduction = _CONTRACT_INTRODUCTION_BY_KIND[contract.kind]
-    # A signature [Capabilities] already carries sits in the cached prefix at
-    # roughly a tenth of base input; repeating it here puts a second copy in
-    # the volatile tail at full price and states nothing new. Only a callable
-    # whose name stands alone in that block carries its contract here
-    # (GUIDE-DENSITY-002).
-    already_taught = name_only or contract.signature_is_resident
-    disclosed = contract.name if already_taught else contract.signature
-    call_text = f"{normalized_reason} {introduction}: {disclosed}"
-    fragment = _description_fragment(contract.description)
-    if already_taught or not fragment:
-        return call_text
-    return f"{call_text} -- {fragment}"
-
-
-def render_next_call_guide(
-    snapshot: ToolDocsSnapshot | None,
-    target: str,
-    reason: str,
-    *,
-    name_only: bool = False,
-) -> tuple[str, ...]:
-    """Render one guide item that names the next callable and its live signature.
-
-    Yields nothing when the current view carries no docs snapshot or when the
-    named callable is not registered, so a guide never points at a callable the
-    agent cannot reach. ``name_only`` states the contract was already taught
-    and names the call alone (see :func:`render_callable_guide`).
-    """
-    if snapshot is None:
-        return ()
-    rendered = render_callable_guide(snapshot, target, reason, name_only=name_only)
-    if rendered is None:
-        return ()
-    return (rendered,)
-
-
-def render_next_calls_guide(
-    snapshot: ToolDocsSnapshot | None,
-    reason: str,
-    targets: Sequence[str],
-    *,
-    receiver: str | None = None,
-    disclose_resident_signatures: bool = False,
-) -> tuple[str, ...]:
-    """Render one guide line naming every resolvable call for one reason.
-
-    MBX-009, GUIDE-DENSITY-001: one reason per guide line, and that line
-    names every call that fits on it rather than one call per line. A
-    contributor with several candidates calls this instead of looping over
-    :func:`render_next_call_guide`, so the reason text is rendered once and
-    every resolvable call is listed after it.
-
-    ``reason`` is normalized exactly as :func:`render_callable_guide` does
-    (collapsed whitespace); an empty result after normalization, ``snapshot``
-    being ``None``, or an empty ``targets`` all yield ``()`` -- the same "a
-    guide never points at nothing" discipline every renderer in this module
-    keeps.
-
-    Each entry of ``targets`` is resolved through :func:`resolve_callable_contract`.
-    A target that resolves to no contract is silently dropped -- never
-    raised -- because a guide must never name a call the kernel does not
-    actually admit; MBX-009 requires the calls a guide names to be exactly
-    those the kernel admits at that moment, so a stale or mistaken candidate
-    is dropped rather than surfaced as broken text. When nothing resolves,
-    the line itself is not emitted (an empty tuple), matching the intent's
-    "a contributor whose fact determines no call returns nothing."
-
-    ``receiver`` is the optional clause naming who or what this guide is for
-    -- a WorkItem by goal or a Handle by public address, exactly as the
-    calling contributor already phrases it (this function does not know the
-    difference between the two; it only inserts the string it is given).
-    When given, it is inserted as ``" For {receiver}:"`` right after the
-    reason; when omitted, the reason is followed by a bare ``":"``. Either
-    way, the introduction (``"Call"`` for a module tool, ``"Call on the
-    Handle"`` for a Handle method) is stated exactly once, using the first
-    resolved target's kind -- module tools and Handle methods are never
-    mixed within one real guide's candidate set in practice, so this is a
-    defensible simplification rather than a per-call repeat. Every resolved
-    call's disclosed form (its full signature when
-    ``disclose_resident_signatures`` is true -- first-reach, where ``[Capabilities]`` is
-    a name list -- otherwise the bare name when ``signature_is_resident``, else the full
-    signature) is then joined with ``"; "``. No per-call description fragment is
-    repeated here: the reason already states why, so the line stays to names and
-    signatures only.
-    """
-    normalized_reason = " ".join(reason.split())
-    if not normalized_reason or snapshot is None or not targets:
-        return ()
-    resolved: list[ResolvedCallableContract] = []
-    for target in targets:
-        contract = resolve_callable_contract(snapshot, target)
-        if contract is not None:
-            resolved.append(contract)
-    if not resolved:
-        return ()
-    introduction = _CONTRACT_INTRODUCTION_BY_KIND[resolved[0].kind]
-    disclosed_calls = [
-        contract.signature
-        if disclose_resident_signatures or not contract.signature_is_resident
-        else contract.name
-        for contract in resolved
-    ]
-    joined_calls = "; ".join(disclosed_calls)
-    receiver_clause = f" For {receiver}:" if receiver else ":"
-    return (f"{normalized_reason}{receiver_clause} {introduction}: {joined_calls}",)
 
 
 def resolve_recorded_call_name(
@@ -722,9 +555,6 @@ __all__ = [
     "ToolDocsSnapshot",
     "fill_snapshot_bounds",
     "parse_tool_docs_snapshot",
-    "render_callable_guide",
-    "render_next_call_guide",
-    "render_next_calls_guide",
     "resolve_callable_contract",
     "resolve_recorded_call_name",
     "tool_is_signed",

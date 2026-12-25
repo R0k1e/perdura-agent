@@ -68,7 +68,7 @@ class MessageVisibilityCondition(BaseModel):
     """One named predicate, stated so a reader need not execute it.
 
     `rule` is the author's static statement of what the predicate decides,
-    on the same footing as `MessageGuideContribution.injection_rule`: the
+    on the same footing as `PluginMessageGuideDocument.injection_rule`: the
     answer is computed per Message against live state and cannot be written
     down, while the question can, and a bare callable says nothing a reader
     can act on.

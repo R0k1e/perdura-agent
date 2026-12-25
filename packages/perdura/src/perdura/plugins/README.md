@@ -7,7 +7,7 @@ A plugin may declare:
 - `ToolSpec` and `HandleSpec` callables with providers on the same tool surface;
 - typed Plugin-owned RPC ports;
 - namespaced MessageDefinitions, MessagePresentations and
-  MessageGuideContributions, which the Plugin page lists and no prompt runs;
+  message guides, which the Plugin page lists and no prompt runs;
 - immutable package resources and confined PER_JOB or PER_TASK file delivery;
 - UI descriptors whose requested ports close over the declared and granted
   port inventory;

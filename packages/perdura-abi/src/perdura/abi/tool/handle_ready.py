@@ -261,10 +261,6 @@ class HandleOperationSubmission(BaseModel):
     # complete the operation; the runtime does not synthesize a deadline.
     timeout_seconds: float | None = Field(gt=0.0)
     host_admission: WebTransferAdmission | None = None
-    # True leaves the Operation pre-effect after submission. A driver that
-    # queues the work behind its own worker records the start itself, through
-    # `record_handle_operation_started`, when the worker begins sending.
-    defer_start: bool = False
 
 
 class HandleCompletionWithResult(BaseModel):
@@ -313,7 +309,7 @@ HandleCompletion = Annotated[
 
 
 class HandleReady(BaseModel):
-    """Durable owner-targeted readiness fact; result data stays in OperationState."""
+    """Durable owner-targeted readiness fact; result data stays with its Operation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
