@@ -10,7 +10,12 @@ import builtins
 from pathlib import Path
 
 import pytest
-from helpers.code_call_operations import CodeCallContext, open_code_call_context
+from helpers.code_call_operations import (
+    CodeCallContext,
+    CodeCallPorts,
+    loaded_code_operations,
+    open_code_call_context,
+)
 from perdura.abi.execution.run_owned_operations import RunOperation
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.json import JsonObject
@@ -47,9 +52,12 @@ class _RealSyscallSandboxCtx:
             arguments,
             phase=OperationPhase.EXECUTING,
         )
-        return await self._context.executor(call).run(
-            RunOperation.CANONICAL_CODE, arguments
+        dispatcher, _, configurations = loaded_code_operations(self._context)
+        ports = CodeCallPorts(
+            self._context.executor(call, services={"configurations": configurations})
         )
+        result = await dispatcher.dispatch(ports.request, ports)
+        return result.value
 
 
 async def _recorded_code(root: Path, *codes: str) -> CodeCallContext:

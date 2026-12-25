@@ -15,6 +15,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.run_owned_operations import RunOperation
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -27,7 +28,11 @@ from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.module_reference import PluginModulePackage
-from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.plugin.ownership import (
+    OwnerScopeKind,
+    PluginBinding,
+    PluginInstanceKey,
+)
 from perdura.abi.plugin.permission import PUBLIC_PERMISSION_DISCLOSURE
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithResult,
@@ -37,7 +42,9 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -48,6 +55,7 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
+from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.now import ContextNow, context_now
@@ -72,12 +80,17 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
-from helpers.builtin_plugins import builtin_registry
+from helpers.builtin_plugins import (
+    builtin_plugin_package_snapshot,
+    builtin_registry,
+    load_builtin_plugin,
+)
 from helpers.context_store import SOURCE
 from helpers.held_code_call import NoExternalInteraction, NoIMSessions
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.permission_call import CallLineage
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
+from helpers.shell_runtime import default_shell_runtime_services
 from helpers.stored_context import StoredContext
 
 
@@ -519,6 +532,69 @@ def installed_runtime(
         materializer=_Installed(view),
         **({} if security is None else {"security": security}),
     )
+
+
+def loaded_code_operations(code: CodeCallContext):
+    """The builtin primitives and shell as loaded for this Context.
+
+    Returns the dispatcher that serves a call of its code, the registered kernel
+    operations by name, and the configuration queries the executor reads.
+    """
+
+    context_id = code.context_id
+    dispatcher = VFSDispatcher()
+    registry = PluginRegistry()
+    drivers = RuntimeDriverRegistry(dispatcher, browser_driver=None)
+    context = PluginContext(
+        plugin_name="runtime",
+        instance_key=PluginInstanceKey(
+            owner_kind=OwnerScopeKind.CONTEXT,
+            owner_id=str(context_id),
+            name="primitives",
+            plugin_version=str(
+                next(
+                    item.manifest.version
+                    for item in builtin_plugin_package_snapshot()
+                    if item.manifest.name == "primitives"
+                )
+            ),
+        ),
+        registry=registry,
+        driver_registry=drivers,
+        egress=host_configured_egress,
+        shell_runtime=default_shell_runtime_services(),
+    )
+    status = load_builtin_plugin(context, "primitives")
+    assert status.status is PluginLoadStatus.LOADED, status.error
+    shell_package = next(
+        item
+        for item in builtin_plugin_package_snapshot()
+        if item.manifest.name == "tool-shell"
+    )
+    shell_context = PluginContext(
+        plugin_name="runtime",
+        instance_key=PluginInstanceKey(
+            owner_kind=OwnerScopeKind.CONTEXT,
+            owner_id=str(context_id),
+            name="tool-shell",
+            plugin_version=str(shell_package.manifest.version),
+        ),
+        registry=registry,
+        driver_registry=drivers,
+        egress=host_configured_egress,
+        shell_runtime=default_shell_runtime_services(),
+    )
+    shell_status = load_builtin_plugin(shell_context, "tool-shell")
+    assert shell_status.status is PluginLoadStatus.LOADED, shell_status.error
+    configurations = installed_runtime(
+        code, registry=registry, drivers=drivers, dispatcher=dispatcher
+    )
+    registrar = drivers.require_execution_registrar(
+        RunOperation.CANONICAL_CODE.value,
+        scope=(OwnerScopeKind.CONTEXT, str(context_id)),
+    )
+    registrations = tuple(registrar.ops())
+    return dispatcher, {item.name: item for item in registrations}, configurations
 
 
 class CodeCallPorts:

@@ -6,21 +6,18 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.builtin_plugins import builtin_plugin_package_snapshot, load_builtin_plugin
 from helpers.code_call_operations import (
     CodeCallContext,
     CodeCallPorts,
-    installed_runtime,
+    loaded_code_operations,
     open_code_call_context,
     records_shell_handle,
 )
-from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.run_owned_operations import OperationOperation, RunOperation
 from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.json import JsonObject, JsonValue, validate_json_value
-from perdura.abi.plugin.ownership import OwnerScopeKind, PluginInstanceKey
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     ObjectPermissionRule,
@@ -32,15 +29,9 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.plugin_host.context import PluginContext
-from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     LogPosition,
     OperationId,
@@ -54,63 +45,6 @@ async def code(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
         yield opened
     finally:
         await opened.held.close()
-
-
-def _loaded_operations(code: CodeCallContext):
-    context_id = code.context_id
-    dispatcher = VFSDispatcher()
-    registry = PluginRegistry()
-    drivers = RuntimeDriverRegistry(dispatcher, browser_driver=None)
-    context = PluginContext(
-        plugin_name="runtime",
-        instance_key=PluginInstanceKey(
-            owner_kind=OwnerScopeKind.CONTEXT,
-            owner_id=str(context_id),
-            name="primitives",
-            plugin_version=str(
-                next(
-                    item.manifest.version
-                    for item in builtin_plugin_package_snapshot()
-                    if item.manifest.name == "primitives"
-                )
-            ),
-        ),
-        registry=registry,
-        driver_registry=drivers,
-        egress=host_configured_egress,
-        shell_runtime=default_shell_runtime_services(),
-    )
-    status = load_builtin_plugin(context, "primitives")
-    assert status.status is PluginLoadStatus.LOADED, status.error
-    shell_package = next(
-        item
-        for item in builtin_plugin_package_snapshot()
-        if item.manifest.name == "tool-shell"
-    )
-    shell_context = PluginContext(
-        plugin_name="runtime",
-        instance_key=PluginInstanceKey(
-            owner_kind=OwnerScopeKind.CONTEXT,
-            owner_id=str(context_id),
-            name="tool-shell",
-            plugin_version=str(shell_package.manifest.version),
-        ),
-        registry=registry,
-        driver_registry=drivers,
-        egress=host_configured_egress,
-        shell_runtime=default_shell_runtime_services(),
-    )
-    shell_status = load_builtin_plugin(shell_context, "tool-shell")
-    assert shell_status.status is PluginLoadStatus.LOADED, shell_status.error
-    configurations = installed_runtime(
-        code, registry=registry, drivers=drivers, dispatcher=dispatcher
-    )
-    registrar = drivers.require_execution_registrar(
-        RunOperation.CANONICAL_CODE.value,
-        scope=(OwnerScopeKind.CONTEXT, str(context_id)),
-    )
-    registrations = tuple(registrar.ops())
-    return dispatcher, {item.name: item for item in registrations}, configurations
 
 
 async def _read_case(
@@ -201,7 +135,7 @@ async def _deny_read(
 async def test_loaded_primitives_read_the_exact_recorded_value(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    dispatcher, _, configurations = _loaded_operations(code)
+    dispatcher, _, configurations = loaded_code_operations(code)
     context, expected = await _read_case(code, configurations, operation)
     result = await dispatcher.dispatch(context.request, context)
     assert result.value == expected
@@ -214,7 +148,7 @@ async def test_loaded_primitives_read_the_exact_recorded_value(
 async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    dispatcher, _, configurations = _loaded_operations(code)
+    dispatcher, _, configurations = loaded_code_operations(code)
     context, expected = await _read_case(code, configurations, operation)
     await _deny_read(code, operation)
     result = await dispatcher.dispatch(context.request, context)
@@ -228,7 +162,7 @@ async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
 async def test_a_prepared_read_rechecks_current_none_before_returning_the_value(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
-    _, registrations, configurations = _loaded_operations(code)
+    _, registrations, configurations = loaded_code_operations(code)
     context, expected = await _read_case(code, configurations, operation)
     registration = registrations[operation.value]
     if registration.prepare is None:
@@ -266,7 +200,7 @@ async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
 ) -> None:
     waits = _Waiting()
     code.subscribe = waits.subscribe
-    dispatcher, _, configurations = _loaded_operations(code)
+    dispatcher, _, configurations = loaded_code_operations(code)
     context, expected = await _read_case(
         code, configurations, OperationOperation.RESULT_READ, pending=True
     )
@@ -294,7 +228,7 @@ async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
 async def test_foreign_result_arguments_do_not_establish_returned_handle_ownership(
     code: CodeCallContext, provenance: str, operation: OperationOperation
 ) -> None:
-    dispatcher, _, configurations = _loaded_operations(code)
+    dispatcher, _, configurations = loaded_code_operations(code)
     arguments: JsonObject = {
         "operation_id": "target",
         "result_owner_context_id": "foreign-context",
