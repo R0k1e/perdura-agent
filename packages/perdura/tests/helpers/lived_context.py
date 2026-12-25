@@ -258,10 +258,17 @@ class LivedContext(StoredContext):
         identity = idle_maintenance_inference_id(self.store.context_id, wake)
         return await self._wakes(identity, wake, maintenance=True)
 
-    async def goes_on(self, wake: MessageId) -> InferenceAdmission:
-        """An Inference is admitted for something other than a message."""
+    async def goes_on(
+        self, wake: MessageId, *, settings: ExecutionSettings | None = None
+    ) -> InferenceAdmission:
+        """An Inference is admitted for something other than a message.
 
-        return await self._wakes(OperationId(f"answers-{wake}"), wake)
+        `settings` are what the Instance states when it is admitted.
+        """
+
+        return await self._wakes(
+            OperationId(f"answers-{wake}"), wake, settings=settings
+        )
 
     async def _lineage(self) -> ContextLineage:
         """This Context below its parent, which declares nothing."""
@@ -279,10 +286,20 @@ class LivedContext(StoredContext):
         return ContextLineage(nodes=(parent, record))
 
     async def _wakes(
-        self, identity: OperationId, wake: MessageId, *, maintenance: bool = False
+        self,
+        identity: OperationId,
+        wake: MessageId,
+        *,
+        maintenance: bool = False,
+        settings: ExecutionSettings | None = None,
     ) -> InferenceAdmission:
         context_id = self.store.context_id
         lineage = await self._lineage()
+        defaults = (
+            _DEFAULTS
+            if settings is None
+            else ResolvedSettings(values=settings, origin={})
+        )
         await self.happens(
             ADMIT_INFERENCE,
             AdmitInference(
@@ -295,7 +312,7 @@ class LivedContext(StoredContext):
                 lineage=lineage,
                 configuration=await self.store.read(
                     lambda rows: resolve_inference_configuration(
-                        rows, lineage, defaults=_DEFAULTS, input_message_id=wake
+                        rows, lineage, defaults=defaults, input_message_id=wake
                     )
                 ),
                 responsible=responsible_descriptor(context_id),
