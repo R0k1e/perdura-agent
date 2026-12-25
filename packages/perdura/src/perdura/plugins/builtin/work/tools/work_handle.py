@@ -7,7 +7,11 @@ from typing import ClassVar
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
 )
-from perdura.abi.execution.work_claim import claim_clauses
+from perdura.abi.execution.work_claim import (
+    MAX_CLAIM_CLAUSES,
+    MAX_CLAIM_UTF8_BYTES,
+    claim_clauses,
+)
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
@@ -129,12 +133,15 @@ class WorkItemHandle(BaseHandle):
             _method(
                 "update",
                 description=(
-                    "Change this open WorkItem. waiting_for= names what it now "
+                    "Change this open WorkItem. done_when follows work.create's "
+                    f"rule (one sentence or a list of exactly {MAX_CLAIM_CLAUSES} "
+                    f"sentence, up to {MAX_CLAIM_UTF8_BYTES} UTF-8 bytes; empty "
+                    "or a mapping is refused). waiting_for= names what it now "
                     "waits for (a card, a sent message, an Operation Handle, "
                     "another WorkItem or its id) and clears when that ends; "
                     "progress= is one line its delegator and the Dashboard show."
                 ),
-                signature="async def update(*, goal: str | None = None, done_when: str | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
+                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
                 kernel_operation="work.update",
             ),
             _method(

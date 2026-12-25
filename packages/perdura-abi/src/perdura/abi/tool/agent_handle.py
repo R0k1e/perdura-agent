@@ -327,7 +327,7 @@ class AgentHandle(BaseHandle):
                     "result['attachments'] gives the path of your copy of each."
                 ),
                 signature=(
-                    "async def delegate(task: str, *, done_when: str | None = None, "
+                    "async def delegate(task: str, *, done_when: str | list[str] | None = None, "
                     "returns: type | dict | None = None, inputs: dict | None = None, "
                     "parent: WorkItemHandle | str | None = None, files: list[str] | None = None) "
                     "-> WorkItemHandle"

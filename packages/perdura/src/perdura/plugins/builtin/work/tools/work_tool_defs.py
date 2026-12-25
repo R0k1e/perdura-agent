@@ -9,6 +9,8 @@ from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.done_when import DoneWhenDeclaration
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.work_claim import (
+    MAX_CLAIM_CLAUSES,
+    MAX_CLAIM_UTF8_BYTES,
     claim_clauses,
     require_declared_claim,
 )
@@ -92,10 +94,13 @@ class WorkCreateTool(Tool):
         description=(
             "Create an active WorkItem. goal is a one-line label; done_when, "
             "when given, is one sentence saying what will be true when it is "
-            "done. refs cites the messages this work answers, by id or Handle."
+            f"done (a list of exactly {MAX_CLAIM_CLAUSES} sentence is also "
+            f"accepted, up to {MAX_CLAIM_UTF8_BYTES} UTF-8 bytes; empty or a "
+            "mapping is refused). refs cites the messages this work answers, "
+            "by id or Handle."
         ),
         signature=(
-            "await work.create(goal: str, *, done_when: str | None = None, "
+            "await work.create(goal: str, *, done_when: str | list[str] | None = None, "
             "refs: list[object] = []) -> WorkItemHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -114,7 +119,7 @@ class WorkCreateTool(Tool):
         self,
         goal: str,
         *,
-        done_when: str | None = None,
+        done_when: str | list[str] | None = None,
         refs: list[object] = _EMPTY_REFS,
     ) -> WorkItemHandle:
         claim = (
