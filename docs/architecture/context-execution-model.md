@@ -147,6 +147,11 @@ what follows; a later end is told as any other. This travels as the end of a
 delegation does and is told once per stop: a restart repeats nothing, and only
 a new input to the owner leads to another stop.
 
+An owner whose last Inference failed did not stop by its own choice. Code that
+awaits the WorkItem then ends with that failure, as it does when the owner is
+closed or lost; after any other stop it goes on waiting, and the delegating
+Agent answers its owner meanwhile.
+
 An entry of the context has a bound, and the values it shows may be longer: a
 goal, the inputs and the return schema of a delegation, a message, code.
 `kernel/context/entry_text.py` builds every such entry. What fits is shown

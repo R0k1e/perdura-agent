@@ -258,8 +258,8 @@ Four edges follow from these rules rather than adding new ones. An Operation
 that settles while no coroutine awaits it reaches the model through the
 settlement of the CodeRun that started it, not as an input of its own.
 Closing an Agent settles none of its WorkItems: they stay open, come back
-when it reopens, and a delegator awaiting one keeps waiting until the owner
-settles it or the delegator cancels it. The Agent's instructions are its
+when it reopens. A delegator's code awaiting one ends with the reason when the
+owner is closed, lost or failed, and may await it again. The Agent's instructions are its
 opening brief; creation posts no separate opening message. A delegation's
 identity derives from the delegating call, so a replayed call reuses the
 same WorkItem; the Runtime never re-delegates failed work, and delegating

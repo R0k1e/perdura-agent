@@ -129,7 +129,7 @@ from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.inbox.next_inference import StoppedAgent, stopped_agent
+from perdura.kernel.inbox.next_inference import StoppedAgent, left_open, stopped_agent
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -139,6 +139,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -161,6 +162,11 @@ OWNER_CLOSED_REASON = (
     "The Agent that owns this WorkItem was closed before ending it. The WorkItem "
     "is still open: reopen() the Agent to let it go on."
 )
+_OWNER_FAILED_REASON = (
+    "The Agent that owns this WorkItem failed and left it open. Nothing it "
+    "started will end the WorkItem: send() it what it needs to go on, or cancel "
+    "the WorkItem. Its failure: "
+)
 _OWNER_DELETED_REASON = (
     "The Agent that owns this WorkItem was deleted before ending it; nothing "
     "will end the WorkItem."
@@ -174,6 +180,13 @@ _COUNTERPART_UNAVAILABLE = (
     ContextRuntimeUnavailableError,
     ContextCommandRefused,
 )
+
+
+def owner_failed_reason(failure: RunFailure) -> str:
+    """What code that awaits delegated work reads when its owner cannot go on."""
+
+    return _OWNER_FAILED_REASON + failure.agent_sentence
+
 
 Attach = Callable[[CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]]
 
@@ -843,7 +856,7 @@ class ContextDelegations:
         """
 
         stop = owner.stopped
-        if stop is None or item.phase.is_terminal or item.waiting_for is not None:
+        if stop is None or not left_open(item):
             return
         command_id = CommandId(
             derive_intent_digest(
@@ -1267,4 +1280,5 @@ __all__ = [
     "ContextDelegations",
     "DelegationRefused",
     "operator_delegation",
+    "owner_failed_reason",
 ]

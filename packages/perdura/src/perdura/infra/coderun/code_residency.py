@@ -83,6 +83,7 @@ from perdura.app.context_conversation_dispatch import (
 from perdura.app.context_delegation import (
     OWNER_CLOSED_REASON,
     Attach,
+    owner_failed_reason,
 )
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeView
@@ -283,6 +284,7 @@ from perdura.kernel.inbox.claims import (
     claimed_answer,
     is_opening_input,
 )
+from perdura.kernel.inbox.next_inference import failure_leaving_open
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -1521,6 +1523,17 @@ class ContextCodeEffects:
                             and not item.phase.is_terminal
                         ):
                             raise PermissionError(OWNER_CLOSED_REASON)
+                        # Nothing the owner has or awaits will end the item.
+                        failed = await runtime.contexts.read(
+                            request.context_id,
+                            partial(
+                                failure_leaving_open,
+                                item=item,
+                                definitions=runtime.contexts.message_definitions,
+                            ),
+                        )
+                        if failed is not None:
+                            raise PermissionError(owner_failed_reason(failed))
                     else:
                         if cursor is None:
                             if own:

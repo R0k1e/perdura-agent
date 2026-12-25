@@ -24,13 +24,16 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
+    ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    input_text,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_STOPPED,
     WORK_IDLE_REMINDED,
@@ -125,6 +128,53 @@ async def _hands_over(host: LaneHost, inference: _HelperInference) -> ContextId:
     workspace_id = await permitted_workspace_context(host)
     await post_directed_message(host, workspace_id, "Log the entries")
     return ContextId(workspace_id)
+
+
+class _RefusedHelperInference(_HelperInference):
+    """The provider refuses every request of the helper."""
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if _TASK in input_text(request.payload) or _REMINDED in json.dumps(
+            request.payload
+        ):
+            return ProviderRefusal(400, {"error": {"message": "refused"}})
+        return super()._answer_outside_the_script(request)
+
+
+async def test_code_that_awaits_an_owner_that_failed_reads_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The WorkItem stays open; only the wait for it ends."""
+
+    with _RefusedHelperInference(*["Noted."] * 12, tasks={}) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            inference.answer_when(
+                "Log the entries",
+                execute_python_turn(
+                    "Hand it over and wait.",
+                    _HANDS_OVER.replace("await helper", "given = await helper").replace(
+                        "'delegated'", "await given"
+                    ),
+                ),
+            )
+            workspace_id = ContextId(await permitted_workspace_context(host))
+            await post_directed_message(host, str(workspace_id), "Log the entries")
+            workspace = await _until(
+                host,
+                workspace_id,
+                lambda state: bool(state.code_run_ends),
+                "the wait to end",
+            )
+            (ended,) = workspace.code_run_ends
+            assert ended.outcome is CodeRunOutcome.FAILED
+            assert "failed and left it open" in str(ended.traceback), ended.traceback
+            helper = await _until(
+                host, _helper_of(host, workspace_id), _rests, "the helper to rest"
+            )
+            assert not helper.work_items[0].phase.is_terminal
 
 
 async def test_each_stop_with_open_work_is_told_once(

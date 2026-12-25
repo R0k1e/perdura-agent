@@ -46,12 +46,14 @@ from perdura.kernel.context.rows import (
     context_of,
     last_ended_turn,
 )
+from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 
@@ -73,6 +75,8 @@ class StoppedAgent:
     after_inference_id: OperationId
     at: OccurredAt
     reply: InferenceNote | None
+    # Set when its last Inference failed: it did not stop by its own choice.
+    failure: RunFailure | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +212,28 @@ def stopped_agent(
         after_inference_id=last.origin.operation_id,
         at=last.lifecycle.settled_at,
         reply=_last_reply(rows),
+        failure=last.lifecycle.failure,
     )
+
+
+def left_open(item: WorkItemRecord) -> bool:
+    """Whether a stop of its owner leaves this WorkItem at rest.
+
+    An item that waits for something its owner declared is not.
+    """
+
+    return not item.phase.is_terminal and item.waiting_for is None
+
+
+def failure_leaving_open(
+    rows: RowReader,
+    item: WorkItemRecord,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> RunFailure | None:
+    """The failure after which the owner of this open WorkItem does not go on."""
+
+    stop = stopped_agent(rows, definitions) if left_open(item) else None
+    return None if stop is None else stop.failure
 
 
 def _was_reminded(rows: RowReader, turn: InferenceAdmission) -> bool:
