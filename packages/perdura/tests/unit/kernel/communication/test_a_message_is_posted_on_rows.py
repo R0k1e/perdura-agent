@@ -147,7 +147,7 @@ async def test_a_message_goes_to_each_person_outside_once(tmp_path) -> None:
         POST_MESSAGE,
         post("news", sender=AGENT, channel_id=_TEAM),
         command_id="news",
-    ) == ("communication.message_posted", "communication.delivery_requested")
+    ) == ("communication.message_posted", "syscall.requested")
     held = await store.everything()
     # Code never sends to an outside chat whose account nobody checked.
     await refuse(

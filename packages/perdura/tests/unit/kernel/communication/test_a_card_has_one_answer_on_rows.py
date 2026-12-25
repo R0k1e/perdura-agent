@@ -235,11 +235,8 @@ async def test_a_call_waits_on_one_card_and_asks_only_what_is_new(tmp_path) -> N
     store = await _store(tmp_path, "call-a", "call-b")
     goal = await _goal(store)
     facts = await _ask(store, "first", _admit("card-1", _asked("x", goal_epoch=goal)))
-    assert facts == (
-        "communication.message_posted",
-        "communication.delivery_requested",
-        "syscall.authorization_noted",
-    )
+    # The Dashboard shows the stored card, so nothing is sent to it.
+    assert facts == ("communication.message_posted", "syscall.authorization_noted")
     # Asked again with one more object, the same call asks only for that one.
     await _ask(store, "again", _admit("card-2", _asked("x", "y", goal_epoch=goal)))
     call = await store.read(lambda rows: rows.get(OPERATION, "call-a"))
