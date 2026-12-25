@@ -12,6 +12,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Tracer
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
     RecordedSyscallSuccess,
     SandboxSyscallReply,
@@ -31,16 +36,20 @@ from perdura.primitive.identities import (
 class _Process:
     """In-memory peer supplied to the public IPC message handler."""
 
-    def __init__(self, *, handler=None, runtime_identity="runtime-1", deadline=None):
+    def __init__(self, *, handler=None, runtime_identity="runtime-1"):
         self._runtime_identity = runtime_identity
         self._context_id = ContextId("context-1")
         self._run_id = RunId("run-1")
-        self._pending_operation_ids = set()
         self._abandoned_waits = {}
         self._code_run_ends = {}
-        self._code_run_submissions = {}
+        self._code_run_submissions = {
+            "step-1": SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("step-1"),
+                ordinal=0,
+            )
+        }
         self._on_syscall = handler
-        self._exec_deadline_at = deadline
 
     async def project_syscall_reply(self, request, reply):
         return reply
@@ -103,7 +112,6 @@ async def _invoke_tool_call(
             "type": "syscall_request",
             "operation_id": "operation-1",
             "step_id": "step-1",
-            "deadline_at": 30.0,
             "name": "memory.read_entry",
             "arguments": {"entry_id": "entry-1"},
             "trace_context": trace_context,

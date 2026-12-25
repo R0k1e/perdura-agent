@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "sandbox-serves-only-sent-commands"
+
+[change.source]
+kind = "human_direction"
+summary = "Member D4c (runtime internals: sandbox process and IPC) of the architecture consolidation plan approved 2026-12-23/24, in the sandbox line the plan records on 2026-12-25: delete the commands, state and functions of the sandbox that no part of the product reaches."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A sandbox process answers exactly the commands a Host sends: start and cancel a CodeRun, take a call's result, and dump, restore or observe the namespace. The Step submission, the static check, inline tool loading and module execution are gone from both ends."
+acceptance = ["Live sandbox tests run CodeRuns, calls, cancellation and namespace restore as before.", "The compiled access of a sandbox is unchanged: no profile, mount, syscall filter or file check is edited.", "Function provenance shown to the Agent is unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Delete tests whose only subject is a removed command", "Move a behaviour test to a command the Host sends", "Remove a function that only tests call"]
+requires_confirmation = ["Any lost feature", "Any change to what Agent code can reach"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete the unreachable commands on both ends with the state they kept, then run the sandbox tests."

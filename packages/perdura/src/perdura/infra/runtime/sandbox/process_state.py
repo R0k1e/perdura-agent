@@ -131,11 +131,6 @@ class SubmissionScope:
         default_factory=lambda: deque(maxlen=CORE_DUMP_SYSCALL_HISTORY)
     )
     """The most recent syscalls this Step issued, retained for a core dump."""
-    current_deadline_at: float | None = None
-    deadline_stop_armed: bool = False
-    """Whether the block's own code is running under its compute deadline."""
-    deadline_stop_pending: bool = False
-    """A stop that reached the runtime's own frames and waits for a safe point."""
     _step_operation_ordinal: int = 0
     _step_invocation_ordinal: int = 0
     current_output_buf: Any = None
@@ -210,7 +205,6 @@ class SubmissionScope:
     """
     _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
     """The (path, digest) versions the Host has not been told of yet."""
-    _current_source_code: str | None = None
 
 
 CURRENT_SUBMISSION_SCOPE: ContextVar[SubmissionScope | None] = ContextVar(
@@ -263,9 +257,6 @@ class SandboxSubprocessResources:
     # The CodeRun that settled last. A namespace commit after a settlement
     # attributes a new or changed function to it.
     last_settled_code_run: StepId | None = None
-    # One sequence for every message this process sends, across concurrent
-    # submissions, so the Host orders a result after the calls before it.
-    _execution_message_sequence: int = 0
     _tool_invocation: ContextVar[_ToolInvocation | None] = field(
         default_factory=lambda: ContextVar(
             "perdura_tool_invocation",
@@ -326,9 +317,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     code_run_id = _Scoped[str | None]()
     current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
-    current_deadline_at = _Scoped[float | None]()
-    deadline_stop_armed = _Scoped[bool]()
-    deadline_stop_pending = _Scoped[bool]()
     _step_operation_ordinal = _Scoped[int]()
     _step_invocation_ordinal = _Scoped[int]()
     current_output_buf = _Scoped[Any]()
@@ -342,7 +330,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _step_file_reads = _Scoped[list[CapturedFileRead]]()
     _source_digests = _Scoped[dict[str, str]]()
     _unreported_reads = _Scoped[list[tuple[str, str]]]()
-    _current_source_code = _Scoped[str | None]()
 
     def submission_scope(self) -> SubmissionScope:
         """The running submission's scope, or the process's own outside one."""
@@ -493,11 +480,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         for grant in grants:
             self._grounded_write_grants.setdefault(grant.path, set()).add(grant.sha256)
         self._grounded_write_authority_configured = True
-
-    def disable_grounded_write_authority(self) -> None:
-        """Clear Task-step write grants for a non-Task code runtime."""
-        self._grounded_write_grants = {}
-        self._grounded_write_authority_configured = False
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Add one observed or written canonical byte version."""

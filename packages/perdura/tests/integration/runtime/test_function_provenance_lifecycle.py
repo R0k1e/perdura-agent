@@ -19,7 +19,6 @@ import pytest
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -123,7 +122,6 @@ def _dump(
             {"type": "dump_current_task_namespace", "_seq": "dump"},
             context,
             namespace,
-            ToolMaps(),
             asyncio.new_event_loop(),
         )
         reply = channel.reply_of("dump_current_task_namespace_ok")
@@ -195,7 +193,6 @@ class _ReplacementSandboxPort:
             },
             self._context,
             self._namespace,
-            ToolMaps(),
             asyncio.new_event_loop(),
         )
         self._store.delete(uid)

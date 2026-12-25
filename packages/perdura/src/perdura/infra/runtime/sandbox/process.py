@@ -1,11 +1,8 @@
 """SandboxProcess — manages the isolated Python subprocess and its channel.
 
-One instance per AgentPCB (created on __enter__, stopped on __exit__).
-
-exec_step() submits one code block to the subprocess and returns when the
-subprocess sends back an exec_result message.  While the subprocess is
-executing, any syscall_request messages from it are routed through the
-on_syscall callback (supplied by _Runner._run_step).
+One instance per resident Context process. run_code() submits one CodeRun and
+returns when the subprocess reports its result. While code runs, each
+syscall_request from the subprocess goes through the on_syscall callback.
 """
 
 import asyncio
@@ -99,7 +96,6 @@ from perdura.abi.tool.documentation_snapshot import (
     ToolDocsSnapshot,
     parse_tool_docs_snapshot,
 )
-from perdura.abi.tool.results import CheckResult
 from perdura.infra.persistence.context.layout import (
     sandbox_boot_path,
     sandbox_patch_config_path,
@@ -185,7 +181,6 @@ from perdura.infra.runtime.sandbox.process_ipc import (
     SandboxBoundaryFailure,
     dispatch_message,
     exit_watcher,
-    handle_syscall,
     send,
     stderr_logger,
 )
@@ -957,9 +952,6 @@ class SandboxProcess:
         self._context_id = launch.context_id
         self._run_id = launch.run_id
         self._handle_classes = launch.handle_classes
-        self._exec_trace_context: str | None = None
-        self._exec_canonical_code: str | None = None
-        self._exec_submission: SandboxSubmission | None = None
         # CodeRuns running at once, each named by its submission token.
         self._code_run_submissions: dict[str, SandboxSubmission] = {}
         self._code_run_futures: dict[str, asyncio.Future[SandboxCodeRunResult]] = {}
@@ -1057,25 +1049,18 @@ class SandboxProcess:
             str, asyncio.Future[Any]
         ] = {}  # Type-boundary rationale: future payload determined by syscall handler at runtime
         self._seq_counter = _count()
-        # In-flight _handle_syscall tasks — cancelled on close to prevent leaks
+        # In-flight handle_syscall tasks — cancelled on close to prevent leaks
         self._syscall_tasks: set[asyncio.Task[None]] = set()
-        self._execution_sequence_tasks: dict[int, asyncio.Task[None]] = {}
         self._closing: bool = False
         self._close_finished: asyncio.Event = asyncio.Event()
         self._patch_config_path: Path | None = None
-        self._pending_operation_ids: set[str] = set()
         # Set when the sandbox code awaiting a wait-only syscall stops waiting.
         self._abandoned_waits: dict[str, anyio.Event] = {}
-        # Lock to prevent concurrent exec_step calls
-        self._exec_lock: asyncio.Lock = asyncio.Lock()
         self._stderr_logger_task: asyncio.Task[None] | None = None
         self._exit_watcher_task: asyncio.Task[None] | None = None
         self._handshake_exit_task: asyncio.Task[int | None] | None = None
         self._expected_process_exit_reason: str | None = None
         self._startup_profile = SandboxStartProfile()
-        self._pending_terminal_logs: list[
-            dict[str, Any]
-        ] = []  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         self._stderr_lines: list[str] = []
         self._boot_spawn_status = SandboxSpawnStatus.NOT_STARTED
         self._boot_handshake_status = SandboxHandshakeStatus.NOT_STARTED
@@ -2394,12 +2379,6 @@ class SandboxProcess:
 
         self.kill_process(reason="authorization_wait_suspended")
 
-    def abort_current_step(self, error: SyscallHandlerStepAbort) -> None:
-        """Stop the subprocess because a syscall handler ended its code."""
-
-        del error
-        self.kill_process(reason="step_aborted_by_syscall_handler")
-
     async def aclose(self) -> None:
         """Terminate the sandbox subprocess and release all resources.
 
@@ -2599,8 +2578,6 @@ class SandboxProcess:
         syscall_tasks = list(self._syscall_tasks)
         for task in syscall_tasks:
             task.cancel()
-        self._pending_operation_ids.clear()
-        self._execution_sequence_tasks.clear()
         return bg_tasks, syscall_tasks
 
     async def _close_subprocess(self) -> int | None:
@@ -2668,8 +2645,6 @@ class SandboxProcess:
         if self._bootstrap is None:
             return None
         return self._bootstrap.pid
-
-    # ── exec_step / exec_block ─────────────────────────────────────────────────
 
     async def run_code(
         self,
@@ -2787,6 +2762,8 @@ class SandboxProcess:
     async def abort_code(self, token: str, error: SyscallHandlerStepAbort) -> None:
         """End the CodeRun whose call ended it, as a failure of that code alone."""
 
+        if token not in self._code_run_futures:
+            return
         self._code_run_aborts[token] = error
         await self.cancel_code(token)
 
@@ -2895,103 +2872,6 @@ class SandboxProcess:
         logger.debug(
             f"[sandbox] operation={prefix!r} task_id={self._runtime_identity!r} is still "
             f"working: pid={self.pid!r} silent_for={silent_for_s:.1f}s"
-        )
-
-    async def load_tools(
-        self,
-        tools_spec: list[
-            dict[str, Any]
-        ],  # Type-boundary rationale: tool spec/object from runtime plugin; schema defined by each plugin
-    ) -> None:  # Type-boundary rationale: tool specification dicts from external JSON tool-use bridge.
-        """Send importlib-based tool specs to the subprocess for injection."""
-        msg = await self._send_and_wait(
-            "load", {"type": "load_tools", "tools": tools_spec}
-        )
-        _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="load_tools",
-            message=msg,
-            ok_type="load_ok",
-        )
-
-    async def unload_tools(self, names: list[str]) -> None:
-        """Ask the subprocess to remove the named tools from its namespace."""
-        msg = await self._send_and_wait(
-            "unload", {"type": "unload_tools", "names": names}
-        )
-        _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="unload_tools",
-            message=msg,
-            ok_type="unload_ok",
-        )
-
-    async def exec_module(self, name: str, code: str) -> list[dict[str, str]]:
-        """Exec Python code into the sandbox namespace and return discovered tool entries.
-
-        Returns a list of dicts with 'name', 'signature', 'description' for each
-        callable discovered in the namespace after execution.
-        """
-        msg = await self._send_and_wait(
-            "exec_module", {"type": "exec_module", "name": name, "code": code}
-        )
-        normalized = _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="exec_module",
-            message=msg,
-            ok_type="exec_module_ok",
-        )
-        tools = normalized.get("tools")
-        if not isinstance(tools, list):
-            raise SandboxControlProtocolError(
-                operation="exec_module",
-                failure=_control_failure(
-                    task_id=self._runtime_identity,
-                    operation="exec_module",
-                    reason="control response field 'tools' must be a list",
-                    response_type=normalized.get("type"),
-                    details={"tools_type": type(tools).__name__},
-                ),
-            )
-        return [item for item in tools if isinstance(item, dict)]
-
-    async def check_code(
-        self, code: str, known_public_names: tuple[str, ...] = ()
-    ) -> CheckResult:
-        """Run static analysis on a code snippet using the live sandbox namespace."""
-        msg = await self._send_and_wait(
-            "check_code",
-            {
-                "type": "check_code",
-                "code": code,
-                "known_public_names": list(known_public_names),
-            },
-        )
-        normalized = _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="check_code",
-            message=msg,
-            ok_type="check_code_ok",
-        )
-        errors = normalized.get("errors")
-        warnings = normalized.get("warnings")
-        if not isinstance(errors, list) or not isinstance(warnings, list):
-            raise SandboxControlProtocolError(
-                operation="check_code",
-                failure=_control_failure(
-                    task_id=self._runtime_identity,
-                    operation="check_code",
-                    reason="control response fields 'errors' and 'warnings' must be lists",
-                    response_type=normalized.get("type"),
-                    details={
-                        "errors_type": type(errors).__name__,
-                        "warnings_type": type(warnings).__name__,
-                    },
-                ),
-            )
-        return CheckResult(
-            errors=tuple(str(item) for item in errors),
-            warnings=tuple(str(item) for item in warnings),
         )
 
     async def dump_current_task_namespace(
@@ -3296,11 +3176,6 @@ class SandboxProcess:
         Process exit is the sole subprocess-loss signal for every owned waiter.
         """
         await exit_watcher(self, SandboxCrashError)
-
-    async def _handle_syscall(
-        self, msg: dict[str, Any]
-    ) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
-        await handle_syscall(self, msg, submission=self._exec_submission)
 
     # ── Send to subprocess ─────────────────────────────────────────────────────
 

@@ -377,13 +377,33 @@ def _stored_value_graph(generation_read: NamespaceGenerationRead) -> bytes:
     return payload
 
 
+async def _start_code(
+    sandbox: SandboxProcess, channel: StandInChannel, tmp_path: Path
+) -> None:
+    """Have one CodeRun running, whose calls the Host then accepts."""
+
+    running = asyncio.create_task(
+        sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("step-boundary"),
+                ordinal=0,
+            ),
+            canonical_code="await tools.call()",
+            context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+        )
+    )
+    # The end of the sandbox ends it, and no test here reads how.
+    running.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+    await channel.wait_for_type("code_run_start")
+
+
 def _syscall_request_message(*, operation_id: str, name: str) -> BoundaryMessage:
     return {
         "type": "syscall_request",
         "operation_id": operation_id,
         "step_id": "step-boundary",
-        "execution_sequence": 1,
-        "deadline_at": time.time() + 30.0,
         "name": name,
         "tool_name": None,
         "arguments": {},
@@ -532,9 +552,11 @@ async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
     try:
         with _log_watch(_saw_expected_exit) as watch:
             await sandbox.start()
-            pending = asyncio.create_task(sandbox.check_code("value = 1"))
+            pending = asyncio.create_task(
+                sandbox.observe_data_plane_namespace(value_limit=1)
+            )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await channel.wait_for_type("check_code")
+                await channel.wait_for_type("observe_data_plane_namespace")
 
             assert sandbox.lifecycle_state is SandboxProcessState.CONNECTED
             sandbox.kill_process(reason="exec_step_cancelled")
@@ -650,16 +672,17 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    def _malformed_exec_module(msg: BoundaryMessage) -> BoundaryMessage | None:
-        if msg.get("type") != "exec_module":
+    def _malformed_dump(msg: BoundaryMessage) -> BoundaryMessage | None:
+        if msg.get("type") != "dump_current_task_namespace":
             return None
         return {
-            "type": "exec_module_ok",
+            "type": "dump_current_task_namespace_ok",
             "_seq": msg["_seq"],
-            "tools": "not-a-list",
+            "namespace_shm_uid": "segment",
+            "buffers": "not-a-list",
         }
 
-    channel = StandInChannel(responder=_malformed_exec_module)
+    channel = StandInChannel(responder=_malformed_dump)
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
@@ -673,15 +696,14 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
         await sandbox.start()
 
         with pytest.raises(SandboxControlProtocolError) as failure:
-            await sandbox.exec_module("helper", "value = 1")
+            await sandbox.dump_current_task_namespace()
     finally:
         await sandbox.aclose()
 
     error = failure.value
-    assert error.operation == "exec_module"
+    assert error.operation == "dump_current_task_namespace"
     assert error.location == "perdura.infra.runtime.sandbox.process.SandboxProcess"
-    assert error.reason == "control response field 'tools' must be a list"
-    assert "tools_type='str'" in error.context
+    assert error.reason.startswith("control response field 'buffers' must list")
     assert f"task_id={_TASK_ID!r}" in error.context
 
 
@@ -730,6 +752,7 @@ async def test_media_reference_results_cross_the_boundary_as_data(
     try:
         await sandbox.start()
         sandbox.set_syscall_handler(_Handler())
+        await _start_code(sandbox, channel, tmp_path)
         channel.deliver(
             _syscall_request_message(operation_id="operation-media", name="file.read")
         )
@@ -788,6 +811,7 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
     try:
         await sandbox.start()
         sandbox.set_syscall_handler(_Handler())
+        await _start_code(sandbox, channel, tmp_path)
         message = _syscall_request_message(
             operation_id="operation-write-carry", name="file.read"
         )
@@ -854,6 +878,7 @@ async def test_late_syscall_request_after_close_is_dropped(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
+    await _start_code(sandbox, channel, tmp_path)
     transport_handler = channel.deliver
     await sandbox.aclose()
 
@@ -905,6 +930,7 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
+    await _start_code(sandbox, channel, tmp_path)
     channel.deliver(
         _syscall_request_message(operation_id="operation-inflight", name="file.read")
     )
@@ -1027,6 +1053,7 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
 
     await sandbox.start()
     sandbox.set_syscall_handler(_SettlingHandler())
+    await _start_code(sandbox, channel, tmp_path)
     channel.deliver(
         _syscall_request_message(operation_id="operation-settling", name="file.read")
     )

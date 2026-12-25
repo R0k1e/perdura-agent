@@ -1,15 +1,4 @@
-"""Track source statements and raise a block's compute deadline into its code.
-
-The block's code runs on the main thread, on the loop that also reads the
-Host's commands, so nothing outside the process can reach code that does not
-yield. A real-time interval timer armed for the block's own deadline can: its
-handler runs on the main thread at the instruction that thread was executing.
-
-The handler raises only where the nearest frame that is not library code is
-the Agent's. Anywhere else the stop is pending, and the runtime delivers it at
-its own safe points: the line marker that precedes every statement of a block
-body, and every call to the Host that is in flight.
-"""
+"""Track the source line Agent code runs and name the owner of a frame."""
 
 from __future__ import annotations
 
@@ -22,7 +11,6 @@ from pathlib import Path
 from typing import TypeGuard
 
 import perdura
-from perdura.abi.execution.sandbox import StepDeadlineExceeded
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 
 # The file name every block of Agent code is compiled under.
@@ -143,14 +131,6 @@ class LineTrackingInjector(ast.NodeTransformer):
         return descended
 
 
-def raise_pending_deadline_stop(ctx: SandboxProcessContext) -> None:
-    """Deliver a pending stop at a statement boundary of the block's body."""
-
-    if ctx.deadline_stop_armed and ctx.deadline_stop_pending:
-        ctx.deadline_stop_pending = False
-        raise StepDeadlineExceeded()
-
-
 def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
     """Build the __track_line__ callable injected into the sandbox namespace.
 
@@ -165,7 +145,6 @@ def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
         scope = ctx.submission_scope()
         scope.current_line = lineno
         scope.last_turn = next(turns)
-        raise_pending_deadline_stop(ctx)
 
     return __track_line__
 
@@ -173,6 +152,7 @@ def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
 __all__ = [
     "AGENT_CODE_FILENAME",
     "FrameOwner",
+    "LineTrackingInjector",
+    "make_track_line",
     "nearest_frame_owner",
-    "raise_pending_deadline_stop",
 ]
