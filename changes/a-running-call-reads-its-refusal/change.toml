@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-running-call-reads-its-refusal"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a network refusal in the middle of a call of code read as a broken connection and told the person nothing."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "8627c0a1e6059e1adf544701badfa72a6c5b6b34" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call of code that is refused without a question after it began reads a permission denial, and the person has the card that explains it."
+acceptance = ["A page that is redirected to a host that is not allowed reads the denial of the network.", "The explaining card waits for no decision and is posted once.", "A card that waits for a decision still names a call in flight or notes one that has not started."]
+
+[change.contract.autonomy]
+allowed = ["Choose names", "Extend shared test doubles"]
+requires_confirmation = ["Letting a call without running code raise a card"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Accept the explaining card of a live call in either phase where the card is admitted, and prove it on a real Host."
