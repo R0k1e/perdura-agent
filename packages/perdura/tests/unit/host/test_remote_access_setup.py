@@ -255,3 +255,38 @@ async def test_unstartable_login_reports_its_own_kind() -> None:
     assert state.failure.kind is RemoteAccessReasonKind.LOGIN_START_FAILED
     assert state.failure.detail is not None
     assert "Permission denied" in state.failure.detail
+
+
+async def test_completed_login_enables_remote_access_once_even_if_refresh_observes_first() -> (
+    None
+):
+    enabled: list[int] = []
+
+    async def enable_access() -> None:
+        enabled.append(1)
+
+    async def authenticated() -> TailscaleAuthenticationObservation:
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.AUTHENTICATED,
+            login_name="owner@example.test",
+        )
+
+    process = _FakeProcess(
+        ["To authenticate, visit https://login.tailscale.com/a/abc"], 0
+    )
+    async with anyio.create_task_group() as task_group:
+        controller = RemoteLoginController(
+            task_group=task_group,
+            process_factory=_factory(process),
+            status_reader=authenticated,
+            on_signed_in=enable_access,
+        )
+        waiting = await controller.start_login()
+        assert waiting.phase is RemoteLoginPhase.WAITING
+        refreshed = await controller.refresh()
+        terminal = await controller.wait_for_completion()
+
+    assert refreshed.phase is RemoteLoginPhase.READY
+    assert refreshed.login_name == "owner@example.test"
+    assert terminal.phase is RemoteLoginPhase.READY
+    assert len(enabled) == 1

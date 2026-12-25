@@ -426,6 +426,7 @@ function DashboardAccessGroup({
   // Choosing anywhere access before the Host can open it is a choice this surface
   // holds, so the next step shows only once a person asks for it.
   const [choosingRemote, setChoosingRemote] = useState(false);
+  const [chosenEarly, setChosenEarly] = useState(false);
   const pairings = usePendingPairings();
   const accessMutation = useMutation({
     mutationFn: async (
@@ -507,6 +508,17 @@ function DashboardAccessGroup({
     projectedAction === "enable" || projectedAction === "disable"
       ? projectedAction
       : null;
+  // A choice made before the Host could enable access stops reading as selected
+  // once it can, so choosing it again enables it.
+  if (
+    choosingRemote &&
+    chosenEarly &&
+    liveAccess?.phase === "disabled" &&
+    scopeCommand === "enable"
+  ) {
+    setChoosingRemote(false);
+    setChosenEarly(false);
+  }
   const pairingUrl = liveAccess?.pairing?.dashboard_url ?? null;
   const hostLoginName = liveAccess?.host_login_name ?? null;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;
@@ -557,11 +569,13 @@ function DashboardAccessGroup({
       }}
       onSelectLocal={() => {
         setChoosingRemote(false);
+        setChosenEarly(false);
         setLocalError(null);
         if (scopeCommand === "disable") void runAction("disable");
       }}
       onSelectRemote={() => {
         setChoosingRemote(true);
+        setChosenEarly(scopeCommand !== "enable");
         if (scopeCommand === "enable") void runAction("enable");
       }}
       qrUrl={pairingUrl}

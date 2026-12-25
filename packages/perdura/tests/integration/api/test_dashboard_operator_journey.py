@@ -107,6 +107,12 @@ esac
 """
 
 
+async def _until(holds: Callable[[], bool]) -> None:
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while not holds():
+            await anyio.sleep(0.2)
+
+
 def _install_tailscale(bin_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Put the fixture client first on PATH and let nothing leave this machine."""
 
@@ -448,24 +454,19 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
         await expect(
             connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
         ).to_be_visible()
+        # Completing the sign-in opens access; no second choice is asked for.
         (tailscale / "state.in").touch()
+        published = tailscale / "state.on"
+        await _until(published.exists)
         await connection.get_by_role("button", name="Re-check").click()
         await expect(connection).to_contain_text("owner@example.test")
-        await expect(connection).to_contain_text("Access from anywhere is ready.")
-        # A reload offers the now possible choice again; choosing it publishes.
-        async with page.expect_response("**/backend/section**"):
-            await page.reload()
-        await expect(connection).not_to_contain_text("Loading remote access")
-        await anywhere.click()
-        published = tailscale / "state.on"
         await expect(connection).to_contain_text("Opening public access")
-        assert published.is_file()
         local_only = scope.get_by_role("button", name="Local only")
         await local_only.click()
         await expect(local_only).to_have_attribute("aria-pressed", "true")
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while published.exists():
-                await anyio.sleep(0.2)
+        await _until(lambda: not published.exists())
+        await anywhere.click()
+        await _until(published.exists)
 
 
 async def test_approvals_of_one_call_are_decided_as_one_checklist(
@@ -537,14 +538,6 @@ async def test_a_receipt_folds_the_repeated_wakes_of_one_timer(
         assert "3 times" in await receipt.inner_text()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "After signing in from the Connection page, Anywhere stays selected and "
-        "nothing is published; choosing it again does nothing until a reload"
-    ),
-)
 async def test_access_opens_for_the_person_who_has_just_signed_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -564,10 +557,34 @@ async def test_access_opens_for_the_person_who_has_just_signed_in(
             connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
         ).to_be_visible()
         (tailscale / "state.in").touch()
+        published = tailscale / "state.on"
+        await _until(published.exists)
         await connection.get_by_role("button", name="Re-check").click()
-        await expect(connection).to_contain_text("Access from anywhere is ready.")
+        await expect(connection).to_contain_text("owner@example.test")
+        await expect(connection).to_contain_text("Opening public access")
+        assert published.is_file()
+
+
+async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    _install_tailscale(tailscale, monkeypatch)
+    async with _desk(tmp_path / "instance", monkeypatch) as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        connection = page.get_by_role("tabpanel", name="Connection")
+        anywhere = connection.get_by_role("group", name="Access scope").get_by_role(
+            "button", name="Anywhere"
+        )
         await anywhere.click()
-        # A second observation answers only after any opening this choice began.
-        async with page.expect_response("**/backend/**"):
-            await connection.get_by_role("button", name="Re-check").click()
-        assert (tailscale / "state.on").is_file()
+        await expect(anywhere).to_have_attribute("aria-pressed", "true")
+        # The person signs the computer in from a terminal, not from this page.
+        (tailscale / "state.in").touch()
+        await connection.get_by_role("button", name="Re-check").click()
+        await expect(anywhere).to_have_attribute("aria-pressed", "false")
+        await expect(connection).not_to_contain_text("Access from anywhere is ready.")
+        assert not (tailscale / "state.on").exists()
+        await anywhere.click()
+        await _until((tailscale / "state.on").exists)

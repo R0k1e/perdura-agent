@@ -280,7 +280,9 @@ def build_remote_access_runtime(
     remote_listener = TailscaleFunnelController(
         target=TailscaleFunnelTarget(port=port),
     )
-    remote_login = RemoteLoginController(task_group=task_group)
+    remote_login = RemoteLoginController(
+        task_group=task_group, on_signed_in=remote_listener.enable
+    )
     return remote_listener, remote_login
 
 
@@ -300,17 +302,26 @@ class RemoteLoginController:
         process_factory: LoginProcessFactory = _spawn_tailscale_up,
         status_reader: AuthenticationStateReader = read_tailscale_authentication_state,
         timeout_seconds: float = LOGIN_CAPTURE_TIMEOUT_SECONDS,
+        on_signed_in: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._task_group = task_group
+        self._on_signed_in = on_signed_in
         self._process_factory = process_factory
         self._status_reader = status_reader
         self._timeout_seconds = timeout_seconds
         self._lock = anyio.Lock()
         self._state = RemoteLoginState()
         self._completion_event = anyio.Event()
+        self._enabled_for_login = False
 
     def state(self) -> RemoteLoginState:
         return self._state
+
+    async def _enable_once(self) -> None:
+        if self._on_signed_in is None or self._enabled_for_login:
+            return
+        self._enabled_for_login = True
+        await self._on_signed_in()
 
     async def refresh(self) -> RemoteLoginState:
         """Reconstruct the session from one bounded observation."""
@@ -318,9 +329,13 @@ class RemoteLoginController:
         async with self._lock:
             observation = await self._status_reader()
             was_waiting = self._state.phase is RemoteLoginPhase.WAITING
-            self._state = login_state_from_observation(observation, self._state)
-            if was_waiting and self._state.phase is RemoteLoginPhase.READY:
+            next_state = login_state_from_observation(observation, self._state)
+            if was_waiting and next_state.phase is RemoteLoginPhase.READY:
+                await self._enable_once()
+                self._state = next_state
                 self._completion_event.set()
+                return self._state
+            self._state = next_state
             return self._state
 
     async def start_login(self) -> RemoteLoginState:
@@ -328,6 +343,7 @@ class RemoteLoginController:
             if self._state.phase == RemoteLoginPhase.WAITING:
                 return self._state
             self._completion_event = anyio.Event()
+            self._enabled_for_login = False
             try:
                 process = await self._process_factory()
             except OSError as exc:
@@ -355,6 +371,8 @@ class RemoteLoginController:
                         break
             if returncode is not None:
                 state = await self._finalize(returncode, captured_url, tail)
+                if state.phase is RemoteLoginPhase.READY:
+                    await self._enable_once()
                 self._state = state
                 self._completion_event.set()
                 return state
@@ -391,8 +409,16 @@ class RemoteLoginController:
             returncode = await process.wait()
         finally:
             await process.aclose()
-        self._state = await self._finalize(returncode, url, tail)
-        self._completion_event.set()
+        final = await self._finalize(returncode, url, tail)
+        async with self._lock:
+            if final.phase is RemoteLoginPhase.READY:
+                await self._enable_once()
+            if self._state.phase is RemoteLoginPhase.WAITING or (
+                final.phase is RemoteLoginPhase.FAILED
+                and self._state.phase is not RemoteLoginPhase.READY
+            ):
+                self._state = final
+            self._completion_event.set()
 
     async def _finalize(
         self, returncode: int, login_url: str | None, tail: deque[str]
