@@ -3230,6 +3230,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if existing is not None:
             if (
                 existing.context_id != request.context_id
+                or existing.run_id != request.run_id
                 or existing.origin != request.origin
                 or existing.request != request.request
                 or existing.deadline_at != request.deadline_at
@@ -3241,8 +3242,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "Handle submission changed its recorded request"
                 )
-            if existing.phase is not OperationPhase.REQUEST_COMMITTED:
-                return
+            # The request is recorded: only a start may still be owed.
+            if (
+                existing.phase is OperationPhase.REQUEST_COMMITTED
+                and not submission.defer_start
+            ):
+                await self.submit(self._handle_start(submission.operation_id))
+            return
         await self._begin_held(request, starts=not submission.defer_start)
 
     async def _begin_held(self, request: RecordSyscallRequest, *, starts: bool) -> None:
@@ -3267,6 +3273,25 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     else None,
                 ),
             )
+        )
+
+    def _handle_start(self, operation_id: OperationId) -> Command:
+        """The start of an Operation whose request an earlier commit recorded."""
+
+        command_id = handle_command_id(operation_id, "execution-started")
+        now = self.clock()
+        return Command(
+            command_id=command_id,
+            name=RECORD_OPERATION,
+            data=RecordOperation(
+                operation_id=operation_id,
+                occurred_at=now,
+                started=RecordSyscallExecutionStarted(
+                    operation_id=operation_id,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=now,
+                ),
+            ),
         )
 
     def _made(self, record: NativeOperationRecord) -> bool:
@@ -3312,23 +3337,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             # The producing call has settled by the time its worker sends, so the
             # source-liveness check of `submit` cannot hold; the recorded owner
             # above is what authorizes the start, as for a Handle completion.
-            command_id = handle_command_id(operation_id, "execution-started")
-            now = self.clock()
             await self.commands.submit_held(
                 self.context_id,
-                Command(
-                    command_id=command_id,
-                    name=RECORD_OPERATION,
-                    data=RecordOperation(
-                        operation_id=operation_id,
-                        occurred_at=now,
-                        started=RecordSyscallExecutionStarted(
-                            operation_id=operation_id,
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=now,
-                        ),
-                    ),
-                ),
+                self._handle_start(operation_id),
                 deadline=self.deadline_factory(),
             )
 
