@@ -54,6 +54,7 @@ from typing import (
 
 from anyio import to_thread
 from loguru import logger
+from perdura.abi.execution.file_write_capture import WriteContentCaptureStatus
 from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
@@ -80,7 +81,12 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
-from perdura.infra.runtime.sandbox.sandbox_channel import encode_message
+from perdura.infra.runtime.sandbox.sandbox_channel import (
+    MESSAGE_TEXT_LIMIT_BYTES,
+    ChannelMessage,
+    SandboxMessageTooLarge,
+    encode_message,
+)
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
@@ -141,7 +147,49 @@ def write_msg(
     writer = ctx.channel_writer
     if writer is None:
         raise RuntimeError("the sandbox channel is not open")
-    writer.put(encode_message(msg, default=_json_default))
+    try:
+        parts = _encode(msg)
+    except SandboxMessageTooLarge:
+        parts = _encode(_without_file_texts(msg))
+    writer.put(parts)
+
+
+def _encode(msg: ChannelMessage) -> list[bytes | memoryview]:
+    return encode_message(
+        msg, default=_json_default, text_limit=MESSAGE_TEXT_LIMIT_BYTES
+    )
+
+
+def _without_file_texts(msg: ChannelMessage) -> ChannelMessage:
+    """The message with every recorded write, but not the text of its files.
+
+    The writes of one CodeRun can hold more text than one message may. Each
+    stays recorded with its digests, as one file over the capture limit does.
+    """
+
+    captured, over = (
+        WriteContentCaptureStatus.CAPTURED,
+        WriteContentCaptureStatus.OVER_THRESHOLD.value,
+    )
+    reduced = dict(msg)
+    for key in ("file_writes", "resolved_file_writes"):
+        if key in msg:
+            reduced[key] = [
+                {
+                    **write,
+                    **{
+                        name: value
+                        for side in ("before", "after")
+                        if write[f"{side}_status"] == captured
+                        for name, value in (
+                            (f"{side}_status", over),
+                            (f"{side}_text", None),
+                        )
+                    },
+                }
+                for write in msg[key]
+            ]
+    return reduced
 
 
 def build_syscall_request(
@@ -303,29 +351,34 @@ async def _do_syscall(
     ] = (  # Type-boundary rationale: generic future/coroutine; payload type determined by caller at runtime
         asyncio.get_running_loop().create_future()
     )  # Type-boundary rationale: syscall payload is protocol-defined at call site; Future carries driver-specific result
-    ctx.pending_syscalls[str(operation_id)] = fut
 
     logger.debug(f"[syscall_bus] syscall name={name!r} operation_id={operation_id}")
     ctx.record_syscall_issued(name=name, operation_id=operation_id)
     tool_frame = ctx.current_tool()
-    write_msg(
-        ctx,
-        build_syscall_request(
+    # Before the request leaves: its answer must find it.
+    ctx.pending_syscalls[str(operation_id)] = fut
+    try:
+        write_msg(
             ctx,
-            operation_id=str(operation_id),
-            name=name,
-            args=args,
-            tool_name=tool_frame.tool_name if tool_frame is not None else None,
-            invocation_key=(
-                tool_frame.invocation_key if tool_frame is not None else None
+            build_syscall_request(
+                ctx,
+                operation_id=str(operation_id),
+                name=name,
+                args=args,
+                tool_name=tool_frame.tool_name if tool_frame is not None else None,
+                invocation_key=(
+                    tool_frame.invocation_key if tool_frame is not None else None
+                ),
+                tool_effect=(
+                    None
+                    if tool_frame is None or tool_frame.effect is None
+                    else tool_frame.effect.value
+                ),
             ),
-            tool_effect=(
-                None
-                if tool_frame is None or tool_frame.effect is None
-                else tool_frame.effect.value
-            ),
-        ),
-    )
+        )
+    except BaseException:
+        ctx.pending_syscalls.pop(str(operation_id), None)
+        raise
 
     # The reply is awaited as long as the call runs: a call bounds itself
     # with its own timeout, and the code that awaits it can stop awaiting.
@@ -339,6 +392,8 @@ async def _do_syscall(
         try:
             result = await fut
         except asyncio.CancelledError:
+            # The reply can have arrived with a value just before.
+            ctx.arrived_values.pop(str(operation_id), None)
             if name in WAIT_ONLY_SYSCALLS:
                 # Only the read ends; the Operation it read keeps running.
                 write_msg(

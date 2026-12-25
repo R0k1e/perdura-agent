@@ -100,7 +100,7 @@ async def _invoke_tool_call(
         ) -> None:
             del step_id, deadline_at, writes
 
-    def capture(_process: object, message: dict[str, object]) -> None:
+    async def capture(_process: object, message: dict[str, object]) -> None:
         sent.append(message)
 
     process = _Process(runtime_identity="task-1", handler=_SyscallHandler())

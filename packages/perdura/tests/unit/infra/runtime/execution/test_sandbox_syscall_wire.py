@@ -75,7 +75,7 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
         ) -> None:
             del step_id, deadline_at, writes
 
-    def capture(_process: object, message: dict[str, object]) -> None:
+    async def capture(_process: object, message: dict[str, object]) -> None:
         sent.append(message)
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())
@@ -180,7 +180,7 @@ async def test_handle_syscall_accepts_a_built_request(
         ) -> None:
             del step_id, deadline_at, writes
 
-    def capture(_process: object, message: dict[str, object]) -> None:
+    async def capture(_process: object, message: dict[str, object]) -> None:
         del message
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())
@@ -239,7 +239,7 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
         ) -> None:
             carried.append((step_id, deadline_at, writes))
 
-    def capture(_process: object, message: dict[str, object]) -> None:
+    async def capture(_process: object, message: dict[str, object]) -> None:
         del message
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())

@@ -7,6 +7,7 @@ guidance inside one Python process; the OS sandbox is tested on its own.
 from __future__ import annotations
 
 import _io
+import io
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -35,6 +36,9 @@ _CALLS = {
     "_io.open write": "_io.open(new, 'w').close()",
     "_io.FileIO read": "_io.FileIO(private).close()",
     "_io.FileIO write": "_io.FileIO(new, 'w').close()",
+    "_io.FileIO subclass read": "Own(private).close()",
+    "_io.FileIO subclass write": "Own(new, 'w').close()",
+    "io.FileIO subclass write": "PublicOwn(new, 'w').close()",
     "_io.open_code": "_io.open_code(private).close()",
     "os.link out": "os.link(own, new)",
     "os.link in": "os.link(kept, own + '-2')",
@@ -94,9 +98,18 @@ class _Sandbox:
         )
 
     def run(self, source: str, *, filename: str = _AGENT) -> None:
+        class Own(_io.FileIO):
+            pass
+
+        class PublicOwn(io.FileIO):
+            pass
+
         folder = os.open(self.outside, os.O_RDONLY)
         names = {
             "_io": _io,
+            "io": io,
+            "Own": Own,
+            "PublicOwn": PublicOwn,
             "os": os,
             "own": str(self.workspace / "own"),
             "kept": str(self.outside / "kept"),
@@ -202,6 +215,19 @@ def test_the_same_calls_work_inside_the_workspace(sandbox: _Sandbox) -> None:
         "own-pipe",
         "own-text",
     ]
+
+
+def test_the_file_type_of_the_c_module_stays_a_type(sandbox: _Sandbox) -> None:
+    _by_the_agent(
+        sandbox,
+        "with open(own, 'rb') as stream: raw = stream.raw\n"
+        "assert isinstance(raw, _io.FileIO) and isinstance(raw, io.FileIO)\n"
+        "assert not isinstance(stream, _io.FileIO)\n"
+        "assert issubclass(Own, _io.FileIO) and not issubclass(int, _io.FileIO)\n"
+        "with Own(own) as stream: assert stream.read() == b'own'\n"
+        "assert type(stream) is Own and isinstance(stream, _io.FileIO)\n"
+        "assert not isinstance(raw, Own)\n",
+    )
 
 
 def test_an_import_is_no_read_of_the_agent(sandbox: _Sandbox) -> None:
