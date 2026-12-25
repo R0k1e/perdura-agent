@@ -410,16 +410,16 @@ class TaskNetworkGateway:
             )
 
     def _gateway_process_environment(self) -> dict[str, str]:
-        """The environment the gateway process runs its Task-local owner in.
+        """The environment the gateway process runs in.
 
-        The Host's own trust anchors are removed before the Task's are written,
-        because a connection opened for a Task is validated against what that
-        Task declared and against nothing this machine happens to state. Every
-        other name is inherited: the namespace's own configuration runs ``ip``
-        and ``nft`` off this process's ``PATH``.
+        The gateway carries only raw TCP and UDP streams and never opens a TLS
+        connection of its own; Host-side HTTP/TLS over the Task-local bridge
+        uses the Task's trust anchors on the Host. Host trust variables are
+        still stripped so the gateway inherits only what ``ip`` and ``nft``
+        need from ``PATH`` and the process environment.
         """
 
-        inherited = {
+        return {
             name: value
             for name, value in os.environ.items()
             if name
@@ -428,7 +428,6 @@ class TaskNetworkGateway:
                 OUTBOUND_TLS_DIRECTORY_ENV_NAME,
             )
         }
-        return {**inherited, **self._task_network.trust_environment}
 
     async def aclose(self) -> None:
         self._task_network.withdraw(self._task_local_route)

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from perdura.abi.execution.network import NetworkDestinationRequirement
-from perdura.infra.runtime.sandbox.network_egress import task_local_addresses
+from perdura.infra.runtime.sandbox.loopback_egress import task_local_addresses
 
 _LISTEN_STATE = "0A"
 _TCP_TABLE = Path("/proc/net/tcp")

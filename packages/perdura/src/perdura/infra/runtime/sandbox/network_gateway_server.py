@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import os
 import socket
 import struct
 import sys
@@ -44,10 +43,9 @@ from perdura.abi.execution.network_proxy import (
     pump,
 )
 from perdura.abi.plugin.host_egress import NetworkEgressDenialEvent, NetworkEgressDenied
-from perdura.infra.runtime.sandbox.network_egress import (
+from perdura.infra.runtime.sandbox.loopback_egress import (
     LoopbackRouting,
-    TaskLoopbackEgress,
-    task_egress_environment,
+    TaskLoopbackStreamEgress,
 )
 from perdura.infra.runtime.sandbox.network_egress_transport import (
     UnixEgressClient,
@@ -363,11 +361,10 @@ class TaskProcessGateway:
             policy=DEFAULT_NETWORK_STREAM_POLICY,
         )
         # This process runs inside the Task's own network environment, so its
-        # own loopback is that environment. The anchors come from the process
-        # environment the Host composed for this Task; the Host's own are never
-        # read, because that environment is nobody's Task declaration.
-        self._task_local = TaskLoopbackEgress(
-            environment=task_egress_environment(os.environ),
+        # own loopback is that environment. It carries raw TCP and UDP streams
+        # only; HTTP framing and TLS stay on the Host over the Task-local TCP
+        # bridge.
+        self._task_local = TaskLoopbackStreamEgress(
             policy=DEFAULT_NETWORK_STREAM_POLICY,
             source_address=GATEWAY_DIAL_ADDRESS,
         )

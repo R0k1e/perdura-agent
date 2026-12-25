@@ -14,11 +14,14 @@ was configured for through :class:`HostConfiguredEgressFactory`, which
 
 from __future__ import annotations
 
-import ipaddress
 import socket
 import ssl
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+)
 from copy import copy
 from dataclasses import dataclass
 from functools import cached_property, partial
@@ -27,7 +30,7 @@ from typing import Protocol
 
 import anyio
 import httpx
-from anyio.abc import ConnectedUDPSocket, SocketStream
+from anyio.abc import ByteStream
 from perdura.abi.execution.network import (
     DEFAULT_NETWORK_STREAM_POLICY,
     NetworkByteStream,
@@ -75,8 +78,21 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableReason,
 )
 from perdura.abi.plugin.permission_refusal import permission_refusal
+from perdura.infra.runtime.sandbox.loopback_egress import (
+    LoopbackRouting,
+    TaskListening,
+    TaskLoopbackStreamEgress,
+    UpstreamByteStream,
+    UpstreamDatagramSocket,
+    connect_tcp_pinned,
+    connect_udp,
+    pinned_attempts,
+    require_task_local_destination,
+    required_port,
+    task_local_addresses,
+)
 from perdura.infra.runtime.sandbox.upstream_proxy import (
-    HTTPProxyTransport,
+    StreamHttpTransport,
     connect_tcp_via_proxy,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -95,22 +111,6 @@ def literal_endpoint(destination: NetworkDestinationRequirement) -> str:
 
     port = "*" if destination.port is None else str(destination.port)
     return f"{destination.host}:{port}"
-
-
-def required_port(
-    destination: NetworkDestinationRequirement,
-    *,
-    location: str,
-) -> int:
-    """The concrete port a live connection needs, or a refusal naming the ask."""
-
-    port = destination.port
-    if port is None:
-        raise ValueError(
-            f"{location}: a live connection needs a concrete port; "
-            f"destination={destination.matcher_candidate!r}"
-        )
-    return port
 
 
 @dataclass(frozen=True)
@@ -155,29 +155,6 @@ def host_process_egress_environment() -> EgressEnvironment:
     )
 
 
-def _source_for(address: str, source_address: str | None) -> str | None:
-    """The local address a connection to ``address`` binds, if any.
-
-    A source address is an IPv4 literal, so it applies to an IPv4 target only;
-    an IPv6 target is connected from whatever address the stack picks.
-    """
-
-    if source_address is None:
-        return None
-    try:
-        target = ipaddress.ip_address(address)
-    except ValueError:
-        return None
-    return source_address if target.version == 4 else None
-
-
-def _pinned_attempts(addresses: tuple[str, ...]) -> Iterator[tuple[str, bool]]:
-    """Each pinned address, with whether another one remains after it."""
-
-    for index, address in enumerate(addresses):
-        yield address, index + 1 < len(addresses)
-
-
 _CONTENT_ENCODING_HEADER = "content-encoding"
 _CONTENT_LENGTH_HEADER = "content-length"
 _TRANSFER_ENCODING_HEADER = "transfer-encoding"
@@ -208,71 +185,34 @@ def streamed_response_headers(response: httpx.Response) -> NetworkHeaders:
     )
 
 
-class UpstreamByteStream(NetworkByteStream):
-    """Backpressured adapter over one live upstream socket."""
+class _NetworkByteStreamAdapter(ByteStream):
+    """Adapt a ``NetworkByteStream`` to ``anyio.abc.ByteStream`` for Host HTTP."""
 
-    def __init__(
-        self,
-        stream: SocketStream,
-        *,
-        policy: NetworkStreamPolicy,
-    ) -> None:
+    def __init__(self, stream: NetworkByteStream, *, block_bytes: int) -> None:
         self._stream = stream
-        self._policy = policy
+        self._block_bytes = block_bytes
+        self._buffer = bytearray()
 
-    async def send(self, data: bytes) -> None:
-        if len(data) > self._policy.block_bytes:
-            raise ValueError(
-                "network_egress.py:UpstreamByteStream.send: one block exceeds "
-                f"the transport block size; block_bytes={self._policy.block_bytes} "
-                f"actual={len(data)}"
-            )
-        with anyio.fail_after(self._policy.idle_timeout_seconds):
-            await self._stream.send(data)
+    async def receive(self, max_bytes: int = 65536) -> bytes:
+        if not self._buffer:
+            chunk = await self._stream.receive()
+            if not chunk:
+                raise anyio.EndOfStream
+            self._buffer.extend(chunk)
+        taken = bytes(self._buffer[:max_bytes])
+        del self._buffer[:max_bytes]
+        return taken
 
-    async def receive(self) -> bytes:
-        with anyio.fail_after(self._policy.idle_timeout_seconds):
-            try:
-                return await self._stream.receive(self._policy.block_bytes)
-            except anyio.EndOfStream:
-                # Boundary normalization: the contract's one end-of-stream value.
-                return b""
+    async def send(self, item: bytes) -> None:
+        data = memoryview(item)
+        for offset in range(0, len(data), self._block_bytes):
+            await self._stream.send(bytes(data[offset : offset + self._block_bytes]))
 
     async def send_eof(self) -> None:
         await self._stream.send_eof()
 
     async def aclose(self) -> None:
         await self._stream.aclose()
-
-
-class UpstreamDatagramSocket(NetworkDatagramSocket):
-    """Backpressured adapter over one connected upstream UDP socket."""
-
-    def __init__(
-        self,
-        socket: ConnectedUDPSocket,
-        *,
-        policy: NetworkStreamPolicy,
-    ) -> None:
-        self._socket = socket
-        self._policy = policy
-
-    async def send(self, data: bytes) -> None:
-        if len(data) > self._policy.block_bytes:
-            raise ValueError(
-                "network_egress.py:UpstreamDatagramSocket.send: one datagram "
-                "exceeds the transport block size; "
-                f"block_bytes={self._policy.block_bytes} actual={len(data)}"
-            )
-        with anyio.fail_after(self._policy.idle_timeout_seconds):
-            await self._socket.send(data)
-
-    async def receive(self) -> bytes:
-        with anyio.fail_after(self._policy.idle_timeout_seconds):
-            return await self._socket.receive()
-
-    async def aclose(self) -> None:
-        await self._socket.aclose()
 
 
 def _pinned_request_headers(
@@ -345,7 +285,7 @@ async def _send_to_pinned_address(
 
     headers = _pinned_request_headers(head, original)
     server_name = original.raw_host.decode("ascii")
-    for address, another_remains in _pinned_attempts(addresses):
+    for address, another_remains in pinned_attempts(addresses):
         request = client.build_request(
             head.method,
             original.copy_with(host=address),
@@ -378,6 +318,8 @@ async def stream_http(
     addresses: tuple[str, ...],
     proxy: TaskEgressUpstreamProxy | None = None,
     source_address: str | None = None,
+    open_tcp_stream: Callable[[], AbstractAsyncContextManager[NetworkByteStream]]
+    | None = None,
 ) -> AsyncIterator[NetworkHttpExchange]:
     """Carry one already-admitted HTTP exchange, framed by ``policy``.
 
@@ -416,91 +358,82 @@ async def stream_http(
         write=timeouts.write,
         pool=timeouts.pool,
     )
-    transport = (
-        None
-        if proxy is None
-        else HTTPProxyTransport(
-            original=original,
-            addresses=addresses,
-            proxy=proxy,
-            trust=environment.trust,
-            policy=policy,
-            timeouts=timeouts,
-        )
-    )
-    if transport is None and source_address is not None:
-        transport = httpx.AsyncHTTPTransport(
-            verify=environment.trust,
-            trust_env=environment.honours_host_process_environment,
-            local_address=source_address,
-        )
-    async with httpx.AsyncClient(
-        follow_redirects=False,
-        trust_env=environment.honours_host_process_environment,
-        verify=environment.trust,
-        transport=transport,
-        timeout=timeout,
-    ) as client:
-        framed_body = await _framed_request_body(head, body)
-        if proxy is None:
-            response = await _send_to_pinned_address(
-                client,
-                head,
-                framed_body,
+    async with AsyncExitStack() as stack:
+        transport: httpx.AsyncBaseTransport | None = None
+        if open_tcp_stream is not None:
+
+            async def _open_tcp_adapter() -> ByteStream:
+                stream = await stack.enter_async_context(open_tcp_stream())
+                return _NetworkByteStreamAdapter(stream, block_bytes=policy.block_bytes)
+
+            transport = StreamHttpTransport(
                 original=original,
-                addresses=addresses,
+                open_stream=_open_tcp_adapter,
+                trust=environment.trust,
+                policy=policy,
+                timeouts=timeouts,
             )
-        else:
-            response = await client.send(
-                client.build_request(
-                    head.method,
-                    original,
-                    headers=_pinned_request_headers(head, original),
-                    content=framed_body,
+        elif proxy is not None:
+            target_port = original.port or (443 if original.scheme == "https" else 80)
+            transport = StreamHttpTransport(
+                original=original,
+                open_stream=partial(
+                    connect_tcp_via_proxy,
+                    addresses,
+                    target_port,
+                    proxy=proxy,
+                    policy=policy,
                 ),
-                stream=True,
+                trust=environment.trust,
+                policy=policy,
+                timeouts=timeouts,
             )
-        # Blocks are the transport's own reads, never an accumulation to
-        # ``block_bytes``: waiting for a full block would hold back an event
-        # stream until the next 16 MiB arrived.
-        try:
-            yield NetworkHttpExchange(
-                head=NetworkHttpResponseHead(
-                    status_code=response.status_code,
-                    headers=streamed_response_headers(response),
-                    url=str(original),
-                ),
-                body=response.aiter_bytes(),
+        elif source_address is not None:
+            transport = httpx.AsyncHTTPTransport(
+                verify=environment.trust,
+                trust_env=environment.honours_host_process_environment,
+                local_address=source_address,
             )
-        finally:
-            await response.aclose()
-
-
-async def _connect_to_pinned_address(
-    addresses: tuple[str, ...],
-    port: int,
-    *,
-    policy: NetworkStreamPolicy,
-    source_address: str | None = None,
-) -> SocketStream:
-    """Connect to the first pinned address that accepts, for the same reason."""
-
-    for address, another_remains in _pinned_attempts(addresses):
-        try:
-            with anyio.fail_after(policy.connect_timeout_seconds):
-                return await anyio.connect_tcp(
-                    address,
-                    port,
-                    local_host=_source_for(address, source_address),
+        async with httpx.AsyncClient(
+            follow_redirects=False,
+            trust_env=environment.honours_host_process_environment,
+            verify=environment.trust,
+            transport=transport,
+            timeout=timeout,
+        ) as client:
+            framed_body = await _framed_request_body(head, body)
+            if proxy is None and open_tcp_stream is None:
+                response = await _send_to_pinned_address(
+                    client,
+                    head,
+                    framed_body,
+                    original=original,
+                    addresses=addresses,
                 )
-        except OSError:
-            # Boundary normalization: see `_send_to_pinned_address`.
-            if not another_remains:
-                raise
-    raise OSError(
-        "network_egress.py:_connect_to_pinned_address: an admitted endpoint "
-        f"carries no address to connect to; port={port} addresses={addresses!r}"
-    )
+            else:
+                response = await client.send(
+                    client.build_request(
+                        head.method,
+                        original,
+                        headers=_pinned_request_headers(head, original),
+                        content=framed_body,
+                    ),
+                    stream=True,
+                )
+            # Blocks are the transport's own reads, never an accumulation to
+            # ``block_bytes``: waiting for a full block would hold back an event
+            # stream until the next 16 MiB arrived.
+            try:
+                yield NetworkHttpExchange(
+                    head=NetworkHttpResponseHead(
+                        status_code=response.status_code,
+                        headers=streamed_response_headers(response),
+                        url=str(original),
+                    ),
+                    body=response.aiter_bytes(),
+                )
+            finally:
+                await response.aclose()
 
 
 @asynccontextmanager
@@ -519,7 +452,7 @@ async def connect_tcp(
     """
 
     if proxy is None:
-        stream = await _connect_to_pinned_address(
+        stream = await connect_tcp_pinned(
             addresses, port, policy=policy, source_address=source_address
         )
     else:
@@ -530,31 +463,6 @@ async def connect_tcp(
             policy=policy,
         )
     upstream = UpstreamByteStream(stream, policy=policy)
-    try:
-        yield upstream
-    finally:
-        await upstream.aclose()
-
-
-@asynccontextmanager
-async def connect_udp(
-    addresses: tuple[str, ...],
-    port: int,
-    *,
-    policy: NetworkStreamPolicy,
-) -> AsyncIterator[NetworkDatagramSocket]:
-    """Carry one already-admitted connected UDP flow, framed by ``policy``."""
-
-    if not addresses:
-        raise OSError(
-            "network_egress.py:connect_udp: resolution returned no addresses; "
-            f"port={port}"
-        )
-    with anyio.fail_after(policy.connect_timeout_seconds):
-        socket = await anyio.create_connected_udp_socket(
-            remote_host=addresses[0], remote_port=port
-        )
-    upstream = UpstreamDatagramSocket(socket, policy=policy)
     try:
         yield upstream
     finally:
@@ -613,39 +521,8 @@ def task_egress_environment(environment: Mapping[str, str]) -> EgressEnvironment
     )
 
 
-_TASK_LOCAL_LOOPBACK_ADDRESSES = ("127.0.0.1", "::1")
-
-
-def task_local_addresses(destination: NetworkDestinationRequirement) -> tuple[str, ...]:
-    """Where a Task's own network environment answers for one destination.
-
-    An address literal is connected to as written, because it already names one
-    of the loopback addresses. A name is connected to on both families, in that
-    order, because a Task binds one of them and every spelling of the Task's own
-    environment is one identity.
-    """
-
-    try:
-        ipaddress.ip_address(destination.host)
-    except ValueError:
-        return _TASK_LOCAL_LOOPBACK_ADDRESSES
-    return (destination.host,)
-
-
-class TaskLoopbackEgress(NetworkEgressPort):
-    """Serve the Task's own network environment from inside that environment.
-
-    No permission is evaluated and no denial is recorded: a Task's traffic
-    inside its own network environment is not a policy event, so this owner has
-    no permission input at all. The one thing it refuses is a destination that
-    is not the Task's own environment, because it holds no route to anything
-    else and leaving is :class:`TaskEgressAuthority`'s decision.
-
-    Where it runs is what makes it the Task's: on a platform that isolates the
-    Task network environment this executes inside that environment and the Host
-    reaches it over the Task's own bridge; on a platform that does not, the Task
-    and the Host share one loopback and this executes in the Host process.
-    """
+class TaskLoopbackEgress(TaskLoopbackStreamEgress):
+    """Serve the Task's own network environment, including Host-side HTTP."""
 
     def __init__(
         self,
@@ -654,26 +531,8 @@ class TaskLoopbackEgress(NetworkEgressPort):
         policy: NetworkStreamPolicy = DEFAULT_NETWORK_STREAM_POLICY,
         source_address: str | None = None,
     ) -> None:
+        super().__init__(policy=policy, source_address=source_address)
         self._environment = environment
-        self._policy = policy
-        self._source_address = source_address
-
-    @property
-    def policy(self) -> NetworkStreamPolicy:
-        return self._policy
-
-    def _require_task_local(
-        self,
-        destination: NetworkDestinationRequirement,
-    ) -> None:
-        if destination.names_task_network_environment:
-            return
-        raise NetworkEgressDenied(
-            "network_egress.py:TaskLoopbackEgress._require_task_local: this "
-            "owner carries only the Task's own network environment; "
-            f"expected=a task-local destination "
-            f"requested={destination.matcher_candidate!r}"
-        )
 
     @asynccontextmanager
     async def open_http(
@@ -693,104 +552,6 @@ class TaskLoopbackEgress(NetworkEgressPort):
         ) as exchange:
             yield exchange
 
-    @asynccontextmanager
-    async def open_tcp(
-        self,
-        destination: NetworkDestinationRequirement,
-    ) -> AsyncIterator[NetworkByteStream]:
-        self._require_task_local(destination)
-        port = required_port(
-            destination,
-            location="network_egress.py:TaskLoopbackEgress.open_tcp",
-        )
-        async with connect_tcp(
-            task_local_addresses(destination),
-            port,
-            policy=self._policy,
-            source_address=self._source_address,
-        ) as stream:
-            yield stream
-
-    @asynccontextmanager
-    async def open_udp(
-        self,
-        destination: NetworkDestinationRequirement,
-    ) -> AsyncIterator[NetworkDatagramSocket]:
-        self._require_task_local(destination)
-        port = required_port(
-            destination,
-            location="network_egress.py:TaskLoopbackEgress.open_udp",
-        )
-        async with connect_udp(
-            task_local_addresses(destination),
-            port,
-            policy=self._policy,
-        ) as datagrams:
-            yield datagrams
-
-
-TaskListening = Callable[[NetworkDestinationRequirement], Awaitable[bool]]
-"""Whether a socket listens in the Task's own network namespace for a destination."""
-
-
-class LoopbackRouting(NetworkEgressPort):
-    """Choose, per loopback destination, the Task's own listener or the Host's.
-
-    A destination is served by ``task`` when a socket is listening for it in the
-    Task's own network namespace and by ``host`` otherwise. Which one is decided
-    by reading the listening table, never by connecting, so a one-shot Task
-    server is not consumed and a request body is never consumed by an attempt
-    that is then repeated. A datagram has no listener to read and stays in the
-    Task's namespace.
-    """
-
-    def __init__(
-        self,
-        *,
-        task: NetworkEgressPort,
-        host: NetworkEgressPort,
-        listening: TaskListening,
-    ) -> None:
-        self._task = task
-        self._host = host
-        self._listening = listening
-
-    @property
-    def policy(self) -> NetworkStreamPolicy:
-        return self._task.policy
-
-    async def _chosen(
-        self, destination: NetworkDestinationRequirement
-    ) -> NetworkEgressPort:
-        return self._task if await self._listening(destination) else self._host
-
-    @asynccontextmanager
-    async def open_http(
-        self,
-        head: NetworkHttpRequestHead,
-        body: AsyncIterator[bytes],
-    ) -> AsyncIterator[NetworkHttpExchange]:
-        chosen = await self._chosen(http_destination(head.url))
-        async with chosen.open_http(head, body) as exchange:
-            yield exchange
-
-    @asynccontextmanager
-    async def open_tcp(
-        self,
-        destination: NetworkDestinationRequirement,
-    ) -> AsyncIterator[NetworkByteStream]:
-        chosen = await self._chosen(destination)
-        async with chosen.open_tcp(destination) as stream:
-            yield stream
-
-    @asynccontextmanager
-    async def open_udp(
-        self,
-        destination: NetworkDestinationRequirement,
-    ) -> AsyncIterator[NetworkDatagramSocket]:
-        async with self._task.open_udp(destination) as datagrams:
-            yield datagrams
-
 
 class PublishedTaskRoute(NetworkEgressPort, Protocol):
     """A route into a Task's namespace that can also say whether it listens."""
@@ -798,6 +559,56 @@ class PublishedTaskRoute(NetworkEgressPort, Protocol):
     async def has_listener(
         self, destination: NetworkDestinationRequirement
     ) -> bool: ...
+
+
+class _PublishedTaskHttpBridge(NetworkEgressPort):
+    """Carry Host-side HTTP/TLS over a published Task-local TCP route."""
+
+    def __init__(
+        self,
+        *,
+        route: PublishedTaskRoute,
+        environment: EgressEnvironment,
+    ) -> None:
+        self._route = route
+        self._environment = environment
+
+    @property
+    def policy(self) -> NetworkStreamPolicy:
+        return self._route.policy
+
+    @asynccontextmanager
+    async def open_http(
+        self,
+        head: NetworkHttpRequestHead,
+        body: AsyncIterator[bytes],
+    ) -> AsyncIterator[NetworkHttpExchange]:
+        destination = http_destination(head.url)
+        require_task_local_destination(
+            destination,
+            location="network_egress.py:_PublishedTaskHttpBridge.open_http",
+        )
+        async with stream_http(
+            head,
+            body,
+            policy=self._route.policy,
+            environment=self._environment,
+            addresses=task_local_addresses(destination),
+            open_tcp_stream=partial(self._route.open_tcp, destination),
+        ) as exchange:
+            yield exchange
+
+    def open_tcp(
+        self,
+        destination: NetworkDestinationRequirement,
+    ) -> AbstractAsyncContextManager[NetworkByteStream]:
+        return self._route.open_tcp(destination)
+
+    def open_udp(
+        self,
+        destination: NetworkDestinationRequirement,
+    ) -> AbstractAsyncContextManager[NetworkDatagramSocket]:
+        return self._route.open_udp(destination)
 
 
 class TaskNetworkEnvironment:
@@ -823,32 +634,13 @@ class TaskNetworkEnvironment:
         task_environment: Mapping[str, str] = _NO_DECLARED_TRUST_ANCHORS,
         policy: NetworkStreamPolicy = DEFAULT_NETWORK_STREAM_POLICY,
     ) -> None:
-        self._task_environment = task_environment
         self._policy = policy
         self._published: list[PublishedTaskRoute] = []
+        self._environment = task_egress_environment(task_environment)
         self._host_loopback = TaskLoopbackEgress(
-            environment=task_egress_environment(task_environment),
+            environment=self._environment,
             policy=policy,
         )
-
-    @property
-    def trust_environment(self) -> Mapping[str, str]:
-        """The Task's declared anchors, for a route that runs in another process.
-
-        Only the two OpenSSL spellings travel: they are what a connection opened
-        here consumes, and a route living in another process has to be told them
-        because it must not read that process's own environment.
-        """
-
-        declared = {
-            name: self._task_environment[name].strip()
-            for name in (
-                OPENSSL_CERTIFICATE_FILE_ENV_NAME,
-                OUTBOUND_TLS_DIRECTORY_ENV_NAME,
-            )
-            if self._task_environment.get(name, "").strip()
-        }
-        return MappingProxyType(declared)
 
     @property
     def host_loopback(self) -> TaskLoopbackEgress:
@@ -875,7 +667,10 @@ class TaskNetworkEnvironment:
             return self._host_loopback
         published = self._published[-1]
         return LoopbackRouting(
-            task=published,
+            task=_PublishedTaskHttpBridge(
+                route=published,
+                environment=self._environment,
+            ),
             host=self._host_loopback,
             listening=published.has_listener,
         )
@@ -1633,6 +1428,7 @@ __all__ = [
     "LoopbackRouting",
     "PublishedTaskRoute",
     "TaskEgressAuthority",
+    "TaskListening",
     "TaskLoopbackEgress",
     "TaskNetworkEnvironment",
     "TaskSessionEgressRouter",
