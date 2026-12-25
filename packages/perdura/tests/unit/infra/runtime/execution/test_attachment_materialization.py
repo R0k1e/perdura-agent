@@ -1,7 +1,7 @@
 """Context attachment materialization into the workdir (behavior tests).
 
-Self-contained: builds a real content-addressed store and a minimal ContextState
-on a tmp path; no spec file, loader, or runtime is required.
+Self-contained: builds a real content-addressed store and the rows of one stored
+Context on a tmp path; no spec file, loader, or runtime is required.
 """
 
 from __future__ import annotations
@@ -9,36 +9,32 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.communication_state import (
-    channel_with_members,
-    merge_communication_states,
-    with_messages,
-)
 from helpers.context_execution import responsible_descriptor
+from helpers.context_store import open_context_store
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.plugin.artifact_materializer import materialize_confined_file
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.execution.attachment_materialization import (
-    materialize_context_attachments,
+    context_attachments,
+    materialize_attachments,
 )
 from perdura.kernel.communication.models import (
+    ChannelDefinition,
+    ChannelName,
     CommunicationEndpoint,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.resource.models import (
-    ResourceRecord,
-    ResourceScope,
-    ResourceState,
+from perdura.kernel.communication.reducer import (
+    ChannelMembership,
+    ChannelProjection,
+    EndpointProjection,
 )
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -46,6 +42,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     ResourceId,
 )
+from pydantic import BaseModel
 
 
 def _store(instance_root: Path) -> ContentAddressedResourceStore:
@@ -65,21 +62,25 @@ def _register(instance_root: Path, resource_id: str, data: bytes) -> ResourceRec
     )
 
 
-def _channel(channel_id: str, context_id: str) -> CommunicationState:
+def _channel(channel_id: str, context_id: str) -> tuple[BaseModel, ...]:
     """A Channel the Task is in, which is what makes it the Task's."""
 
-    return channel_with_members(
-        ChannelId(channel_id),
-        "ui",
-        (
-            EndpointProjection(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=context_endpoint_id(context_id),
-                    descriptor=responsible_descriptor(ContextId(context_id)),
-                ),
-                registered_at=OccurredAt(1),
+    endpoint_id = context_endpoint_id(context_id)
+    return (
+        EndpointProjection(
+            endpoint=CommunicationEndpoint(
+                endpoint_id=endpoint_id,
+                descriptor=responsible_descriptor(ContextId(context_id)),
             ),
+            registered_at=OccurredAt(1),
         ),
+        ChannelProjection(
+            definition=ChannelDefinition(
+                channel_id=ChannelId(channel_id), name=ChannelName("ui")
+            ),
+            created_at=OccurredAt(1),
+        ),
+        ChannelMembership(channel_id=ChannelId(channel_id), endpoint_id=endpoint_id),
     )
 
 
@@ -101,23 +102,22 @@ def _message(
     )
 
 
-def _state(
-    *,
-    channels: tuple[CommunicationState, ...],
-    messages: tuple[PostedCommunicationMessage, ...],
-    records: tuple[ResourceRecord, ...],
-) -> ContextState:
-    merged = merge_communication_states(*channels)
-    return ContextState(
-        record=ContextRecord(
-            context_id=ContextId("task-1"),
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Attachments",
-            instructions="",
-        ),
-        communication=with_messages(merged, messages),
-        resources=ResourceState(scope=ResourceScope.CONTEXT, records=records),
+async def _materialize(
+    instance_root: Path,
+    workdir: Path,
+    *rows: BaseModel,
+) -> None:
+    """Store these rows as one Task and write the attachments it holds."""
+
+    store = await open_context_store(
+        instance_root / "domain.db", *rows, context_id=ContextId("task-1")
+    )
+    held = await store.read(context_attachments)
+    materialize_attachments(
+        held,
+        instance_root=instance_root,
+        context_id=ContextId("task-1"),
+        private_root=workdir / ".perdura",
     )
 
 
@@ -127,66 +127,60 @@ def _workdir(instance_root: Path, context_id: str) -> Path:
     return workdir
 
 
-def test_materializes_committed_attachment_into_workdir(tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_materializes_committed_attachment_into_workdir(tmp_path: Path) -> None:
     record = _register(tmp_path, "rid-1", b"report body")
-    state = _state(
-        channels=(_channel("channel-1", "task-1"),),
-        messages=(
-            _message(
-                "m1",
-                "channel-1",
-                (
-                    ResourceAttachment(
-                        resource_id=ResourceId("rid-1"), name="report.txt"
-                    ),
-                ),
-            ),
+    rows = (
+        *_channel("channel-1", "task-1"),
+        _message(
+            "m1",
+            "channel-1",
+            (ResourceAttachment(resource_id=ResourceId("rid-1"), name="report.txt"),),
         ),
-        records=(record,),
+        record,
     )
     workdir = _workdir(tmp_path, "task-1")
 
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=workdir / ".perdura",
-    )
+    await _materialize(tmp_path, workdir, *rows)
 
     target = workdir / ".perdura" / "attachments" / "rid-1" / "report.txt"
     assert target.read_bytes() == b"report body"
 
 
-def test_multiple_and_repeated_materialization_is_idempotent(tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_multiple_and_repeated_materialization_is_idempotent(
+    tmp_path: Path,
+) -> None:
     record_a = _register(tmp_path, "rid-a", b"aaa")
     record_b = _register(tmp_path, "rid-b", b"bbb")
-    state = _state(
-        channels=(_channel("channel-1", "task-1"),),
-        messages=(
-            _message(
-                "m1",
-                "channel-1",
-                (ResourceAttachment(resource_id=ResourceId("rid-a"), name="a.txt"),),
-            ),
-            _message(
-                "m2",
-                "channel-1",
-                (ResourceAttachment(resource_id=ResourceId("rid-b"), name="b.txt"),),
-            ),
+    rows = (
+        *_channel("channel-1", "task-1"),
+        _message(
+            "m1",
+            "channel-1",
+            (ResourceAttachment(resource_id=ResourceId("rid-a"), name="a.txt"),),
         ),
-        records=(record_a, record_b),
+        _message(
+            "m2",
+            "channel-1",
+            (ResourceAttachment(resource_id=ResourceId("rid-b"), name="b.txt"),),
+        ),
+        record_a,
+        record_b,
     )
     workdir = _workdir(tmp_path, "task-1")
+    store = await open_context_store(
+        tmp_path / "domain.db", *rows, context_id=ContextId("task-1")
+    )
     args = dict(
-        state=state,
         instance_root=tmp_path,
         context_id=ContextId("task-1"),
         private_root=workdir / ".perdura",
     )
 
-    materialize_context_attachments(**args)
+    materialize_attachments(await store.read(context_attachments), **args)
     first = (workdir / ".perdura/attachments/rid-a/a.txt").stat().st_mtime_ns
-    materialize_context_attachments(**args)
+    materialize_attachments(await store.read(context_attachments), **args)
 
     assert (workdir / ".perdura/attachments/rid-a/a.txt").read_bytes() == b"aaa"
     assert (workdir / ".perdura/attachments/rid-b/b.txt").read_bytes() == b"bbb"
@@ -194,81 +188,64 @@ def test_multiple_and_repeated_materialization_is_idempotent(tmp_path: Path) -> 
     assert (workdir / ".perdura/attachments/rid-a/a.txt").stat().st_mtime_ns == first
 
 
-def test_attachment_on_another_task_channel_is_not_materialized(tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_attachment_on_another_task_channel_is_not_materialized(
+    tmp_path: Path,
+) -> None:
     record = _register(tmp_path, "rid-1", b"other task")
-    state = _state(
-        channels=(_channel("channel-2", "task-2"),),
-        messages=(
-            _message(
-                "m1",
-                "channel-2",
-                (ResourceAttachment(resource_id=ResourceId("rid-1"), name="x.txt"),),
-            ),
+    rows = (
+        *_channel("channel-2", "task-2"),
+        _message(
+            "m1",
+            "channel-2",
+            (ResourceAttachment(resource_id=ResourceId("rid-1"), name="x.txt"),),
         ),
-        records=(record,),
+        record,
     )
     workdir = _workdir(tmp_path, "task-1")
 
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=workdir / ".perdura",
-    )
+    await _materialize(tmp_path, workdir, *rows)
 
     assert not (workdir / ".perdura" / "attachments").exists()
 
 
-def test_unregistered_resource_is_skipped(tmp_path: Path) -> None:
-    state = _state(
-        channels=(_channel("channel-1", "task-1"),),
-        messages=(
-            _message(
-                "m1",
-                "channel-1",
-                (ResourceAttachment(resource_id=ResourceId("ghost"), name="g.txt"),),
-            ),
+@pytest.mark.anyio
+async def test_unregistered_resource_is_skipped(tmp_path: Path) -> None:
+    rows = (
+        *_channel("channel-1", "task-1"),
+        _message(
+            "m1",
+            "channel-1",
+            (ResourceAttachment(resource_id=ResourceId("ghost"), name="g.txt"),),
         ),
-        records=(),
     )
     workdir = _workdir(tmp_path, "task-1")
 
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=workdir / ".perdura",
-    )
+    await _materialize(tmp_path, workdir, *rows)
 
     assert not (workdir / ".perdura" / "attachments" / "ghost").exists()
 
 
-def test_traversal_filename_is_basenamed_and_confined(tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_traversal_filename_is_basenamed_and_confined(tmp_path: Path) -> None:
     record = _register(tmp_path, "rid-1", b"safe")
-    state = _state(
-        channels=(_channel("channel-1", "task-1"),),
-        messages=(
-            _message(
-                "m1",
-                "channel-1",
-                (
-                    ResourceAttachment(
-                        resource_id=ResourceId("rid-1"),
-                        name="../../escape.txt",
-                    ),
+    rows = (
+        *_channel("channel-1", "task-1"),
+        _message(
+            "m1",
+            "channel-1",
+            (
+                ResourceAttachment(
+                    resource_id=ResourceId("rid-1"),
+                    name="../../escape.txt",
                 ),
             ),
         ),
-        records=(record,),
+        record,
     )
     workdir = _workdir(tmp_path, "task-1")
 
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=workdir / ".perdura",
-    )
+    await _materialize(tmp_path, workdir, *rows)
 
     assert (workdir / ".perdura/attachments/rid-1/escape.txt").read_bytes() == b"safe"
     assert not (tmp_path / "escape.txt").exists()
