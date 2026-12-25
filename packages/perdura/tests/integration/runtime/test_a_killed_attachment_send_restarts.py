@@ -1,6 +1,7 @@
 """A committed attachment and its pending delivery survive the loss of a Host."""
 
 import asyncio
+import json
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -67,12 +68,12 @@ async def test_committed_attachment_is_delivered_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    # The replayed code call ends the recovered inference, and the settlement
-    # of the interrupted CodeRun is a new input that wakes one more inference.
+    # The next start replays the inference that sent. How its code ended is the
+    # result of its call, so that inference reads it and nothing else wakes.
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SEND, "End the recovered inference.", "The notes were already sent."),
+        (_SEND, "The notes were already sent."),
     ) as inference:
         context_id = ContextId(
             (
@@ -114,3 +115,5 @@ async def test_committed_attachment_is_delivered_once_after_restart(
                 for path in root.glob("contexts/*/shared/send-code-count")
             ] == ["1"]
             await inference.await_script_consumed()
+            (_, replayed) = inference.received_payloads
+            assert "The Host stopped while this CodeRun ran" in json.dumps(replayed)
