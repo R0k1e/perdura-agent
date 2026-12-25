@@ -64,3 +64,24 @@ class NativePublication:
 
     async def materialize_path(self, resource_id):
         return f"/resource-store/{resource_id}"
+
+
+class ProjectedSubmissionFiles:
+    """The files a call of code names, read through its own filesystem view."""
+
+    def __init__(self, filesystem_projection) -> None:
+        self.projection = filesystem_projection
+
+    async def read_held(self, caller, path):
+        del caller
+        resolved = self.projection.resolve(
+            Path(path), required_access=FileAccess.READ_ONLY
+        ).source
+        return SubmissionFile(
+            name=resolved.name,
+            content=resolved.read_bytes(),
+            canonical_path=str(resolved.resolve()),
+            media_type=MediaType(
+                guess_type(resolved.name)[0] or "application/octet-stream"
+            ),
+        )

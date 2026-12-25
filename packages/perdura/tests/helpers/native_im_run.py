@@ -311,7 +311,9 @@ class NativeIMRuntime:
         )
         self._time = 50
 
-    async def executor(self, name: str, arguments: JsonObject, suffix: str):
+    async def executor(
+        self, name: str, arguments: JsonObject, suffix: str, **collaborators: object
+    ):
         """The product's executor of one call the running code makes.
 
         Naming a call again reaches the call already recorded.
@@ -380,6 +382,7 @@ class NativeIMRuntime:
                 user_namespace=FilesystemNamespace.HOST,
             ),
         }
+        stated.update(collaborators)
         return RunOwnedOperationExecutor(
             contexts=self.opened.contexts,
             access=self.access,
