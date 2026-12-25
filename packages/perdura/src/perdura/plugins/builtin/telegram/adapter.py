@@ -31,10 +31,9 @@ normalized ``quoted_text`` reply projection.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -80,14 +79,10 @@ from perdura.plugins.gateway.common.attachments import (
     read_bounded_media,
     refused_inbound_item,
 )
-from perdura.plugins.gateway.common.poll_failures import (
-    PollFailureStreak,
-    is_permanent_poll_failure,
-)
+from perdura.plugins.gateway.common.polling import AcceptedPoll
 from perdura.plugins.gateway.common.text_transform import chunk_text
 from perdura.plugins.gateway.common.typing_heartbeat import TypingHeartbeat
 from perdura.plugins.network_httpx import host_configured_client
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure, Result, Success
 
@@ -358,9 +353,7 @@ class TelegramAdapter:
             raise ValueError("TelegramAdapter: connection_name must be non-empty")
         self._client: httpx.AsyncClient | None = None
         self._offset: int = 0
-        self._pending_event: IMEvent | None = None
-        self._pending_offset: int | None = None
-        self._stopped = False
+        self._poll = AcceptedPoll("telegram", secret=self._token, raise_permanent=True)
         self._agent_identity = ""
         self._account_identity: IMAccountPermissionIdentity | None = None
         self._typing = TypingHeartbeat(self._send_typing_action)
@@ -387,7 +380,7 @@ class TelegramAdapter:
     async def connect(self) -> None:
         """Open the one Telegram egress client and verify the token."""
         self._client = host_configured_client(self._egress, TELEGRAM_SERVICE_ORIGIN)
-        self._stopped = False
+        self._poll = AcceptedPoll("telegram", secret=self._token, raise_permanent=True)
         self._account_identity = None
         me = _dict_object(await self._call("getMe"), context="connect.getMe")
         # Retained, not only logged: deciding whether a group message names this
@@ -401,7 +394,7 @@ class TelegramAdapter:
 
     async def disconnect(self) -> None:
         """Signal the events() loop to stop and tear down the inbound transport."""
-        self._stopped = True
+        self._poll.stop()
         await self._typing.stop_all()
         client = self._client
         self._client = None
@@ -649,55 +642,19 @@ class TelegramAdapter:
             raw={"messages": raw_results},
         )
 
-    async def events(self) -> AsyncIterator[IMEvent]:
-        """Yield IMEvents from Telegram long polling.
-
-        Runs until disconnect() is called or an unrecoverable error occurs.
-        Applies exponential backoff on network/API errors in long-poll mode.
-        """
-        failures = 0
-        streak = PollFailureStreak("telegram", secret=self._token)
-        while not self._stopped:
-            try:
-                updates = await self._get_updates()
-                for update in updates:
-                    event = await self._event_from_update(update)
-                    if event is not None:
-                        self._pending_event = event
-                        self._pending_offset = int(update["update_id"]) + 1
-                        try:
-                            yield event
-                            if self._pending_event is not None:
-                                raise RuntimeError(
-                                    "Telegram event resumed before ingress acknowledgement"
-                                )
-                        finally:
-                            self._pending_event = None
-                            self._pending_offset = None
-                    else:
-                        self._offset = int(update["update_id"]) + 1
-                streak.recovered()
-                failures = 0
-            except asyncio.CancelledError:
-                break
-            except (ProviderDeliveryError, httpx.HTTPError) as exc:
-                failures += 1
-                permanent = is_permanent_poll_failure(exc)
-                delay = SOURCE_RETRY_BACKOFF.delay(failures)
-                if isinstance(exc, ProviderDeliveryError):
-                    delay = max(delay, exc.failure.retry_after_seconds or 0)
-                streak.failed(
-                    exc, retry_in=None if permanent else delay, permanent=permanent
-                )
-                if permanent:
-                    raise
-                await asyncio.sleep(delay)
+    def events(self) -> AsyncIterator[IMEvent]:
+        """Yield IMEvents from Telegram long polling until `disconnect`."""
+        return self._poll.events(self._poll_batch)
 
     async def acknowledge(self, event: IMEvent) -> None:
-        if self._pending_event is not event or self._pending_offset is None:
-            raise ValueError("Telegram acknowledgement names no pending event")
-        self._offset = self._pending_offset
-        self._pending_event = None
+        self._poll.acknowledge(event)
+
+    async def _poll_batch(self) -> AsyncGenerator[IMEvent]:
+        for update in await self._get_updates():
+            event = await self._event_from_update(update)
+            if event is not None:
+                yield event
+            self._offset = int(update["update_id"]) + 1
 
     # ── Context manager ────────────────────────────────────────────────────
 
@@ -712,20 +669,9 @@ class TelegramAdapter:
 
     async def _get_updates(self) -> list[dict[str, Any]]:
         """Read updates without acknowledging work the consumer has not accepted."""
-        return await self._get_updates_with(
-            offset=self._offset,
-            timeout=self._poll_timeout,
-        )
-
-    async def _get_updates_with(
-        self,
-        *,
-        offset: int,
-        timeout: int,
-    ) -> list[dict[str, Any]]:
         params: dict[str, _TelegramQueryParam] = {
-            "offset": offset,
-            "timeout": timeout,
+            "offset": self._offset,
+            "timeout": self._poll_timeout,
             "allowed_updates": self._allowed_updates,
         }
         return _dict_list_object(

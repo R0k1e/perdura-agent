@@ -13,7 +13,6 @@ from unittest.mock import patch
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.gateway import IngressQueuesConfig
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
 from perdura.plugins.builtin.telegram.adapter import (
@@ -107,14 +106,8 @@ async def _weixin_event(payload: dict[str, object], ciphertext: bytes):
         token="tok",
         base_url="https://ilinkai.weixin.qq.com",
         cdn_base_url="https://novac2c.cdn.weixin.qq.com/c2c",
-        queue_config=IngressQueuesConfig().weixin,
     )
-    with (
-        patch(
-            "perdura.plugins.gateway.common.tencent_text.host_configured_client", client
-        ),
-        patch("perdura.plugins.builtin.weixin.adapter.host_configured_client", client),
-    ):
+    with patch("perdura.plugins.builtin.weixin.adapter.host_configured_client", client):
         await adapter.connect()
         stream = adapter.events()
         try:

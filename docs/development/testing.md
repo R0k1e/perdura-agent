@@ -97,9 +97,8 @@ old default instruction watch records are tested as retained history.
 
 Host and CLI projections use `prompt_composition_view` and
 `build_trajectory_files`. HTTP lifecycle callers use `BudgetTrackingServer` and
-`serve_bound_sockets`. Gateway adapters admit and consume events through
-`init_event_queue`, `queue_event`, `iter_queued_events` and `close_event_queue`;
-Feishu interaction callers use `on_card_action`, `build_choice_card` and
+`serve_bound_sockets`. A test double of a gateway adapter yields its inbound
+events through `helpers.queued_im_events.QueuedIMEvents`; Feishu interaction callers use `on_card_action`, `build_choice_card` and
 `build_approval_card`. `SearchProviderConfig` validates search configuration,
 `load_websocket_client_module` loads the websocket client dependency, and
 `SECCOMP_ADMITTED_SYSCALLS` states the sandbox filter's admitted calls.

@@ -61,7 +61,6 @@ def _build_startup_adapter(
         cdn_base_url=optional_str(args, "cdn_base_url"),
         auth_dir=optional_str(args, "auth_dir"),
         split_multiline_messages=bool_arg(args, "split_multiline_messages", False),
-        queue_config=context.ingress_queues.weixin,
         egress=egress,
     )
 
@@ -82,7 +81,6 @@ def _build_restored_adapter(
         cdn_base_url=optional_str(config, "cdn_base_url"),
         auth_dir=optional_path_str(config, "auth_dir"),
         split_multiline_messages=bool_arg(config, "split_multiline_messages", False),
-        queue_config=context.ingress_queues.weixin,
         egress=egress,
     )
 

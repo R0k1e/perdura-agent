@@ -506,7 +506,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/telegram/adapter.py": (
-        22,
+        21,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/web/arg_types.py": (
@@ -514,10 +514,6 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/plugins/builtin/web/driver.py": (2, "third-party"),
-    "packages/perdura/src/perdura/plugins/gateway/common/tencent_text.py": (
-        2,
-        "external-protocol",
-    ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
         4,
         "external-protocol",

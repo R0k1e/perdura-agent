@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import threading
+from collections.abc import AsyncIterator
 from functools import partial
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from perdura.abi.plugin.delivery import (
     ProviderDeliveryError,
     ProviderDeliveryPartialError,
 )
-from perdura.abi.plugin.gateway import IMSendRequest, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMEvent, IMSendRequest
 from perdura.plugins.builtin.weixin import adapter as weixin_module
 from perdura.plugins.builtin.weixin.adapter import (
     EP_GET_UPDATES,
@@ -27,6 +28,7 @@ from perdura.plugins.builtin.weixin.adapter import (
     WeixinAdapter,
     verify_weixin_connectivity,
 )
+from perdura.plugins.gateway.common import polling
 from perdura.plugins.gateway.common.attachments import IngressMediaBudget
 from perdura.primitive.backoff import SourceBackoff
 from returns.result import Failure
@@ -64,13 +66,20 @@ class _Origin:
             await asyncio.Event().wait()
         raise AssertionError(f"unexpected provider request: {request.url}")
 
+    async def polled_again(self, stream: AsyncIterator[IMEvent]) -> None:
+        """Read on after the accepted batch, as the Host does, to the next poll."""
+
+        async with anyio.create_task_group() as reading:
+            reading.start_soon(anext, stream)
+            await self.next_poll.wait()
+            reading.cancel_scope.cancel()
+
 
 def _adapter(origin: _Origin, directory: Path) -> WeixinAdapter:
     return WeixinAdapter(
         account_id="bot",
         token="token",
         auth_dir=str(directory),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(origin.handle)),
     )
 
@@ -93,7 +102,7 @@ async def test_weixin_checkpoints_only_after_every_event_is_accepted(
             second = await anext(stream)
             assert checkpoint.read_text(encoding="utf-8") == "accepted-cursor"
             await adapter.acknowledge(second)
-            await origin.next_poll.wait()
+            await origin.polled_again(stream)
         assert origin.cursors == ["accepted-cursor", "next-cursor"]
         assert checkpoint.read_text(encoding="utf-8") == "next-cursor"
     finally:
@@ -151,7 +160,6 @@ async def test_weixin_send_rejects_http_success_with_business_error(
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -184,7 +192,6 @@ async def test_weixin_partial_send_preserves_uncertain_whole_delivery(
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -201,7 +208,7 @@ async def test_weixin_partial_send_preserves_uncertain_whole_delivery(
 async def test_weixin_failed_media_preserves_batch_and_later_message_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(weixin_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    monkeypatch.setattr(polling, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
     media_message = {
         **_message("media"),
         "item_list": [
@@ -242,7 +249,6 @@ async def test_weixin_failed_media_preserves_batch_and_later_message_order(
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -257,7 +263,7 @@ async def test_weixin_failed_media_preserves_batch_and_later_message_order(
             second = await anext(stream)
             assert second.message_id == "later"
             await adapter.acknowledge(second)
-            await origin.next_poll.wait()
+            await origin.polled_again(stream)
     finally:
         await stream.aclose()
         await adapter.disconnect()
@@ -305,18 +311,16 @@ async def test_weixin_decryption_leaves_event_loop_available_and_is_joined(
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await anyio.to_thread.run_sync(entered.wait)
-            disconnect = asyncio.create_task(adapter.disconnect())
-            await anyio.lowlevel.checkpoint()
-            assert not disconnect.done()
-            release.set()
-            await disconnect
+            async with anyio.create_task_group() as receiving:
+                receiving.start_soon(anext, adapter.events())
+                await anyio.to_thread.run_sync(entered.wait)
+                receiving.cancel_scope.cancel()
+                release.set()
             assert exited.is_set()
         assert observed_release == [True]
     finally:
@@ -328,7 +332,7 @@ async def test_weixin_decryption_leaves_event_loop_available_and_is_joined(
 async def test_weixin_poll_business_rejection_preserves_cursor_and_content(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(weixin_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    monkeypatch.setattr(polling, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
     origin = _Origin([])
 
     async def handle(request: httpx.Request) -> httpx.Response:
@@ -349,7 +353,6 @@ async def test_weixin_poll_business_rejection_preserves_cursor_and_content(
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -381,7 +384,7 @@ async def test_weixin_oversize_media_is_refused_alone_and_the_next_message_arriv
     it is delivered.
     """
 
-    monkeypatch.setattr(weixin_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    monkeypatch.setattr(polling, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
     monkeypatch.setattr(
         weixin_module,
         "IngressMediaBudget",
@@ -415,7 +418,6 @@ async def test_weixin_oversize_media_is_refused_alone_and_the_next_message_arriv
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -431,7 +433,7 @@ async def test_weixin_oversize_media_is_refused_alone_and_the_next_message_arriv
             second = await anext(stream)
             assert second.message_id == "later"
             await adapter.acknowledge(second)
-            await origin.next_poll.wait()
+            await origin.polled_again(stream)
         assert origin.cursors == ["", "next-cursor"]
     finally:
         await stream.aclose()
@@ -460,7 +462,7 @@ async def test_weixin_undecryptable_media_is_refused_alone_and_the_next_message_
     and the next message is delivered; the connection does not fail.
     """
 
-    monkeypatch.setattr(weixin_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    monkeypatch.setattr(polling, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
     origin = _Origin(
         [
             {
@@ -491,7 +493,6 @@ async def test_weixin_undecryptable_media_is_refused_alone_and_the_next_message_
         account_id="bot",
         token="token",
         auth_dir=str(tmp_path),
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(handle)),
     )
     await adapter.connect()
@@ -507,7 +508,7 @@ async def test_weixin_undecryptable_media_is_refused_alone_and_the_next_message_
             second = await anext(stream)
             assert second.message_id == "later"
             await adapter.acknowledge(second)
-            await origin.next_poll.wait()
+            await origin.polled_again(stream)
         assert origin.cursors == ["", "next-cursor"]
     finally:
         await stream.aclose()

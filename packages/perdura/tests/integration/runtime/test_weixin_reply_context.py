@@ -11,7 +11,7 @@ import httpx
 import pytest
 from helpers.network_egress import configured_transport_egress
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.gateway import IMSendRequest, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMSendRequest
 from perdura.plugins.builtin.weixin.adapter import (
     EP_GET_UPDATES,
     EP_SEND_MESSAGE,
@@ -43,7 +43,6 @@ def _adapter(origin: _Origin, directory: Path | None) -> WeixinAdapter:
         account_id="bot",
         token="token",  # pragma: allowlist secret
         auth_dir=str(directory) if directory else None,
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(origin.handle)),
     )
 
@@ -58,11 +57,12 @@ def _inbound(token: str) -> dict[str, object]:
     }
 
 
-async def _receive(adapter: WeixinAdapter) -> None:
+async def _receive(adapter: WeixinAdapter, count: int = 1) -> None:
     stream = adapter.events()
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await adapter.acknowledge(await anext(stream))
+            for _ in range(count):
+                await adapter.acknowledge(await anext(stream))
     finally:
         await stream.aclose()
 
@@ -97,8 +97,7 @@ async def test_latest_reply_context_wins_and_file_is_owner_only(
     first = _adapter(_Origin([_inbound("old"), _inbound("new")]), tmp_path)
     await first.connect()
     try:
-        await _receive(first)
-        await _receive(first)
+        await _receive(first, 2)
     finally:
         await first.disconnect()
 

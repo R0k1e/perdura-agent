@@ -1,20 +1,20 @@
 import asyncio
 import base64
-import contextlib
 import hashlib
 import json
 import mimetypes
 import secrets
 import stat
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from urllib.parse import quote
 
+import anyio
 import httpx
 from anyio.to_thread import run_sync
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -38,7 +38,6 @@ from perdura.abi.plugin.gateway import (
     IMSendResult,
     IMSendStatus,
     InboundMessageAttachment,
-    IngressQueueConfigPort,
     RefusedInboundItem,
     ResolvedMessageAttachment,
 )
@@ -47,6 +46,7 @@ from perdura.abi.plugin.host_egress import (
     http_destination,
 )
 from perdura.plugins.builtin.weixin.permission_identity import (
+    normalize_https_base_url,
     weixin_permission_identity,
 )
 from perdura.plugins.gateway.common.attachments import (
@@ -58,23 +58,13 @@ from perdura.plugins.gateway.common.attachments import (
     read_bounded_bytes,
     refused_inbound_item,
 )
-from perdura.plugins.gateway.common.ingress_acceptance import IngressAcceptance
-from perdura.plugins.gateway.common.poll_failures import (
-    PollFailureStreak,
-    is_permanent_poll_failure,
-)
+from perdura.plugins.gateway.common.polling import AcceptedPoll, PollResponseError
 from perdura.plugins.gateway.common.qr_artifact_render import write_qr_artifact
-from perdura.plugins.gateway.common.tencent_text import (
-    TencentTextGatewayAdapter,
-    normalize_https_base_url,
-    parse_tencent_text_message,
-)
 from perdura.plugins.gateway.common.text_transform import (
     reflow_markdown,
     split_markdown,
 )
 from perdura.plugins.network_httpx import host_configured_client
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
@@ -112,22 +102,18 @@ class _WeixinRequestMethod(Enum):
     POST = "POST"
 
 
-class _WeixinPollResponseError(ValueError):
-    """A remote poll response cannot be decoded as the expected JSON object."""
-
-
 def _decode_ilink_result(response: httpx.Response) -> dict[str, object]:
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict):
-        raise _WeixinPollResponseError("iLink response must be a JSON object")
+        raise PollResponseError("iLink response must be a JSON object")
     result: dict[str, object] = {str(key): value for key, value in payload.items()}
     for field in ("ret", "errcode"):
         code = result.get(field)
         if code is None:
             continue
         if isinstance(code, bool) or not isinstance(code, int):
-            raise _WeixinPollResponseError(f"iLink {field} must be an integer")
+            raise PollResponseError(f"iLink {field} must be an integer")
         if code != 0:
             category = (
                 DeliveryErrorCategory.AUTHENTICATION
@@ -390,7 +376,7 @@ def weixin_credentials_to_connect_args(
     }
 
 
-class WeixinAdapter(TencentTextGatewayAdapter):
+class WeixinAdapter:
     def __init__(
         self,
         *,
@@ -399,19 +385,11 @@ class WeixinAdapter(TencentTextGatewayAdapter):
         base_url: str | None = None,
         cdn_base_url: str | None = None,
         auth_dir: str | None = None,
-        connection_name: str | None = None,
         split_multiline_messages: bool = False,
-        queue_config: IngressQueueConfigPort,
         egress: HostConfiguredEgressFactory,
     ) -> None:
-        super().__init__(
-            bot_id=account_id,
-            secret=token,
-            base_url=base_url or DEFAULT_WEIXIN_BASE_URL,
-            connection_name=connection_name,
-            queue_config=queue_config,
-            egress=egress,
-        )
+        self._egress = egress
+        self._client: httpx.AsyncClient | None = None
         self._account_id = (account_id or "").strip()
         self._token = (token or "").strip()
         self._base_url = normalize_https_base_url(base_url or DEFAULT_WEIXIN_BASE_URL)
@@ -422,10 +400,9 @@ class WeixinAdapter(TencentTextGatewayAdapter):
         self._cdn_client: httpx.AsyncClient | None = None
         self._auth_dir = (auth_dir or "").strip()
         self._split_multiline_messages = split_multiline_messages
-        self._poll_task: asyncio.Task[None] | None = None
-        self._disconnect_task: asyncio.Task[None] | None = None
+        self._sync_buf = ""
         self._context_tokens: dict[str, str] = {}
-        self._acceptance = IngressAcceptance[IMEvent]()
+        self._poll = AcceptedPoll("weixin", secret=self._token, raise_permanent=False)
 
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:
@@ -442,96 +419,40 @@ class WeixinAdapter(TencentTextGatewayAdapter):
             raise ValueError(
                 "WeixinAdapter.connect: token is required; start QR login first"
             )
-        self._poll_task = None
-        self._disconnect_task = None
+        self._sync_buf = self._load_sync_buf()
         self._context_tokens = self._load_context_tokens()
+        # iLink accepts a credential only at its first poll, so a refused one is
+        # polled again here: a reconnect would report it restored each time.
+        self._poll = AcceptedPoll("weixin", secret=self._token, raise_permanent=False)
         try:
-            await super().connect()
+            self._client = host_configured_client(self._egress, self._base_url)
             # The media CDN is a second operator-configured endpoint, so it has its
             # own owner rather than sharing the iLink API's.
             self._cdn_client = host_configured_client(self._egress, self._cdn_base_url)
-            self._poll_task = asyncio.create_task(
-                self._poll_updates(), name="weixin-getupdates"
-            )
-            self._poll_task.add_done_callback(self._observe_poll_completion)
-        except BaseException as failure:
-            try:
-                await self.disconnect()
-            except Exception as cleanup_failure:
-                failure.add_note(f"Weixin connection cleanup failed: {cleanup_failure}")
+        except BaseException:
+            await self.disconnect()
             raise
 
     async def disconnect(self) -> None:
-        shutdown = self._disconnect_task
-        if shutdown is None:
-            shutdown = asyncio.create_task(self._shutdown(), name="weixin-disconnect")
-            self._disconnect_task = shutdown
-        try:
-            await asyncio.shield(shutdown)
-        except asyncio.CancelledError as cancellation:
-            # Cancellation of the caller must not abandon owned polling or close
-            # its clients early. Join shutdown, then preserve that cancellation.
-            while not shutdown.done():
-                try:
-                    await asyncio.shield(shutdown)
-                except asyncio.CancelledError:
-                    continue
-                except BaseException:
-                    break
-            if shutdown.cancelled():
-                shutdown.result()
-            failure = shutdown.exception()
-            if failure is not None:
-                cancellation.add_note(f"Weixin shutdown failed: {failure}")
-            raise
+        self._poll.stop()
+        clients = (self._cdn_client, self._client)
+        self._cdn_client = self._client = None
+        with anyio.CancelScope(shield=True):
+            async with AsyncExitStack() as closing:
+                for client in clients:
+                    if client is not None:
+                        closing.push_async_callback(client.aclose)
 
-    async def _shutdown(self) -> None:
-        failure: BaseException | None = None
-        poll_task = self._poll_task
-        try:
-            if poll_task is not None:
-                poll_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await poll_task
-        except BaseException as poll_failure:
-            failure = poll_failure
-        cdn_client = self._cdn_client
-        self._cdn_client = None
-        try:
-            if cdn_client is not None:
-                await cdn_client.aclose()
-        except BaseException as cdn_failure:
-            if failure is None:
-                failure = cdn_failure
-            elif isinstance(cdn_failure, Exception):
-                failure.add_note(f"Weixin CDN client cleanup failed: {cdn_failure}")
-            else:
-                cdn_failure.__cause__ = failure
-                failure = cdn_failure
-        try:
-            await super().disconnect()
-        except BaseException as api_failure:
-            if failure is None:
-                failure = api_failure
-            elif isinstance(api_failure, Exception):
-                failure.add_note(f"Weixin API client cleanup failed: {api_failure}")
-            else:
-                api_failure.__cause__ = failure
-                failure = api_failure
-        if failure is not None:
-            raise failure
+    def events(self) -> AsyncIterator[IMEvent]:
+        return self._poll.events(self._poll_batch)
 
-    @staticmethod
-    def _observe_poll_completion(task: asyncio.Task[None]) -> None:
-        if not task.cancelled():
-            task.exception()
+    async def acknowledge(self, event: IMEvent) -> None:
+        self._poll.acknowledge(event)
 
-    async def events(self) -> AsyncIterator[IMEvent]:
-        poll_task = self._poll_task
-        async for event in super().events():
-            yield event
-        if poll_task is not None and not poll_task.cancelled():
-            await poll_task
+    def _require_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            raise RuntimeError("WeixinAdapter: adapter not connected")
+        return self._client
 
     def _require_cdn_client(self) -> httpx.AsyncClient:
         client = self._cdn_client
@@ -626,53 +547,22 @@ class WeixinAdapter(TencentTextGatewayAdapter):
             mode=PublicationMode.REPLACE,
         )
 
-    async def acknowledge(self, event: IMEvent) -> None:
-        await self._acceptance.acknowledge(event)
+    async def _poll_batch(self) -> AsyncGenerator[IMEvent]:
+        """Yield one poll's messages; keep its cursor once all were accepted."""
 
-    async def _poll_updates(self) -> None:
-        try:
-            sync_buf = self._load_sync_buf()
-            failures = 0
-            streak = PollFailureStreak("weixin", secret=self._token)
-            while True:
-                try:
-                    payload = await self._get_updates(sync_buf)
-                    next_sync_buf = str(payload.get("get_updates_buf") or "")
-                    raw_messages = payload.get("msgs")
-                    if isinstance(raw_messages, list):
-                        for raw_message in raw_messages:
-                            if isinstance(raw_message, dict):
-                                message_payload: dict[str, object] = {
-                                    str(key): value
-                                    for key, value in raw_message.items()
-                                }
-                                event = await self._event_from_message(message_payload)
-                                if event is not None:
-                                    await self._acceptance.submit(
-                                        event, self.queue_event
-                                    )
-                except (
-                    httpx.HTTPError,
-                    json.JSONDecodeError,
-                    UnicodeDecodeError,
-                    _WeixinPollResponseError,
-                    ProviderDeliveryError,
-                ) as failure:
-                    failures += 1
-                    delay = SOURCE_RETRY_BACKOFF.delay(failures)
-                    if isinstance(failure, ProviderDeliveryError):
-                        delay = max(delay, failure.failure.retry_after_seconds or 0)
-                    permanent = is_permanent_poll_failure(failure)
-                    streak.failed(failure, retry_in=delay, permanent=permanent)
-                    await asyncio.sleep(delay)
-                    continue
-                streak.recovered()
-                failures = 0
-                if next_sync_buf and next_sync_buf != sync_buf:
-                    self._save_sync_buf(next_sync_buf)
-                    sync_buf = next_sync_buf
-        finally:
-            await self.close_event_queue()
+        payload = await self._get_updates(self._sync_buf)
+        messages = payload.get("msgs")
+        for message in messages if isinstance(messages, list) else ():
+            if isinstance(message, dict):
+                event = await self._event_from_message(
+                    {str(key): value for key, value in message.items()}
+                )
+                if event is not None:
+                    yield event
+        next_sync_buf = str(payload.get("get_updates_buf") or "")
+        if next_sync_buf and next_sync_buf != self._sync_buf:
+            self._save_sync_buf(next_sync_buf)
+            self._sync_buf = next_sync_buf
 
     async def _get_updates(self, sync_buf: str) -> dict[str, object]:
         client = self._require_client()
@@ -814,13 +704,7 @@ class WeixinAdapter(TencentTextGatewayAdapter):
             )
         plaintext = raw_bytes
         if aes_key is not None:
-            worker = asyncio.create_task(run_sync(_decrypt_media, raw_bytes, aes_key))
-            try:
-                plaintext = await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(worker)
-                raise
+            plaintext = await run_sync(_decrypt_media, raw_bytes, aes_key)
         budget.consume(len(plaintext))
         name = str(sub_item.get("file_name") or default_name)
         content_type = default_type or (
@@ -1273,11 +1157,8 @@ def _cdn_download_url(cdn_base_url: str, encrypted_query_param: str) -> str:
     )
 
 
-parse_weixin_message = parse_tencent_text_message
-
 __all__ = [
     "WEIXIN_COPY_LINE_WIDTH",
     "WEIXIN_MAX_MESSAGE_LENGTH",
     "WeixinAdapter",
-    "parse_weixin_message",
 ]

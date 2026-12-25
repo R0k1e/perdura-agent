@@ -70,9 +70,10 @@ commits `event.source_item_refused` to the routed Context before the Message,
 and an event whose every item was refused commits only that. The provider
 cursor therefore advances past it; on Feishu the websocket callback completes
 instead of failing the connection. A network or server failure while
-enriching is transient: the batch is retried from the same cursor, Weixin,
-Telegram and the Host waiting `SOURCE_RETRY_BACKOFF`, or the longer wait a
-provider's rate limit states, between attempts, and never turns an
+enriching is transient: the batch is retried from the same cursor after
+`SOURCE_RETRY_BACKOFF`, or after the longer wait a provider's rate limit
+states, in the one poll loop Telegram and Weixin share
+(`plugins/gateway/common/polling.py`), and never turns an
 attachment-bearing message into text alone.
 
 Outbound, `classify_media_kind` (`plugins/gateway/common/attachments.py`) sends

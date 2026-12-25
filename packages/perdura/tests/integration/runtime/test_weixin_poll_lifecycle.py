@@ -6,15 +6,14 @@ import asyncio
 import base64
 import json
 import stat
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
-from perdura.abi.plugin.gateway import IngressQueueConfig, QueueBackpressurePolicy
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.weixin.adapter import WeixinAdapter
 from perdura.primitive import durable_io
@@ -28,16 +27,10 @@ def _adapter(
     auth_dir: Path,
     api_client: httpx.AsyncClient,
     cdn_client: httpx.AsyncClient,
-    *,
-    maxsize: int = 2,
 ) -> WeixinAdapter:
     monkeypatch.setattr(
-        "perdura.plugins.gateway.common.tencent_text.host_configured_client",
-        lambda _egress, _url: api_client,
-    )
-    monkeypatch.setattr(
         "perdura.plugins.builtin.weixin.adapter.host_configured_client",
-        lambda _egress, _url: cdn_client,
+        lambda _egress, url: cdn_client if "cdn." in url else api_client,
     )
     return WeixinAdapter(
         account_id="bot",
@@ -45,9 +38,6 @@ def _adapter(
         base_url="https://api.example.test",
         cdn_base_url="https://cdn.example.test",
         auth_dir=str(auth_dir),
-        queue_config=IngressQueueConfig(
-            maxsize=maxsize, backpressure_policy=QueueBackpressurePolicy.BLOCK
-        ),
         egress=host_configured_egress,
     )
 
@@ -132,8 +122,7 @@ async def test_weixin_failed_cursor_replacement_preserves_old_resume_state(
                 await anext(stream)
     finally:
         await stream.aclose()
-        with pytest.raises(PermissionError, match="Cursor publication denied"):
-            await adapter.disconnect()
+        await adapter.disconnect()
     assert requests == ["old"]
     assert cursor.read_text(encoding="utf-8") == "old"
     assert set(tmp_path.iterdir()) == {cursor}
@@ -213,7 +202,7 @@ async def test_weixin_media_client_failure_keeps_the_old_cursor_and_reaches_even
     (
         ("http", "HTTPStatusError"),
         ("json", "JSONDecodeError"),
-        ("shape", "_WeixinPollResponseError"),
+        ("shape", "PollResponseError"),
     ),
 )
 async def test_weixin_remote_failures_retry_visibly_from_old_cursor(
@@ -256,11 +245,13 @@ async def test_weixin_remote_failures_retry_visibly_from_old_cursor(
             event = await anext(stream)
             assert event.text == "hello"
             await adapter.acknowledge(event)
-            await next_poll.wait()
+            async with anyio.create_task_group() as receiving:
+                receiving.start_soon(anext, stream)
+                await next_poll.wait()
+                receiving.cancel_scope.cancel()
         await adapter.disconnect()
         with pytest.raises(StopAsyncIteration):
-            await anext(stream)
-        await stream.aclose()
+            await anext(adapter.events())
     finally:
         logger.remove(sink)
         await adapter.disconnect()
@@ -280,7 +271,7 @@ async def test_weixin_remote_failures_retry_visibly_from_old_cursor(
     assert api_client.is_closed and cdn_client.is_closed
 
 
-async def test_weixin_full_queue_does_not_publish_cursor_before_accepting_messages(
+async def test_weixin_keeps_its_cursor_until_every_message_is_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cursor = tmp_path / "getupdates_buf.txt"
@@ -327,7 +318,7 @@ async def test_weixin_full_queue_does_not_publish_cursor_before_accepting_messag
 
     api_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     cdn_client = httpx.AsyncClient(transport=httpx.MockTransport(download))
-    adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client, maxsize=1)
+    adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client)
     await adapter.connect()
     stream = adapter.events()
     try:
@@ -340,13 +331,18 @@ async def test_weixin_full_queue_does_not_publish_cursor_before_accepting_messag
             assert second.text == "second"
             assert cursor.read_text(encoding="utf-8") == "old"
             await adapter.acknowledge(second)
+            receiving_third = asyncio.create_task(anext(stream))
             await media_started.wait()
+            assert cursor.read_text(encoding="utf-8") == "old"
             release_media.set()
-            third = await anext(stream)
+            third = await receiving_third
             assert len(third.attachments) == 1
             assert cursor.read_text(encoding="utf-8") == "old"
             await adapter.acknowledge(third)
-            await next_poll.wait()
+            async with anyio.create_task_group() as receiving:
+                receiving.start_soon(anext, stream)
+                await next_poll.wait()
+                receiving.cancel_scope.cancel()
         assert cursor.read_text(encoding="utf-8") == "next"
     finally:
         await adapter.disconnect()
@@ -354,64 +350,35 @@ async def test_weixin_full_queue_does_not_publish_cursor_before_accepting_messag
 
 
 class _GatedCloseClient(httpx.AsyncClient):
-    def __init__(
-        self,
-        *,
-        closing: asyncio.Event,
-        release: asyncio.Event,
-        before_close: Callable[[], None],
-    ) -> None:
+    def __init__(self, *, closing: anyio.Event, release: anyio.Event) -> None:
         super().__init__(transport=httpx.MockTransport(lambda _: httpx.Response(200)))
         self.closing = closing
         self.release = release
-        self.before_close = before_close
 
     async def aclose(self) -> None:
-        self.before_close()
         self.closing.set()
         await self.release.wait()
         await super().aclose()
 
 
-async def test_weixin_disconnect_cancellation_joins_poller_and_both_clients(
+async def test_weixin_cancelled_disconnect_still_closes_both_clients(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    polling = asyncio.Event()
-    poll_finished = asyncio.Event()
-    hold_poll = asyncio.Event()
-    closing = asyncio.Event()
-    release_close = asyncio.Event()
-
-    async def respond(_request: httpx.Request) -> httpx.Response:
-        polling.set()
-        try:
-            await hold_poll.wait()
-        finally:
-            poll_finished.set()
-        return httpx.Response(200, json={})
-
-    def check_poll_joined() -> None:
-        assert poll_finished.is_set()
-
-    api_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    cdn_client = _GatedCloseClient(
-        closing=closing, release=release_close, before_close=check_poll_joined
-    )
+    closing = anyio.Event()
+    release = anyio.Event()
+    api_client = _GatedCloseClient(closing=closing, release=release)
+    cdn_client = httpx.AsyncClient()
     adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client)
     await adapter.connect()
-    async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await polling.wait()
-        disconnect = asyncio.create_task(adapter.disconnect())
-        await closing.wait()
-        disconnect.cancel()
-        release_close.set()
-        with pytest.raises(asyncio.CancelledError):
-            await disconnect
-        await adapter.disconnect()
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with anyio.create_task_group() as disconnecting:
+            disconnecting.start_soon(adapter.disconnect)
+            await closing.wait()
+            disconnecting.cancel_scope.cancel()
+            release.set()
     assert api_client.is_closed and cdn_client.is_closed
-    stream = adapter.events()
     with pytest.raises(StopAsyncIteration):
-        await anext(stream)
+        await anext(adapter.events())
 
 
 async def test_weixin_partial_connection_failure_releases_acquired_api_client(
@@ -425,8 +392,10 @@ async def test_weixin_partial_connection_failure_releases_acquired_api_client(
     )
     adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client)
 
-    def unavailable_cdn(_egress: object, _url: str) -> httpx.AsyncClient:
-        raise OSError("CDN client acquisition failed")
+    def unavailable_cdn(_egress: object, url: str) -> httpx.AsyncClient:
+        if "cdn." in url:
+            raise OSError("CDN client acquisition failed")
+        return api_client
 
     monkeypatch.setattr(
         "perdura.plugins.builtin.weixin.adapter.host_configured_client", unavailable_cdn
@@ -443,46 +412,18 @@ async def test_weixin_partial_connection_failure_releases_acquired_api_client(
 
 
 class _FailingCloseClient(httpx.AsyncClient):
-    def __init__(self, *, cleanup_cancels: bool) -> None:
-        super().__init__(transport=httpx.MockTransport(lambda _: httpx.Response(200)))
-        self.cleanup_cancels = cleanup_cancels
-
     async def aclose(self) -> None:
         await super().aclose()
-        if self.cleanup_cancels:
-            raise asyncio.CancelledError("CDN cleanup cancelled")
-        raise OSError("CDN cleanup failed")
+        raise OSError("client cleanup failed")
 
 
-@pytest.mark.parametrize("cleanup_cancels", (False, True))
-async def test_weixin_poll_failure_remains_visible_after_failed_disconnect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_cancels: bool
+async def test_weixin_failed_client_cleanup_still_closes_the_other_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cursor = tmp_path / "getupdates_buf.txt"
-    cursor.mkdir()
-    api_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, json={"get_updates_buf": "next"})
-        )
-    )
-    cdn_client = _FailingCloseClient(cleanup_cancels=cleanup_cancels)
+    api_client = _FailingCloseClient()
+    cdn_client = _FailingCloseClient()
     adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client)
     await adapter.connect()
-    stream = adapter.events()
-    async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        with pytest.raises(OSError) as observed:
-            await anext(stream)
-        if cleanup_cancels:
-            with pytest.raises(asyncio.CancelledError) as cancelled:
-                await adapter.disconnect()
-            assert cancelled.value.__cause__ is observed.value
-        else:
-            with pytest.raises(OSError) as disconnected:
-                await adapter.disconnect()
-            assert disconnected.value is observed.value
-            assert len(disconnected.value.__notes__) == 1
-        after_disconnect = adapter.events()
-        with pytest.raises(OSError) as retained:
-            await anext(after_disconnect)
-    assert retained.value is observed.value
+    with pytest.raises(OSError, match="client cleanup failed"):
+        await adapter.disconnect()
     assert api_client.is_closed and cdn_client.is_closed

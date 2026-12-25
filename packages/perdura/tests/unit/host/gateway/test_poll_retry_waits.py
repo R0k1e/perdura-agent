@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 import httpx
 import pytest
-from perdura.abi.plugin.gateway import IngressQueuesConfig
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.telegram.adapter import TelegramAdapter
 from perdura.plugins.builtin.weixin.adapter import EP_GET_UPDATES, WeixinAdapter
@@ -52,7 +51,6 @@ async def _weixin_waits(
         token="tok",
         base_url="https://ilinkai.weixin.qq.com",
         cdn_base_url="https://novac2c.cdn.weixin.qq.com/c2c",
-        queue_config=IngressQueuesConfig().weixin,
     )
     waits: list[float] = []
 
@@ -62,11 +60,8 @@ async def _weixin_waits(
     async def record(seconds: float) -> None:
         waits.append(seconds)
         if len(waits) == count:
-            raise asyncio.CancelledError
+            await adapter.disconnect()
 
-    monkeypatch.setattr(
-        "perdura.plugins.gateway.common.tencent_text.host_configured_client", client
-    )
     monkeypatch.setattr(
         "perdura.plugins.builtin.weixin.adapter.host_configured_client", client
     )

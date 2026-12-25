@@ -84,11 +84,6 @@ async def test_manual_liveness_does_not_authenticate_an_account(
     # the external HTTP transport is synthetic; it cannot report an identity.
     adapter = builtin_plugin_module("weixin", "adapter")
     monkeypatch.setattr(adapter, "host_configured_client", local_provider_client)
-    monkeypatch.setitem(
-        adapter.TencentTextGatewayAdapter.connect.__globals__,
-        "host_configured_client",
-        local_provider_client,
-    )
     code = """report = {"refused": False}
 try:
     handle = comms.weixin.setup.begin(

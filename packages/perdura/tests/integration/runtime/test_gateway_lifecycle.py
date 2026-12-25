@@ -8,7 +8,6 @@ machinery. No Gateway application logic is re-implemented here.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -23,6 +22,7 @@ from helpers.instance_rows import (
     run_command,
 )
 from helpers.network_egress import configured_transport_egress
+from helpers.queued_im_events import QueuedIMEvents
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.stored_ingress import (
     StoredIngress,
@@ -58,8 +58,6 @@ from perdura.abi.plugin.gateway import (
     InboundEventRefusalKind,
     InboundEventRefused,
     InboundMessageAttachment,
-    IngressQueueConfig,
-    QueueBackpressurePolicy,
     gateway_profile_id,
 )
 from perdura.abi.plugin.interaction_protocol import (
@@ -144,8 +142,6 @@ from perdura.plugins.builtin.telegram.adapter import (
 from perdura.plugins.builtin.telegram.committed_webhook import (
     TelegramCommittedWebhookIngressPlanner,
 )
-from perdura.plugins.gateway.common.ingress_queue import IngressQueueFullError
-from perdura.plugins.gateway.common.rest_support import EventQueueAdapterMixin
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -796,19 +792,15 @@ async def test_rebound_membership_sends_future_ingress_only_to_the_new_owner(
     assert (await _posted(runtime, 1)).channel_id == ChannelId("channel-2")
 
 
-class _TypingAdapter(EventQueueAdapterMixin):
+class _TypingAdapter(QueuedIMEvents):
+    """Typing-capable IM connection port."""
+
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:
         return _verified_identity()
 
-    """Typing-capable IM connection port built on the production queue mixin."""
-
     def __init__(self) -> None:
-        self.init_event_queue(
-            queue_config=IngressQueueConfig(
-                maxsize=8, backpressure_policy=QueueBackpressurePolicy.BLOCK
-            )
-        )
+        super().__init__()
         self.typing_chats: list[str] = []
 
     def begin_typing(self, chat_id: str) -> None:
@@ -816,15 +808,6 @@ class _TypingAdapter(EventQueueAdapterMixin):
 
     async def connect(self) -> None:
         return None
-
-    async def disconnect(self) -> None:
-        await self.close_event_queue()
-
-    def events(self) -> AsyncIterator[IMEvent]:
-        return self.iter_queued_events()
-
-    async def offer(self, event: IMEvent) -> None:
-        await self.queue_event(event)
 
     async def send(self, request: IMSendRequest) -> IMSendResult:
         return IMSendResult(
@@ -1123,107 +1106,6 @@ async def test_unreferenced_plain_text_remains_ordinary_inbound_content(
     assert await _answer_to(runtime, "approval-request") is None
 
 
-# --- GATEWAY-SALVAGE-011: isolated connection event stream ---------------
-
-
-class _StreamAdapter(EventQueueAdapterMixin):
-    @property
-    def permission_identity(self) -> IMAccountPermissionIdentity:
-        return _verified_identity()
-
-    """Bounded connection port built on the production ingress-queue machinery."""
-
-    def __init__(self, *, maxsize: int, policy: QueueBackpressurePolicy) -> None:
-        self.init_event_queue(
-            queue_config=IngressQueueConfig(maxsize=maxsize, backpressure_policy=policy)
-        )
-        self.disconnect_count = 0
-
-    async def connect(self) -> None:
-        return None
-
-    async def disconnect(self) -> None:
-        self.disconnect_count += 1
-        await self.close_event_queue()
-
-    def events(self) -> AsyncIterator[IMEvent]:
-        return self.iter_queued_events()
-
-    async def offer(self, event: IMEvent) -> None:
-        await self.queue_event(event)
-
-    async def send(self, request: IMSendRequest) -> IMSendResult:
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(chat_id=request.chat_id, message_id="sent-1"),
-            raw={},
-        )
-
-
-@pytest.mark.anyio
-async def test_connection_event_streams_preserve_source_order() -> None:
-    adapter = _StreamAdapter(maxsize=16, policy=QueueBackpressurePolicy.BLOCK)
-    texts = tuple(f"event-{index}" for index in range(12))
-    for text in texts:
-        await adapter.offer(_text_event(text=text, message_id=text))
-    await adapter.disconnect()
-
-    observed = [event.text async for event in adapter.events()]
-
-    assert tuple(observed) == texts
-
-
-@pytest.mark.anyio
-async def test_two_connections_do_not_block_or_reorder_one_another() -> None:
-    slow = _StreamAdapter(maxsize=4, policy=QueueBackpressurePolicy.BLOCK)
-    fast = _StreamAdapter(maxsize=8, policy=QueueBackpressurePolicy.BLOCK)
-    for index in range(2):
-        await slow.offer(_text_event(text=f"slow-{index}", message_id=f"s{index}"))
-    for index in range(4):
-        await fast.offer(_text_event(text=f"fast-{index}", message_id=f"f{index}"))
-
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await fast.disconnect()
-        observed = [event.text async for event in fast.events()]
-
-    assert observed == ["fast-0", "fast-1", "fast-2", "fast-3"]
-    assert slow.disconnect_count == 0
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await slow.disconnect()
-        assert [event.text async for event in slow.events()] == ["slow-0", "slow-1"]
-
-
-@pytest.mark.anyio
-async def test_disconnect_drains_buffered_events_and_closes_once() -> None:
-    adapter = _StreamAdapter(maxsize=8, policy=QueueBackpressurePolicy.SHED_WITH_ERROR)
-    await adapter.offer(_text_event(text="kept-0", message_id="k0"))
-    await adapter.offer(_text_event(text="kept-1", message_id="k1"))
-
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await adapter.disconnect()
-        drained = [event.text async for event in adapter.events()]
-
-    assert drained == ["kept-0", "kept-1"]
-    assert adapter.disconnect_count == 1
-
-
-@pytest.mark.anyio
-async def test_disconnect_is_finite_and_tolerates_a_full_bounded_queue() -> None:
-    adapter = _StreamAdapter(maxsize=2, policy=QueueBackpressurePolicy.SHED_WITH_ERROR)
-    await adapter.offer(_text_event(text="kept-0", message_id="k0"))
-    await adapter.offer(_text_event(text="kept-1", message_id="k1"))
-    with pytest.raises(IngressQueueFullError) as shed:
-        await adapter.offer(_text_event(text="shed", message_id="k2"))
-    assert shed.value.maxsize == 2
-
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await adapter.disconnect()
-        drained = [event.text async for event in adapter.events()]
-
-    assert drained == ["kept-0", "kept-1"]
-    assert adapter.disconnect_count == 1
-
-
 @pytest.mark.anyio
 async def test_host_consumes_connections_only_through_the_public_adapter_port(
     tmp_path: Path,
@@ -1231,7 +1113,7 @@ async def test_host_consumes_connections_only_through_the_public_adapter_port(
     runtime = await _bound_runtime(tmp_path)
     runtime.expected_posts = 2
     runtime.posts_reached = anyio.Event()
-    adapter = _StreamAdapter(maxsize=8, policy=QueueBackpressurePolicy.BLOCK)
+    adapter = _TypingAdapter()
     await adapter.offer(_text_event(text="one", message_id="p1"))
     await adapter.offer(_text_event(text="two", message_id="p2"))
 

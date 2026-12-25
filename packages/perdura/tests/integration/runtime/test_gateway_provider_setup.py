@@ -31,6 +31,7 @@ from helpers.instance_rows import (
     run_command,
 )
 from helpers.instance_state import build_empty_instance_state
+from helpers.queued_im_events import QueuedIMEvents
 from helpers.row_commands import commit, refuse
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.runtime_registries import probe_builtin_plugin_registry
@@ -156,7 +157,6 @@ from perdura.plugins.builtin.telegram.adapter import parse_telegram_update
 from perdura.plugins.builtin.telegram.committed_webhook import (
     TelegramCommittedWebhookIngressPlanner,
 )
-from perdura.plugins.gateway.common.rest_support import EventQueueAdapterMixin
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -259,29 +259,18 @@ class _InstanceRuntime:
         return instance_receipt(self.instance_state, facts)
 
 
-class _FakeTransport(EventQueueAdapterMixin):
-    """IMAdapter boundary double built on the production ingress queue mixin."""
+class _FakeTransport(QueuedIMEvents):
+    """IMAdapter boundary double."""
 
     def __init__(self, *, connect_error: Exception | None = None) -> None:
-        self.init_event_queue(queue_config=_queue_config())
+        super().__init__()
         self._connect_error = connect_error
         self.connect_count = 0
-        self.disconnect_count = 0
 
     async def connect(self) -> None:
         if self._connect_error is not None:
             raise self._connect_error
         self.connect_count += 1
-
-    async def disconnect(self) -> None:
-        self.disconnect_count += 1
-        await self.close_event_queue()
-
-    def events(self) -> AsyncIterator[IMEvent]:
-        return self.iter_queued_events()
-
-    async def offer(self, event: IMEvent) -> None:
-        await self.queue_event(event)
 
     async def send(self, request: IMSendRequest) -> IMSendResult:
         return IMSendResult(

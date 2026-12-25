@@ -207,7 +207,6 @@ async def _make_weixin(
         token="tok",
         base_url="https://ilinkai.weixin.qq.com",
         cdn_base_url="https://novac2c.cdn.weixin.qq.com/c2c",
-        queue_config=IngressQueuesConfig().weixin,
     )
     api_requests: list[httpx.Request] = []
     cdn_requests: list[httpx.Request] = []
@@ -229,9 +228,6 @@ async def _make_weixin(
         return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            "perdura.plugins.gateway.common.tencent_text.host_configured_client", client
-        )
         patch.setattr(
             "perdura.plugins.builtin.weixin.adapter.host_configured_client", client
         )
