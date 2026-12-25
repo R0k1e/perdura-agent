@@ -621,6 +621,7 @@ class TaskProcessGateway:
                 f"CONNECT is carried; command={header[1]}"
             )
         host, port = await _read_socks5_address(reader, header[3])
+        granted = False
         try:
             requested = destination(host, port)
             egress = self._egress_for(requested)
@@ -629,14 +630,18 @@ class TaskProcessGateway:
                     bytes((_SOCKS5_VERSION, _SOCKS5_GRANTED, 0, _SOCKS5_ADDRESS_IPV4))
                     + _SOCKS5_UNSPECIFIED_BIND
                 )
+                granted = True
                 await writer.drain()
                 await pump(reader, writer, upstream)
         except NetworkEgressDenied as denied:
-            writer.write(
-                bytes((_SOCKS5_VERSION, _SOCKS5_NOT_ALLOWED, 0, _SOCKS5_ADDRESS_IPV4))
-                + _SOCKS5_UNSPECIFIED_BIND
-            )
-            await writer.drain()
+            if not granted:
+                writer.write(
+                    bytes(
+                        (_SOCKS5_VERSION, _SOCKS5_NOT_ALLOWED, 0, _SOCKS5_ADDRESS_IPV4)
+                    )
+                    + _SOCKS5_UNSPECIFIED_BIND
+                )
+                await writer.drain()
             self._report_denial(f"{host}:{port}", denied)
 
     def _report_denial(self, endpoint: str, denied: NetworkEgressDenied) -> None:

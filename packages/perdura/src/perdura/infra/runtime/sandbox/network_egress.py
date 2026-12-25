@@ -70,6 +70,7 @@ from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionLevel,
     PermissionRequiredError,
+    PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
@@ -920,6 +921,20 @@ async def authorize_network_destination(
         ) from error
 
 
+class ConnectionAdmission(Protocol):
+    """Hold one connection from its admission until it closes.
+
+    The Host closes it with a denial once its destination is not allowed.
+    """
+
+    def __call__(
+        self,
+        destination: NetworkDestinationRequirement,
+        requirement: PermissionRequirement,
+        authorize: Callable[[], Awaitable[None]],
+    ) -> AbstractAsyncContextManager[None]: ...
+
+
 class TaskEgressAuthority(NetworkEgressPort):
     """Authorize each concrete Task transport before routing or connecting.
 
@@ -937,8 +952,10 @@ class TaskEgressAuthority(NetworkEgressPort):
         task_environment: Mapping[str, str] = _NO_DECLARED_TRUST_ANCHORS,
         isolation_released: bool = False,
         upstream_proxy: TaskEgressUpstreamProxy | None = None,
+        connections: ConnectionAdmission | None = None,
     ) -> None:
         self._admission = admission
+        self._connections = connections
         self._instance_id = instance_id
         self._policy = policy
         self._environment = task_egress_environment(task_environment)
@@ -1024,21 +1041,15 @@ class TaskEgressAuthority(NetworkEgressPort):
         self, destination: NetworkDestinationRequirement
     ) -> AsyncIterator[NetworkByteStream]:
         port = required_port(destination, location="Host browser transport")
-        await authorize_network_destination(
-            destination,
-            admission=self._admission,
-            instance_id=self._instance_id,
-            namespace=NetworkNamespace.HOST,
-            level=PermissionLevel.READ_WRITE,
-        )
-        addresses, proxy = await self._connection_plan(destination, port)
-        async with connect_tcp(
-            addresses,
-            port,
-            policy=self._policy,
-            proxy=proxy,
-        ) as stream:
-            yield stream
+        async with self.admitted(destination, namespace=NetworkNamespace.HOST):
+            addresses, proxy = await self._connection_plan(destination, port)
+            async with connect_tcp(
+                addresses,
+                port,
+                policy=self._policy,
+                proxy=proxy,
+            ) as stream:
+                yield stream
 
     @property
     def task_network(self) -> TaskNetworkEnvironment:
@@ -1059,6 +1070,37 @@ class TaskEgressAuthority(NetworkEgressPort):
             namespace=NetworkNamespace.TASK,
             level=level,
         )
+
+    @asynccontextmanager
+    async def admitted(
+        self,
+        destination: NetworkDestinationRequirement,
+        *,
+        level: PermissionLevel = PermissionLevel.READ_WRITE,
+        namespace: NetworkNamespace = NetworkNamespace.TASK,
+    ) -> AsyncIterator[None]:
+        """Admit one connection for as long as it stays open."""
+
+        authorize = partial(
+            authorize_network_destination,
+            destination,
+            admission=self._admission,
+            instance_id=self._instance_id,
+            namespace=namespace,
+            level=level,
+        )
+        if self._connections is None:
+            await authorize()
+            yield
+            return
+        requirement = network_endpoint_requirement(
+            destination,
+            instance_id=self._instance_id,
+            namespace=namespace,
+            level=level,
+        )
+        async with self._connections(destination, requirement, authorize):
+            yield
 
     async def _connection_plan(
         self,
@@ -1135,30 +1177,30 @@ class TaskEgressAuthority(NetworkEgressPort):
         body: AsyncIterator[bytes],
     ) -> AsyncIterator[NetworkHttpExchange]:
         destination = http_destination(head.url)
-        await self.authorize(
+        async with self.admitted(
             destination,
             level=PermissionLevel.READ
             if head.access is NetworkHttpAccess.READ
             else PermissionLevel.READ_WRITE,
-        )
-        if destination.names_task_network_environment:
-            async with self._task_network.route().open_http(head, body) as internal:
-                yield internal
-            return
-        port = required_port(
-            destination,
-            location="network_egress.py:TaskEgressAuthority.open_http",
-        )
-        addresses, proxy = await self._connection_plan(destination, port)
-        async with stream_http(
-            head,
-            body,
-            policy=self._policy,
-            environment=self._environment,
-            addresses=addresses,
-            proxy=proxy,
-        ) as exchange:
-            yield exchange
+        ):
+            if destination.names_task_network_environment:
+                async with self._task_network.route().open_http(head, body) as internal:
+                    yield internal
+                return
+            port = required_port(
+                destination,
+                location="network_egress.py:TaskEgressAuthority.open_http",
+            )
+            addresses, proxy = await self._connection_plan(destination, port)
+            async with stream_http(
+                head,
+                body,
+                policy=self._policy,
+                environment=self._environment,
+                addresses=addresses,
+                proxy=proxy,
+            ) as exchange:
+                yield exchange
 
     @asynccontextmanager
     async def open_tcp(
@@ -1169,19 +1211,19 @@ class TaskEgressAuthority(NetworkEgressPort):
             destination,
             location="network_egress.py:TaskEgressAuthority.open_tcp",
         )
-        await self.authorize(destination)
-        if destination.names_task_network_environment:
-            async with self._task_network.route().open_tcp(destination) as internal:
-                yield internal
-            return
-        addresses, proxy = await self._connection_plan(destination, port)
-        async with connect_tcp(
-            addresses,
-            port,
-            policy=self._policy,
-            proxy=proxy,
-        ) as stream:
-            yield stream
+        async with self.admitted(destination):
+            if destination.names_task_network_environment:
+                async with self._task_network.route().open_tcp(destination) as internal:
+                    yield internal
+                return
+            addresses, proxy = await self._connection_plan(destination, port)
+            async with connect_tcp(
+                addresses,
+                port,
+                policy=self._policy,
+                proxy=proxy,
+            ) as stream:
+                yield stream
 
     @asynccontextmanager
     async def open_udp(
@@ -1192,18 +1234,18 @@ class TaskEgressAuthority(NetworkEgressPort):
             destination,
             location="network_egress.py:TaskEgressAuthority.open_udp",
         )
-        await self.authorize(destination)
-        if destination.names_task_network_environment:
-            async with self._task_network.route().open_udp(destination) as internal:
-                yield internal
-            return
-        addresses = await self._pin(
-            destination,
-            port,
-            socket_type=socket.SOCK_DGRAM,
-        )
-        async with connect_udp(addresses, port, policy=self._policy) as datagrams:
-            yield datagrams
+        async with self.admitted(destination):
+            if destination.names_task_network_environment:
+                async with self._task_network.route().open_udp(destination) as internal:
+                    yield internal
+                return
+            addresses = await self._pin(
+                destination,
+                port,
+                socket_type=socket.SOCK_DGRAM,
+            )
+            async with connect_udp(addresses, port, policy=self._policy) as datagrams:
+                yield datagrams
 
 
 class HostLoopbackEgress(NetworkEgressPort):
@@ -1241,16 +1283,16 @@ class HostLoopbackEgress(NetworkEgressPort):
         destination = http_destination(head.url)
         self._require_task_local(destination)
         authority = self._authority()
-        await authority.authorize(
+        async with authority.admitted(
             destination,
             level=PermissionLevel.READ
             if head.access is NetworkHttpAccess.READ
             else PermissionLevel.READ_WRITE,
-        )
-        async with authority.task_network.host_loopback.open_http(
-            head, body
-        ) as exchange:
-            yield exchange
+        ):
+            async with authority.task_network.host_loopback.open_http(
+                head, body
+            ) as exchange:
+                yield exchange
 
     @asynccontextmanager
     async def open_tcp(
@@ -1259,9 +1301,11 @@ class HostLoopbackEgress(NetworkEgressPort):
     ) -> AsyncIterator[NetworkByteStream]:
         self._require_task_local(destination)
         authority = self._authority()
-        await authority.authorize(destination)
-        async with authority.task_network.host_loopback.open_tcp(destination) as stream:
-            yield stream
+        async with authority.admitted(destination):
+            async with authority.task_network.host_loopback.open_tcp(
+                destination
+            ) as stream:
+                yield stream
 
     def open_udp(
         self,

@@ -128,7 +128,7 @@ class ContextNetworkAdmission:
                     refusal=decision.refusal,
                 )
 
-        return unwrap_grant(
+        granted = unwrap_grant(
             await grant_objects(
                 resolve,
                 requirements,
@@ -137,6 +137,9 @@ class ContextNetworkAdmission:
                 ).record.permission_goal_epoch,
             )
         )
+        # The connection opened under this stays while the resource holds it.
+        note_allow_once(_held_entries(requirements, self.held))
+        return granted
 
 
 @dataclass(frozen=True)

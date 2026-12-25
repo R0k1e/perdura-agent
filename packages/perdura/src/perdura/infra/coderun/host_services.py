@@ -56,6 +56,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
 from perdura.infra.runtime.instance_cache import CacheArea
+from perdura.infra.runtime.open_connections import OpenConnections
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
@@ -75,6 +76,7 @@ class CodeHostServices:
     """The Host services a Context's code process, effects and calls are built from."""
 
     approval_grants: HostApprovalGrants
+    connections: OpenConnections
     instance_root: Path
     contexts: ContextSupervisor
     configurations: ContextRuntimeQueries

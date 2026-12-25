@@ -161,8 +161,15 @@ each open Context without loading full state or history, naming any unreadable
 Context separately without failing the list. A Context Command revokes one
 exact workspace grant entry idempotently on commit, advances the Context's
 permission revision, reconciles file watches,
-and stops running code and replaces the resident process when held file or
-network authority narrows—matching always-allow revocation. A child Agent
+and stops running code and closes the resident process when held file or
+network authority narrows, also while no code runs, matching always-allow
+revocation. The next CodeRun opens a new process from the committed namespace.
+A grant given and taken back between two reads of the authority still counts,
+because the revocation is a recorded fact. The Host judges each connection it
+holds open for a Context again when that authority changes, and closes one
+whose destination is no longer allowed. This includes a request, download or
+page that goes on after its code; work whose destination stays allowed runs on,
+and so does work a person allowed once. A child Agent
 starts with its parent's workspace grants as they stand at its creation, at
 every level; a child's later answers stay on that child and reach no parent or
 sibling, and revoking a parent's grant does not remove the independent copy

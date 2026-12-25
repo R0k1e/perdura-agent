@@ -34,6 +34,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 from perdura.infra.runtime.gateway.im_operation_port import CoordinatedIMOperationPort
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
+from perdura.infra.runtime.open_connections import OpenConnections
 
 
 def compose_context_python_runtime(
@@ -63,6 +64,7 @@ def compose_context_python_runtime(
     )
     return CodeHostServices(
         approval_grants=host.approval_grants,
+        connections=OpenConnections(),
         storage_available=runtime.root_lease.available,
         instance_root=host.instance_root,
         contexts=context.actors,
@@ -130,6 +132,7 @@ def compose_context_scheduler(
         configurations=context.configurations,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory,
+        connections=python_runtime.connections,
         continue_code_calls=code_runtime_factory.continue_calls,
         execute_inference=ContextCodeInferenceExecutor(
             configurations=context.configurations,

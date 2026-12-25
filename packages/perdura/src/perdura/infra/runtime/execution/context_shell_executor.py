@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from perdura.abi.execution.agent_failure import OperationRefused
@@ -63,6 +64,7 @@ from perdura.infra.runtime.execution.context_network_admission import (
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
 )
+from perdura.infra.runtime.open_connections import OpenConnections
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
@@ -96,6 +98,7 @@ class ContextShellExecutor:
         launch: SubscriptionShellLaunchFactory,
         secret_backend: SecretOperationPort,
         approval_grants: HostApprovalGrants,
+        connections: OpenConnections,
         host_environment: HostExecutionSnapshot,
         host_execution: HostExecutionPolicy,
         upstream_proxy: TaskEgressUpstreamProxy | None,
@@ -107,6 +110,7 @@ class ContextShellExecutor:
         self._launch = launch
         self._secret_backend = secret_backend
         self._approval_grants = approval_grants
+        self._connections = connections
         self._host_environment = host_environment
         self._host_execution = host_execution
         self._upstream_proxy = upstream_proxy
@@ -193,6 +197,7 @@ class ContextShellExecutor:
             ),
             isolation_released=boundary.isolation_released,
             upstream_proxy=self._upstream_proxy,
+            connections=partial(self._connections.admitted, context_id),
             task_environment=build_task_process_environment(
                 host_environment=self._host_environment,
                 host_execution=self._host_execution,

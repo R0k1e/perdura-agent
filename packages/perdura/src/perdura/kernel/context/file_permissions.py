@@ -65,7 +65,9 @@ class CurrentFilePolicy(BaseModel):
             )
         return self
 
-    def keeps_authority_of(self, earlier: Self) -> bool:
+    def keeps_authority_of(
+        self, earlier: Self, taken_back: frozenset[AlwaysAllowEntry] = frozenset()
+    ) -> bool:
         """Whether a process started under ``earlier`` holds nothing this refuses.
 
         Running code and its process stay when this holds. Every call to the
@@ -74,6 +76,10 @@ class CurrentFilePolicy(BaseModel):
         code. What the process holds in itself no later check takes back: its
         sandbox mode and file roots, its network, and the files and endpoints
         it may already have open. Each of those must be allowed as before.
+
+        ``taken_back`` is what a person took back since ``earlier`` was read. A
+        process may have opened something under it although neither policy
+        states it, or although it was given again.
         """
 
         before, after = earlier.lineage, self.lineage
@@ -86,6 +92,8 @@ class CurrentFilePolicy(BaseModel):
             <= SANDBOX_ORDER.index(after.sandbox)
             and before.network <= after.network
             and _held_entries(earlier) <= _held_entries(self)
+            and {entry for entry in taken_back if entry.kind in _HELD_KINDS}
+            <= set(after.always_allow)
             and [_node_identity(node) for node in before.nodes]
             == [_node_identity(node) for node in after.nodes]
         )

@@ -17,12 +17,17 @@ from helpers.context_execution import responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.native_run_execution import (
     CallbackCodeRuns,
+    NativeExecutionConfigurationChecks,
     SimpleCodeExecutor,
     build_native_scheduler,
 )
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    EscalationKind,
+)
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -62,7 +67,11 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import submit_model_code
-from perdura.infra.inbox.scheduler import ContextLanes, SettleCodeRunCallback
+from perdura.infra.inbox.scheduler import (
+    ContextLanes,
+    ExecuteCodeRun,
+    SettleCodeRunCallback,
+)
 from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
@@ -120,6 +129,7 @@ from perdura.kernel.context.models import (
     ContextDeclarations,
 )
 from perdura.kernel.context.namespace_rows import namespace_lineage
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -127,6 +137,12 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     INFERENCE,
     OPERATION,
+)
+from perdura.kernel.context.workspace_grants import (
+    GRANT_WORKSPACE,
+    REVOKE_WORKSPACE_GRANT,
+    GrantWorkspace,
+    RevokeWorkspaceGrant,
 )
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
@@ -1504,3 +1520,153 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     (settlement,) = current.settled
     assert settlement.claim.code_run_id == receipt.code_run_id
     assert settlement.outcome is CodeRunOutcome.CANCELLED
+
+
+_TAKEN_BACK = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="files.example:443")
+
+
+class _LateReads(NativeExecutionConfigurationChecks):
+    """Reads of the current authority that wait while the test holds them."""
+
+    def __init__(self, contexts: ContextSupervisor) -> None:
+        super().__init__(contexts, _OWNER)
+        self.open = anyio.Event()
+        self.open.set()
+
+    async def runtime_file_authority(
+        self, context_id: ContextId
+    ) -> tuple[ContextNow, CurrentFilePolicy]:
+        await self.open.wait()
+        return await super().runtime_file_authority(context_id)
+
+
+async def _give(contexts: ContextSupervisor) -> None:
+    """A person allows an address for the task."""
+
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId("give"),
+            name=GRANT_WORKSPACE,
+            data=GrantWorkspace(
+                context_id=_OWNER,
+                goal_epoch=0,
+                entries=(_TAKEN_BACK,),
+                request_message_id=MessageId("card"),
+                message_id=MessageId("given"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
+async def _take_back(contexts: ContextSupervisor) -> None:
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId("take-back"),
+            name=REVOKE_WORKSPACE_GRANT,
+            data=RevokeWorkspaceGrant(
+                context_id=_OWNER,
+                entry=_TAKEN_BACK,
+                message_id=MessageId("taken-back"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
+async def _submit_code(contexts: ContextSupervisor, code: str) -> None:
+    await submit_model_code(
+        contexts,
+        context_id=_OWNER,
+        inference_id=OperationId("inference"),
+        goal_revision=0,
+        completion=ModelCompletion(
+            usage=UsageMetrics(),
+            finish_reason="tool_calls",
+            tool_calls=(
+                ModelToolCall(
+                    call_id="provider-call", name="code", arguments={"code": code}
+                ),
+            ),
+        ),
+        occurred_at=_now(),
+        admission_deadline=create_local_deadline(2),
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("idle", [False, True], ids=["running", "idle"])
+async def test_a_grant_given_and_taken_back_unseen_still_ends_what_it_allowed(
+    tmp_path: Path, idle: bool
+) -> None:
+    """The lanes read the authority once, after both commits.
+
+    It is the authority they knew before, but the process could have opened
+    something in between.
+    """
+
+    entered, release, closed = anyio.Event(), anyio.Event(), anyio.Event()
+
+    class _Cancelled(CallbackCodeRuns):
+        async def cancel(self, claim: CodeRunClaim) -> bool:
+            release.set()
+            return await super().cancel(claim)
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        entered.set()
+        if not idle:
+            await release.wait()
+        return CodeRunSettlement(
+            claim=claim,
+            outcome=CodeRunOutcome.CANCELLED
+            if release.is_set()
+            else CodeRunOutcome.SUCCEEDED,
+        )
+
+    @asynccontextmanager
+    async def process(
+        first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        try:
+            yield _Cancelled(execute)
+        finally:
+            closed.set()
+
+    async with _context(tmp_path) as contexts:
+        reads = _LateReads(contexts)
+        async with build_native_scheduler(
+            contexts,
+            tmp_path,
+            owner=_OWNER,
+            configurations=reads,
+            code_runtime_factory=process,
+        ) as execution:
+            await execution.start(_OWNER)
+            await _submit_code(contexts, "1")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await entered.wait()
+            if idle:
+                await _settled(contexts)
+            await anyio.wait_all_tasks_blocked()
+            assert not closed.is_set()
+
+            reads.open = anyio.Event()
+            await _give(contexts)
+            await _take_back(contexts)
+            reads.open.set()
+
+            if idle:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await closed.wait()
+            else:
+                (ended,) = (await _settled(contexts)).settled
+                assert ended.outcome is CodeRunOutcome.CANCELLED
+                assert "authority changed" in ended.detail

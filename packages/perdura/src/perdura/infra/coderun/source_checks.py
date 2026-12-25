@@ -2,6 +2,7 @@
 
 import sys
 from dataclasses import dataclass
+from functools import partial
 from mimetypes import guess_type
 from pathlib import Path
 
@@ -121,6 +122,7 @@ def context_task_network(
         ),
         isolation_released=boundary.isolation_released,
         upstream_proxy=runtime.upstream_proxy,
+        connections=partial(runtime.connections.admitted, policy.context_id),
     )
 
 

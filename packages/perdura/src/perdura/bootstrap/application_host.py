@@ -1325,6 +1325,7 @@ async def _open_live_host(
                     ),
                     secret_backend=host.secret_backend,
                     approval_grants=host.approval_grants,
+                    connections=python_runtime.connections,
                     host_environment=host.environment,
                     host_execution=host.security.host_execution,
                     upstream_proxy=host.upstream_proxy,

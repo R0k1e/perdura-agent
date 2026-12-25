@@ -24,7 +24,7 @@ from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
@@ -69,6 +69,7 @@ from perdura.infra.runtime.execution.code_run_sandbox import (
     code_run_death_type,
     code_run_peer_loss_detail,
 )
+from perdura.infra.runtime.open_connections import OpenConnections
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunLoopBlock,
     read_code_run_positions,
@@ -146,6 +147,10 @@ from perdura.kernel.context.rows import (
     OPERATION,
     SUBSCRIPTION,
     active_inference,
+)
+from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANT_REVOKED,
+    ContextWorkspaceGrantRevoked,
 )
 from perdura.kernel.execution.namespace_generation import (
     NamespaceLineageEntry,
@@ -235,6 +240,14 @@ def _root_cause(error: BaseException) -> str:
 class ExecutionContexts(ContextReads, Protocol):
     async def now(self, context_id: ContextId) -> ContextNow: ...
     async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage: ...
     async def read_named_before_time(
         self,
         context_id: ContextId,
@@ -280,14 +293,59 @@ _HOST_STOPPED = "The Host stopped while this CodeRun ran"
 # What an interrupted action says of its event: a webhook may carry a long body.
 _EVENT_CHARS = 2_000
 _FIRING_PAGE = 64
+_REVOCATION_PAGE = 64
+
+
+@dataclass(frozen=True)
+class _TakenBack:
+    """A task permission a person took back, and where the log says so."""
+
+    position: LogPosition
+    entry: AlwaysAllowEntry
+
+
+@dataclass(frozen=True)
+class _AuthorityRead:
+    """The policy as of a log position, and what was taken back before it."""
+
+    policy: CurrentFilePolicy
+    position: LogPosition
+    taken_back: tuple[_TakenBack, ...]
+
+
+@dataclass
+class _HeldAuthority:
+    """What a CodeRun or the resident process may hold open.
+
+    It is the widest authority it had so far under its own flags, as of a log
+    position: something widened counts as held from then on, so taking it back
+    is a narrowing.
+    """
+
+    policy: CurrentFilePolicy
+    security: RequestFlags
+    position: LogPosition
+
+    def kept_by(
+        self, current: CurrentFilePolicy, taken_back: tuple[_TakenBack, ...]
+    ) -> bool:
+        return with_run_security(current, self.security).keeps_authority_of(
+            self.policy,
+            frozenset(
+                item.entry for item in taken_back if item.position > self.position
+            ),
+        )
+
+    def widen(self, current: CurrentFilePolicy, position: LogPosition) -> None:
+        self.policy = with_run_security(current, self.security)
+        self.position = position
 
 
 @dataclass
 class _RunningCode:
     claim: CodeRunClaim
     control_revision: int
-    policy: CurrentFilePolicy
-    security: RequestFlags
+    authority: _HeldAuthority
     execute: ExecuteCodeRun
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
@@ -400,19 +458,26 @@ class _ExecutionResourceRelease:
 
 
 async def _receive_unless(
-    subscription: ContextLogAdvanceSubscription, stop: anyio.Event
-) -> None:
-    """Wait for the next log advance, or until `stop` is set."""
+    subscription: ContextLogAdvanceSubscription, *stops: anyio.Event
+) -> bool:
+    """Wait for the next log advance, or until one of `stops` is set.
 
+    It returns whether it received an advance.
+    """
+
+    received = False
     async with anyio.create_task_group() as waiting:
 
-        async def watch() -> None:
+        async def watch(stop: anyio.Event) -> None:
             await stop.wait()
             waiting.cancel_scope.cancel()
 
-        waiting.start_soon(watch)
+        for stop in stops:
+            waiting.start_soon(watch, stop)
         await subscription.receive()
+        received = True
         waiting.cancel_scope.cancel()
+    return received
 
 
 class ContextLanes:
@@ -433,6 +498,7 @@ class ContextLanes:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
+        connections: OpenConnections | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
         code_windows: CodeWindows,
@@ -453,6 +519,7 @@ class ContextLanes:
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
         self._code_work = code_work
+        self._connections = connections
         self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
@@ -461,9 +528,10 @@ class ContextLanes:
         self._code_running: dict[MessageId, _RunningCode] = {}
         self._code_ended = anyio.Event()
         self._code_residency_broken = False
-        # Moves forward when a running CodeRun widens policy so revoking that
-        # grant while idle still looks like a narrowing to the next CodeRun.
-        self._resident_policy: CurrentFilePolicy | None = None
+        # What the resident process may hold, under the flags it opened with.
+        self._resident: _HeldAuthority | None = None
+        # An ancestor or the Instance changed what this Context may do.
+        self._authority_changed = anyio.Event()
         self._dispatching: MessageId | None = None
         self._inference_dispatch: tuple[OperationId, anyio.CancelScope] | None = None
         self._stopping = False
@@ -789,6 +857,30 @@ class ContextLanes:
 
         for operation in await self._read(lost):
             await self._settle_call(operation)
+
+    async def _settle_abandoned_code_calls(self) -> None:
+        """End the calls of ended code that stopped with the process.
+
+        Work the Host still runs records its own end, and a call that waits for
+        an approval stays open for its answer.
+        """
+
+        def abandoned(rows: ContextRows) -> tuple[NativeOperationRecord, ...]:
+            return tuple(
+                operation
+                for operation in open_calls(rows)
+                if isinstance(operation.origin, CodeRunOperationOrigin)
+                and rows.get(CODE_RUN_CLAIM, str(operation.origin.claim_message_id))
+                is None
+                and operation.phase is OperationPhase.EXECUTING
+                and not is_code_setup_call(operation)
+            )
+
+        for operation in await self._read(abandoned):
+            if self._code_work is None or not self._code_work.owns(
+                self.context_id, operation.operation_id
+            ):
+                await self._settle_call(operation)
 
     async def _continue_calls(self, continue_calls: ContinueCodeCalls) -> None:
         """Go on with the approved calls whose code has ended, as answers arrive."""
@@ -1121,7 +1213,8 @@ class ContextLanes:
 
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
-        changes or a CodeRun leaves it unusable, and is reclaimed after it has
+        narrows, also while it runs nothing, or a CodeRun leaves it unusable,
+        and is reclaimed after it has
         run nothing for the configured idle period, and the sessions its code
         opened close with it then. Code never waits for code of
         a request with other flags. Beside narrower code it runs under the
@@ -1134,7 +1227,7 @@ class ContextLanes:
 
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
-        self._resident_policy = None
+        self._resident = None
         resident_security = RequestFlags()
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
@@ -1178,11 +1271,21 @@ class ContextLanes:
                             if execute is not None and not self._code_running:
                                 await execute.reconcile_sessions()
                                 reclaim = self._code_capacity.idle(self.context_id)
+                                kept = True
                                 try:
                                     with anyio.move_on_after(idle_seconds) as idle:
-                                        await _receive_unless(subscription, reclaim)
+                                        kept = await self._idle_while_kept(
+                                            subscription, reclaim
+                                        )
                                 finally:
                                     self._code_capacity.busy(self.context_id)
+                                if not kept:
+                                    # The process may hold what a person took
+                                    # back; the next code opens a fresh one.
+                                    await residency.aclose()
+                                    execute = None
+                                    await self._settle_abandoned_code_calls()
+                                    continue
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
@@ -1251,10 +1354,7 @@ class ContextLanes:
                                     # The authority may have changed meanwhile.
                                     continue
                                 if execute is not None and (
-                                    self._resident_policy is None
-                                    or not process_policy.keeps_authority_of(
-                                        self._resident_policy
-                                    )
+                                    not await self._resident_kept_by(current)
                                     or (
                                         not self._code_running
                                         and (
@@ -1273,10 +1373,13 @@ class ContextLanes:
                                     await self._running_code_left()
                                     await residency.aclose()
                                     execute = None
+                                    await self._settle_abandoned_code_calls()
                                 if execute is None:
                                     resident_security = security
                                     process_policy = file_policy
-                                self._resident_policy = process_policy
+                                self._resident = _HeldAuthority(
+                                    process_policy, resident_security, now.position
+                                )
                                 if await self._cancel_obsolete_code_claim(claim):
                                     break
                                 if execute is None:
@@ -1323,8 +1426,9 @@ class ContextLanes:
                         active = _RunningCode(
                             claim=claim,
                             control_revision=control_revision,
-                            policy=file_policy,
-                            security=security,
+                            authority=_HeldAuthority(
+                                file_policy, security, now.position
+                            ),
                             execute=opened,
                         )
                         self._code_running[claim.claim_id] = active
@@ -1670,13 +1774,9 @@ class ContextLanes:
             for active in running:
                 active.cancel(_CODE_CONTEXT_CLOSING)
             return
-        policy: CurrentFilePolicy | None
-        try:
-            _now, policy = await self._configurations.runtime_file_authority(
-                self.context_id
-            )
-        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
-            policy = None
+        read = await self._current_authority(
+            *(active.authority for active in running), self._resident
+        )
         try:
             # A goal revision changes the authority too; the revision may land
             # while the policy is read, and then it is the reason.
@@ -1686,12 +1786,11 @@ class ContextLanes:
         for active in running:
             claim = active.claim
             submission = work.submission_of(claim)
-            held = (
-                None if policy is None else with_run_security(policy, active.security)
-            )
             if claim.goal_revision != work.goal_revision:
                 active.cancel(CODE_RUN_GOAL_CHANGED)
-            elif held is None or not held.keeps_authority_of(active.policy):
+            elif read is None or not active.authority.kept_by(
+                read.policy, read.taken_back
+            ):
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"
                 )
@@ -1700,20 +1799,132 @@ class ContextLanes:
             elif work.now.record.last_cancel_revision > active.control_revision:
                 active.cancel("The operator cancelled this CodeRun")
             else:
-                # What was widened here counts as held from now on, so taking
-                # it back is a narrowing; moving `_resident_policy` forward too
-                # ensures an idle revocation before the next CodeRun replaces
-                # the resident process.
-                active.policy = held
-                if self._resident_policy is not None and held.keeps_authority_of(
-                    self._resident_policy
+                active.authority.widen(read.policy, read.position)
+        # The process may hold what any of its code was allowed, and a wider
+        # process keeps what narrower code of it was allowed. What it lost
+        # stays held here until the process closes.
+        resident = self._resident
+        if (
+            read is not None
+            and resident is not None
+            and resident.kept_by(read.policy, read.taken_back)
+        ):
+            resident.widen(read.policy, read.position)
+
+    async def _current_authority(
+        self, *held: _HeldAuthority | None
+    ) -> _AuthorityRead | None:
+        """The current policy, and what was taken back since any of `held`.
+
+        A revocation that follows its grant at once leaves no trace in the
+        policy, so the facts say it. None when the Context has no authority.
+        """
+
+        try:
+            now, policy = await self._configurations.runtime_file_authority(
+                self.context_id
+            )
+            after = min(
+                (item.position for item in held if item is not None),
+                default=now.position,
+            )
+            taken_back: list[_TakenBack] = []
+            while page := await self._contexts.read_by_name(
+                self.context_id,
+                CONTEXT_WORKSPACE_GRANT_REVOKED,
+                after=after,
+                limit=_REVOCATION_PAGE,
+            ):
+                for position, _, message in page:
+                    fact = message.data
+                    if isinstance(fact, ContextWorkspaceGrantRevoked) and fact.removed:
+                        taken_back.append(_TakenBack(position, fact.entry))
+                    after = position
+        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
+            return None
+        return _AuthorityRead(policy, now.position, tuple(taken_back))
+
+    async def _resident_kept_by(self, current: CurrentFilePolicy) -> bool:
+        """Whether the process holds nothing that `current` refuses."""
+
+        async with self._code_observation_lock:
+            resident = self._resident
+            read = await self._current_authority(resident)
+            return (
+                read is not None
+                and resident is not None
+                and resident.kept_by(current, read.taken_back)
+            )
+
+    async def _idle_while_kept(
+        self, subscription: ContextLogAdvanceSubscription, reclaim: anyio.Event
+    ) -> bool:
+        """Wait for work while the idle process may keep what it has open.
+
+        False as soon as it may not: a grant was taken back or a setting
+        narrowed, and what ended code left open there must end now.
+        """
+
+        while True:
+            changed = self._authority_changed = anyio.Event()
+            async with self._code_observation_lock:
+                resident = self._resident
+                read = await self._current_authority(resident)
+                if (
+                    read is None
+                    or resident is None
+                    or not resident.kept_by(read.policy, read.taken_back)
                 ):
-                    self._resident_policy = held
+                    return False
+                resident.widen(read.policy, read.position)
+            if await _receive_unless(subscription, reclaim, changed):
+                return True
+            if reclaim.is_set():
+                return True
+
+    async def observe_inherited_authority(
+        self, changed: frozenset[ContextId] | None
+    ) -> None:
+        """Judge what runs or idles here after an ancestor or the Instance changed.
+
+        `changed` names the Contexts that changed, None when any may have.
+        """
+
+        resident = self._resident
+        if resident is not None and (
+            changed is None
+            or not changed.isdisjoint(
+                node.context_id for node in resident.policy.lineage.nodes[:-1]
+            )
+        ):
+            self._authority_changed.set()
+            await self._observe_code_cancellation()
+        await self._end_refused_connections()
+
+    async def _end_refused_connections(self) -> None:
+        """Close the open connections whose destination is no longer allowed.
+
+        A request or a download goes on after its code and its process, so
+        their end does not close it.
+        """
+
+        connections = self._connections
+        if connections is None or not connections.authority_changed(self.context_id):
+            return
+        try:
+            _now, policy = await self._configurations.runtime_file_authority(
+                self.context_id
+            )
+        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
+            # A Context that ends stops its own work.
+            return
+        connections.end_refused(self.context_id, policy)
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
             await subscription.receive()
             await self._observe_code_cancellation()
+            await self._end_refused_connections()
             self._wake()
 
     async def _recover(self) -> None:
@@ -1865,6 +2076,7 @@ class ContextScheduler:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
+        connections: OpenConnections | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
         code_windows: CodeWindows | None = None,
@@ -1885,6 +2097,7 @@ class ContextScheduler:
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
         self._code_work = code_work
+        self._connections = connections
         self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._residency = residency_config
@@ -1960,6 +2173,7 @@ class ContextScheduler:
             code_capacity=self._code_capacity,
             code_runtime_factory=self._code_runtime_factory,
             code_work=self._code_work,
+            connections=self._connections,
             continue_code_calls=self._continue_code_calls,
             execute_inference=self._execute_inference,
             code_windows=self._code_windows,
@@ -2116,20 +2330,11 @@ class ContextScheduler:
         try:
             while True:
                 changes = await subscription.receive()
+                scoped = changes.contexts and not changes.unscoped
                 for lanes in tuple(self._lanes.values()):
-                    running = tuple(lanes._code_running.values())
-                    if not running:
-                        continue
-                    if (
-                        changes.unscoped
-                        or not changes.contexts
-                        or any(
-                            node.context_id in changes.contexts
-                            for active in running
-                            for node in active.policy.lineage.nodes[:-1]
-                        )
-                    ):
-                        await lanes._observe_code_cancellation()
+                    await lanes.observe_inherited_authority(
+                        frozenset(changes.contexts) if scoped else None
+                    )
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()

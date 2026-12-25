@@ -192,7 +192,7 @@ workspace. A workspace grant is durable state of the requesting Context,
 recorded through its normal records; its row is the only authority and every
 decision reads it. It survives Host restarts and ends when the Context closes or when a Context Command
 revokes that exact entry. Revoking a workspace grant commits before answering
-and enforces the same effect on running code,
+and enforces the same effect on running code, the idle resident process, open
 connections and file watches as revoking an always-allow entry; listing reads
 only open Context metadata and grant rows. A child Agent starts with its
 parent's workspace grants as they stand at its creation, at every level; a

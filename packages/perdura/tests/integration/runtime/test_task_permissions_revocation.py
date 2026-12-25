@@ -8,6 +8,7 @@ inheritance before and after revocation.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import shutil
@@ -38,12 +39,14 @@ from helpers.queued_inference import (
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     return_expression,
 )
 from helpers.resident_contexts import ObservedResidency, inferences, resident
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.tool_sandbox_lane_support import allow_instance_leavings
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
@@ -1126,7 +1129,10 @@ async def test_card_answer_for_task_and_revocation_lets_the_later_act_win(
 
 
 class _HoldingOrigin:
-    """Local origin answering /grant over HTTP and holding /hold open until EOF."""
+    """Local origin answering over HTTP and holding /hold open until EOF.
+
+    It answers /held once it holds /hold.
+    """
 
     def __init__(self, *, host: str = "0.0.0.0") -> None:
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1178,6 +1184,8 @@ class _HoldingOrigin:
                         self.disconnected.set()
                         break
                 return
+            if data.startswith(b"GET /held "):
+                self.connected.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
             conn.sendall(
                 b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
             )
@@ -1434,3 +1442,225 @@ async def test_widened_grant_revoked_while_idle_replaces_resident_process(
                 )
                 assert checked.code_run_ends[2].outcome is CodeRunOutcome.SUCCEEDED
                 assert checked.code_run_ends[2].value_excerpt == "False"
+
+
+@pytest.mark.parametrize("given_by", ["task", "always-allow"])
+async def test_a_connection_ended_code_left_open_closes_with_its_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given_by: str
+) -> None:
+    root = tmp_path / "left-open"
+    with _HoldingOrigin() as origin, QueuedInferenceServer(["Noted."] * 8) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "leave-it-open",
+            execute_python_turn(
+                "Leave a request open and end.",
+                _fetch(origin.base_url, "/grant")
+                + f'left = web.request("GET", {origin.base_url + "/hold"!r}, timeout=3600)\n'
+                + _fetch(origin.base_url, "/held")
+                + "total = 41\n"
+                + MARK_THIS_PROCESS,
+            ),
+        )
+        inference.answer_when(
+            "go-on",
+            execute_python_turn("Go on.", f"[total + 1, {IS_THE_MARKED_PROCESS}]"),
+        )
+        entry = AlwaysAllowEntry(
+            kind=EscalationKind.NETWORK, target=f"{origin.host}:{origin.port}"
+        )
+        async with open_lane_host(root) as host:
+            await _restrict_network(host)
+            state = host_server_state(host.app)
+            if given_by == "always-allow":
+                await allow_instance_leavings(
+                    host.http,
+                    ((entry.kind.value, entry.target),),
+                    idempotency_key="always-allow",
+                )
+            workspace_id = await _open_workspace(host, "Leave it open", "left-open-ws")
+            await post_directed_message(host, workspace_id, "leave-it-open")
+            if given_by == "task":
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_has_unanswered,
+                    what="card for the origin",
+                )
+                await _respond(host, workspace_id, _cards(asked)[-1], "for_task")
+            ended = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_after(1),
+                what="code ending with its request open",
+            )
+            assert ended.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED
+            [left] = ended.open_operations
+            assert not origin.disconnected.is_set()
+
+            if given_by == "task":
+                await _revoke_task_permission(
+                    host, workspace_id, entry.model_dump(mode="json"), "take-it-back"
+                )
+            else:
+                await allow_instance_leavings(
+                    host.http, (), idempotency_key="take-it-back"
+                )
+
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not origin.disconnected.is_set():
+                    await anyio.sleep(0.02)
+            settled = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=lambda current: not current.open_operations,
+                what="the request of ended code to be settled",
+            )
+            assert settled.operation(left.operation_id).outcome is not None
+
+            # What code kept in Python is there for the next code.
+            await post_directed_message(host, workspace_id, "go-on")
+            went_on = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_after(2),
+                what="the next code in a process of its own",
+            )
+            assert went_on.code_run_ends[1].value_excerpt == "[42, False]"
+
+
+_LOCK_AND_WAIT = """import asyncio, fcntl, os
+from pathlib import Path
+held = os.open("held", os.O_CREAT | os.O_WRONLY)
+fcntl.flock(held, fcntl.LOCK_EX)
+while not Path("release").exists():
+    await asyncio.sleep(0.05)
+"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the scripted loopback origin URL is quoted into this program.",
+)
+def _fetch_when_allowed(base_url: str) -> str:
+    return f"""import asyncio
+await me.dashboard.send("Started.")
+while True:
+    try:
+        await web.request("GET", {base_url + "/allowed"!r})
+        break
+    except (OperationFailed, PermissionError):
+        await asyncio.sleep(0.05)
+await me.dashboard.send("Allowed.")
+await asyncio.sleep(3600)
+"""
+
+
+def _process_holds(path: Path) -> bool:
+    """Whether the process that locked this file still lives."""
+
+    with path.open("rb") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+async def test_a_wider_process_holds_what_its_narrower_code_was_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    """Read-only code runs in the process of code that may write.
+
+    It alone runs while a person allows an address and takes it back. That ends
+    the code, and the process it ran in as well.
+    """
+
+    root = tmp_path / "narrower-code"
+    with _HoldingOrigin() as origin, QueuedInferenceServer(["Noted."] * 8) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "open-the-process",
+            code_tool_turn(
+                "Lock a file and wait.",
+                _LOCK_AND_WAIT,
+                background=True,
+            ),
+        )
+        inference.answer_when(
+            "fetch-when-allowed",
+            code_tool_turn(
+                "Fetch.",
+                _fetch_when_allowed(origin.base_url),
+                background=True,
+            ),
+        )
+        async with open_lane_host(root) as host:
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={
+                    "execution": {
+                        "sandbox": "read-only",
+                        "approval": "never",
+                        "network": False,
+                    }
+                },
+                headers=headers("read-only", "read-only"),
+            )
+            assert changed.status_code == 200, changed.text
+            await personal_context_id(host)
+            created = await host.http.post(
+                "/api/v1/contexts",
+                json={
+                    "instructions": "open-the-process",
+                    "spec": {
+                        "model_id": "fake-model",
+                        "mcp_servers": [],
+                        "folder": str(host_files),
+                        "sandbox": "workspace-write",
+                    },
+                },
+                headers=headers("wide", "wide"),
+            )
+            assert created.status_code == 200, created.text
+            context_id = str(created.json()["context_id"])
+            state = host_server_state(host.app)
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.running_code) == 1,
+                what="code that may write opening the process",
+            )
+            await post_directed_message(host, context_id, "fetch-when-allowed")
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.running_code) == 2
+                and _said(current, "Started.") is not None,
+                what="read-only code running beside it",
+            )
+            (host_files / "release").touch()
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.code_run_ends) == 1
+                and len(current.running_code) == 1,
+                what="only the read-only code running",
+            )
+
+            await allow_instance_leavings(
+                host.http,
+                ((EscalationKind.NETWORK.value, f"{origin.host}:{origin.port}"),),
+                idempotency_key="allow",
+            )
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: _said(current, "Allowed.") is not None,
+                what="the read-only code using what was allowed",
+            )
+            assert _process_holds(host_files / "held")
+            await allow_instance_leavings(host.http, (), idempotency_key="take-it-back")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while _process_holds(host_files / "held"):
+                    await anyio.sleep(0.05)

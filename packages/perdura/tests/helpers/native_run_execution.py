@@ -87,7 +87,9 @@ class NativeExecutionConfigurationChecks:
             instance_id=LOCAL_INSTANCE_ID,
             context_id=state.record.context_id,
             goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=tuple(records)),
+            lineage=ContextLineage(
+                nodes=tuple(records), workspace_grants=current.workspace_grants
+            ),
         )
 
     async def runtime_file_authority(
