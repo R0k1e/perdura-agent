@@ -1165,8 +1165,31 @@ class SQLiteMessageLog:
                 f"path={self._path} started_at={tx.start_position} "
                 f"appended_at={positions[0]}"
             )
+        if self._scope is MessageScope.CONTEXT:
+            self._write_work_terminals_on(connection, positions, messages)
         self._write_tombstones_on(connection, tuple(tx.tombstones))
         return positions
+
+    def _write_work_terminals_on(
+        self,
+        connection: sqlite3.Connection,
+        positions: tuple[LogPosition, ...],
+        messages: tuple[Message, ...],
+    ) -> None:
+        """Index each end of a WorkItem, which its delegator takes in order."""
+
+        for position, message in zip(positions, messages, strict=True):
+            if isinstance(message.data, WorkCompleted | WorkCancelled):
+                write_work_terminal_on(
+                    connection,
+                    WorkTerminal.from_fact(
+                        context_id=ContextId(str(self._owner_id)),
+                        position=position,
+                        message_id=message.meta.id,
+                        occurred_at=message.meta.at,
+                        fact=message.data,
+                    ),
+                )
 
     async def read_rows[ReadT](
         self, read: Callable[[RowStore, LogPosition], ReadT]
@@ -1897,18 +1920,7 @@ class SQLiteMessageLog:
         )
         receipt_work = None
         if self._scope is MessageScope.CONTEXT:
-            for position, message in zip(positions, messages, strict=True):
-                if isinstance(message.data, WorkCompleted | WorkCancelled):
-                    write_work_terminal_on(
-                        connection,
-                        WorkTerminal.from_fact(
-                            context_id=ContextId(str(self._owner_id)),
-                            position=position,
-                            message_id=message.meta.id,
-                            occurred_at=message.meta.at,
-                            fact=message.data,
-                        ),
-                    )
+            self._write_work_terminals_on(connection, positions, messages)
             work_facts = tuple(
                 fact
                 for position, message in zip(positions, messages, strict=True)

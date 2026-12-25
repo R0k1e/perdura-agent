@@ -16,6 +16,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -36,7 +37,6 @@ from perdura.kernel.communication.message_commands import PostCommunicationMessa
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.delegation import ReceiveDelegation, SettleDelegation
 from perdura.kernel.context.received_message import ReceiveContextMessage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId, MessageId
@@ -78,25 +78,27 @@ class _HelperInference(DelegatedWorkInference):
         return super()._answer_outside_the_script(request)
 
 
-def _texts(state: ContextState, start: str) -> list[tuple[MessageId, str]]:
+def _texts(state: ContextView, start: str) -> list[tuple[MessageId, str]]:
     return [
         (message.message_id, message.content.text)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith(start)
     ]
 
 
-def _wakes(state: ContextState) -> Counter[MessageId]:
+def _wakes(state: ContextView) -> Counter[MessageId]:
     """How many inferences were admitted with each Message as an input."""
 
     given: Counter[MessageId] = Counter()
-    for admission in state.code_runs.admissions:
+    for admission in state.inferences:
         inputs = (admission.origin.input_message_id, *admission.additional_input_ids)
         # An input is named by its own id or by the Message it carries.
         given.update(
             {
-                state.inbox.source_of(input_id) or input_id
+                item.source_message_id
+                if (item := state.find_input(input_id))
+                else input_id
                 for input_id in inputs
                 if input_id is not None
             }
@@ -107,15 +109,15 @@ def _wakes(state: ContextState) -> Counter[MessageId]:
 async def _until(
     runtime: ContextHostRuntime,
     context_id: ContextId,
-    reached: Callable[[ContextState], bool],
-) -> ContextState:
+    reached: Callable[[ContextView], bool],
+) -> ContextView:
     """The complete state of a Context, once it is as asked."""
 
-    state = await runtime.snapshot(context_id)
+    state = await view_context(runtime, context_id)
     with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while not reached(state):
             await anyio.sleep(0.1)
-            state = await runtime.snapshot(context_id)
+            state = await view_context(runtime, context_id)
     assert reached(state), (_wakes(state), _texts(state, ""), state.delegations)
     return state
 
@@ -204,17 +206,16 @@ async def test_what_one_agent_sent_another_arrives_once_and_in_order(
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
-            await runtime.current(workspace_id)
             (helper_id,) = runtime.state.contexts.descendant_context_ids(workspace_id)
 
             if delivery == "note":
                 # The send belongs to the code that died with the Host: its
                 # row says what is known, and nothing sends the note again.
-                def told(state: ContextState) -> bool:
+                def told(state: ContextView) -> bool:
                     return any(
                         operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
                         and _NOTE in json.dumps(operation.request.arguments)
-                        for operation in state.operations.operations
+                        for operation in state.operations
                     )
 
                 await _until(runtime, workspace_id, told)
@@ -234,17 +235,17 @@ async def test_what_one_agent_sent_another_arrives_once_and_in_order(
                 )
                 return
 
-            def settled(state: ContextState) -> bool:
+            def settled(state: ContextView) -> bool:
                 entries = _texts(state, "log entry ")
                 return (
                     len(entries) >= _LOGGED
                     and all(_wakes(state)[identity] for identity, _ in entries)
-                    and state.code_runs.active_inference() is None
+                    and state.active_inference is None
                 )
 
             await _until(runtime, workspace_id, settled)
-            helper = await runtime.snapshot(helper_id)
-            workspace = await runtime.snapshot(workspace_id)
+            helper = await view_context(runtime, helper_id)
+            workspace = await view_context(runtime, workspace_id)
             sent = _texts(helper, "log entry ")
             assert [text for _, text in sent] == [
                 f"log entry {index}" for index in range(_LOGGED)
@@ -252,7 +253,7 @@ async def test_what_one_agent_sent_another_arrives_once_and_in_order(
             assert _texts(workspace, "log entry ") == sent
             assert {_wakes(workspace)[identity] for identity, _ in sent} == {1}
             (item,) = [
-                item for item in helper.work.items if item.delegation is not None
+                item for item in helper.work_items if item.delegation is not None
             ]
             (record,) = workspace.delegations
             assert record.work_item_id == item.work_item_id

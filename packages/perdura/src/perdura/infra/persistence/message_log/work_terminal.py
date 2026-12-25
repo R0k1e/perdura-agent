@@ -50,19 +50,12 @@ def write_work_terminal_on(
     )
 
 
-def _require_owner(
-    connection: sqlite3.Connection, context_id: ContextId, through: LogPosition
-) -> None:
-    root = connection.execute(
-        "SELECT scope, owner_id, position FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()
-    if (
-        root is None
-        or root[0] != "context"
-        or root[1] != context_id
-        or root[2] < through
-    ):
-        raise ValueError("Work terminal read requires its observed Context owner")
+def _require_observed(connection: sqlite3.Connection, through: LogPosition) -> None:
+    """Refuse a position this log has not reached; opening it proved its owner."""
+
+    (reached,) = connection.execute("SELECT MAX(seq) FROM message_log").fetchone()
+    if reached is None or reached < through:
+        raise ValueError("Work terminal read requires a position its Context reached")
 
 
 def _decode(
@@ -95,7 +88,7 @@ def first_work_terminal_after_on(
     after: LogPosition,
     through: LogPosition,
 ) -> WorkTerminal | None:
-    _require_owner(connection, context_id, through)
+    _require_observed(connection, through)
     row = connection.execute(
         "SELECT position, work_item_id, terminal_message_id, structure_digest, "
         "payload_json, payload_sha256 FROM work_terminal "
@@ -114,7 +107,7 @@ def read_work_terminal_on(
     terminal_message_id: MessageId,
     through: LogPosition,
 ) -> WorkTerminal | None:
-    _require_owner(connection, context_id, through)
+    _require_observed(connection, through)
     row = connection.execute(
         "SELECT position, work_item_id, terminal_message_id, structure_digest, "
         "payload_json, payload_sha256 FROM work_terminal "
@@ -132,7 +125,7 @@ def latest_work_terminal_on(
     through: LogPosition,
 ) -> WorkTerminal | None:
     """Read a retained item's actual terminal when its old record lacks that id."""
-    _require_owner(connection, context_id, through)
+    _require_observed(connection, through)
     row = connection.execute(
         "SELECT position, work_item_id, terminal_message_id, structure_digest, "
         "payload_json, payload_sha256 FROM work_terminal "
