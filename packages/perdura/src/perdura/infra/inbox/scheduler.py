@@ -320,7 +320,13 @@ class ExecuteCodeRun(Protocol):
         """Whether the process still runs code; one that ended never does again."""
         ...
 
-    async def cancel(self, claim: CodeRunClaim) -> None: ...
+    async def cancel(self, claim: CodeRunClaim) -> bool:
+        """Cancel this CodeRun's code; False when it was never sent.
+
+        False comes without suspending: a caller that cancels the CodeRun's
+        scope at once keeps the code unsent.
+        """
+        ...
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
 
@@ -1428,7 +1434,7 @@ class ContextLanes:
 
         try:
             async with anyio.create_task_group() as watchers:
-                watchers.start_soon(self._enforce_code_cancellation, active)
+                watchers.start_soon(self._enforce_code_cancellation, active, settle)
                 watchers.start_soon(self._remind_code_progress, active, submission)
                 watchers.start_soon(self._tell_blocked_loop, active, submission)
                 with active.scope:
@@ -1602,12 +1608,27 @@ class ContextLanes:
             except ContextCommandRefused:
                 return
 
-    async def _enforce_code_cancellation(self, active: _RunningCode) -> None:
-        """Cancel a CodeRun in its process, then abandon it if it does not end."""
+    async def _enforce_code_cancellation(
+        self, active: _RunningCode, settle: SettleCodeRunCallback
+    ) -> None:
+        """Cancel a CodeRun in its process, then abandon it if it does not end.
+
+        Code its process was never sent stays unsent and settles at once; the
+        process goes on.
+        """
 
         await active.cancel_requested.wait()
         try:
-            await active.execute.cancel(active.claim)
+            if not await active.execute.cancel(active.claim):
+                active.scope.cancel()
+                await settle(
+                    CodeRunSettlement(
+                        claim=active.claim,
+                        outcome=CodeRunOutcome.CANCELLED,
+                        detail=active.cancellation_detail or "",
+                    )
+                )
+                return
         except Exception:
             logger.exception("Code cancellation failed: {}", active.claim.claim_id)
         await anyio.sleep(_CODE_CANCEL_GRACE_SECONDS)

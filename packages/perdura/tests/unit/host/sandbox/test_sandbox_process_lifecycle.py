@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import sysconfig
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,8 +15,9 @@ import anyio
 import pytest
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.native_shell_launch import native_shell_launch
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sandbox_channel import StandInChannel
+from helpers.sandbox_channel import SandboxMessage, StandInChannel
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
 from perdura.abi.execution.process_boundary import (
@@ -24,6 +26,11 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.process_environment import HostExecutionPolicy
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.plugin.provider_stream_liveness import (
     ProviderStop,
     bind_provider_stop,
@@ -34,11 +41,18 @@ from perdura.infra.persistence.context.layout import (
     sandbox_boot_path,
 )
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
+from perdura.infra.process.process_liveness import ProcessIdentity
 from perdura.infra.runtime.execution.python_runtime_source import (
     capture_python_runtime_source,
 )
 from perdura.infra.runtime.sandbox import isolated_bootstrap
 from perdura.infra.runtime.sandbox import process as sandbox_process
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_CANCEL,
+    CODE_RUN_RESULT,
+    CODE_RUN_START,
+    CodeRunExit,
+)
 from perdura.infra.runtime.sandbox.process import (
     SandboxLaunchConfig,
     SandboxProcess,
@@ -48,8 +62,13 @@ from perdura.infra.runtime.sandbox.process import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_host_execution_policy,
 )
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
 )
@@ -85,8 +104,14 @@ class _LifecycleChannel(StandInChannel):
         connected: bool = False,
         ready: bool = True,
         ready_payload: dict[str, object] | None = None,
+        responder: Callable[[SandboxMessage], SandboxMessage | None] | None = None,
     ) -> None:
-        super().__init__(connected=connected, ready=ready, ready_payload=ready_payload)
+        super().__init__(
+            connected=connected,
+            ready=ready,
+            ready_payload=ready_payload,
+            responder=responder,
+        )
         self.exit_observed = anyio.Event()
 
 
@@ -760,3 +785,81 @@ async def test_zero_silence_unfinished_boot_ends_when_the_host_stop_is_marked(
     assert boot_state["spawn_status"] == "spawned"
     assert boot_state["boot_error"]["code"] == "sandbox_boot_cancelled"
     assert boot_state["cleanup_status"] == "succeeded"
+
+
+def _ends_when_cancelled(msg: SandboxMessage) -> SandboxMessage | None:
+    if msg["type"] != CODE_RUN_CANCEL:
+        return None
+    return {
+        "type": CODE_RUN_RESULT,
+        "execution_sequence": 1,
+        "submission_token": msg["submission_token"],
+        "exit": "cancelled",
+    }
+
+
+async def test_a_cancel_follows_the_start_of_code_that_is_being_sent(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start waits for a stopped process, which the cancel finds running."""
+
+    channel = _LifecycleChannel(connected=True, responder=_ends_when_cancelled)
+    sandbox = _sandbox(
+        tmp_path,
+        channel,
+        process_registry,
+        monkeypatch,
+        silence_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+    )
+    ended: list[CodeRunExit] = []
+    answered: list[bool] = []
+    stopped = True
+
+    def is_stopped(_identity: ProcessIdentity) -> bool:
+        return stopped and anyio.get_current_task().name == "start"
+
+    async def run() -> None:
+        result = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("cancelled"),
+                ordinal=0,
+            ),
+            canonical_code="pass",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=CodeRunContextBinding(
+                context_id=_CONTEXT_ID,
+                instructions="",
+                workspace=tmp_path,
+                agentdir=tmp_path,
+                userdir=tmp_path,
+                dashboard_channel_id=operator_channel_id(_CONTEXT_ID),
+            ),
+        )
+        ended.append(result.exit)
+
+    async def cancel() -> None:
+        answered.append(await sandbox.cancel_code("cancelled"))
+
+    await sandbox.start()
+    try:
+        assert not await sandbox.cancel_code("cancelled")
+        monkeypatch.setattr(sandbox_process, "process_identity_is_stopped", is_stopped)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(run, name="start")
+                await anyio.wait_all_tasks_blocked()
+                tasks.start_soon(cancel)
+                await anyio.wait_all_tasks_blocked()
+                assert channel.sent == []
+                stopped = False
+        # Ended code was sent, so a late cancel does not call it unsent.
+        assert await sandbox.cancel_code("cancelled")
+    finally:
+        await sandbox.aclose()
+
+    assert [msg["type"] for msg in channel.sent] == [CODE_RUN_START, CODE_RUN_CANCEL]
+    assert ended == [CodeRunExit.CANCELLED]
+    assert answered == [True]

@@ -29,6 +29,7 @@ from typing import (
 
 import anyio
 from anyio import to_thread
+from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
 from opentelemetry.trace import StatusCode
 from perdura.abi.execution.filesystem_identity import (
@@ -966,6 +967,9 @@ class SandboxProcess:
         # The host calls each running CodeRun made, which its end follows.
         self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
         self._code_run_ends: dict[str, anyio.Event] = {}
+        # Every CodeRun this process was sent, set once its start is written. It
+        # outlives the CodeRun: a late cancel must not take ended code for unsent.
+        self._code_run_sends: dict[str, anyio.Event] = {}
         self._code_run_aborts: dict[str, SyscallHandlerStepAbort] = {}
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
@@ -2704,7 +2708,7 @@ class SandboxProcess:
 
         No deadline bounds it: it ends when its code ends or when
         `cancel_code` cancels it. A dead process ends it with
-        `SandboxCrashError`.
+        `SandboxCrashError`. A caller already cancelled sends nothing.
         """
 
         if submission.kind is not SandboxSubmissionKind.CODE_RESOURCE:
@@ -2715,29 +2719,35 @@ class SandboxProcess:
         future: asyncio.Future[SandboxCodeRunResult] = (
             asyncio.get_running_loop().create_future()
         )
+        # Nothing suspends between this and the entry that says it is sent.
+        await checkpoint_if_cancelled()
         preparation_uid = self._namespace_ipc_store.put(
             dump_namespace({"preparation": code_preparation, "context": context})
         )
+        sent = self._code_run_sends[token] = anyio.Event()
         self._code_run_submissions[token] = submission
         self._code_run_futures[token] = future
         self._code_run_syscalls[token] = set()
         self._code_run_ends[token] = anyio.Event()
         try:
-            await self._send(
-                {
-                    "type": CODE_RUN_START,
-                    "submission_token": token,
-                    "code": canonical_code,
-                    "preparation_shm_uid": preparation_uid,
-                    "trace_context": inject_trace_context(),
-                    "file_limit": None
-                    if file_limit is None
-                    else {
-                        **file_boundary_config(file_limit.profile),
-                        "reason": file_limit.reason,
-                    },
-                }
-            )
+            try:
+                await self._send(
+                    {
+                        "type": CODE_RUN_START,
+                        "submission_token": token,
+                        "code": canonical_code,
+                        "preparation_shm_uid": preparation_uid,
+                        "trace_context": inject_trace_context(),
+                        "file_limit": None
+                        if file_limit is None
+                        else {
+                            **file_boundary_config(file_limit.profile),
+                            "reason": file_limit.reason,
+                        },
+                    }
+                )
+            finally:
+                sent.set()
             result = await asyncio.shield(future)
             if result.file_writes and self._on_syscall is not None:
                 await self._on_syscall.record_resolved_writes(
@@ -2807,11 +2817,21 @@ class SandboxProcess:
         self._code_run_aborts[token] = error
         await self.cancel_code(token)
 
-    async def cancel_code(self, token: str) -> None:
-        """Raise CancelledError inside one running CodeRun only."""
+    async def cancel_code(self, token: str) -> bool:
+        """Raise CancelledError inside one CodeRun only, once the process has it.
 
+        False says its code was never sent. That answer comes without
+        suspending, so a caller that then cancels the CodeRun's own scope
+        keeps it unsent.
+        """
+
+        sent = self._code_run_sends.get(token)
+        if sent is None:
+            return False
+        await sent.wait()
         if token in self._code_run_futures:
             await self._send({"type": CODE_RUN_CANCEL, "submission_token": token})
+        return True
 
     @contextmanager
     def code_run_source(self, code_run_id: CodeRunId) -> Iterator[None]:
