@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-network-gateway-ends-with-its-host"
+
+[change.source]
+kind = "agent_direction"
+summary = "On Linux the network gateway process of a Shell session lives on after its Host and the process broker of that Host are both killed. It is started in a session of its own, and nothing it reads or waits for ends with the Host."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed the repair of the gateway process that outlives a killed Host. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7869f0de8ed67241243e2169c2bb4a7f6002fc1d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A network gateway process ends by itself when its Host is gone."
+acceptance = ["The gateway ends when the channel to its Host closes, also while a connection through it is open.", "The gateway serves for as long as that channel is open.", "No process of a sandboxed command outlives a Host and a broker that are both killed."]
+
+[change.contract.autonomy]
+allowed = ["Choose the inherited stream that carries the end of the Host"]
+requires_confirmation = ["Ending a process by its name"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give the gateway a channel to its Host, end it when that channel closes, and prove both with the real gateway program."
