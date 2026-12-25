@@ -52,6 +52,7 @@ from perdura.kernel.context.message_migrations import (
     without_retired_boundary,
 )
 from perdura.primitive.identities import SchemaVersion
+from pydantic import BaseModel, ConfigDict
 
 from .record_payload import unpack_record_payload
 from .released_upgrade.stored_records import delete_records, rewrite_record
@@ -159,6 +160,43 @@ def _subscription(started: frozenset[str], record: _Payload) -> _Payload | None:
     return rewritten
 
 
+class _StoredCall(BaseModel):
+    """What a released `spawn` action stored of its `ShellSpawnArguments`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    command: list[str]
+    timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS
+    # A value is its text, or the stored form of an `OpaqueSecretRef`.
+    env: list[tuple[str, str | dict[str, str]]] = []
+    input: str | dict[str, str] | None = None
+
+
+class _StoredSubscriptionId(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    subscription_id: str
+
+
+class _StoredSubscription(BaseModel):
+    """The fields of a released subscription that decide what its command does."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    subscription: _StoredSubscriptionId
+    cancelled: bool = False
+    active_spawn_operation_id: str | None = None
+    pending_spawn_fire_id: str | None = None
+    spawn_hold: str | None = None
+
+
+class _StoredOperation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    operation_id: str
+    phase: str
+
+
 def _command_function(subscription: _Payload) -> _Payload:
     """The function that runs a `spawn` action's command, as v0.1.4 ran it.
 
@@ -169,22 +207,16 @@ def _command_function(subscription: _Payload) -> _Payload:
     """
 
     action = subscription["action"]
-    call = action.get("call") if isinstance(action, dict) else None
-    if not isinstance(call, dict) or not isinstance(call.get("command"), list):
-        raise ValueError("A stored `spawn` action requires its command")
+    call = _StoredCall.model_validate(
+        action.get("call") if isinstance(action, dict) else None
+    )
     identity = str(subscription["subscription_id"]).encode("utf-8")
     name = f"released_command_{sha256(identity).hexdigest()[:12]}"
-    arguments = [
-        repr(list(call["command"])),
-        f"timeout={call.get('timeout', DEFAULT_SHELL_TIMEOUT_SECONDS)!r}",
-    ]
-    environment = call.get("env") or []
-    if not isinstance(environment, list):
-        raise ValueError("A stored `spawn` action requires its environment pairs")
-    if environment:
-        arguments.append(f"env={dict(environment)!r}")
-    if call.get("input") is not None:
-        arguments.append(f"input={call['input']!r}")
+    arguments = [repr(call.command), f"timeout={call.timeout!r}"]
+    if call.env:
+        arguments.append(f"env={dict(call.env)!r}")
+    if call.input is not None:
+        arguments.append(f"input={call.input!r}")
     body = (
         f"    finished = await shell.spawn({', '.join(arguments)})\n"
         "    if finished['stdout']:\n"
@@ -324,6 +356,15 @@ def _subscription_records(connection: sqlite3.Connection) -> list[_Payload]:
     ]
 
 
+def _stored_subscriptions(
+    connection: sqlite3.Connection,
+) -> list[_StoredSubscription]:
+    return [
+        _StoredSubscription.model_validate(record)
+        for record in _subscription_records(connection)
+    ]
+
+
 def _started_commands(connection: sqlite3.Connection) -> frozenset[str]:
     """Name the subscriptions whose command was running when v0.1.4 stopped.
 
@@ -333,10 +374,9 @@ def _started_commands(connection: sqlite3.Connection) -> frozenset[str]:
     """
 
     active = {
-        record["active_spawn_operation_id"]: record["subscription"]["subscription_id"]
-        for record in _subscription_records(connection)
-        if record.get("active_spawn_operation_id") is not None
-        and not record.get("cancelled")
+        record.active_spawn_operation_id: record.subscription.subscription_id
+        for record in _stored_subscriptions(connection)
+        if record.active_spawn_operation_id is not None and not record.cancelled
     }
     if not active:
         return frozenset()
@@ -345,11 +385,11 @@ def _started_commands(connection: sqlite3.Connection) -> frozenset[str]:
         "SELECT payload_json FROM actor_state_record WHERE partition = ?",
         (RetiredPartition.OPERATION.value,),
     ):
-        operation = json.loads(unpack_record_payload(payload_json))
-        subscription_id = active.get(operation.get("operation_id"))
-        if subscription_id is not None and operation.get("phase") != (
-            "request_committed"
-        ):
+        operation = _StoredOperation.model_validate_json(
+            unpack_record_payload(payload_json)
+        )
+        subscription_id = active.get(operation.operation_id)
+        if subscription_id is not None and operation.phase != "request_committed":
             started.add(subscription_id)
     return frozenset(started)
 
@@ -358,7 +398,7 @@ def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
     """Name the live subscriptions whose action has no current form."""
 
     return frozenset(
-        record["subscription"]["subscription_id"]
+        _StoredSubscription.model_validate(record).subscription.subscription_id
         for record in _subscription_records(connection)
         if _loses_its_code(record)
     )
@@ -383,12 +423,12 @@ def _carry_selected_firings(
     connection.executemany(
         "INSERT INTO temp.released_command_firing (message_id) VALUES (?)",
         (
-            (record["pending_spawn_fire_id"],)
-            for record in _subscription_records(connection)
-            if record.get("pending_spawn_fire_id") is not None
-            and not record.get("cancelled")
-            and record.get("spawn_hold") is None
-            and record["subscription"]["subscription_id"] not in started
+            (record.pending_spawn_fire_id,)
+            for record in _stored_subscriptions(connection)
+            if record.pending_spawn_fire_id is not None
+            and not record.cancelled
+            and record.spawn_hold is None
+            and record.subscription.subscription_id not in started
         ),
     )
 
