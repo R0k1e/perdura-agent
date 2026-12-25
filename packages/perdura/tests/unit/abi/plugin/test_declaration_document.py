@@ -43,7 +43,6 @@ from perdura.plugins.builtin.context.workspace_management import (
 from perdura.plugins.builtin.file.file_ops import ShowTool
 from perdura.plugins.builtin.shell.driver import ShellNewSessionTool
 from perdura.primitive.identities import PluginContentDigest, PluginName
-from pydantic import ValidationError
 
 
 def test_declarations_round_trip_without_loading_the_named_runtime() -> None:
@@ -115,17 +114,21 @@ async def test_selected_kernel_method_binds_the_acquired_owner() -> None:
 
 
 @pytest.mark.parametrize("declare", [kernel_op, KernelOperationRegistration])
-def test_an_operation_that_states_no_time_class_is_refused(declare) -> None:
+def test_an_operation_that_omits_its_class_has_the_released_second(declare) -> None:
     async def provider(arguments: object, context: object) -> None:
         del arguments, context
 
-    with pytest.raises(TypeError, match="ceiling"):
-        declare(name="example.call", provider=provider)
+    operation = declare(name="example.call", provider=provider)
+
+    assert operation.ceiling is SyscallCeiling.INLINE
 
 
-def test_a_document_that_states_no_time_class_is_refused() -> None:
-    with pytest.raises(ValidationError, match="ceiling"):
-        PluginOperationDocument(name="example.call", has_preparation=True)
+def test_a_plugin_document_without_a_class_loads() -> None:
+    document = PluginOperationDocument.model_validate_json(
+        '{"name": "example.call", "has_preparation": true}'
+    )
+
+    assert document.ceiling is SyscallCeiling.INLINE
 
 
 def test_stored_tool_contract_preserves_its_secret_argument_positions() -> None:

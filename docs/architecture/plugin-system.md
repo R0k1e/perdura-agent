@@ -437,9 +437,11 @@ The loader admits only the range `abi_validation` declares, ending at
 `perdura.abi.__abi__`; a package stating an ABI outside that range
 is refused before any of its code registers.
 
-Every kernel operation a package registers states its time class
-(`kernel_op(ceiling=...)`). The argument has no default, so a registration
-without one raises instead of being held to a limit its author never chose.
+A kernel operation whose registration omits its time class
+(`kernel_op(ceiling=...)`) has one second. Every operation of the runtime, the
+builtin plugins and the example plugins states its class; the
+`operations-state-their-class` rule of `check_architecture_boundaries.py`
+refuses one that does not.
 
 Declared hooks bind the `tool.pre_use` and `tool.post_use` phases and name the
 tools they select. The registry answers one selection question per phase and

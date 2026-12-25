@@ -52,6 +52,15 @@ class Corpus:
     def trees(self) -> dict[str, ast.Module]:
         return {p: ast.parse(source, filename=p) for p, source in self.sources.items()}
 
+    @cached_property
+    def example_plugins(self) -> dict[str, ast.Module]:
+        return {
+            p.relative_to(self.root).as_posix(): ast.parse(
+                p.read_text(encoding="utf-8")
+            )
+            for p in sorted(self.root.glob("examples/plugins/**/*.py"))
+        }
+
 
 def _name(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
@@ -1185,6 +1194,37 @@ def agent_text_reads_no_developer_diagnostic(corpus: Corpus) -> Iterator[Finding
                 yield _finding(path, node, rule, "formats an exception's text")
 
 
+_OPERATION_DECLARATIONS = frozenset(
+    {"kernel_op", "KernelOperationRegistration", "PluginOperationDocument"}
+)
+
+
+def operations_state_their_class(corpus: Corpus) -> Iterator[Finding]:
+    """A package outside this repository may omit the class and gets a second."""
+
+    for path, tree in (corpus.trees | corpus.example_plugins).items():
+        aliases = {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name in _OPERATION_DECLARATIONS and alias.asname
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and _name(node.func).rpartition(".")[2]
+                in _OPERATION_DECLARATIONS | aliases
+                and all(keyword.arg != "ceiling" for keyword in node.keywords)
+            ):
+                yield _finding(
+                    path,
+                    node,
+                    "operations-state-their-class",
+                    "a kernel operation states no ceiling",
+                )
+
+
 def check(root: Path) -> tuple[Finding, ...]:
     corpus = Corpus(root)
     return tuple(
@@ -1203,6 +1243,7 @@ def check(root: Path) -> tuple[Finding, ...]:
             tools_do_not_touch_host_boundaries,
             shape_doc_keys_match_returns,
             agent_text_reads_no_developer_diagnostic,
+            operations_state_their_class,
         )
         for finding in rule(corpus)
     )

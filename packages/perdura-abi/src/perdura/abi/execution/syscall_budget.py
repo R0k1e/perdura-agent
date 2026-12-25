@@ -65,7 +65,8 @@ _CEILING_SECONDS: dict[SyscallCeiling, float | None] = {
     # or returns a Handle whose work runs later. On a loaded Host scheduling
     # alone outlives any short wall clock, so the Step is the whole bound.
     SyscallCeiling.LOCAL: None,
-    # A short call that reaches a process the runtime does not own.
+    # The default of an undeclared registration, and a short call that reaches
+    # a process or service the runtime does not own, such as closing one.
     SyscallCeiling.INLINE: 1.0,
     # Waits a bounded moment it defines itself: a settle window, a serialised
     # driver, a render.
